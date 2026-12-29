@@ -125,6 +125,92 @@ describe('hasUserVisibleContent', () => {
     expect(hasUserVisibleContent(r)).toBe(false);
   });
 
+  it('returns false for finish-reason-only and signature-only chunks', () => {
+    const finishOnly = new GenerateContentResponse();
+    finishOnly.candidates = [
+      { content: { role: 'model', parts: [] }, finishReason: 'STOP' as never },
+    ];
+    expect(hasUserVisibleContent(finishOnly)).toBe(false);
+
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([{ text: '', thoughtSignature: 'sig-only' }]),
+      ),
+    ).toBe(false);
+
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([{ thought: true, thoughtSignature: 'sig-only' }]),
+      ),
+    ).toBe(false);
+
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([
+          {
+            thought: true,
+            thoughtSignature: JSON.stringify({ id: 'rs_1', plaintext: true }),
+          },
+        ]),
+      ),
+    ).toBe(false);
+  });
+
+  it('returns true for opaque encrypted reasoning payloads', () => {
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([
+          {
+            thought: true,
+            thoughtSignature: JSON.stringify({
+              id: 'rs_1',
+              encrypted_content: 'opaque-blob',
+            }),
+          },
+        ]),
+      ),
+    ).toBe(true);
+  });
+
+  it('returns true for fileData and codeExecutionResult parts and false for null placeholders', () => {
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([
+          { fileData: { mimeType: 'audio/mp3', fileUri: 'https://a/b.mp3' } },
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([
+          { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      hasUserVisibleContent(
+        chunkWithParts([
+          {
+            functionCall: null,
+            inlineData: null,
+            fileData: null,
+            executableCode: null,
+            codeExecutionResult: null,
+          },
+        ]),
+      ),
+    ).toBe(false);
+  });
+
+  it('returns true when a non-primary candidate carries output', () => {
+    const r = new GenerateContentResponse();
+    r.candidates = [
+      { content: { role: 'model', parts: [] } },
+      { content: { role: 'model', parts: [{ text: 'alt' }] } },
+    ];
+    expect(hasUserVisibleContent(r)).toBe(true);
+  });
+
   it('handles parts that are non-objects defensively', () => {
     expect(
       hasUserVisibleContent(

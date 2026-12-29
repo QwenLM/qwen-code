@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  checkDraftEscape,
+  checkMenuEscape,
+} from './useComposerCore.followup-escape.test-utils';
 import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, useLayoutEffect, type ReactNode } from 'react';
@@ -40,6 +44,8 @@ function Harness({
   parseUserMessageContent,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
@@ -72,6 +78,8 @@ function Harness({
     suggestion: string | null;
   };
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
@@ -106,6 +114,8 @@ function Harness({
     parseUserMessageContent,
     followupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
     sessionId,
     atWorkspaceCwd,
     composerScopeKey,
@@ -142,6 +152,8 @@ async function mount({
   parseUserMessageContent,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
@@ -175,6 +187,8 @@ async function mount({
     suggestion: string | null;
   };
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
@@ -221,6 +235,8 @@ async function mount({
             parseUserMessageContent={parseUserMessageContent}
             followupState={followupState}
             onAcceptFollowup={onAcceptFollowup}
+            onDismissFollowup={onDismissFollowup}
+            hasFollowupGroup={hasFollowupGroup}
             sessionId={currentSessionId}
             atWorkspaceCwd={currentWorkspaceCwd}
             composerScopeKey={currentComposerScopeKey}
@@ -1875,7 +1891,13 @@ describe('useComposerCore paste', () => {
 
   it.each([
     { draft: 'old draft', from: 0, to: 9, paste: 'x'.repeat(8000) },
-    { draft: '', from: 0, to: 0, paste: '!echo ' + 'x'.repeat(8000) },
+    {
+      draft: '',
+      from: 0,
+      to: 0,
+      paste: '!echo ' + 'x'.repeat(8000),
+      shellModeEnabled: false,
+    },
     { draft: '', from: 0, to: 0, paste: '/fork ' + 'x'.repeat(8000) },
     { draft: '/fork ', from: 6, to: 6, paste: 'x'.repeat(8000) },
     { draft: '/clear', from: 0, to: 0, paste: 'x'.repeat(8000) },
@@ -1884,8 +1906,8 @@ describe('useComposerCore paste', () => {
     { draft: '  !echo ', from: 8, to: 8, paste: 'x'.repeat(8000) },
   ])(
     'keeps replacement and command pastes inline: $draft',
-    async ({ draft, from, to, paste }) => {
-      const { onSubmit } = await mount();
+    async ({ draft, from, to, paste, shellModeEnabled }) => {
+      const { onSubmit } = await mount({ shellModeEnabled });
       act(() => {
         latest!.setText(draft);
         latest!.viewRef.current!.dispatch({
@@ -3978,6 +4000,7 @@ describe('useComposerCore tags', () => {
           undefined,
           undefined,
           expect.any(Function),
+          { shellMode: true },
         );
       }
       const panelDraft = action === 'edit' ? 'echo selected' : '';
@@ -4002,6 +4025,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // Managed shell admission is asynchronous: until the host admits the
     // command, the selected match stays in the composer and shell mode is
@@ -4026,6 +4050,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // A refused admission never fires the commit callback, so the command
     // stays in the composer as the live draft and shell mode is left on.
@@ -5791,6 +5816,18 @@ describe('useComposerCore follow-up submission', () => {
     act(() => latest!.submitText());
     expect(onSubmit.mock.calls[0][0]).toContain('notes.txt');
     expect(onSubmit.mock.calls[0][0]).not.toContain(followupState.suggestion);
+  });
+});
+
+describe('useComposerCore follow-up group escape', () => {
+  const pressEscape = () => act(() => pressEditorKey('Escape'));
+
+  it('ignores the group on Escape while preserving the draft and attachments', async () => {
+    await checkDraftEscape(mount, () => latest!, pressEscape);
+  });
+
+  it('lets an open menu take Escape before ignoring the list-only group', async () => {
+    await checkMenuEscape(mount, () => latest!, { pressEscape });
   });
 });
 

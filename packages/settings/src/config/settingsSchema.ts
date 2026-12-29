@@ -8,14 +8,17 @@ import {
   DEFAULT_WORKTREE_ROOT,
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import { EXPERIMENTAL_FEATURE_SETTINGS } from './settings-schema-experimental.js';
 import {
   DISABLE_ALL_HOOKS_SETTING,
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SESSION_POLICY_EFFORT_SETTINGS } from './session-policy-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AGENT_SETTING } from './serve-inbox-agent-schema.js';
+import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
@@ -53,6 +56,7 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
+  SERVE_RESTART_RECOVERY_SETTING,
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
@@ -387,6 +391,17 @@ const SETTINGS_SCHEMA = {
         showInDialog: false,
         items: { type: 'string' },
       },
+      allowedOrigins: {
+        type: 'array',
+        label: 'Allowed Page Origins',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: [] as string[],
+        description:
+          'Additional exact HTTP(S) browser page origins allowed to connect to an authenticated externally-configured qwen serve daemon across origins. Honored from user, system, and system-defaults settings only — a workspace settings file must not grant cross-origin browser access to the daemon.',
+        showInDialog: false,
+        items: { type: 'string' },
+      },
       tokenQr: {
         type: 'boolean',
         label: 'Token QR',
@@ -415,7 +430,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Default model channel for new Web Shell workspace threads without a model selection.',
+          'Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).',
         showInDialog: false,
       },
       subSessionModel: {
@@ -428,6 +443,7 @@ const SETTINGS_SCHEMA = {
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
+      ...SESSION_POLICY_EFFORT_SETTINGS,
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',
@@ -467,6 +483,20 @@ const SETTINGS_SCHEMA = {
       cleanup: SERVE_CLEANUP_SETTINGS,
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
+      inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
+      inboxAgent: SERVE_INBOX_AGENT_SETTING,
+      inboxHttpModelBaseUrls: {
+        type: 'array',
+        items: { type: 'string' },
+        label: 'Inbox HTTP Model Base URLs',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: [] as string[],
+        description:
+          'User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.',
+        showInDialog: false,
+      },
+      restartRecovery: SERVE_RESTART_RECOVERY_SETTING,
     },
   },
 
@@ -755,8 +785,8 @@ const SETTINGS_SCHEMA = {
         default: 'auto',
         description:
           'The language for the user interface. Use "auto" to detect from system settings. ' +
-          'You can also use custom language codes (e.g., "es", "fr") by placing JS language files ' +
-          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js).',
+          'You can also use custom language codes (e.g., "it", "nl") by placing JS language files ' +
+          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js).',
         showInDialog: true,
         options: [] as readonly SettingEnumOption[],
       },
@@ -787,6 +817,9 @@ const SETTINGS_SCHEMA = {
           { value: 'off', label: 'Off' },
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
+          { value: 'ru', label: 'Russian' },
+          { value: 'ja', label: 'Japanese' },
+          { value: 'ko', label: 'Korean' },
         ],
       },
       terminalBell: {
@@ -1203,6 +1236,16 @@ const SETTINGS_SCHEMA = {
         default: false,
         description:
           'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
+      showModelChannels: {
+        type: 'boolean',
+        label: 'Show Model Channels',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
         showInDialog: true,
       },
       autoModeAcknowledged: {
@@ -1951,6 +1994,17 @@ const SETTINGS_SCHEMA = {
     showInDialog: false,
   },
 
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
+    showInDialog: false,
+  },
+
   visionBridgeTimeoutMs: {
     type: 'integer',
     label: 'Vision Bridge Timeout (ms)',
@@ -2204,9 +2258,9 @@ const SETTINGS_SCHEMA = {
         label: 'Max Tool Calls Per Turn',
         category: 'Model',
         requiresRestart: false,
-        default: undefined as number | undefined,
+        default: 1000,
         description:
-          'Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Unset (the default), 0 or a negative value means no cap.',
+          'Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Defaults to 1000; 0 or a negative value means no cap.',
         showInDialog: false,
       },
       skipStartupContext: {
@@ -4175,7 +4229,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: undefined as Record<string, number> | undefined,
         description:
-          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, foreground interactive forks, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
+          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
         showInDialog: false,
         mergeStrategy: MergeStrategy.SHALLOW_MERGE,
         jsonSchemaOverride: {
@@ -4710,16 +4764,6 @@ const SETTINGS_SCHEMA = {
           'Enable in-session cron/loop tools. When enabled, the model can create recurring prompts using cron_create, cron_list, and cron_delete tools. Can be disabled via QWEN_CODE_DISABLE_CRON=1 environment variable.',
         showInDialog: true,
       },
-      todoStopGuard: {
-        type: 'boolean',
-        label: 'Enable Daemon Todo Stop Guard',
-        category: 'Experimental',
-        requiresRestart: true,
-        default: false,
-        description:
-          'Allow daemon and ACP sessions to continue an unfinished top-level Todo list for at most two consecutive primary-model calls without new user input. Requires tools.todoWrite.enabled. Mid-turn user input starts a fresh two-attempt stage. Disabled in safe, bare, and Approval plan modes.',
-        showInDialog: false,
-      },
       sessionWriterLease: {
         type: 'boolean',
         label: 'Enable ACP Session Writer Lease',
@@ -4757,7 +4801,7 @@ const SETTINGS_SCHEMA = {
           'Enable agent team collaboration tools (experimental). When enabled, the model can create agent teams and coordinate work using team_create, team_delete, send_message, task_create, task_update, and task_list tools. Can also be enabled via QWEN_CODE_ENABLE_AGENT_TEAM=1 environment variable.',
         showInDialog: true,
       },
-      ...AGENT_LOOP_EXPERIMENTAL_SETTINGS,
+      ...EXPERIMENTAL_FEATURE_SETTINGS,
       modelAvailabilityTracking: {
         type: 'boolean',
         label: 'Model Availability Tracking',

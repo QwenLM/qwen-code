@@ -5,6 +5,7 @@
  */
 
 import type { Config } from './config.js';
+import { CustomProviderAccessError } from './custom-provider-access.js';
 import type { ModelSwitchFields } from '../hooks/types.js';
 
 /** Internal switch execution controls; hook fields come from the committed transition. */
@@ -30,7 +31,7 @@ export type ModelApplyResult =
 
 export type ModelSwitchResult =
   | ModelApplyResult
-  | { status: 'failed'; reason: string };
+  | { status: 'failed'; reason: string; accessError?: CustomProviderAccessError };
 
 /** Explicit requests only. Automatic selection continues to use Config.setModel. */
 export async function switchModel(
@@ -81,6 +82,9 @@ export async function switchModel(
     return result;
   } catch (error) {
     if (!ticket.isCurrent()) return cancelled();
+    if (error instanceof CustomProviderAccessError) {
+      return { status: 'failed', reason: error.message, accessError: error };
+    }
     return {
       status: 'failed',
       reason: error instanceof Error ? error.message : String(error),
@@ -100,6 +104,9 @@ function cancelled(): ModelApplyResult {
  * cancelled or failed switches.
  */
 export function modelSwitchSaved(result: ModelSwitchResult): boolean {
+  if (result.status === 'failed' && result.accessError) {
+    throw result.accessError;
+  }
   if (result.status === 'cancelled' || result.status === 'failed') {
     throw new Error(result.reason);
   }

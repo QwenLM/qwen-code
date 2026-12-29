@@ -2,7 +2,7 @@
 
 [English](2026-12-06-managed-harness-text-delta-coalescing.md) | [简体中文](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)
 
-Status: implemented with this design, 2026-12-06. Current-state claims describe `main` at `4a8f0abbf8`, before this change. The load test of §8 has run, and its results are recorded in #19232. This is the delta part of item C in #19232. It replaces one decision of [Hosted Turn failover](2026-09-30-hosted-turn-failover-e2e.md): "every model chunk commits immediately".
+Status: implemented with this design, 2026-12-06; the late window (§4.4) was added on 2026-12-22 for #21907. Current-state claims describe `main` at `4a8f0abbf8`, before this change. The load test of §8 has run, and its results are recorded in #19232. This is the delta part of item C in #19232. It replaces one decision of [Hosted Turn failover](2026-09-30-hosted-turn-failover-e2e.md): "every model chunk commits immediately".
 
 ## 1. Problem and current state
 
@@ -37,7 +37,7 @@ The ingest pusher already batches what clients see: it sends committed events on
 ### Goals
 
 - The first text of each model message is committed immediately, as today.
-- After that, a stream commits at most about once every 200 ms, however many chunks arrive, unless 3 KiB fills up sooner.
+- After that, a stream commits at most about once every 200 ms for its first two seconds and once every 500 ms after that, however many chunks arrive, unless 3 KiB fills up sooner.
 - A stream that is slower than that commits every chunk immediately, as today.
 - Every character the Harness receives is committed in order before its message record, and before the model attempt ends when the stream fails or is cancelled.
 
@@ -55,7 +55,7 @@ The ingest pusher already batches what clients see: it sends committed events on
 | ------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | When to commit            | As soon as the window since the last commit has passed, and no earlier commit is running | A plain buffer would delay every chunk of a slow stream. This rule delays text only when chunks arrive faster than the window, or faster than the store commits.                                                                         |
 | "First chunk"             | The first text of each model message, not only of the Turn                               | Each tool round starts a new message, and a retried answer starts again. Its first text is what the user is waiting for.                                                                                                                 |
-| Window                    | 200 ms, a constant                                                                       | Below the pusher's 250 ms interval, so on-screen updates keep about the same rhythm. 100 ms would only halve the commits of a 20 chunks/s stream.                                                                                        |
+| Window                    | 200 ms, a constant                                                                       | Below the pusher's 250 ms interval, so on-screen updates keep about the same rhythm. 100 ms would only halve the commits of a 20 chunks/s stream. After two seconds it widens to 500 ms (§4.4).                                          |
 | When the model loop waits | Only for a message's first text and for a full buffer                                    | An earlier draft also waited whenever the window had passed. In a simulation with 500 ms commits, the window had always passed by the time a commit returned, so every chunk was committed alone again, exactly when the store was slow. |
 | Size limit                | The existing 3 KiB                                                                       | A full buffer commits without waiting for the window, and the model loop waits for it. That bounds the text held in memory.                                                                                                              |
 | Who commits a quiet tail  | A timer                                                                                  | A model can stop sending text for a long time, for example while it generates tool arguments. Waiting for the next event would hide text for that long.                                                                                  |
@@ -138,6 +138,28 @@ This covers success, model errors and cancellation. The last text stays ahead of
 
 When a truncated answer continues in a new request, the message and its buffer simply continue. That request does not bind a new message ID.
 
+### 4.4 The late window
+
+With [ephemeral deltas](2026-12-11-managed-ephemeral-text-deltas.md) the private journal no longer grows with the stream, but every window still wakes one event-ingest request. That request is one database transaction, one public event row and about 12 SQL statements. A local profile on `05244949fd` measured 17 COMMITs for a short Turn, 71 for a 10 s stream and 181 for a 30 s stream. The cost follows the streaming time, not the provider's chunk rate or the size of the answer.
+
+So the window widens from 200 ms to 500 ms once text has streamed for two seconds. In the same profile, the 10 s stream then takes 47 COMMITs and the 30 s stream 96:
+
+```ts
+if (isFirstOfKind) this.startedAt = performance.now();
+
+const now = performance.now();
+this.nextCommitAt =
+  now +
+  (now - this.startedAt < DELTA_LATE_AFTER_MS
+    ? DELTA_WINDOW_MS
+    : DELTA_LATE_WINDOW_MS);
+```
+
+- **The clock starts with the first text of each message.** A new tool round or a retried answer gets its own two seconds.
+- **Thoughts and visible text each start it once per message.** An answer that follows a long thought therefore begins at the short window.
+- **Nothing else changes.** First text, a full buffer and the end of a message still commit at once.
+- **A constant 500 ms window was rejected.** It saves slightly more, but it slows the first seconds, when the reader is waiting, and it slows short answers for almost no saving.
+
 ## 5. Changes
 
 | Area                                                     | Change                                                                                             |
@@ -150,21 +172,21 @@ When a truncated answer continues in a new request, the message and its buffer s
 
 ## 6. Failure semantics
 
-| Case                                                    | Outcome                                                                                                                                                                                                                             |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The stream ends normally                                | The buffer is committed before the attempt's final record and the message record.                                                                                                                                                   |
-| The model fails, or the Turn is cancelled               | The buffer is committed, then the attempt ends as today. If that commit fails, the original error is still the one reported.                                                                                                        |
-| A restarted attempt or a model fallback                 | The buffer is dropped. Deltas already committed are retracted as today. The new answer's first text is committed immediately.                                                                                                       |
-| A timer commit fails                                    | The next `delta`, retraction or `takeMessageId` throws the same error, and the Turn fails. Today the model loop sees the error at once; with this design it sees it at the next text or at the end of the message.                  |
-| The store is slow                                       | Chunks that arrive during a commit join the next one. At 3 KiB, `delta` waits for the store.                                                                                                                                        |
-| The Harness process dies                                | Uncommitted text is lost: normally up to 200 ms of it. With a slow store it can be the commit in flight plus a full buffer, a few KiB in all. No client had seen it, and takeover discards the old prefix and asks the model again. |
-| The Harness loses its activation while text is buffered | The journal refuses the commit, as it refuses any commit from a fenced owner.                                                                                                                                                       |
+| Case                                                    | Outcome                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The stream ends normally                                | The buffer is committed before the attempt's final record and the message record.                                                                                                                                                                         |
+| The model fails, or the Turn is cancelled               | The buffer is committed, then the attempt ends as today. If that commit fails, the original error is still the one reported.                                                                                                                              |
+| A restarted attempt or a model fallback                 | The buffer is dropped. Deltas already committed are retracted as today. The new answer's first text is committed immediately.                                                                                                                             |
+| A timer commit fails                                    | The next `delta`, retraction or `takeMessageId` throws the same error, and the Turn fails. Today the model loop sees the error at once; with this design it sees it at the next text or at the end of the message.                                        |
+| The store is slow                                       | Chunks that arrive during a commit join the next one. At 3 KiB, `delta` waits for the store.                                                                                                                                                              |
+| The Harness process dies                                | Uncommitted text is lost: normally up to one window of it, 200 ms or 500 ms. With a slow store it can be the commit in flight plus a full buffer, a few KiB in all. No client had seen it, and takeover discards the old prefix and asks the model again. |
+| The Harness loses its activation while text is buffered | The journal refuses the commit, as it refuses any commit from a fenced owner.                                                                                                                                                                             |
 
 ## 7. Compatibility and rollout
 
 - `message.delta` events keep their format, so old and new Harness builds can read each other's journals.
 - Public `item.output_text.delta` events become fewer and longer. Their concatenated text does not change. The API does not promise one event per provider chunk: text over 3 KiB is already split.
-- First text reaches clients as fast as today. Later text can arrive up to 200 ms later, or longer when a single store commit takes longer than that.
+- First text reaches clients as fast as today. Later text can arrive up to 200 ms later, or up to 500 ms later once the text has streamed for two seconds. It can take longer when a single store commit takes longer than that.
 - Rollback is a revert. No data needs to be migrated.
 
 ## 8. Validation plan and acceptance criteria
@@ -173,6 +195,7 @@ Unit tests, with fake timers where time matters:
 
 - The first chunk is committed before `delta` resolves. Chunks inside the window are committed together when it ends, without another model event.
 - Chunks that arrive more slowly than the window are each committed immediately.
+- The window widens after two seconds of a message. The next message, and an answer that follows a long thought, start again at the short window.
 - While one commit is held open, later chunks collect and are committed together after it.
 - A buffer that reaches 3 KiB is committed before the window ends, and `delta` waits for it. The existing split and surrogate-pair cases still pass.
 - `takeMessageId` commits the buffer first. `retract` drops it and retracts only committed deltas. The next message's first chunk is immediate again.
@@ -184,7 +207,7 @@ Existing gates: the Hosted session, recovery and takeover suites; the latency ba
 
 Load test, using the #19230 setup with a mock model that sends 20 chunks/s, with old and new builds alternating on the same host:
 
-- At most 5 delta transactions per second of streaming, plus 2 per message.
+- At most 5 delta transactions per second in the first two seconds of streaming and 2 per second after that, plus 2 per message.
 - At the highest offered rate that both builds sustain, with matching actual submissions and completions, the P95 from `POST /events` to the first committed text does not rise. Above that rate, the new build completes at least as many Turns in the window.
 - Harness CPU per completed Turn falls.
 - Every Turn completes, and its concatenated deltas equal its final message text.

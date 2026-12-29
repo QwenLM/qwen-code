@@ -52,6 +52,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1293,9 +1294,61 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void rejectsMoreThanTenCreatedPrsInAV3Result() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> reference = toolReference();
+        reference.put("toolName", "run_shell_command");
+        reference.put("input", Map.of("command", "gh pr create"));
+        Map<String, Object> capture = new LinkedHashMap<>();
+        capture.put("tenantId", "tenant-a");
+        capture.put("sessionId", "managed-session-a");
+        capture.put("turnId", "prompt-01");
+        capture.put("executionCallId", "execution-a");
+        capture.put("bindingGeneration", "1");
+        capture.put("capturePolicy", "complete_required");
+        Map<String, Object> capturedResult = new LinkedHashMap<>();
+        capturedResult.put("captureStatus", "unavailable");
+        capturedResult.put("captureReason", "storage_failed");
+        capturedResult.put("manifest", null);
+        capturedResult.put("previewTruncated", false);
+        capturedResult.put("deliveryStatus", "blocked");
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("executionStatus", "success");
+        envelope.put("responseParts", List.of("ok"));
+        envelope.put("capture", capturedResult);
+        envelope.put("createdPrs", createdPrs(10));
+        Map<String, Object> settled = new LinkedHashMap<>();
+        settled.put("protocolVersion", 3);
+        settled.put("toolResult", "managed-tool-result/1");
+        settled.put("state", "settled");
+        settled.put("result", envelope);
+        reply.set(json(200, JSON.writeValueAsBytes(settled)));
+
+        assertEquals("settled", transport.executeV3(lease, session, reference,
+                capture).toCompletableFuture().get(2, TimeUnit.SECONDS).get("state"));
+
+        envelope.put("createdPrs", createdPrs(11));
+        reply.set(json(200, JSON.writeValueAsBytes(settled)));
+        assertThrows(ExecutionException.class,
+                () -> transport.executeV3(lease, session, reference, capture)
+                        .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    private static List<Map<String, Object>> createdPrs(int count) {
+        List<Map<String, Object>> prs = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            prs.add(Map.of("number", i,
+                    "url", "https://github.com/o/r/pull/" + i,
+                    "state", "open"));
+        }
+        return prs;
+    }
+
+    @Test
     void exchangesToolV3WithTheRealTypeScriptHandler() throws Exception {
         Path repository = VerificationFixtures.repositoryRoot();
-        Path handler = repository.resolve("packages/cli/dist/src/serve/managed-runtime-tool-v3-routes.js");
+        Path handler = repository.resolve("packages/serve/dist/managed-runtime-tool-v3-routes.js");
         Assumptions.assumeTrue(Files.isRegularFile(handler),
                 "Build the TypeScript workspace before the interop test.");
         Path serverScript = Path.of("src/test/resources/tool-v3-interop-server.mjs")

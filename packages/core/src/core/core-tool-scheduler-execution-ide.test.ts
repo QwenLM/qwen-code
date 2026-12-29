@@ -10,8 +10,49 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config, ShellExecutionSandboxPolicy } from '../config/config.js';
 import { IdeClient } from '../ide/ide-client.js';
-import type { ToolCallConfirmationDetails } from '../tools/tools.js';
-import { CoreToolScheduler } from './coreToolScheduler.js';
+import { MockTool } from '../test-utils/mock-tool.js';
+import { Kind, type ToolCallConfirmationDetails } from '../tools/tools.js';
+import {
+  CoreToolScheduler,
+  type WaitingToolCall,
+} from './coreToolScheduler.js';
+
+function openPendingIdeDiff(
+  scheduler: CoreToolScheduler,
+  confirmationDetails: ToolCallConfirmationDetails,
+  callId: string,
+) {
+  const internals = scheduler as unknown as {
+    toolCalls: WaitingToolCall[];
+    openIdeDiffIfEnabled(
+      details: ToolCallConfirmationDetails,
+      callId: string,
+      signal: AbortSignal,
+    ): Promise<void>;
+  };
+  const tool = new MockTool({ name: 'mock_edit', kind: Kind.Edit });
+  const request = {
+    callId,
+    name: tool.name,
+    args: {},
+    isClientInitiated: false,
+    prompt_id: callId,
+  };
+  internals.toolCalls = [
+    {
+      status: 'awaiting_approval',
+      request,
+      tool,
+      invocation: tool.build(request.args),
+      confirmationDetails,
+    },
+  ];
+  return internals.openIdeDiffIfEnabled(
+    confirmationDetails,
+    callId,
+    new AbortController().signal,
+  );
+}
 
 describe('execution environment IDE boundary', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -45,19 +86,7 @@ describe('execution environment IDE boundary', () => {
         newContent: 'worker updated',
         onConfirm: vi.fn(),
       };
-      await (
-        scheduler as unknown as {
-          openIdeDiffIfEnabled(
-            details: ToolCallConfirmationDetails,
-            callId: string,
-            signal: AbortSignal,
-          ): Promise<void>;
-        }
-      ).openIdeDiffIfEnabled(
-        details,
-        'worker-call',
-        new AbortController().signal,
-      );
+      await openPendingIdeDiff(scheduler, details, 'worker-call');
       if (contained) {
         expect(IdeClient.getInstance).not.toHaveBeenCalled();
         expect(openDiff).not.toHaveBeenCalled();
@@ -112,19 +141,7 @@ describe('execution environment IDE boundary', () => {
           newContent: 'new',
           onConfirm: vi.fn(),
         };
-        await (
-          scheduler as unknown as {
-            openIdeDiffIfEnabled(
-              details: ToolCallConfirmationDetails,
-              callId: string,
-              signal: AbortSignal,
-            ): Promise<void>;
-          }
-        ).openIdeDiffIfEnabled(
-          details,
-          'sandbox-call',
-          new AbortController().signal,
-        );
+        await openPendingIdeDiff(scheduler, details, 'sandbox-call');
       };
 
       const basePolicy: ShellExecutionSandboxPolicy = {
@@ -163,6 +180,7 @@ describe('execution environment IDE boundary', () => {
       // Fails closed cleanly when IDE HTTP endpoint rejects openDiff
       openDiff.mockRejectedValueOnce(new Error('ECONNREFUSED'));
       await expect(runWith(basePolicy, insideFile)).resolves.toBeUndefined();
+      expect(openDiff).toHaveBeenCalledWith(insideFile, 'new');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

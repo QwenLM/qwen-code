@@ -91,7 +91,7 @@ Daemon HTTP 路由 (packages/cli/src/serve/routes/inbox-agent.ts)  [process-glob
 
 - 不可信的会话/PR 字段（`summary`、`title`、`tailExcerpt`、`failingChecks`）在 `planInboxActions` 中均有长度上限且严格按数据对待。
 - 硬阻断事件（`permission_requested`、`question_asked`、`pr_ready_to_merge`、`daemon_issue`、`state: 'human'`、证据缺失）强制落入 `escalate_human`（`executable: false`）。
-- `POST /daemon/inbox/agent` 仅登记 `executable: true` 且类型为 `archive_session` 或 `dispatch_playbook` 的候选动作；其中 `dispatch_playbook` 的 `promptText` 始终由服务端调用 `renderPlaybookPrompt(action.playbookId, { prNumber })`（使用可信运行时检查观测到的 PR 编号）生成，绝不采信模型输出文本或客户端入参。
+- `POST /daemon/inbox/agent` 仅登记 `executable: true` 且类型为 `archive_session` 或 `dispatch_playbook` 的候选动作；其中 `dispatch_playbook` 的 `promptText` 始终由服务端调用 `renderPlaybookPrompt(action.playbookId, { prNumber } | { prNumbers })`（使用可信运行时检查观测到的已校验正整数 PR 编号，同会话合并多 PR 上限 `MAX_PROMPT_PRS = 8`）生成，绝不采信模型输出文本或客户端入参。
 - `POST /daemon/inbox/agent/execute` 强制校验 `confirmed: z.literal(true)`、一次性候选消费、按目标会话并发互斥锁、实时 `isSessionIdle` 校验以及 fail-closed 的 `hasActivePrWatch`（探测返回 `undefined` 时判 `skipped_watching`）。
 - 审计账本以 `0600` 权限原子写入（恢复时走 `openSyncNoFollow`）到 `<runtimeBaseDir>/serve/inbox/<scope>.audit.json`。
 

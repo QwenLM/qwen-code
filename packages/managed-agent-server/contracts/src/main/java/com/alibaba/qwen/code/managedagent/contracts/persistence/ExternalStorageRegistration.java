@@ -41,9 +41,22 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
     }
 
     public record StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String isolationClass) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String isolationClass,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String privateOwnerActorId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ownerSelfRecovery,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean foregroundShellSupported) {
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null, null);
+        }
+
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+                String isolationClass) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null, null);
+        }
+
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+                String isolationClass, String privateOwnerActorId, Boolean ownerSelfRecovery) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, privateOwnerActorId, ownerSelfRecovery, null);
         }
 
         public StorageAlias {
@@ -53,12 +66,23 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
             if (isolationClass != null && !"session".equals(isolationClass) && !"workspace".equals(isolationClass)) {
                 throw invalid();
             }
+            if (privateOwnerActorId != null && !actor(privateOwnerActorId)) {
+                throw invalid();
+            }
+            if (Boolean.TRUE.equals(ownerSelfRecovery) && privateOwnerActorId == null) {
+                throw invalid();
+            }
         }
 
         @Override
         public String toString() {
             return "StorageAlias[redacted]";
         }
+    }
+
+    private static boolean actor(String value) {
+        return !value.isBlank() && value.length() <= 256
+                && value.codePoints().noneMatch(Character::isISOControl);
     }
 
     private static void identifier(String value) {

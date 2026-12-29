@@ -1025,11 +1025,19 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         : providersChanged || scenario === 'unchanged'
           ? oldImage
           : newImage;
+      const nextFast = ['clear', 'busy-clear'].includes(scenario)
+        ? undefined
+        : 'openai:fast-next';
+      const nextCompaction = ['clear', 'busy-clear'].includes(scenario)
+        ? undefined
+        : 'openai:compaction-next';
       let merged: Record<string, unknown> = {
         mcpServers: {},
         imageModel: ['enable', 'busy-enable'].includes(scenario)
           ? undefined
           : oldImage,
+        fastModel: 'openai:fast',
+        compactionModel: 'openai:compaction',
         modelProviders: { openai: [{ id: 'image', imageOnly: true }] },
       };
       const settings = makeSessionSettings();
@@ -1038,6 +1046,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         merged = {
           ...merged,
           imageModel: nextImage,
+          fastModel: nextFast,
+          compactionModel: nextCompaction,
           ...([
             'remove-provider',
             'busy-provider',
@@ -1068,6 +1078,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           );
         }
         innerConfig.setImageModel.mockClear();
+        innerConfig.setFastModel.mockClear();
+        innerConfig.setCompactionModel.mockClear();
         innerConfig.reloadModelProvidersConfig.mockClear();
         innerConfig.refreshAuth.mockClear();
         innerConfig.applyWorkflowsEnabledSetting.mockClear();
@@ -1092,10 +1104,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
         if (busy) {
           expect(innerConfig.setImageModel).not.toHaveBeenCalled();
+          expect(innerConfig.setFastModel).not.toHaveBeenCalled();
+          expect(innerConfig.setCompactionModel).not.toHaveBeenCalled();
         } else {
           expect(innerConfig.setImageModel).toHaveBeenCalledExactlyOnceWith(
             nextImage,
           );
+          expect(innerConfig.setFastModel).toHaveBeenCalledExactlyOnceWith(
+            nextFast,
+          );
+          expect(
+            innerConfig.setCompactionModel,
+          ).toHaveBeenCalledExactlyOnceWith(nextCompaction);
         }
         expect(innerConfig.reloadModelProvidersConfig).toHaveBeenCalledTimes(
           providersChanged && !busy && scenario !== 'already-applied' ? 1 : 0,
@@ -1128,6 +1148,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           });
           expect(innerConfig.setImageModel).toHaveBeenLastCalledWith(nextImage);
           expect(innerConfig.setImageModel).toHaveBeenCalledTimes(
+            (busy ? 0 : 1) + reload + 1,
+          );
+          expect(innerConfig.setFastModel).toHaveBeenLastCalledWith(nextFast);
+          expect(innerConfig.setFastModel).toHaveBeenCalledTimes(
+            (busy ? 0 : 1) + reload + 1,
+          );
+          expect(innerConfig.setCompactionModel).toHaveBeenLastCalledWith(
+            nextCompaction,
+          );
+          expect(innerConfig.setCompactionModel).toHaveBeenCalledTimes(
             (busy ? 0 : 1) + reload + 1,
           );
           expect(innerConfig.reloadModelProvidersConfig).toHaveBeenCalledTimes(

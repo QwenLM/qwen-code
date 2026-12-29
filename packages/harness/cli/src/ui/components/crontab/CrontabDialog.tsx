@@ -22,15 +22,7 @@ import { useRegisterKeyboardContext } from '../../contexts/KeyboardContextRegist
 import type { ShortcutHint } from '../../hooks/useContainerKeyboard.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { theme } from '../../semantic-colors.js';
-import {
-  type CronTask,
-  type CronManager,
-  readCronTasks,
-  reportUserRemovedCronTask,
-  nextCronRunMs,
-  cronToHuman,
-  CONFIG_DIR,
-} from '@qwen-code/core';
+import { type CronTask, type CronManager, readCronTasks, nextCronRunMs, cronToHuman, CONFIG_DIR } from '@qwen-code/core';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -153,10 +145,7 @@ export function CrontabDialog({
       // the only delete reason that carries product signal: the user built a
       // scheduled task and then took it away. Scope is read from the same list
       // membership the detail view uses — `durable` does not survive disk.
-      reportUserRemovedCronTask(
-        task,
-        sessionTasks.some((t) => t.id === task.id),
-      );
+
       await cronManager.removeTasks([task.id]);
       setChanges((prev) => [
         ...prev,

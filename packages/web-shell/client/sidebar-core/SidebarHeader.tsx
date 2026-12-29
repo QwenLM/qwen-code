@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
+import { BrowserAppearanceContext } from '../themes/useBrowserAppearance';
 import { useBrand, useBrandName } from '../brandContext';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
@@ -83,6 +84,37 @@ function BrandLogoImage({
   );
 }
 
+export interface SidebarBrandMarkProps {
+  theme: WebShellTheme;
+  className?: string;
+}
+
+/**
+ * Reusable brand mark resolved from the backend-free brand context. Used by
+ * both `SidebarHeader` and the collapsed rail bottom-left trigger so custom
+ * white-label logos and theme-specific marks stay in sync.
+ */
+export function SidebarBrandMark({ theme, className }: SidebarBrandMarkProps) {
+  const brand = useBrand();
+  return (
+    <span className={className ?? styles.brandLogo} aria-hidden="true">
+      {brand.logo ||
+        (brand.logoDataUri ? (
+          // `key` remounts on a new URI: after one decode
+          // failure, the failed state must not stick to the
+          // next logo.
+          <BrandLogoImage
+            key={brand.logoDataUri}
+            dataUri={brand.logoDataUri}
+            theme={theme}
+          />
+        ) : (
+          <IconQwenLogo theme={theme} />
+        ))}
+    </span>
+  );
+}
+
 export interface SidebarHeaderProps {
   leading?: ReactNode;
   /** Host-provided replacement for the whole brand row content. */
@@ -105,8 +137,11 @@ export function SidebarHeader({
   showBrandName,
   actions,
 }: SidebarHeaderProps) {
-  const brand = useBrand();
   const brandName = useBrandName();
+  const browser = useContext(BrowserAppearanceContext);
+  // Hosts without browser appearance settings keep the compact icon-only header.
+  const hideOnMobile =
+    !browser || browser.appearance.showMobileBrandName === false;
   return (
     <div className={styles.topRow}>
       {leading}
@@ -114,23 +149,14 @@ export function SidebarHeader({
         brandingRender()
       ) : (
         <>
-          <span className={styles.brandLogo} aria-hidden="true">
-            {brand.logo ||
-              (brand.logoDataUri ? (
-                // `key` remounts on a new URI: after one decode
-                // failure, the failed state must not stick to the
-                // next logo.
-                <BrandLogoImage
-                  key={brand.logoDataUri}
-                  dataUri={brand.logoDataUri}
-                  theme={theme}
-                />
-              ) : (
-                <IconQwenLogo theme={theme} />
-              ))}
-          </span>
+          <SidebarBrandMark theme={theme} />
           {showBrandName && (
-            <span className={styles.brandName}>{brandName}</span>
+            <span
+              className={styles.brandName}
+              data-hide-on-mobile={hideOnMobile || undefined}
+            >
+              {brandName}
+            </span>
           )}
         </>
       )}

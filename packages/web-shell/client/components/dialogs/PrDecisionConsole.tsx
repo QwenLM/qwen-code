@@ -22,6 +22,7 @@ import {
   type DaemonGitHubPrCheckItem,
   type DaemonGitHubPrDecision,
   type DaemonGitHubPrDecisionResponse,
+  type DaemonGitHubPrVerification,
   type DaemonGitHubPullRequest,
   type DaemonGitHubRepoPermission,
   type DaemonPrAutomationFindingSeverity,
@@ -65,8 +66,7 @@ import styles from './PrDecisionConsole.module.css';
 export interface PrDecisionConsoleProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
+  repo?: string;
   now: number;
   onDecisionMutated?: () => void;
   onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
@@ -130,6 +130,89 @@ function reportToneClass(status: DaemonPrAutomationReport['status']): string {
   }
 }
 
+type VerificationTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+
+function isCurrentHeadVerification(
+  verification: DaemonGitHubPrVerification,
+  currentHeadSha: string | undefined,
+  windowTruncated = false,
+): boolean {
+  if (windowTruncated) return false;
+  // Same head identity as session-side `verificationMatchesHead` in
+  // prAttention.ts: the wire contract permits 7-64 hex chars on either side,
+  // so a short sha is the same commit when it prefixes the other. A payload
+  // that claims `isStale: false` for a different head is not current.
+  const verificationHead = verification.headSha?.toLowerCase();
+  const decisionHead = currentHeadSha?.toLowerCase();
+  return Boolean(
+    verificationHead &&
+      decisionHead &&
+      !verification.isStale &&
+      (verificationHead.startsWith(decisionHead) ||
+        decisionHead.startsWith(verificationHead)),
+  );
+}
+
+function verificationTone(
+  verification: DaemonGitHubPrVerification,
+  currentHeadSha: string | undefined,
+  windowTruncated = false,
+): VerificationTone {
+  if (verification.isStale || windowTruncated) return 'neutral';
+  if (verification.status === 'running') return 'info';
+  if (
+    !isCurrentHeadVerification(verification, currentHeadSha, windowTruncated)
+  ) {
+    return 'neutral';
+  }
+  switch (verification.status) {
+    case 'passed':
+      return 'success';
+    case 'passed_with_findings':
+      return 'warning';
+    case 'failed':
+      return 'danger';
+    case 'inconclusive':
+    case 'incomplete':
+    default:
+      return 'neutral';
+  }
+}
+
+function verificationToneClass(tone: VerificationTone): string {
+  switch (tone) {
+    case 'success':
+      return styles.pillSuccess;
+    case 'warning':
+      return styles.pillWarning;
+    case 'danger':
+      return styles.pillDanger;
+    case 'info':
+      return styles.pillInfo;
+    case 'neutral':
+    default:
+      return styles.pillNeutral;
+  }
+}
+
+function isDuplicateVerificationReport(
+  report: DaemonPrAutomationReport,
+  verification: DaemonGitHubPrVerification | undefined,
+): boolean {
+  if (!verification || report.source !== 'bot_comment') return false;
+  if (report.sandboxedVerification) return true;
+  if (verification.url && report.url && verification.url === report.url) {
+    return true;
+  }
+  return Boolean(
+    verification.body &&
+      report.body &&
+      verification.body === report.body &&
+      verification.updatedAt &&
+      report.updatedAt === verification.updatedAt,
+  );
+}
+
 function checkStatusRank(status: DaemonGitHubPrCheckItem['status']): number {
   switch (status) {
     case 'failing':
@@ -179,8 +262,7 @@ function toDialogPrInfo(
 export function PrDecisionConsole({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
+  repo,
   now,
   onDecisionMutated,
   onDecisionLoaded,
@@ -212,6 +294,7 @@ export function PrDecisionConsole({
   const [expandedReportIds, setExpandedReportIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [verificationBodyOpen, setVerificationBodyOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState<boolean | null>(null);
   const [discussionOpen, setDiscussionOpen] = useState(false);
 
@@ -224,13 +307,7 @@ export function PrDecisionConsole({
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
 
-  const selector = useMemo(
-    () => ({
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-    }),
-    [gitCwd, gitSessionId],
-  );
+  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {
@@ -286,6 +363,7 @@ export function PrDecisionConsole({
     setLabelsEditorOpen(false);
     setNewLabelInput('');
     setExpandedReportIds(new Set());
+    setVerificationBodyOpen(false);
     setChecksOpen(null);
     setDiscussionOpen(false);
     void loadDecision(false);
@@ -516,7 +594,27 @@ export function PrDecisionConsole({
       ? 'dirty'
       : (decision.mergeStateStatus ?? (decision.isDraft ? 'draft' : 'unknown'));
 
-  const automationReports = response?.automationReports ?? [];
+  const verification = decision.verification;
+  const verificationWindowTruncated = Boolean(
+    decision.verificationWindowTruncated,
+  );
+  const verificationCurrentHead = verification
+    ? isCurrentHeadVerification(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
+    : false;
+  const verificationToneValue = verification
+    ? verificationTone(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
+    : undefined;
+  const automationReports = (response?.automationReports ?? []).filter(
+    (report) => !isDuplicateVerificationReport(report, verification),
+  );
   const automationReportWarnings = response?.automationReportWarnings ?? [];
   const showReportsBlock =
     automationReports.length > 0 ||
@@ -612,6 +710,189 @@ export function PrDecisionConsole({
           </div>
         )}
 
+        {verification && verificationToneValue && (
+          <div
+            className={`${styles.verificationCard} ${
+              verificationToneValue === 'success'
+                ? styles.verificationCardSuccess
+                : verificationToneValue === 'danger'
+                  ? styles.verificationCardDanger
+                  : verificationToneValue === 'warning'
+                    ? styles.verificationCardWarning
+                    : ''
+            }`}
+            data-testid="pr-decision-verification"
+            data-tone={verificationToneValue}
+            data-stale={verification.isStale ? 'true' : 'false'}
+          >
+            <div className={styles.reportHeader}>
+              <div className={styles.pillRow}>
+                <span
+                  className={`${styles.pill} ${verificationToneClass(
+                    verificationToneValue,
+                  )}`}
+                  data-testid="pr-decision-verification-status"
+                >
+                  {verification.status === 'passed' ? (
+                    <CheckCircle2Icon size={12} aria-hidden="true" />
+                  ) : verification.status === 'failed' ? (
+                    <XCircleIcon size={12} aria-hidden="true" />
+                  ) : verification.status === 'running' ? (
+                    <ClockIcon size={12} aria-hidden="true" />
+                  ) : (
+                    <AlertCircleIcon size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {t(`prDecision.verification.status.${verification.status}`)}
+                  </span>
+                </span>
+                {verification.reason && (
+                  <span
+                    className={`${styles.pill} ${
+                      verification.status === 'passed' &&
+                      verification.reason === 'merge_ready' &&
+                      verificationCurrentHead
+                        ? styles.pillSuccess
+                        : styles.pillNeutral
+                    }`}
+                    data-testid="pr-decision-verification-reason"
+                  >
+                    <span>
+                      {t(
+                        `prDecision.verification.reason.${verification.reason}`,
+                      )}
+                    </span>
+                  </span>
+                )}
+                {verification.isStale && verification.headSha && (
+                  <span
+                    className={`${styles.pill} ${styles.pillWarning}`}
+                    data-testid="pr-decision-verification-stale"
+                  >
+                    <span>
+                      {t('prDecision.verification.staleHead', {
+                        sha: verification.headSha.slice(0, 7),
+                      })}
+                    </span>
+                  </span>
+                )}
+                {verificationWindowTruncated && (
+                  <span
+                    className={`${styles.pill} ${styles.pillWarning}`}
+                    title={t('prDecision.verification.windowTruncatedHint')}
+                    data-testid="pr-decision-verification-window-truncated"
+                  >
+                    <span>{t('prDecision.verification.windowTruncated')}</span>
+                  </span>
+                )}
+                {verification.headSha &&
+                  !verification.isStale &&
+                  !decision.headSha && (
+                    <code className={styles.monoCode}>
+                      {verification.headSha.slice(0, 7)}
+                    </code>
+                  )}
+              </div>
+              <div className={styles.pillRow}>
+                {verification.body && (
+                  <button
+                    type="button"
+                    className={styles.actionBtn}
+                    data-testid="pr-decision-verification-toggle"
+                    aria-expanded={verificationBodyOpen}
+                    onClick={() => setVerificationBodyOpen((open) => !open)}
+                  >
+                    {t(
+                      verificationBodyOpen
+                        ? 'prDecision.verification.hideBody'
+                        : 'prDecision.verification.showBody',
+                    )}
+                  </button>
+                )}
+                {isSafeHttpUrl(verification.url) && (
+                  <a
+                    href={verification.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={t('prDecision.verification.openReportAria')}
+                    className={styles.inlineLink}
+                    data-testid="pr-decision-verification-open"
+                    onClick={(event) =>
+                      openExternalLink(event, verification.url!)
+                    }
+                  >
+                    <ExternalLinkIcon size={13} aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+            <div className={styles.pillRow}>
+              <span
+                className={styles.sectionMeta}
+                data-testid="pr-decision-verification-heading"
+              >
+                {t('prDecision.verification.heading')}
+              </span>
+              {verification.assertionsPassed !== undefined &&
+                verification.assertionsFailed !== undefined &&
+                verification.assertionsTotal !== undefined && (
+                  <span
+                    className={styles.sectionMeta}
+                    data-testid="pr-decision-verification-assertions"
+                  >
+                    {t('prDecision.verification.assertions', {
+                      passed: verification.assertionsPassed,
+                      failed: verification.assertionsFailed,
+                      total: verification.assertionsTotal,
+                    })}
+                  </span>
+                )}
+              <span
+                className={styles.sectionMeta}
+                data-testid="pr-decision-verification-updated"
+              >
+                {t('prDecision.verification.updated', {
+                  time: (() => {
+                    const ms = Date.parse(verification.updatedAt);
+                    return Number.isFinite(ms)
+                      ? timeAgo(ms / 1000, now, language)
+                      : verification.updatedAt;
+                  })(),
+                })}
+              </span>
+            </div>
+            {verificationBodyOpen && verification.body && (
+              <>
+                <pre
+                  className={styles.reportBody}
+                  data-testid="pr-decision-verification-body"
+                >
+                  {verification.body}
+                </pre>
+                {verification.bodyTruncated && (
+                  <span
+                    className={styles.sectionMeta}
+                    data-testid="pr-decision-verification-truncated"
+                  >
+                    {t('prDecision.verification.bodyTruncated')}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {!verification && verificationWindowTruncated && (
+          <div
+            className={styles.verificationCard}
+            data-testid="pr-decision-verification-window-truncated"
+          >
+            <span className={styles.sectionMeta}>
+              {t('prDecision.verification.windowTruncatedHint')}
+            </span>
+          </div>
+        )}
+
         <div className={styles.pillRow} data-testid="pr-decision-signals">
           {isOpenOrDraft && (
             <span
@@ -696,6 +977,11 @@ export function PrDecisionConsole({
               )}
             {automationReports.map((report) => {
               const expanded = expandedReportIds.has(report.id);
+              const truncatedVerificationReport =
+                verificationWindowTruncated &&
+                !verification &&
+                report.source === 'bot_comment' &&
+                report.sandboxedVerification === true;
               const findingEntries = FINDING_ORDER.filter(
                 (sev) =>
                   typeof report.findings?.[sev] === 'number' &&
@@ -710,7 +996,12 @@ export function PrDecisionConsole({
                   <div className={styles.reportHeader}>
                     <div className={styles.pillRow}>
                       <span
-                        className={`${styles.pill} ${reportToneClass(report.status)}`}
+                        className={`${styles.pill} ${
+                          truncatedVerificationReport
+                            ? styles.pillNeutral
+                            : reportToneClass(report.status)
+                        }`}
+                        data-testid={`pr-automation-report-status-${report.id}`}
                       >
                         {report.isStale && report.headSha
                           ? t('prDecision.reports.staleCommit', {
@@ -718,6 +1009,19 @@ export function PrDecisionConsole({
                             })
                           : t(`prDecision.reports.status.${report.status}`)}
                       </span>
+                      {truncatedVerificationReport && (
+                        <span
+                          className={`${styles.pill} ${styles.pillWarning}`}
+                          title={t(
+                            'prDecision.verification.windowTruncatedHint',
+                          )}
+                          data-testid={`pr-automation-report-window-truncated-${report.id}`}
+                        >
+                          <span>
+                            {t('prDecision.verification.windowTruncated')}
+                          </span>
+                        </span>
+                      )}
                       <strong>{report.name}</strong>
                       {report.verdict && (
                         <code className={styles.monoCode}>

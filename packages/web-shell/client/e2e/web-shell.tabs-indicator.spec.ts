@@ -33,7 +33,7 @@ async function horizontalBox(locator: Locator) {
 }
 
 test.describe('session source switch sliding indicator', () => {
-  test('pill overlays the active trigger and slides on switch @smoke', async ({
+  test('pill overlays the active trigger and slides on switch', async ({
     page,
   }, testInfo) => {
     await openSidebarWithSourceSwitch(
@@ -95,7 +95,7 @@ test.describe('session source switch sliding indicator', () => {
     expect(intermediate.length).toBeGreaterThan(0);
   });
 
-  test('snaps without a transition under prefers-reduced-motion @smoke', async ({
+  test('snaps without a transition under prefers-reduced-motion', async ({
     page,
   }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });

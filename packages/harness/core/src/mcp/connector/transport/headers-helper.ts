@@ -18,7 +18,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import type { MCPServerConfig } from '../../../config/config.js';
+import { getMcpProcessEnvironment, type MCPServerConfig } from '../../mcpServerConfig.js';
 import { runLogger } from '../../../utils/runLogger.js';
 import type { McpClientContext } from '../../mcpClientContext.js';
 
@@ -94,7 +94,7 @@ export async function getMcpHeadersFromHelper(
     const result = await execFileWithShell(
       config.headersHelper,
       {
-        ...process.env,
+        ...getMcpProcessEnvironment(config),
         QODEER_MCP_SERVER_NAME: serverName,
         QODEER_MCP_SERVER_URL: serverUrl,
       },

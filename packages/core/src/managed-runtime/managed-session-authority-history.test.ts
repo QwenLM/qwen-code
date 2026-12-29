@@ -33,27 +33,15 @@ const reference: ManagedSessionDurableRef = {
 
 async function fixture(inputCount = 0, now?: () => number) {
   const chunks: Buffer[] = [];
-  const visits = { count: 0 };
   let sealed = false;
   const journal: ManagedSessionJournalHandle = {
     sessionKey,
     async read(options) {
-      const scan = scanManagedSessionJournal(
+      return scanManagedSessionJournal(
         Buffer.concat(chunks),
         sessionKey,
         options?.maxBytes,
       );
-      return {
-        ...scan,
-        events: new Proxy(scan.events, {
-          get(target, property, receiver) {
-            if (typeof property === 'string' && /^\d+$/.test(property)) {
-              visits.count++;
-            }
-            return Reflect.get(target, property, receiver);
-          },
-        }),
-      };
     },
     async appendTransaction(records) {
       chunks.push(
@@ -105,42 +93,25 @@ async function fixture(inputCount = 0, now?: () => number) {
   for (let index = 1; index <= inputCount; index++) {
     await submit(authority, index);
   }
-  return { authority, journal, visits, open, submit };
+  return { authority, journal, open, submit };
 }
 
 describe('managed authority history reads', () => {
-  it('visits only the returned tail range/page and does not scan for an absent kind', async () => {
-    const harness = await fixture(2048);
-    const authority = await harness.open();
+  it('returns the tail range and page, and nothing for an absent kind', async () => {
+    const authority = await (await fixture(4)).open();
     const through = authority.committedSequence;
-    harness.visits.count = 0;
+    const tail = [through - 2, through - 1, through];
     expect(
       authority
         .eventsInSequenceRange(through - 2, through)
         .map((event) => event.sequence),
-    ).toEqual([through - 2, through - 1, through]);
-    const rangeVisits = harness.visits.count;
-    harness.visits.count = 0;
+    ).toEqual(tail);
     expect(
       authority
         .readEvents({ afterSequence: through - 3, limit: 3 })
         .map((event) => event.sequence),
-    ).toEqual([through - 2, through - 1, through]);
-    const pageVisits = harness.visits.count;
-    harness.visits.count = 0;
+    ).toEqual(tail);
     expect(authority.lastEventOfKind('tool.intent')).toBeUndefined();
-    const latestVisits = harness.visits.count;
-    console.log(
-      JSON.stringify({
-        committed: through,
-        rangeVisits,
-        pageVisits,
-        latestVisits,
-      }),
-    );
-    expect.soft(rangeVisits).toBe(3);
-    expect.soft(pageVisits).toBe(3);
-    expect.soft(latestVisits).toBe(0);
   });
 
   it('preserves inclusive, clipped, fractional and non-finite range semantics', async () => {

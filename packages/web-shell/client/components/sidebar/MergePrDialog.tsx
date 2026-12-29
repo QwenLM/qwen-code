@@ -32,6 +32,11 @@ export interface MergePrDialogProps {
   onOpenChange: (open: boolean) => void;
   pr: DaemonSessionPrInfo;
   mergeActions: SessionPrMergeHandlers;
+  /** The panel knows the loaded files belong to another head. */
+  headMismatch?: boolean;
+  /** Head the panel's decision reports, to compare against merge info. */
+  panelHeadSha?: string;
+  onReloadHead?: () => void;
   onActionCompleted: (outcome: {
     action: 'merged' | 'auto_merge_enabled' | 'auto_merge_disabled';
     method?: DaemonSessionPrMergeMethod;
@@ -49,11 +54,51 @@ function pickDefaultMethod(
   return allowed[0];
 }
 
+function getDefaultCommitFields(
+  info: DaemonSessionPrMergeInfo | undefined,
+  method: DaemonSessionPrMergeMethod | undefined,
+): {
+  title: string;
+  message: string;
+  hasDefault: boolean;
+  messageTruncated: boolean;
+} {
+  if (!info?.defaultCommitMessages || !method || method === 'rebase') {
+    return {
+      title: '',
+      message: '',
+      hasDefault: false,
+      messageTruncated: false,
+    };
+  }
+  const entry =
+    method === 'squash'
+      ? info.defaultCommitMessages.squash
+      : info.defaultCommitMessages.merge;
+  if (!entry) {
+    return {
+      title: '',
+      message: '',
+      hasDefault: false,
+      messageTruncated: false,
+    };
+  }
+  return {
+    title: entry.title ?? '',
+    message: entry.message ?? '',
+    hasDefault: entry.title !== undefined || entry.message !== undefined,
+    messageTruncated: entry.messageTruncated === true,
+  };
+}
+
 export function MergePrDialog({
   open,
   onOpenChange,
   pr,
   mergeActions,
+  headMismatch = false,
+  panelHeadSha,
+  onReloadHead,
   onActionCompleted,
 }: MergePrDialogProps) {
   const { t } = useI18n();
@@ -65,10 +110,21 @@ export function MergePrDialog({
   >();
   const [commitTitle, setCommitTitle] = useState('');
   const [commitMessage, setCommitMessage] = useState('');
+  const [titleEdited, setTitleEdited] = useState(false);
+  const [messageEdited, setMessageEdited] = useState(false);
   const [busyAction, setBusyAction] = useState<
     'merge' | 'enable_auto_merge' | 'disable_auto_merge' | null
   >(null);
   const [submitError, setSubmitError] = useState<string | undefined>();
+  const [acknowledgedHeadSha, setAcknowledgedHeadSha] = useState<
+    string | undefined
+  >();
+  const draftHeadShaRef = useRef<string | undefined>(undefined);
+  const selectedMethodRef = useRef<DaemonSessionPrMergeMethod | undefined>(
+    undefined,
+  );
+  const titleEditedRef = useRef(false);
+  const messageEditedRef = useRef(false);
   const loadGenRef = useRef(0);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
@@ -76,6 +132,9 @@ export function MergePrDialog({
   const mergeActionsRef = useRef(mergeActions);
   prRef.current = pr;
   mergeActionsRef.current = mergeActions;
+  selectedMethodRef.current = selectedMethod;
+  titleEditedRef.current = titleEdited;
+  messageEditedRef.current = messageEdited;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -89,17 +148,36 @@ export function MergePrDialog({
     const gen = ++loadGenRef.current;
     setLoading(true);
     setLoadError(undefined);
-    setSubmitError(undefined);
     try {
       const info = await mergeActionsRef.current.getMergeInfo(prRef.current);
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setData(info);
+      // Remember the head the draft was written against so a later reload can
+      // ask for explicit confirmation instead of silently retargeting it.
+      if (draftHeadShaRef.current === undefined) {
+        draftHeadShaRef.current = info.headSha;
+      }
       const preferred =
         info.autoMergeRequest?.mergeMethod &&
         info.allowedMergeMethods.includes(info.autoMergeRequest.mergeMethod)
           ? info.autoMergeRequest.mergeMethod
           : pickDefaultMethod(info.allowedMergeMethods);
-      setSelectedMethod(preferred);
+      // A reload must not silently replace an explicitly chosen method or
+      // discard user-edited commit fields: keep them while still valid and only
+      // refresh untouched fields from the new head's defaults.
+      const nextMethod =
+        selectedMethodRef.current &&
+        info.allowedMergeMethods.includes(selectedMethodRef.current)
+          ? selectedMethodRef.current
+          : preferred;
+      setSelectedMethod(nextMethod);
+      const defaults = getDefaultCommitFields(info, nextMethod);
+      if (!titleEditedRef.current) {
+        setCommitTitle(defaults.title);
+      }
+      if (!messageEditedRef.current) {
+        setCommitMessage(defaults.message);
+      }
     } catch (error) {
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLoadError(extractPrActionErrorMessage(error));
@@ -124,7 +202,14 @@ export function MergePrDialog({
     setSelectedMethod(undefined);
     setCommitTitle('');
     setCommitMessage('');
+    setTitleEdited(false);
+    setMessageEdited(false);
     setSubmitError(undefined);
+    setAcknowledgedHeadSha(undefined);
+    draftHeadShaRef.current = undefined;
+    selectedMethodRef.current = undefined;
+    titleEditedRef.current = false;
+    messageEditedRef.current = false;
     void loadMergeInfo();
   }, [open, pr.url, loadMergeInfo]);
 
@@ -149,43 +234,120 @@ export function MergePrDialog({
   const isOpenPr = data?.state === 'open';
   const hasConflict =
     data?.mergeable === 'conflicting' || data?.mergeStateStatus === 'dirty';
-  const isDraft = data?.isDraft === true;
+  const isDraft = data?.isDraft === true || data?.mergeStateStatus === 'draft';
+  const isUnstable =
+    !isDraft && !hasConflict && data?.mergeStateStatus === 'unstable';
   const isBlocked =
     !isDraft &&
     !hasConflict &&
     (data?.mergeStateStatus === 'blocked' ||
-      data?.mergeStateStatus === 'behind' ||
+      data?.mergeStateStatus === 'behind');
+  const isMergeQueueBranch = data?.isMergeQueueEnabled === true;
+  const autoMergeUnsupportedByState =
+    !isDraft &&
+    !hasConflict &&
+    !isMergeQueueBranch &&
+    (data?.mergeStateStatus === 'clean' ||
+      data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
+  const showUnstableHint =
+    isUnstable &&
+    data?.autoMergeRequest === null &&
+    data?.autoMergeAllowed === true;
+
+  // A successful merge-info read can still lag the refreshed panel, so compare
+  // the two known heads instead of trusting merge info alone.
+  const mergeInfoDisagreesWithPanel =
+    open &&
+    Boolean(headSha) &&
+    Boolean(panelHeadSha) &&
+    headSha !== panelHeadSha;
+  const effectiveHeadMismatch = headMismatch || mergeInfoDisagreesWithPanel;
+  // A head change must never discard the draft or a pending submission: pause
+  // the actions and let the user reload and confirm the new head explicitly.
+  const needsHeadConfirmation =
+    open &&
+    !effectiveHeadMismatch &&
+    Boolean(headSha) &&
+    draftHeadShaRef.current !== undefined &&
+    draftHeadShaRef.current !== headSha &&
+    acknowledgedHeadSha !== headSha;
+  const headBlocked = effectiveHeadMismatch || needsHeadConfirmation;
+  // While merge info is loading or failed, `data` is the previous snapshot, so
+  // head-dependent writes must not be offered against it.
+  const staleMergeInfo = loading || Boolean(loadError);
 
   const canMergeNow =
     isOpenPr &&
     !isDraft &&
     !hasConflict &&
+    !headBlocked &&
+    !staleMergeInfo &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
 
-  const canEnableAutoMerge =
+  const showEnableAutoMerge =
     isOpenPr &&
-    !isDraft &&
-    !hasConflict &&
     data?.autoMergeAllowed === true &&
     data?.autoMergeRequest === null &&
+    !autoMergeUnsupportedByState;
+
+  const canEnableAutoMerge =
+    showEnableAutoMerge &&
+    !isDraft &&
+    !hasConflict &&
+    !headBlocked &&
+    !staleMergeInfo &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
 
+  // Disabling auto-merge sends no head and only reduces risk, so a head
+  // mismatch must not block the user from turning it off.
   const canDisableAutoMerge =
     isOpenPr && data?.autoMergeRequest !== null && busyAction === null;
 
+  const handleSelectMethod = (method: DaemonSessionPrMergeMethod) => {
+    setSelectedMethod(method);
+    if (method === 'rebase') return;
+    const nextDefaults = getDefaultCommitFields(data, method);
+    if (!titleEdited) {
+      setCommitTitle(nextDefaults.title);
+    }
+    if (!messageEdited) {
+      setCommitMessage(nextDefaults.message);
+    }
+  };
+
+  const activeDefaults = getDefaultCommitFields(data, activeMethod);
   const trimmedTitle = commitTitle.trim();
   const trimmedMessage = commitMessage.trim();
+  const defaultTitleTrimmed = activeDefaults.title.trim();
+  const defaultMessageTrimmed = activeDefaults.message.trim();
+
+  const includeCommitTitle =
+    titleEdited &&
+    trimmedTitle.length > 0 &&
+    (!activeDefaults.hasDefault || trimmedTitle !== defaultTitleTrimmed);
+
+  let commitMessageOverride: string | undefined;
+  if (messageEdited) {
+    if (activeDefaults.hasDefault && trimmedMessage === defaultMessageTrimmed) {
+      commitMessageOverride = undefined;
+    } else if (trimmedMessage.length > 0) {
+      commitMessageOverride = trimmedMessage;
+    } else if (defaultMessageTrimmed.length > 0) {
+      commitMessageOverride = '';
+    }
+  }
+
   const commitOverrides =
     activeMethod && activeMethod !== 'rebase'
       ? {
-          ...(trimmedTitle.length > 0 ? { commitTitle: trimmedTitle } : {}),
-          ...(trimmedMessage.length > 0
-            ? { commitMessage: trimmedMessage }
+          ...(includeCommitTitle ? { commitTitle: trimmedTitle } : {}),
+          ...(commitMessageOverride !== undefined
+            ? { commitMessage: commitMessageOverride }
             : {}),
         }
       : {};
@@ -461,6 +623,19 @@ export function MergePrDialog({
               </div>
             )}
 
+            {showUnstableHint && (
+              <div
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                data-web-shell-merge-pr-unstable-hint=""
+              >
+                {t(
+                  isMergeQueueBranch
+                    ? 'sidebar.sessionPrMergeUnstableQueueHint'
+                    : 'sidebar.sessionPrMergeUnstableHint',
+                )}
+              </div>
+            )}
+
             {allowedMethods.length === 0 ? (
               <div
                 className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive"
@@ -491,7 +666,7 @@ export function MergePrDialog({
                         disabled={busyAction !== null}
                         className="h-8 gap-1.5 px-2.5 text-xs max-md:min-h-11"
                         data-web-shell-merge-method={method}
-                        onClick={() => setSelectedMethod(method)}
+                        onClick={() => handleSelectMethod(method)}
                       >
                         {selected && (
                           <CheckCircle2Icon
@@ -523,7 +698,14 @@ export function MergePrDialog({
                     )}
                     className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     data-web-shell-merge-commit-title=""
-                    onChange={(event) => setCommitTitle(event.target.value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setCommitTitle(nextValue);
+                      setTitleEdited(
+                        !activeDefaults.hasDefault ||
+                          nextValue.trim() !== defaultTitleTrimmed,
+                      );
+                    }}
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
@@ -531,7 +713,7 @@ export function MergePrDialog({
                     {t('sidebar.sessionPrMergeCommitMessageLabel')}
                   </span>
                   <textarea
-                    rows={2}
+                    rows={commitMessage.includes('\n') ? 4 : 2}
                     value={commitMessage}
                     maxLength={COMMIT_MESSAGE_MAX}
                     disabled={busyAction !== null}
@@ -540,8 +722,23 @@ export function MergePrDialog({
                     )}
                     className="rounded-md border border-input bg-background p-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     data-web-shell-merge-commit-message=""
-                    onChange={(event) => setCommitMessage(event.target.value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setCommitMessage(nextValue);
+                      setMessageEdited(
+                        !activeDefaults.hasDefault ||
+                          nextValue.trim() !== defaultMessageTrimmed,
+                      );
+                    }}
                   />
+                  {activeDefaults.messageTruncated && !messageEdited && (
+                    <span
+                      className="text-[11px] text-muted-foreground"
+                      data-web-shell-merge-commit-message-truncated=""
+                    >
+                      {t('sidebar.sessionPrMergeCommitMessageTruncatedHint')}
+                    </span>
+                  )}
                 </label>
               </div>
             )}
@@ -555,15 +752,77 @@ export function MergePrDialog({
               </div>
             )}
 
-            {submitError && (
+            {effectiveHeadMismatch && (
               <div
-                role="alert"
-                className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
-                data-web-shell-merge-pr-submit-error=""
+                role="status"
+                className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+                data-web-shell-merge-pr-head-mismatch=""
               >
-                {submitError}
+                <span>{t('prDecision.headMismatch.warning')}</span>
+                {onReloadHead && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAction !== null}
+                    className="gap-1.5 self-start max-md:min-h-11"
+                    data-web-shell-merge-pr-head-reload=""
+                    onClick={() => {
+                      onReloadHead();
+                      void loadMergeInfo();
+                    }}
+                  >
+                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                    <span>{t('prDecision.headMismatch.reload')}</span>
+                  </Button>
+                )}
               </div>
             )}
+
+            {needsHeadConfirmation && headSha && (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+                data-web-shell-merge-pr-head-changed=""
+              >
+                <span>
+                  {t('prDecision.headChanged.warning', {
+                    draftSha: (draftHeadShaRef.current ?? '').slice(0, 7),
+                    newSha: headSha.slice(0, 7),
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busyAction !== null}
+                  className="self-start max-md:min-h-11"
+                  data-web-shell-merge-pr-head-confirm=""
+                  onClick={() => {
+                    // The draft now targets this head; a later move (including
+                    // a reset back to an earlier head) must ask again.
+                    draftHeadShaRef.current = headSha;
+                    setAcknowledgedHeadSha(headSha);
+                  }}
+                >
+                  {t('prDecision.headChanged.confirm', {
+                    newSha: headSha.slice(0, 7),
+                  })}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* A failed submission must stay visible even when a later reload of
+            merge info fails and hides the summary above. */}
+        {submitError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
+            data-web-shell-merge-pr-submit-error=""
+          >
+            {submitError}
           </div>
         )}
 
@@ -577,29 +836,27 @@ export function MergePrDialog({
           >
             {t('sidebar.sessionPrActionCancel')}
           </Button>
-          {data?.state === 'open' &&
-            data.autoMergeAllowed &&
-            data.autoMergeRequest === null && (
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={!canEnableAutoMerge}
-                className="gap-1.5 max-md:min-h-11"
-                data-web-shell-merge-pr-enable-auto=""
-                onClick={() => void handleEnableAutoMerge()}
-              >
-                {busyAction === 'enable_auto_merge' ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <TimerIcon className="size-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {busyAction === 'enable_auto_merge'
-                    ? t('sidebar.sessionPrAutoMergeEnabling')
-                    : t('sidebar.sessionPrAutoMergeEnable')}
-                </span>
-              </Button>
-            )}
+          {showEnableAutoMerge && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canEnableAutoMerge}
+              className="gap-1.5 max-md:min-h-11"
+              data-web-shell-merge-pr-enable-auto=""
+              onClick={() => void handleEnableAutoMerge()}
+            >
+              {busyAction === 'enable_auto_merge' ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <TimerIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {busyAction === 'enable_auto_merge'
+                  ? t('sidebar.sessionPrAutoMergeEnabling')
+                  : t('sidebar.sessionPrAutoMergeEnable')}
+              </span>
+            </Button>
+          )}
           {data?.state === 'open' && (
             <Button
               type="button"

@@ -543,6 +543,42 @@ final class JsonSupport {
         return result;
     }
 
+    static List<String> featureList(Map<String, Object> object, String field) {
+        Object value = object.get(field);
+        if (value instanceof List) {
+            List<String> result = new ArrayList<>();
+            for (Object item : (List<?>) value) {
+                if (!(item instanceof String)) {
+                    throw new DaemonProtocolException(
+                            field + " must contain only strings");
+                }
+                result.add((String) item);
+            }
+            return result;
+        }
+        if (value instanceof Map) {
+            List<String> result = new ArrayList<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                Object key = entry.getKey();
+                Object enabled = entry.getValue();
+                if (!(key instanceof String)) {
+                    throw new DaemonProtocolException(
+                            field + " map keys must be strings");
+                }
+                if (!(enabled instanceof Boolean)) {
+                    throw new DaemonProtocolException(
+                            field + " map values must be booleans");
+                }
+                if (Boolean.TRUE.equals(enabled)) {
+                    result.add((String) key);
+                }
+            }
+            return result;
+        }
+        throw new DaemonProtocolException(
+                field + " must be an array or boolean map");
+    }
+
     private static long exactLong(Object value, String context) {
         try {
             if (value instanceof Byte || value instanceof Short

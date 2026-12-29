@@ -8,6 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { ThinkingMessage } from './ThinkingMessage.js';
+import { FoldLevel } from '../../constants/messageLayout.js';
 import React from 'react';
 
 describe('ThinkingMessage', () => {
@@ -181,6 +182,30 @@ describe('ThinkingMessage', () => {
     expect(output).toContain('Done');
     expect(renderResult.lastFrame()).toMatchSnapshot();
     await expect(renderResult).toMatchSvgSnapshot();
+    renderResult.unmount();
+  });
+
+  it('folds long thinking content when forceFold is true even under FullyExpanded', async () => {
+    const longDescription = Array.from(
+      { length: 12 },
+      (_, i) => `Thinking line ${i + 1}`,
+    ).join('\n');
+    const renderResult = await renderWithProviders(
+      <ThinkingMessage
+        thought={{ subject: 'Header line', description: longDescription }}
+        terminalWidth={80}
+        forceFold={true}
+        expandHintKey="Ctrl+E"
+      />,
+      { initialFoldLevel: FoldLevel.FullyExpanded },
+    );
+    await renderResult.waitUntilReady();
+
+    const output = renderResult.lastFrame();
+    expect(output).toContain('Header line');
+    expect(output).toContain('… +8 rows (Ctrl+E)');
+    expect(output).toContain('Thinking line 12');
+    expect(output).not.toContain('Thinking line 5');
     renderResult.unmount();
   });
 });

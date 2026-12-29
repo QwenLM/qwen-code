@@ -12,9 +12,8 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from '../extension/turn-resource-work.js';
 import { HookRunner } from './hookRunner.js';
 import { HookCommandCgroup } from './hook-command-cgroup.js';
 import {
@@ -2360,14 +2359,9 @@ describe('HookRunner', () => {
     it('retains only the originating turn until the async hook child closes', async () => {
       const child = createControllableMockProcess();
       mockSpawn.mockReturnValue(child);
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const next = { ...source, id: 'new' };
-      const result = await runWithTurnSkillSnapshot(source, runAsyncHook);
+      const result = await runWithTurnExtensionLease(source, runAsyncHook);
       expect(result.isAsync).toBe(true);
       expect(hasTurnResourceWork(source)).toBe(true);
       expect(hasTurnResourceWork(next)).toBe(false);
@@ -2385,12 +2379,7 @@ describe('HookRunner', () => {
         );
       mockSpawn.mockImplementation(childProcess.spawn);
       const dir = await mkdtemp(join(tmpdir(), 'qwen-hook-turn-'));
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const controller = new AbortController();
       try {
         await writeFile(join(dir, 'artifact'), 'version-one');
@@ -2411,7 +2400,7 @@ describe('HookRunner', () => {
             '})();',
           ].join('\n'),
         );
-        const result = await runWithTurnSkillSnapshot(source, () =>
+        const result = await runWithTurnExtensionLease(source, () =>
           hookRunner.executeHook(
             cmd('node read-later.cjs', { async: true }),
             HookEventName.PostToolUse,

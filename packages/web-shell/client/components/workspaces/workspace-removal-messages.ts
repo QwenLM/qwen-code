@@ -14,6 +14,16 @@ export const WORKSPACE_REMOVAL_MESSAGES_EN: Record<string, string> = {
   'sidebar.removeWorkspaceDiscoveryRecordWarning':
     'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
 };
+export const WORKSPACE_REMOVAL_MESSAGES_JA: Record<string, string> = {
+  'sidebar.removeWorkspacePrimaryDisabled':
+    'プライマリワークスペースは削除できません',
+  'sidebar.removeWorkspaceStaticDisabled':
+    'このワークスペースは実行中には削除できません',
+  'sidebar.removeWorkspaceStartupNotice':
+    'このワークスペースは起動時に --workspace で指定されました。削除すると今すぐアンロードされ、qwen daemon restart の対象からも除外されます。外部の起動スクリプトが --workspace を渡している場合は、再起動前にそのスクリプトを更新してください。',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'ワークスペースは削除されましたが、デーモンが検出レコードを更新できませんでした。レコードが書き込み可能になるまで、`qwen daemon restart` で再登録される可能性があります。',
+};
 
 export const WORKSPACE_REMOVAL_MESSAGES_ZH: Record<string, string> = {
   'sidebar.removeWorkspacePrimaryDisabled': '主工作区无法移除',

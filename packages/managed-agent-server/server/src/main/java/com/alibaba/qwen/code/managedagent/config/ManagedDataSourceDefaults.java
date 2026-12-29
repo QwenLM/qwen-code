@@ -54,6 +54,9 @@ public final class ManagedDataSourceDefaults {
     }
 
     private static boolean isMySqlFamily(String url) {
-        return url != null && (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:"));
+        return url != null
+                && (url.startsWith("jdbc:mysql:")
+                        || url.startsWith("jdbc:mysql+srv:")
+                        || url.startsWith("jdbc:mariadb:"));
     }
 }

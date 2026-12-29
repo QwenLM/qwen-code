@@ -196,7 +196,7 @@ export function reloadWorkspaceEnvironment(
   targetDir: string,
   merged: Parameters<typeof reloadEnvironment>[0],
   workspaceSettingsEnv?: Record<string, unknown>,
-): { updatedKeys: string[]; removedKeys: string[] } {
+): ReturnType<typeof reloadEnvironment> {
   if (!isDaemonOwnWorkspace(daemonRoot, targetDir)) {
     logSkippedEnv('reload', daemonRoot, targetDir);
     return { updatedKeys: [], removedKeys: [] };

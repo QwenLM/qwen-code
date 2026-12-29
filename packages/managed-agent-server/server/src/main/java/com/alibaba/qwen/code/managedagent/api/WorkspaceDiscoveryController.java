@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
@@ -9,10 +11,12 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService.WorkspacePage;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,6 +35,18 @@ public class WorkspaceDiscoveryController {
     private final WorkspaceCreationStore creation;
     private final ManagedAgentSettings settings;
     private final ManagedArtifactReader artifacts;
+    private ManagedGitHubPrPreview preview;
+    private ManagedGitHubPrService github;
+
+    @Autowired
+    public void configureGitHub(ManagedGitHubPrService value) {
+        github = value;
+    }
+
+    @Autowired
+    public void configurePreview(ManagedGitHubPrPreview value) {
+        preview = value;
+    }
 
     public WorkspaceDiscoveryController(WorkspaceDiscoveryService service, WorkspaceCreationStore creation,
             ManagedAgentSettings settings, ManagedArtifactReader artifacts) {
@@ -72,7 +88,9 @@ public class WorkspaceDiscoveryController {
                         : webShellItem(page.defaultWorkspace()), page.hasMore(),
                 page.nextCursor(), new WebShellCapabilities(true, false, creation.enabled(), true,
                         creation.directorySelectionEnabled(), creation.localDirectoryImportEnabled(),
-                        settings.getArtifacts().isEnabled() && artifacts.supported())));
+                        settings.getArtifacts().isEnabled() && artifacts.supported(),
+                        preview != null && preview.available() ? 1 : null,
+                        github != null && github.listCacheAvailable() ? 1 : null)));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/get")
@@ -153,7 +171,15 @@ public class WorkspaceDiscoveryController {
     public record WebShellCapabilities(boolean workspaceBinding,
             boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
             boolean workspaceDirectorySelection, boolean localDirectoryImport,
-            boolean workspaceArtifactLibrary) {
+            boolean workspaceArtifactLibrary,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache) {
+        public WebShellCapabilities(boolean workspaceBinding,
+                boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
+                boolean workspaceDirectorySelection, boolean localDirectoryImport, boolean workspaceArtifactLibrary) {
+            this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null);
+        }
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
                 boolean workspaceDirectorySelection, boolean localDirectoryImport) {

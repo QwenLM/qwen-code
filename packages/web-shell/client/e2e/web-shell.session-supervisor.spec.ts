@@ -143,6 +143,7 @@ test('manual scoped AI triage in the overview @smoke', async ({
   ).toHaveAttribute('data-web-shell-overview-side-session-id', 'b');
   await page.locator('[data-web-shell-overview-side-back]').click();
   await expect(panel.getByText('Why decision')).toBeVisible();
+  await page.mouse.move(300, 700);
   await page.setViewportSize({ width: 1440, height: 900 });
   await panel.getByRole('button', { name: 'Fixture a' }).click();
   await expect(

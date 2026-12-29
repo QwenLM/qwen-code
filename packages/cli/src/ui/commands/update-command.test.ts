@@ -191,6 +191,37 @@ describe('updateCommand', () => {
     });
   });
 
+  it('forwards releaseTag when updating a standalone AOT install in non-interactive mode', async () => {
+    checkForUpdatesDetailed.mockResolvedValue({
+      status: 'update',
+      info: {
+        message: 'Qwen Code update available! 0.30.8 → 0.30.9',
+        update: {
+          current: '0.30.8',
+          latest: '0.30.9',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+    });
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/tmp/qwen-aot',
+    });
+    performStandaloneUpdate.mockResolvedValue('done');
+
+    const result = await updateCommand.action!(
+      context('non_interactive', true),
+      '',
+    );
+
+    expect(performStandaloneUpdate).toHaveBeenCalledWith(
+      '/tmp/qwen-aot',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
+    expect(result).toMatchObject({ type: 'message', messageType: 'info' });
+  });
+
   it('keeps explicitly configured sandbox images user-managed', async () => {
     process.env['QWEN_CODE_CUSTOM_SANDBOX_IMAGE'] =
       'example.com/custom-qwen:1.0.0';

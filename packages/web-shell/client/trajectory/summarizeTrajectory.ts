@@ -23,6 +23,10 @@ export interface TrajectorySummary {
   toolCount: number;
   requestFailures: number;
   toolFailures: number;
+  /** Projected depth>0 subagent requests included in `requestCount`, when any exist. */
+  subagentRequestCount?: number;
+  /** Projected depth>0 subagent request failures included in `requestFailures`, when any exist. */
+  subagentRequestFailures?: number;
   mainRequestMs?: number;
   elapsedMs?: number;
   activeMs?: number;
@@ -83,6 +87,13 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     if (row.kind === 'request') {
       summary.requestCount++;
       if (row.status === 'error') summary.requestFailures++;
+      if (row.depth > 0) {
+        summary.subagentRequestCount = (summary.subagentRequestCount ?? 0) + 1;
+        if (row.status === 'error') {
+          summary.subagentRequestFailures =
+            (summary.subagentRequestFailures ?? 0) + 1;
+        }
+      }
       if (row.depth === 0) {
         summary.mainRequestMs =
           (summary.mainRequestMs ?? 0) + row.timing.durationMs;
@@ -167,19 +178,24 @@ export function applyTrajectorySummarySupplement(
   enabled: boolean,
 ): TrajectorySummary {
   if (!enabled || !supplement) return base;
+  const subagentRequests = base.subagentRequestCount ?? 0;
+  const subagentFailures = base.subagentRequestFailures ?? 0;
+  const mainRequestCount = Math.max(0, base.requestCount - subagentRequests);
   const useAggregateRequests =
     supplement.requestCount !== undefined &&
-    supplement.requestCount > base.requestCount;
+    supplement.requestCount > mainRequestCount;
   return {
     ...base,
     ...(useAggregateRequests
       ? {
-          requestCount: supplement.requestCount!,
+          requestCount: supplement.requestCount! + subagentRequests,
           ...(supplement.mainRequestMs !== undefined
             ? { mainRequestMs: supplement.mainRequestMs }
             : {}),
           ...(supplement.requestFailures !== undefined
-            ? { requestFailures: supplement.requestFailures }
+            ? {
+                requestFailures: supplement.requestFailures + subagentFailures,
+              }
             : {}),
         }
       : {}),

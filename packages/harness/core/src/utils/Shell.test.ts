@@ -7,13 +7,16 @@
 
 import { ENV_CONFIG_DIR } from '../config/brand.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import {
   enableDetachedProcessGuard,
   stopDetachedProcessGuard,
 } from '../services/detachedProcessGuard.js';
-import { access, constants, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -38,6 +41,13 @@ import {
   setOriginalCwd,
 } from './Shell.js';
 import { buildShellSpawnTransform } from '../services/shellSpawnPreparation.js';
+import * as platform from './platform.js';
+import * as windowsPaths from './windowsPaths.js';
+import * as shellSnapshot from './bash/ShellSnapshot.js';
+import {
+  WINDOWS_BASH_COMMAND_READ_ERROR,
+  WINDOWS_BASH_COMMAND_READ_EXIT_CODE,
+} from './windowsBashTermination.js';
 import {
   _resetTaskOutputDirForTest,
   setTaskOutputDir,
@@ -569,6 +579,251 @@ describe(
       );
     });
 
+    it.runIf(isWindows).each([false, true])(
+      'starts Windows Bash without detaching and preserves output (file mode: %s)',
+      async (stdoutToFile) => {
+        const directory = await mkdtemp(
+          path.join(os.tmpdir(), "shell Windows output's-"),
+        );
+        setTaskOutputDir(directory);
+        const command = await exec(
+          "for ((i=0; i<128; i++)); do printf '%04096dout-marker\\n' 0; printf 'err-marker\\n' >&2; done; exit 23",
+          new AbortController().signal,
+          'bash',
+          { stdoutToFile, timeout: 6000 },
+        );
+        try {
+          const spawnCall = vi.mocked(spawn).mock.results.findIndex(
+            ({ value }) =>
+              command.pid !== undefined && value?.pid === command.pid,
+          );
+          expect(spawnCall).toBeGreaterThanOrEqual(0);
+          const result = await command.result;
+          expect(result.code).toBe(23);
+          const stdoutLine = `${'0'.repeat(4096)}out-marker\n`;
+          if (stdoutToFile) {
+            expect(result.outputFilePath).toBe(command.taskOutput?.path);
+            const bytes = await readFile(result.outputFilePath!);
+            const expected = Buffer.from(`${stdoutLine}err-marker\n`.repeat(128));
+            expect(bytes.equals(expected)).toBe(true);
+            expect(result.stdout).toBe('');
+            expect(result.stderr).toBe('');
+          } else {
+            expect(result.stdout.endsWith('out-marker\n')).toBe(true);
+            expect(result.stderr).toBe('err-marker\n'.repeat(128));
+          }
+          expect(vi.mocked(spawn).mock.calls[spawnCall][2]).toMatchObject({
+            detached: false,
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+        } finally {
+          command.cleanup();
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.runIf(isWindows).each([false, true])(
+      'rejects an occupied Windows Bash output path (created at spawn: %s)',
+      async (createAtSpawn) => {
+        const directory = await mkdtemp(
+          path.join(os.tmpdir(), 'shell-output-exists-'),
+        );
+        setTaskOutputDir(directory);
+        const taskId = 'occupied';
+        const occupied = path.join(directory, `${taskId}.output`);
+        const actualSpawn = vi.mocked(spawn).getMockImplementation()!;
+        if (createAtSpawn) {
+          vi.mocked(spawn).mockImplementation((...args) => {
+            if (Array.isArray(args[1]) && args[1].includes('qoder-bash-owner')) {
+              fs.writeFileSync(occupied, 'existing output', { flag: 'wx' });
+            }
+            return actualSpawn(...args);
+          });
+        } else {
+          await writeFile(occupied, 'existing output');
+        }
+        let command: Awaited<ReturnType<typeof exec>> | undefined;
+        try {
+          command = await exec("printf 'command must not run'", new AbortController().signal, 'bash', {
+            stdoutToFile: true,
+            taskId,
+          });
+          expect(command.taskOutput).toBeUndefined();
+          const result = await command.result;
+          expect(result.code).toBe(1);
+          expect(result.preSpawnError).toContain(
+            'Could not create Windows Bash task output',
+          );
+          expect(result.outputFilePath).toBeUndefined();
+          expect(await readFile(occupied, 'utf8')).toBe('existing output');
+        } finally {
+          command?.cleanup();
+          vi.mocked(spawn).mockImplementation(actualSpawn);
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.runIf(isWindows)(
+      'resolves a relative Windows Bash task output directory before changing cwd',
+      async () => {
+        const directory = await mkdtemp(
+          path.join(process.cwd(), 'shell-relative-output-'),
+        );
+        setTaskOutputDir(path.basename(directory));
+        const command = await exec(
+          "printf 'relative output'",
+          new AbortController().signal,
+          'bash',
+          { cwd: directory, stdoutToFile: true },
+        );
+        try {
+          const result = await command.result;
+          expect(result.code).toBe(0);
+          expect(await readFile(result.outputFilePath!, 'utf8')).toBe('relative output');
+        } finally {
+          command.cleanup();
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.runIf(isWindows).each([false, true])(
+      'preserves a Windows Bash background task (stop: %s)',
+      { timeout: 15000 },
+      async (stop) => {
+        const directory = await mkdtemp(
+          path.join(os.tmpdir(), 'shell-windows-background-'),
+        );
+        setTaskOutputDir(directory);
+        const command = await exec(
+          `printf 'background-marker'; sleep ${stop ? 12 : 1}; printf 'finish-marker'`,
+          new AbortController().signal,
+          'bash',
+          { stdoutToFile: true, timeout: 6000 },
+        );
+        try {
+          expect(command.background('background-test')).toBe(true);
+          await expect
+            .poll(() => readFile(command.taskOutput!.path, 'utf8'))
+            .toContain('background-marker');
+          if (stop) await command.kill('user_shell_stop');
+          const result = await command.result;
+          expect(result.backgroundTaskId).toBe('background-test');
+          expect(result.code === 0).toBe(!stop);
+          const output = await readFile(result.outputFilePath!, 'utf8');
+          expect(output).toContain('background-marker');
+          expect(output.includes('finish-marker')).toBe(!stop);
+        } finally {
+          command.cleanup();
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.runIf(isWindows)(
+      'preserves consecutive backslashes inside a heredoc on Windows Git Bash',
+      { timeout: 15000 },
+      async () => {
+        const body = "print(f.split('\\\\')[-1].split('/')[-1])";
+        const command = await exec(
+          `cat <<'EOF'\n${body}\nEOF`,
+          new AbortController().signal,
+          'bash',
+          { preventCwdChanges: true },
+        );
+        try {
+          const result = await command.result;
+          expect(result.code).toBe(0);
+          expect(result.stdout.trim()).toBe(body);
+        } finally {
+          command.cleanup();
+        }
+      },
+    );
+
+    describe('Windows Bash stdin command delivery', () => {
+      beforeEach(() => {
+        vi.mocked(spawn).mockClear();
+        vi.spyOn(platform, 'getPlatform').mockReturnValue('windows');
+        vi.spyOn(windowsPaths, 'findGitBashPath').mockResolvedValue(
+          'C:\\Program Files\\Git\\bin\\bash.exe',
+        );
+        vi.spyOn(shellSnapshot, 'createAndSaveSnapshot').mockResolvedValue(
+          undefined,
+        );
+      });
+
+      function mockOwner(exitCode: number) {
+        const stdin = new PassThrough();
+        const child = Object.assign(new EventEmitter(), {
+          pid: 4242,
+          stdin,
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          stdio: [stdin, null, null],
+        }) as unknown as ChildProcess;
+        vi.mocked(spawn).mockImplementationOnce((() => {
+          const exit = () => child.emit('exit', exitCode, null);
+          if (exitCode === 0) stdin.once('end', exit);
+          else queueMicrotask(exit);
+          return child;
+        }) as typeof spawn);
+        return stdin;
+      }
+
+      async function runBash(command: string, stdoutToFile = false) {
+        const cmd = await exec(command, new AbortController().signal, 'bash', {
+          preventCwdChanges: true,
+          stdoutToFile,
+        });
+        return cmd.result.finally(() => cmd.cleanup());
+      }
+
+      it('passes Windows Bash command body via NUL-terminated stdin instead of argv', async () => {
+        const stdin = mockOwner(0);
+        const payload = text(stdin);
+        const result = await runBash(
+          "python - <<'EOF'\nprint(f.split('\\\\')[-1])\nEOF",
+        );
+
+        expect(result.code).toBe(0);
+        expect(stdin.writableEnded).toBe(true);
+        const args = vi.mocked(spawn).mock.calls[0]![1] as string[];
+        expect(args.slice(5)).toEqual(['qoder-bash-owner', '-c', '-l']);
+        expect(args.join('\n')).not.toContain('f.split');
+        const input = await payload;
+        expect(input.endsWith('\0')).toBe(true);
+        expect(input).toContain("f.split('\"'\"'\\\\'\"'\"')[-1]");
+      });
+
+      it('rejects Windows Bash commands containing NUL bytes before spawning', async () => {
+        const result = await runBash('echo safe\0echo injected');
+        expect(result.code).toBe(1);
+        expect(result.preSpawnError).toContain('NUL');
+        expect(spawn).not.toHaveBeenCalled();
+      });
+
+      it('surfaces command read error as preSpawnError when owner exits 126 before identity', async () => {
+        const directory = await mkdtemp(
+          path.join(os.tmpdir(), 'shell-win-stdin-read-err-'),
+        );
+        setTaskOutputDir(directory);
+        mockOwner(WINDOWS_BASH_COMMAND_READ_EXIT_CODE);
+        try {
+          const result = await runBash('echo hi', true);
+
+          expect(result.code).toBe(WINDOWS_BASH_COMMAND_READ_EXIT_CODE);
+          expect(result.preSpawnError).toBe(WINDOWS_BASH_COMMAND_READ_ERROR);
+          expect(result.outputFilePath).toBeUndefined();
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
+    });
+
     describe.skipIf(isWindows)('findSuitableShell', () => {
       it(
         'returns a valid shell path',
@@ -844,7 +1099,7 @@ describe('runWithCwdOverride', () => {
       setCwd('/global-start/subdir');
       seenInside = getCwd();
     });
-    expect(seenInside).toBe(path.join('/global-start', 'subdir'));
+    expect(seenInside).toBe(path.posix.join('/global-start', 'subdir'));
     expect(currentCwdForTest()).toBe('/global-start');
   });
 

@@ -122,7 +122,7 @@ class HarnessBrokerUrlTest {
         Path directory = Path.of("").toAbsolutePath();
         while (directory != null) {
             Path path = directory.resolve(
-                    "packages/cli/src/serve/managed-runtime-broker-url.fixtures.json");
+                    "packages/serve/src/managed-runtime-broker-url.fixtures.json");
             if (Files.exists(path)) {
                 return JSON.readTree(Files.readString(path));
             }

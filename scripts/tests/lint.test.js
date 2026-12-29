@@ -259,7 +259,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -316,7 +315,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   // curl resolves `--continue-at -` against a missing file to offset 0 and
@@ -380,7 +378,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   // Raising the attempt cap from 3 to 99 also left the suite green, so the
@@ -448,7 +445,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 });
 
@@ -1036,6 +1032,5 @@ describe('setupLinters CI linter archive notice', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 });

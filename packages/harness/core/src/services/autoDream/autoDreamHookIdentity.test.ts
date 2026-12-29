@@ -181,7 +181,9 @@ describe('AutoDream hook identity', () => {
 
       expect(runForkedAgent).toHaveBeenCalledTimes(1);
       const options = vi.mocked(runForkedAgent).mock.calls[0]![0];
-      expect(options.toolRegistry!.getSchema('new-model')).toEqual(expected);
+      expect(
+        await options.toolRegistry!.getSchema('new-model'),
+      ).toEqual(expected);
       expect(options.agentContext!.toolRegistry).not.toBe(options.toolRegistry);
       expect(options.parentRequestSetId).toBe('triggering-request-set');
       expect(getParentToolSchemas).toHaveBeenCalledTimes(1);

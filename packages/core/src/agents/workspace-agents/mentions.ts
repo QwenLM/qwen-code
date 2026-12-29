@@ -28,7 +28,7 @@ import type { WorkspaceAgent } from './types.js';
  * its escaped title without producing an agent token. An @ after an escaped
  * space can still be part of the title, as in "Notes\ @Bob".
  */
-const MENTION_PATTERN =
+export const MENTION_PATTERN =
   /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
 
 /**
@@ -37,7 +37,7 @@ const MENTION_PATTERN =
  * name it starts with wins — unless what follows is more of an ASCII name,
  * which keeps "@alice2" from reaching "alice".
  */
-function agentForToken(
+export function agentForToken(
   agents: readonly WorkspaceAgent[],
   token: string,
 ): WorkspaceAgent | undefined {

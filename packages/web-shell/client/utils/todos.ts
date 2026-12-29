@@ -5,6 +5,7 @@ import type {
   TodoItem,
 } from '../adapters/types.js';
 import { isSubAgentToolCall } from '../adapters/toolClassification.js';
+import type { MessageProjectionDelta } from './modelSwitchMessages.js';
 
 /**
  * The todo tool is registered as `todo_write` on the wire, but older paths and
@@ -479,6 +480,86 @@ export function todoDetailSignature(messages: readonly Message[]): string {
     }
   }
   return parts.join('\n');
+}
+
+export interface TodoProjectionCache {
+  readonly messages: readonly Message[];
+  readonly timelineSignature: string;
+  readonly timeline: Map<string, TodoSnapshotDiff>;
+  readonly detailSignature: string;
+  readonly details: Map<string, TodoDetail>;
+}
+
+export function isTodoRelevantMessage(message: Message): boolean {
+  return message.role === 'plan' || message.role === 'tool_group';
+}
+
+function canReuseTodoProjection(
+  previousMessages: readonly Message[],
+  messages: readonly Message[],
+  delta: MessageProjectionDelta | undefined,
+): boolean {
+  if (!delta || delta.previous !== previousMessages) return false;
+  if (delta.kind === 'replace-one') {
+    const { index } = delta;
+    if (
+      index < 0 ||
+      index >= previousMessages.length ||
+      messages.length !== previousMessages.length
+    ) {
+      return false;
+    }
+    return (
+      !isTodoRelevantMessage(previousMessages[index]!) &&
+      !isTodoRelevantMessage(messages[index]!)
+    );
+  }
+  if (
+    delta.appendedStartIndex !== previousMessages.length ||
+    messages.length < delta.appendedStartIndex
+  ) {
+    return false;
+  }
+  for (let i = delta.appendedStartIndex; i < messages.length; i += 1) {
+    if (isTodoRelevantMessage(messages[i]!)) return false;
+  }
+  return true;
+}
+
+export function resolveTodoProjection(
+  previous: TodoProjectionCache | null,
+  messages: readonly Message[],
+  delta?: MessageProjectionDelta,
+): TodoProjectionCache {
+  if (previous !== null && previous.messages === messages) {
+    return previous;
+  }
+  if (
+    previous !== null &&
+    canReuseTodoProjection(previous.messages, messages, delta)
+  ) {
+    return {
+      ...previous,
+      messages,
+    };
+  }
+  const timelineSignature = todoTimelineSignature(messages);
+  const timeline =
+    previous !== null && previous.timelineSignature === timelineSignature
+      ? previous.timeline
+      : computeTodoTimeline(messages);
+  const detailSignature = todoDetailSignature(messages);
+  const details =
+    previous !== null && previous.detailSignature === detailSignature
+      ? previous.details
+      : computeTodoDetails(messages);
+  return {
+    messages,
+    timelineSignature,
+    timeline,
+    detailSignature,
+    details,
+  };
 }
 
 export interface TodoWindow {

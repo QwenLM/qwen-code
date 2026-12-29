@@ -44,6 +44,43 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
   'composerCompression.attachmentsUnsupported':
     'Remove attachments before /compress.',
 };
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_JA: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': '圧縮中…',
+  'composerCompression.ringCompressingLabel': 'コンテキストを圧縮中',
+  'composerCompression.stripCompressing': 'コンテキストを圧縮中…',
+  'composerCompression.cancel': 'キャンセル',
+  'composerCompression.view': '表示',
+  'composerCompression.completedComparison': (v) =>
+    `コンテキストを圧縮しました: ${v?.from ?? ''}% → ${v?.to ?? ''}% (リリース ${v?.released ?? ''} トークン)`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `コンテキストを圧縮しました: ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': 'コンテキスト圧縮が完了しました。',
+  'composerCompression.noop': '圧縮は不要です。',
+  'composerCompression.failed': 'コンテキスト圧縮に失敗しました。',
+  'composerCompression.cancelled': 'コンテキスト圧縮をキャンセルしました。',
+  'composerCompression.interrupted': 'コンテキスト圧縮が中断されました。',
+  'composerCompression.refreshFailed':
+    'コンテキスト圧縮は完了しましたが、使用量を更新できませんでした。',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `圧縮済み ${v?.from ?? ''}% → ${v?.to ?? ''}% (-${v?.released ?? ''})`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `圧縮済み ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': 'コンテキストを圧縮しました',
+  'composerCompression.compactNoop': '圧縮は不要です',
+  'composerCompression.compactFailed': '圧縮に失敗しました',
+  'composerCompression.compactCancelled': '圧縮をキャンセルしました',
+  'composerCompression.compactInterrupted': '圧縮が中断されました',
+  'composerCompression.compactRefreshFailed':
+    '圧縮しました。更新に失敗しました',
+  'composerCompression.retry': '再試行',
+  'composerCompression.viewDetails': '詳細を表示',
+  'composerCompression.dismiss': '閉じる',
+  'composerCompression.attachmentsUnsupported':
+    '/compress の前に添付ファイルを削除してください。',
+};
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   string,

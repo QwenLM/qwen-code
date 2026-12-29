@@ -6,6 +6,7 @@ import type {
 import { findDaemonRewindUserBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote';
 import { dp } from './dialogStyles';
 import styles from './RewindDialog.module.css';
 
@@ -89,7 +90,7 @@ export function RewindDialog({
           : undefined;
         return {
           snapshot,
-          promptText: block?.text.trim() ?? '',
+          promptText: stripReplyQuotesForPreview(block?.text ?? '').trim(),
           // The rewind itself carries only the prompt identity, so a turn
           // outside the loaded transcript window stays targetable: the block
           // lookup above supplies the preview text, not the permission. Only a

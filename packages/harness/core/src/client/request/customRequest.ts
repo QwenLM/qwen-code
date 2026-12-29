@@ -27,6 +27,7 @@ export interface CreateCustomRequestOptions {
   query?: Readonly<Record<string, string>>;
   requestId?: string;
   resetTimeoutOnStreamActivity?: boolean;
+  enterIdleOnStreamActivity?: boolean;
   idempotent?: boolean;
   maxAttempts?: number;
   minRouteAttemptMs?: number;
@@ -54,6 +55,7 @@ export interface CreateCustomRequestOptions {
   proxy?: string;
   ip?: string;
   ips?: readonly ResolvedIp[];
+  skipTlsVerify?: boolean;
   connectTimeoutMs?: number;
   responseHeadersTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -88,6 +90,7 @@ export class CustomRequest {
   protected _addressFailover?: boolean;
   protected _preRequestAddressFailover?: boolean;
   protected _resetTimeoutOnStreamActivity?: boolean;
+  protected _enterIdleOnStreamActivity?: boolean;
   protected _bodyReplayable?: boolean;
   protected _url: string;
   protected readonly _method: string;
@@ -97,6 +100,7 @@ export class CustomRequest {
   protected _proxy?: string;
   protected _ip?: string;
   protected _ips?: readonly ResolvedIp[];
+  protected _skipTlsVerify: boolean;
   protected _connectTimeoutMs?: number;
   protected _responseHeadersTimeoutMs?: number;
   protected _requestTimeoutMs?: number;
@@ -116,6 +120,7 @@ export class CustomRequest {
     this._proxy = options.proxy;
     this._ip = options.ip;
     this._ips = options.ips;
+    this._skipTlsVerify = options.skipTlsVerify ?? false;
     this._connectTimeoutMs = options.connectTimeoutMs;
     this._responseHeadersTimeoutMs = options.responseHeadersTimeoutMs;
     this._requestTimeoutMs = options.requestTimeoutMs;
@@ -142,6 +147,7 @@ export class CustomRequest {
     this._addressFailover = options.addressFailover;
     this._preRequestAddressFailover = options.preRequestAddressFailover;
     this._resetTimeoutOnStreamActivity = options.resetTimeoutOnStreamActivity;
+    this._enterIdleOnStreamActivity = options.enterIdleOnStreamActivity;
   }
 
   get protocol(): 'http' {
@@ -196,6 +202,10 @@ export class CustomRequest {
 
   get ips(): readonly ResolvedIp[] | undefined {
     return this._ips;
+  }
+
+  get skipTlsVerify(): boolean {
+    return this._skipTlsVerify;
   }
 
   get connectTimeoutMs(): number | undefined {
@@ -313,12 +323,14 @@ export class CustomRequest {
     if (endpoint === undefined) return;
     this.setOrigin(endpoint.origin);
     if (endpoint.headers) this.addHeaders(endpoint.headers);
+    this._skipTlsVerify = endpoint.skipTlsVerify ?? false;
   }
 
   removeEndpoint(endpoint: Endpoint | undefined): void {
     if (endpoint === undefined) return;
     this.setOrigin(undefined);
     if (endpoint.headers) this.removeHeaders(endpoint.headers);
+    this._skipTlsVerify = false;
   }
 
   get operation(): string {
@@ -389,6 +401,14 @@ export class CustomRequest {
 
   set resetTimeoutOnStreamActivity(value: boolean) {
     this._resetTimeoutOnStreamActivity = value;
+  }
+
+  get enterIdleOnStreamActivity(): boolean | undefined {
+    return this._enterIdleOnStreamActivity;
+  }
+
+  set enterIdleOnStreamActivity(value: boolean) {
+    this._enterIdleOnStreamActivity = value;
   }
 
   /** Whether the body can be re-sent on a retry; settled by ResilienceValve. */

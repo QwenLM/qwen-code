@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupStaleAgentWorktreesWithStats } from './worktreeCleanup.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 // The containment check realpath's the root before this access call, so every
 // permission-denied shape a real fixture can produce is refused there first.
@@ -20,7 +21,8 @@ import { cleanupStaleAgentWorktreesWithStats } from './worktreeCleanup.js';
 vi.mock('node:fs/promises', { spy: true });
 
 describe('cleanupStaleAgentWorktreesWithStats pre-enumeration access', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let parent: string;
   let repoRoot: string;

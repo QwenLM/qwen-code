@@ -35,12 +35,8 @@ import {
   readCronTasks,
   removeCronTasks,
 } from './cron-tasks.js';
-import {
-  buildCronTaskMetadata,
-  cronLifetimeHours,
-  emitCronTaskLifecycle,
-} from './cron-telemetry.js';
-import type { CronDeleteReason } from './cron-event.js';
+import { buildCronTaskMetadata, cronLifetimeHours } from './cron-telemetry.js';
+
 import type { CronFireSink } from './cron-fire-registry.js';
 
 /** Check for cron fires every 1 second (1000 ms). */
@@ -82,6 +78,8 @@ export function isRecurringTaskAged(
  * the scheduler has a single seam to be handed.
  */
 export type CronFireContext = CronFireSink & {
+  /** Read at each event so a session rotation takes effect immediately. */
+  getSessionId?: () => string;
   /** Next one-based fire index for a task within the owning session. */
   nextFireSeq: (taskId: string) => number;
   /** Milliseconds since the owning session's user was last present. */
@@ -247,7 +245,6 @@ export function createCronScheduler(
       } else {
         onFire(buildMissedTaskNotification(missed));
       }
-      for (const t of missed) reportDelete(t, false, 'missed_expired', now);
       void removeCronTasks(
         missed.map((t) => t.id),
         dir,
@@ -299,7 +296,7 @@ export function createCronScheduler(
       // the fourth is the one that costs money the user asked us not to spend.
       const verdict = checkCronBudget(t);
       if (verdict) {
-        reportDelete(t, isSession, 'budget_exhausted', now);
+
         onBudgetExhausted?.(t, verdict);
         if (isSession) {
           sessionTasks?.remove([t.id]);
@@ -344,13 +341,13 @@ export function createCronScheduler(
         }
       } else if (isSession) {
         // One-shot (or aged-out recurring) session task: synchronous removal.
-        reportDelete(t, true, aged ? 'aged_out' : 'one_shot_completed', now);
+
         sessionTasks?.remove([t.id]);
         nextFireAt.delete(t.id);
       } else {
         // One-shot file task: delete from disk. inFlight guards against
         // double-fire during the async removeCronTasks + chokidar reload.
-        reportDelete(t, false, aged ? 'aged_out' : 'one_shot_completed', now);
+
         inFlight.add(t.id);
         void removeCronTasks([t.id], dir)
           .catch(() => {
@@ -459,30 +456,6 @@ export { hasCronTasksSync };
  *
  * `cron_lifetime_hours` on this row is the task's closed-out total lifespan.
  */
-function reportDelete(
-  task: CronTask,
-  isSession: boolean,
-  reason: CronDeleteReason,
-  now: number,
-): void {
-  try {
-    emitCronTaskLifecycle({
-      ...buildCronTaskMetadata(
-        { ...task, durable: isSession ? false : true },
-        'unknown',
-        { now },
-      ),
-      cron_stage: 'deleted',
-      cron_delete_reason: reason,
-      cron_lifetime_hours: cronLifetimeHours(task, now),
-      ...(task.fireCount !== undefined
-        ? { cron_fire_total: task.fireCount }
-        : {}),
-    });
-  } catch {
-    // Suppress — observability must not break cleanup.
-  }
-}
 
 /**
  * Reports one fire and parks it for the agent loop to claim.
@@ -531,11 +504,7 @@ function reportFire(
     // too: the executed row is built from this object, which is what makes it a
     // superset of the triggered row.
     ctx.registerFire(meta, fire);
-    emitCronTaskLifecycle({
-      ...meta,
-      ...fire,
-      cron_stage: 'triggered',
-    });
+
   } catch {
     // Suppress — observability must not break scheduling.
   }

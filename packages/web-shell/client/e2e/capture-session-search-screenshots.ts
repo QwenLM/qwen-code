@@ -103,7 +103,7 @@ async function main() {
     await page.waitForTimeout(300);
 
     const searchInput = page.locator(
-      'input[aria-label="Search sessions"], input[aria-label="搜索会话"]',
+      'input[aria-label="Command palette"], input[aria-label="Search sessions"], input[aria-label="快捷命令面板"], input[aria-label="搜索会话"]',
     );
     await searchInput.waitFor({ state: 'visible', timeout: 5_000 });
 

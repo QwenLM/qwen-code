@@ -9,3 +9,4 @@ export const OAUTH_SESSION_MESSAGES_ZH = {};
 export const OAUTH_SESSION_MESSAGES_ZH_TW = {};
 export const OAUTH_SESSION_MESSAGES_RU = {};
 export const OAUTH_SESSION_MESSAGES_AR = {};
+export const OAUTH_SESSION_MESSAGES_JA = {};

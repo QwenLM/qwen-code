@@ -177,10 +177,7 @@ class AskUserQuestionToolInvocation extends BaseToolInvocation<
    * stream-json *direct* mode the first stdin frame is a plain user message,
    * so `Session.handleFirstMessage()` leaves the control system off, no
    * `PermissionController` is built and `onToolCallsUpdate` is never wired
-   * (`nonInteractiveCli.ts`, gated on `options.controlService`). Claiming a
-   * host there parks the call in `awaiting_approval` forever: the scheduler's
-   * non-interactive auto-deny carries `getInputFormat() !== STREAM_JSON` as a
-   * required conjunct, so it does not fire either.
+   * (`nonInteractiveCli.ts`, gated on `options.controlService`).
    */
   private canCollectAnswers(): boolean {
     if (resolveInteractionMode(this._config) === 'headless') {

@@ -5,9 +5,13 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +23,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,7 +49,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,7 +56,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -462,18 +466,24 @@ class ConcurrentTurnBurstMySqlIT {
     static class BurstHarnessConfiguration {
         @Bean
         @Primary
-        BurstHarness burstHarness() {
-            return new BurstHarness();
+        BurstHarness burstHarness(@Lazy AgentStateStore store,
+                HarnessEventProjector projector) {
+            return new BurstHarness(store, projector);
         }
     }
 
     // A Hosted Harness that behaves like the report's instantly-answered
-    // model: every Turn streams DELTAS_PER_TURN text chunks and a
+    // model: every Turn pushes DELTAS_PER_TURN text chunks and a
     // turn_complete with no delay.
     static final class BurstHarness implements HarnessConnector {
         static final String BOOT_ID = UUID.randomUUID().toString();
-        private final Map<String, String> promptIds =
-                new ConcurrentHashMap<>();
+        private final AgentStateStore store;
+        private final HarnessEventProjector projector;
+
+        BurstHarness(AgentStateStore store, HarnessEventProjector projector) {
+            this.store = store;
+            this.projector = projector;
+        }
 
         @Override
         public boolean isAvailable() {
@@ -487,49 +497,76 @@ class ConcurrentTurnBurstMySqlIT {
         }
 
         @Override
+        public String pullHolderBoot(String tenantId, String sessionId) {
+            return BOOT_ID;
+        }
+
+        @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            promptIds.put(sessionId, promptId);
+                String payloadDigest, String ingestTurnId,
+                BooleanSupplier dispatchLeased) {
+            pushAsync(tenantId, sessionId, ingestTurnId, promptId, "epoch-1", 0L);
             return new Admission(0, "epoch-1");
         }
 
         @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
-            String promptId = promptIds.get(sessionId);
-            AtomicLong sequence = new AtomicLong(lastEventId + 1);
-            return new SourceStream() {
-                @Override
-                public String eventEpoch() {
-                    return "epoch-1";
-                }
+        public void pushEvents(String tenantId, String sessionId, String holderBootId,
+                String turnId, String promptId, String eventEpoch,
+                long afterSequence, long deadlineNanos) {
+            pushAsync(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence);
+        }
 
-                @Override
-                public SourceEvent next() {
-                    long id = sequence.getAndIncrement();
-                    if (id <= DELTAS_PER_TURN) {
-                        return new SourceEvent(id, "session_update", Map.of(
-                                "update", Map.of(
-                                        "sessionUpdate",
-                                        "agent_message_chunk",
-                                        "content", Map.of("type", "text",
-                                                "text", "delta-" + id + "-"
-                                                        + "x".repeat(48)))),
-                                promptId, Map.of());
+        private void pushAsync(String tenantId, String sessionId, String turnId,
+                String promptId, String eventEpoch, long afterSequence) {
+            if (turnId == null) {
+                return;
+            }
+            String harnessOwner = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + BOOT_ID;
+            Thread.startVirtualThread(() -> {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (System.nanoTime() < deadline) {
+                    TurnRecord turn = store.findTurn(tenantId, sessionId, turnId).orElse(null);
+                    if (turn == null) {
+                        return;
                     }
-                    if (id == DELTAS_PER_TURN + 1) {
-                        return new SourceEvent(id, "turn_complete",
-                                Map.of("stopReason", "end_turn"), promptId,
-                                Map.of());
+                    if (harnessOwner.equals(turn.dispatchOwner())) {
+                        break;
                     }
-                    return null;
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
-
-                @Override
-                public void close() {
+                List<HarnessEvent> batch = new ArrayList<>(64);
+                for (long id = afterSequence + 1; id <= DELTAS_PER_TURN; id++) {
+                    SourceEvent source = new SourceEvent(id, "session_update", Map.of(
+                            "update", Map.of(
+                                    "sessionUpdate", "agent_message_chunk",
+                                    "content", Map.of("type", "text",
+                                            "text", "delta-" + id + "-" + "x".repeat(48)))),
+                            promptId, Map.of());
+                    batch.add(new HarnessEvent(id, BOOT_ID + ":" + eventEpoch + ":" + id,
+                            projector.project(source, turnId)));
+                    if (batch.size() >= 64) {
+                        store.recordHarnessEvents(tenantId, sessionId, turnId, harnessOwner,
+                                eventEpoch, List.copyOf(batch));
+                        batch.clear();
+                    }
                 }
-            };
+                long terminalId = DELTAS_PER_TURN + 1L;
+                if (afterSequence < terminalId) {
+                    SourceEvent terminal = new SourceEvent(terminalId, "turn_complete",
+                            Map.of("stopReason", "end_turn"), promptId, Map.of());
+                    batch.add(new HarnessEvent(terminalId, BOOT_ID + ":" + eventEpoch + ":" + terminalId,
+                            projector.project(terminal, turnId)));
+                }
+                if (!batch.isEmpty()) {
+                    store.recordHarnessEvents(tenantId, sessionId, turnId, harnessOwner, eventEpoch, batch);
+                }
+            });
         }
 
         @Override

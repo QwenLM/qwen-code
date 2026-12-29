@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import { expandTilde } from '../../utils/expandTilde.js';
 import { parseAtMentions } from '../at-mentions.js';
 import type { Dirent, Stats } from 'node:fs';
-import { makeRelative } from '../../utils/paths.js';
+import { makeRelative, normalizePath } from '../../utils/paths.js';
 import { getDiffContextSnippet } from '../../tools/diff-utils.js';
 import {
   IMAGE_EXTENSIONS,
@@ -40,7 +40,10 @@ import {
 } from '../../utils/imageReader.js';
 import { readPDF, takePDFPageImages } from '../../utils/pdf.js';
 import { isPDFExtension } from '../../utils/pdfUtils.js';
-import { isVisionSupportedModel } from '../../config/models.js';
+import {
+  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
+} from '../../config/models.js';
 import { withTimeout, type AttachmentGeneratorDiagnostics } from '../maybe.js';
 import {
   API_MAX_MEDIA_PER_REQUEST,
@@ -54,11 +57,13 @@ import {
   readFileInRange,
 } from '../../utils/readFileInRange.js';
 import { BINARY_EXTENSIONS } from '../../utils/ignorePatterns.js';
+import { isRuleMemoryPath } from '../../utils/memoryDiscovery.js';
 import type { FileState } from '../../utils/fileStateCache.js';
 import type { ModelImageBlock } from '../../provider/modelStreamRequest.js';
 import {
   type AttachmentToolUseContext,
   DirectoryAttachment,
+  type AttachmentExternalContext,
   EditedTextFileAttachment,
   EditedImageFileAttachment,
   ImageFileAttachment,
@@ -253,7 +258,7 @@ export async function processAtMentionedFiles(
         attachment.filename,
         attachment.content,
         attachment.mtime!,
-        attachment.truncated,
+        { isPartialView: attachment.truncated },
       );
     }
   }
@@ -277,15 +282,21 @@ function setFileState(
   filename: string,
   content: string,
   timestamp: number,
-  isPartialView = false,
-  range?: { offset: number; limit?: number },
+  options: {
+    isPartialView?: boolean;
+    range?: { offset: number; limit?: number };
+    autoInjectedPluginRule?: true;
+  } = {},
 ): void {
   const state = {
     content,
     timestamp,
-    offset: range?.offset,
-    limit: range?.limit,
-    ...(isPartialView ? { isPartialView: true } : {}),
+    offset: options.range?.offset,
+    limit: options.range?.limit,
+    ...(options.isPartialView ? { isPartialView: true } : {}),
+    ...(options.autoInjectedPluginRule
+      ? { autoInjectedPluginRule: true as const }
+      : {}),
   };
   ctx.readFileState.set(filename, state);
   ctx.fileReadState.set(filename, state);
@@ -320,13 +331,21 @@ async function generatePDFAttachment(
           ?.getModelProviderManager()
           .getModel(options.effectiveModel)
       : undefined;
+    let renderPages =
+      options?.effectiveModel === undefined || isVisionSupportedModel(model);
+    if (!renderPages && model && ctx.config) {
+      try {
+        renderPages = await isVisionSupportedWithFallback(model, ctx.config);
+      } catch (error) {
+        signal?.throwIfAborted();
+        runLogger.warn('PDF attachment vision fallback lookup failed', error);
+      }
+    }
+    signal?.throwIfAborted();
     const result = await readPDF(
       {
         filePath: filename,
-        mode:
-          options?.effectiveModel === undefined || isVisionSupportedModel(model)
-            ? 'images'
-            : 'text',
+        mode: renderPages ? 'images' : 'text',
       },
       signal,
       { source: 'attachment', config: ctx.config },
@@ -609,8 +628,7 @@ export async function generateFileAttachment(
     filename,
     read.content,
     timestamp,
-    range !== undefined || truncated,
-    range,
+    { isPartialView: range !== undefined || truncated, range },
   );
   return new FileAttachment({
     type: 'file',
@@ -715,11 +733,29 @@ function formatLsDate(ms: number): string {
  */
 export async function getChangedFiles(
   ctx: AttachmentToolUseContext,
+  memoryContext?: AttachmentExternalContext['memoryContextManager'],
 ): Promise<Array<EditedTextFileAttachment | EditedImageFileAttachment>> {
+  const loadedPaths = memoryContext?.getLoadedPaths?.();
   const entries = [...ctx.readFileState.entries()].filter(
-    ([filePath, fileState]) =>
-      !isPDFExtension(path.extname(filePath)) &&
-      fileState.offset === undefined && fileState.limit === undefined,
+    ([filePath, fileState]) => {
+      if (
+        fileState.autoInjectedPluginRule &&
+        loadedPaths &&
+        !loadedPaths.has(normalizePath(filePath))
+      ) {
+        ctx.readFileState.delete(filePath);
+        if (ctx.fileReadState.get(filePath)?.autoInjectedPluginRule) {
+          ctx.fileReadState.delete(filePath);
+        }
+        ctx.loadedNestedMemoryPaths.delete(filePath);
+        return false;
+      }
+      return (
+        !isPDFExtension(path.extname(filePath)) &&
+        fileState.offset === undefined &&
+        fileState.limit === undefined
+      );
+    },
   );
 
   const results = await Promise.all(
@@ -732,9 +768,32 @@ export async function getChangedFiles(
     (r): r is EditedTextFileAttachment | EditedImageFileAttachment =>
       r !== null,
   );
+  const staticPaths =
+    attachments.length > 0 ? memoryContext?.getCategorizedPaths?.() : undefined;
+  const jitPaths =
+    attachments.length > 0 ? memoryContext?.getJitDiscoveredPaths?.() : undefined;
+  const instructionPaths = new Set([
+    ...(staticPaths?.project ?? []),
+    ...(staticPaths?.plugin ?? []),
+    ...(staticPaths?.global.filter(isRuleMemoryPath) ?? []),
+    ...(jitPaths?.project ?? []),
+    ...(jitPaths?.plugin ?? []),
+  ]);
   let remaining = CHANGED_FILES_TOTAL_MAX_BYTES;
   for (const attachment of attachments) {
     if (attachment.type !== 'edited_text_file') continue;
+    if (instructionPaths.has(attachment.filename)) {
+      attachment.projectInstruction = true;
+      if (memoryContext?.isPluginRulePath?.(attachment.filename)) {
+        attachment.rule = true;
+        attachment.ruleGlobBaseDir = memoryContext.getPluginRuleGlobBaseDir?.(
+          attachment.filename,
+        );
+        attachment.ruleGlobs = memoryContext.getPluginRuleMetadata?.(
+          attachment.filename,
+        )?.globs;
+      }
+    }
     const clipped = truncateChangedFileSnippet(
       attachment.snippet,
       Math.min(CHANGED_FILE_SNIPPET_MAX_BYTES, remaining),
@@ -809,7 +868,9 @@ async function checkFileForChanges(
       if (newContent === fileState.content) return null;
       const snippet = getDiffContextSnippet(fileState.content, newContent);
       const readMtime = Math.floor(mtimeMs);
-      setFileState(ctx, filePath, newContent, readMtime);
+      setFileState(ctx, filePath, newContent, readMtime, {
+        autoInjectedPluginRule: fileState.autoInjectedPluginRule,
+      });
       markChangedContentUnseen(ctx, filePath);
 
       if (snippet.trim().length === 0) return null;
@@ -820,6 +881,9 @@ async function checkFileForChanges(
         snippet,
         content: newContent,
         mtime: readMtime,
+        ...(fileState.autoInjectedPluginRule
+          ? { autoInjectedPluginRule: true as const }
+          : {}),
       });
     } catch (error) {
       if (
