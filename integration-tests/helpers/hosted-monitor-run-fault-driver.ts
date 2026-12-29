@@ -54,10 +54,14 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   resultFile: string;
 };
 
+let currentBrokerUrl = config.brokerUrl;
+let currentStoreUrl = config.storeUrl;
+
 async function probe<T>(
   sessionId: string,
   phase: string,
   body?: unknown,
+  timeoutMs = 20_000,
 ): Promise<T> {
   const response = await fetch(
     new URL(`/fg8/${sessionId}/${phase}`, config.statusGateUrl),
@@ -69,7 +73,7 @@ async function probe<T>(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   const text = await response.text();
@@ -449,7 +453,7 @@ const brokerProxy = createServer(async (req, res) => {
       return;
     }
     const body = Buffer.concat(chunks);
-    const url = new URL(req.url!, config.brokerUrl);
+    const url = new URL(req.url!, currentBrokerUrl);
     const operation =
       req.method === 'GET' ? 'status' : url.pathname.split(':').at(-1)!;
     let parsed: Record<string, unknown> | undefined;
@@ -668,7 +672,7 @@ const storeProxy = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks);
-    const url = new URL(req.url!, config.storeUrl);
+    const url = new URL(req.url!, currentStoreUrl);
     let parsed: Record<string, unknown> | undefined;
     if (req.method === 'POST' && body.length > 0) {
       try {
@@ -2314,7 +2318,7 @@ async function launchCrashRun(cli: HostedHarnessProcess, settle: boolean) {
   }
   const { clientId } = await createSession(
     cli,
-    config.storeUrl,
+    currentStoreUrl,
     CRASH_LEASE_MS,
   );
   const promptId = await submitPrompt(
@@ -2365,7 +2369,7 @@ async function reloadSession(cli: HostedHarnessProcess) {
       'POST',
       `/session/${current.sessionId}/load`,
       undefined,
-      sessionBody(cli, config.storeUrl, CRASH_LEASE_MS),
+      sessionBody(cli, currentStoreUrl, CRASH_LEASE_MS),
     );
     step(`reload -> ${loaded.status} ${JSON.stringify(loaded.body)}`);
     if (
@@ -2477,6 +2481,49 @@ async function runCrashCase() {
         // The restored drain's stop is the only thing that may end the run.
         await waitUntil(() => !pidAlive(bg!), 30_000).catch(() => undefined);
         report['bgAliveAfterClose'] = pidAlive(bg);
+      }
+    } else if (name === 'broker-restart-backfill') {
+      signals.push(await sigkillHarness(launched.cli));
+      const killedAt = Date.now();
+      const previousBrokerUrl = currentBrokerUrl;
+      const restarted = await probe<{ brokerUrl: string; storeUrl: string }>(
+        current.sessionId,
+        'restart-broker',
+        undefined,
+        120_000,
+      );
+      assert.notEqual(
+        restarted.brokerUrl,
+        previousBrokerUrl,
+        'Broker restarted on a fresh endpoint',
+      );
+      currentBrokerUrl = restarted.brokerUrl;
+      currentStoreUrl = restarted.storeUrl;
+      report['brokerRestarted'] = true;
+      step(`broker restarted on ${currentBrokerUrl}`);
+      // The killed writer's lease must lapse before another writer may
+      // open (the reload retries a writer conflict until it has).
+      const remainingLeaseMs = CRASH_LEASE_MS + 200 - (Date.now() - killedAt);
+      if (remainingLeaseMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingLeaseMs));
+      }
+      const at = brokerAnswers.length;
+      const cli = await bootHarness();
+      harnesses.push(cli);
+      const loaded = await reloadSession(cli);
+      report['reload'] = {
+        status: loaded.status,
+        code: loaded.body['code'] ?? null,
+        reason: loaded.body['reason'] ?? null,
+      };
+      report['reloadOps'] = brokerAnswers
+        .slice(at)
+        .map(({ op, status, code }) => ({ op, status, code }));
+      if (loaded.status === 200) {
+        report['close'] = await closeCrashSession(
+          cli,
+          loaded.body['clientId'] as string,
+        );
       }
     } else if (name === 'worker-kill' || name === 'generation-remint') {
       await sigkillWorker(launched.worker, signals);
@@ -2699,7 +2746,10 @@ try {
       reports.push(await runStoreFailureCase());
     } else if (config.letter === 'fg8d') {
       reports.push(await runCancelDrainCase());
-    } else if (config.letter === 'fg8c') {
+    } else if (
+      config.letter === 'fg8c' ||
+      config.letter === 'fg8c-broker-restart'
+    ) {
       reports.push(await runCrashCase());
     } else if (config.letter === 'fg8f') {
       reports.push(await runPublishCase());
@@ -2725,7 +2775,8 @@ try {
             ? 'FG8_CANCEL_DRAIN_OK'
             : config.letter === 'fg8g'
               ? 'FG8_TASK_CANCEL_OK'
-              : config.letter === 'fg8c'
+              : config.letter === 'fg8c' ||
+                  config.letter === 'fg8c-broker-restart'
                 ? 'FG8_PROCESS_CRASH_OK'
                 : 'FG8_STREAM_GAPS_OK',
   );

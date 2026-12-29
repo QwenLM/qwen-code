@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Att
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessDisabledException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
@@ -72,11 +73,6 @@ public class HarnessCoordinator {
     // polls again, or a successor claims the Session.
     private static final Set<String> LEASE_BOUNDED_409_CODES =
             Set.of("managed_session_writer_conflict", "managed_session_writer_boot_lapsed");
-    // Capacity discovery and ownership handoff postpone execution; a
-    // waiting Turn has no failed execution attempt to charge.
-    private static final Set<String> POOL_OWNERSHIP_WAIT_CODES = Set.of(
-            "harness_owner_still_live", "harness_placement_changed",
-            "harness_placement_quiescing", "harness_placement_released");
     // A generation change on a bound Session is exempt from the retry
     // budget because one change is bounded by the prior generation's
     // lease. A Harness that restarts between every attempt keeps throwing
@@ -1692,7 +1688,7 @@ public class HarnessCoordinator {
     }
 
     private boolean inputSettlementConfirmed(SessionRecord session, TurnRecord turn) {
-        HarnessConnector.RecoveryStatus status = harness.inspectRecovery(
+        HarnessConnector.RecoveryStatus status = harness.confirmRecovery(
                 session.tenantId(), session.sessionId(), turn.promptId());
         return status != null && turn.promptId().equals(status.promptId())
                 && status.inputSettled() && status.continuationReady();
@@ -2184,8 +2180,8 @@ public class HarnessCoordinator {
         if (error instanceof ManagedAgentException managed) {
             return managed.getStatus() == 503
                             && "harness_pool_unavailable".equals(managed.getCode())
-                    || managed.getStatus() == 409 && managed.getCode() != null
-                            && POOL_OWNERSHIP_WAIT_CODES.contains(managed.getCode());
+                    || managed.getStatus() == 409
+                            && HarnessConflictCodes.isPoolOwnershipWait(managed.getCode());
         }
         return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
                 && ("hosted_harness_quiescing".equals(http.getErrorCode())

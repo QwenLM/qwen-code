@@ -97,7 +97,7 @@ async function probe() {
     cwdRelative,
     { device, inode },
     undefined,
-    true,
+    false,
   );
   const env = {
     PATH: process.env['PATH'],
@@ -105,9 +105,11 @@ async function probe() {
     GIT_CEILING_DIRECTORIES: path.dirname(root),
   };
   const first = await readGitHubRepoIdentity(root, dirs, env);
+  // A failed read can mean a permanent policy rejection (409). Only two
+  // valid, conflicting identities establish retryable instability (503).
   const second = await readGitHubRepoIdentity(root, dirs, env);
-  if (first !== second) throw new UnstableIdentityError();
-  return first;
+  if (first.key !== second.key) throw new UnstableIdentityError();
+  return first.key;
 }
 
 try {

@@ -85,6 +85,7 @@ interface CreateServeFeaturesDeps {
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
   executionSandboxEnabled?: boolean;
+  sessionTransferDisabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -163,6 +164,7 @@ export function createServeFeatures(
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
         executionSandboxEnabled: sandboxed,
+        sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,

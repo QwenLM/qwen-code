@@ -522,6 +522,10 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
         }
+        if (Boolean.FALSE.equals(request.get("askUserQuestionEnabled"))
+                && !capabilities.getFeatures().contains("ask-user-question-control/1")) {
+            throw new DaemonProtocolException("Hosted ask_user_question control capability is required");
+        }
         if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
                 && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
                         || !capabilities.getFeatures().contains("public-child-agents/1")
@@ -657,6 +661,11 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && request.getModelSelection().containsKey("reasoningEffort")
                 && !capabilities().getFeatures().contains("reasoning-effort/1")) {
             throw new DaemonException("Hosted reasoning effort is unavailable");
+        }
+        if (request.getModelSelection() != null
+                && requiresHostModelCatalog(request.getModelSelection())
+                && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+            throw new DaemonException("Hosted host model catalog is unavailable");
         }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
@@ -1242,10 +1251,16 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new DaemonProtocolException("Hosted context compression capability is required");
         }
         Object selection = body == null ? null : body.get("modelSelection");
-        if (selection instanceof Map<?, ?>
-                && ((Map<?, ?>) selection).get("reasoningEffort") != null
-                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
-            throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+        if (selection instanceof Map<?, ?>) {
+            Map<?, ?> selectionMap = (Map<?, ?>) selection;
+            if (selectionMap.get("reasoningEffort") != null
+                    && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+                throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+            }
+            if (requiresHostModelCatalog(selectionMap)
+                    && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+                throw new DaemonProtocolException("Hosted host model catalog capability is required");
+            }
         }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",
@@ -1266,6 +1281,12 @@ public final class HostedHarnessClient implements AutoCloseable {
                 + "/context/compressions/" + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8), ref, operation);
         DaemonClient.requireStatus(response, 200, operation);
         return contextCompressionResponse(response, id);
+    }
+
+    private static boolean requiresHostModelCatalog(Map<?, ?> selection) {
+        return Boolean.TRUE.equals(selection.get("hostCatalog"))
+                || selection.get("contextWindowSize") != null
+                || selection.get("reasoningEfforts") != null;
     }
 
     private static Map<String, Object> contextCompressionResponse(HttpSupport.Response response, Object operationId) {

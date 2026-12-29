@@ -46,12 +46,30 @@ export function getComposerTagDisplay(tag: WebShellComposerTag): string {
   return getComposerTagValue(tag) || getComposerTagLabel(tag) || tag.id;
 }
 
+export function hasStaleLocalFile(
+  annotations: readonly DaemonInputAnnotation[] | undefined,
+  grantId: string | undefined,
+): boolean {
+  return !!annotations?.some((annotation) => {
+    const metadata = annotation?.reference?.metadata as
+      | { localFile?: { source?: string; grantId?: string } }
+      | undefined;
+    return (
+      metadata?.localFile?.source === 'local-device' &&
+      (!grantId || metadata.localFile.grantId !== grantId)
+    );
+  });
+}
+
 export function isPreviewableFileComposerTag(
   tag: WebShellComposerTag,
 ): tag is WebShellComposerTag & { kind: 'file'; value: string } {
   if (tag.kind !== 'file' || !tag.value) return false;
-  const fileKind = (tag.metadata as { fileKind?: unknown } | undefined)
-    ?.fileKind;
+  const metadata = tag.metadata as
+    | { fileKind?: unknown; localFile?: unknown }
+    | undefined;
+  if (metadata?.localFile !== undefined) return false;
+  const fileKind = metadata?.fileKind;
   if (fileKind !== undefined) return fileKind === 'file';
   return !(tag.serialized ?? tag.value).trim().endsWith('/');
 }

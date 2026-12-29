@@ -14,9 +14,12 @@ import {
 } from './inbox-validators.js';
 function createValidators() {
   const text = (v: unknown): v is string => typeof v === 'string';
-  const id = (v: unknown): v is string => text(v) && v.length > 0;
+  const noteText = (v: unknown): v is string => text(v) && v.length > 0;
+  const id = (v: unknown): v is string =>
+    text(v) && v.length > 0 && v.trim().length > 0 && !/\p{Cc}/u.test(v);
   const flag = (v: unknown): v is boolean => typeof v === 'boolean';
   const ids = array(id);
+  const reasoningEffort = choice('low', 'medium', 'high', 'xhigh', 'max');
   const nonempty = (v: unknown): v is string[] => ids(v) && v.length > 0;
   const count = (v: unknown): v is number =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -58,7 +61,7 @@ function createValidators() {
   });
   const policy = (v: unknown): v is Value<typeof policyShape> =>
     policyShape(v) && (!v.prSignals || v.eventKinds.includes('pr_attention'));
-  const note = object({ workspaceId: id, text: id });
+  const note = object({ workspaceId: id, text: noteText });
   const file = object({ workspaceId: id, path: id });
   const learning = object({
     enabled: flag,
@@ -68,10 +71,43 @@ function createValidators() {
     minAgreementRate: (v): v is number =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 1,
   });
+  const sessionModelId = (v: unknown): v is string =>
+    id(v) && !v.trim().startsWith('inbox-http:');
+  const modelPoolMember = object({
+    modelServiceId: sessionModelId,
+    reasoningEffort: optional(reasoningEffort),
+    enabled: flag,
+  });
+  const modelPoolShape = object({
+    id,
+    name: id,
+    purpose: id,
+    costTier: choice('flash', 'high'),
+    members: array(modelPoolMember),
+  });
+  const modelPool = (v: unknown): v is Value<typeof modelPoolShape> => {
+    if (!modelPoolShape(v) || v.members.length === 0) return false;
+    if (!v.members.some((member) => member.enabled)) return false;
+    return (
+      new Set(
+        v.members.map(
+          (member) =>
+            `${member.modelServiceId}\u0000${member.reasoningEffort ?? ''}`,
+        ),
+      ).size === v.members.length
+    );
+  };
+  const modelPools = (v: unknown): v is Array<Value<typeof modelPoolShape>> => {
+    if (!Array.isArray(v) || v.length === 0 || !v.every(modelPool)) {
+      return false;
+    }
+    return new Set(v.map((pool) => pool.id)).size === v.length;
+  };
   const settings = object({
     mode,
     modelServiceId: optional(id),
-    executionModelServiceId: optional(id),
+    executionModelServiceId: optional(sessionModelId),
+    modelPools: optional(modelPools),
     workspaceIds: ids,
     instructions: text,
     session: object({
@@ -97,6 +133,13 @@ function createValidators() {
   });
   const viewCheck = object({
     revision: count,
+    unavailableModels: optional(
+      object({
+        mode,
+        modelServiceId: optional(id),
+        executionModelServiceId: optional(sessionModelId),
+      }),
+    ),
     settings: (s): s is Value<typeof settings> =>
       settings(s) &&
       (s.mode === 'off' || !!s.modelServiceId) &&
@@ -108,7 +151,46 @@ function createValidators() {
     workspaceIds: ids,
     modelServiceIds: ids,
   });
-  const view = parse(viewCheck);
+  const isView = (v: unknown): v is Value<typeof viewCheck> => {
+    if (!viewCheck(v)) return false;
+    const allowed = new Set(v.modelServiceIds);
+    const { modelServiceId, executionModelServiceId } = v.settings;
+    const missing = v.unavailableModels;
+    if (missing) {
+      if (
+        v.settings.mode !== 'off' ||
+        (!missing.modelServiceId && !missing.executionModelServiceId) ||
+        (missing.mode !== 'off' && !modelServiceId && !missing.modelServiceId)
+      )
+        return false;
+      for (const key of [
+        'modelServiceId',
+        'executionModelServiceId',
+      ] as const) {
+        const value = missing[key];
+        if (value && (v.settings[key] || allowed.has(value))) return false;
+      }
+    }
+    return (
+      (modelServiceId === undefined || allowed.has(modelServiceId)) &&
+      (executionModelServiceId === undefined ||
+        allowed.has(executionModelServiceId))
+    );
+  };
+  const strictViewCheck = (v: unknown): v is Value<typeof viewCheck> => {
+    if (!isView(v)) return false;
+    if (v.settings.mode === 'off')
+      return !v.unavailableModels || v.unavailableModels.mode === 'off';
+    const allowed = new Set(v.modelServiceIds);
+    return (
+      !v.settings.modelPools ||
+      v.settings.modelPools.every((pool) =>
+        pool.members.every((member) => allowed.has(member.modelServiceId)),
+      )
+    );
+  };
+  const view = parse(isView);
+  const strictView = parse(strictViewCheck);
   const status = parse(
     object({
       mode,
@@ -162,7 +244,9 @@ function createValidators() {
   );
   return {
     view,
-    isView: viewCheck,
+    strictView,
+    isView,
+    isStrictView: strictViewCheck,
     isPolicy: policy,
     status,
     page,

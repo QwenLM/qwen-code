@@ -11,7 +11,7 @@ import * as sessionStackStub from './components/sidebar/session-stack-lifecycle-
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages';
 
 describe('session stack sync catalog parity', () => {
-  it('carries every stack sync key in all five shipped catalogs, preserves interpolation, and keeps the transcript stub empty', () => {
+  it('carries every stack sync key in all six shipped catalogs, preserves interpolation, and keeps the transcript stub empty', () => {
     const keys = Object.keys(SESSION_STACK_MESSAGES_EN);
     expect(keys.length).toBeGreaterThan(0);
     expect(sessionStackStub.SESSION_STACK_MESSAGES_EN).toEqual({});
@@ -65,7 +65,7 @@ describe('session stack sync catalog parity', () => {
 });
 
 describe('stacked session catalog parity', () => {
-  it('ships the stack position, current marker and upstream jump in every language', () => {
+  it('ships the stack position and header upstream labels in every language', () => {
     const entries: Array<
       [string, Record<string, string | number> | undefined]
     > = [
@@ -74,6 +74,7 @@ describe('stacked session catalog parity', () => {
       ['sidebar.sessionStackPosition', { position: 2, count: 7 }],
       ['sidebar.sessionStackCurrent', undefined],
       ['chatHeader.openStackUpstream', { name: '#101' }],
+      ['chatHeader.chooseStackUpstream', undefined],
     ];
     for (const [key, vars] of entries) {
       const en = getTranslator('en')(key, vars);

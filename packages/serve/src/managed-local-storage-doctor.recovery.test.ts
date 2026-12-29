@@ -217,7 +217,9 @@ describe.skipIf(process.platform === 'win32')(
 
       // Mutate live database + state.json to represent a distinct active pair.
       const liveDb = Buffer.from('H2-V2-LIVE');
-      const liveState = createValidStateJson(47100);
+      // Restore refuses when a recorded port accepts connections. Low ports are
+      // never assigned to another test's server.
+      const liveState = createValidStateJson(1);
       await writeFile(
         path.join(directory, 'database', 'managed.mv.db'),
         liveDb,

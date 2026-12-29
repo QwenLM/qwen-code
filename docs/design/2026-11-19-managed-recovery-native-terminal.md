@@ -39,7 +39,8 @@ Then the view is `ready` with `nextTurnAllowed = true`, and no recheck or cancel
 Decisions:
 
 - **Fallback, not override.** The owner replica still reports its live evidence, for example `cleanup_pending` / `file_history_pending` right after a Turn. Only the absence of evidence is replaced, and durable state now proves exactly what that absence used to block. Overriding live evidence would hide real post-Turn obligations from the one replica that can see them.
-- **Only native terminals.** The latest Turn proves settlement only of its own prompt. Earlier inputs are covered in the normal paths: the Harness runs one Turn at a time (`hosted_turn_active`), and a load that finds an unsettled earlier input refuses in `open()`. A newer native terminal therefore does not appear while an older input stays pending (see §9 for the unproven remainder). A never-submitted SQL failure (`is_submission_attempted = false`) is **not** accepted as proof. It says nothing about an earlier Turn whose input may still be unsettled in the journal.
+- **Only native terminals.** The latest Turn proves settlement only of its own prompt. Earlier inputs are covered in the normal paths: the Harness runs one Turn at a time (`hosted_turn_active`), and a load that finds an unsettled earlier input refuses in `open()`. A newer native terminal therefore does not appear while an older input stays pending (see §9 for the unproven remainder). A never-submitted SQL failure (`is_submission_attempted = false`) is **not** accepted as proof. It says nothing about an earlier Turn whose input may still be unsettled in the journal, so the view looks past it, as the next decision describes.
+- **A Turn no Harness received changes nothing.** A Turn can be cancelled, or fail on its claim deadline, before any submission. The Session then stands where the Turn before it left it: when a Harness crashed after a settled Turn and the next Turn found no Harness in time, the Session is as ready as it was before that Turn. The arm therefore reads the native terminal of the newest Turn whose input a Harness may hold. That is the newest Turn that carries a submission mark or an event epoch, is neither cancelled nor failed, or has its prompt admitted in the journal. The journal check, one lookup by the prompt's `submitInput` command, is needed because a mark can be withdrawn after a lost admission reply. Every other condition of the arm stays, and the public `turnId` stays that of the latest Turn. A worktree that is not ready refuses every later Turn. For a Turn no Harness received, cancelled or failed alike, this arm and the live-evidence arm therefore answer `ready` only while the worktree is ready. That gates only the answer: evidence and cleanup still follow the last input a Harness may hold. A cancelled first Turn keeps its initial-state answer.
 - **Live heads only.** A sealed head that failed the suspension proof, such as one whose wake proof is absent, keeps its conservative answer. A late wake input there has no owner to process it.
 
 ## 4. Recheck change (#17543)
@@ -48,6 +49,7 @@ Decisions:
 - A cold cleanup recheck that no Hosted Harness can serve now fails with `503 recovery_runtime_unavailable`. This covers every non-`ManagedAgentException` failure of `recheckRecoveryCleanup` except the typed terminal decline below; such failures used to surface as an uncoded error. Coded refusals pass through unchanged, including the pool's `503 harness_pool_unavailable`. `409 recovery_recheck_unavailable` keeps its contract meaning: the recheck ran, and the work is ineligible.
 - A typed terminal decline (`HostedHarnessRecoveryDeclinedException`) maps to `409 hosted_turn_recovery_declined`, with the decline kept as the cause. A decline is permanent — retrying never changes it — so it must not wear the retriable `503` above. Both recheck descriptions (public and WebShell) name the two codes; this is the description-only OpenAPI change, version 1.123.0.
 - Cleanup-debt rechecks stay Harness-bound, as the issue allows.
+- Live evidence and cleanup follow the same rule for a latest Turn no Harness received. The Harness is asked about its last accepted input, because it answers `original_input_missing` for a prompt it never saw. A recheck retries the cleanup of the settled prompt the Harness names. When it names none, the recheck of a failed Turn targets the newest Turn whose input a Harness may hold, and a cancelled Turn offers no recheck, as before.
 
 ## 5. #17542 analysis and follow-up
 
@@ -65,9 +67,10 @@ Either option must keep the duplicate-execution guard: never settle while the ol
 ## 6. Implementation shape
 
 - `SessionRecoveryRepository.hasNativeTerminal(tenantId, sessionId, turnId)`, implemented in `JdbcSessionRecoveryRepository` as one `EXISTS` over `ma_public_event`.
+- `SessionRecoveryRepository.lastHarnessInput(tenantId, sessionId)`: the newest Turn whose input a Harness may hold. It runs only when the latest Turn was never submitted. One statement reads the Session's Turns down to the last one that may have been submitted, and one looks up their admissions by `command_ref`.
 - `SessionRecoveryService.inspect()`: the fallback arm of §3, guarded by the cached-attachment read.
 - `SessionRecoveryService.recheck()`: both cleanup calls go through `recheckCleanup`, which applies the `503` mapping of §4, maps a typed terminal decline to `409 hosted_turn_recovery_declined`, and logs the original failure, because the API maps a `ManagedAgentException` without logging its cause.
-- Cost: on a replica without live evidence, a Session read whose inactive latest Turn sits on a live head now also runs the indexed `EXISTS`. When that holds, the read also runs the existing `hasUnsettledWork` statement.
+- Cost: on a replica without live evidence, a Session read whose inactive latest Turn sits on a live head now also runs the indexed `EXISTS`. When that holds, the read also runs the existing `hasUnsettledWork` statement. When the latest Turn was never submitted, the two `lastHarnessInput` statements run before the `EXISTS`; on MySQL 8.4 both use existing indexes. The worktree is read last, only when everything else already allows `ready`, because reading a ready worktree also verifies it.
 
 ## 7. Validation
 
@@ -84,12 +87,20 @@ H2 unit cases in `SessionRecoveryServiceTest`:
 - an owning replica whose status read throws or answers for a foreign prompt stays not-ready even with a native terminal: the cached attachment vetoes the arm;
 - a typed terminal decline of the cleanup recheck returns `409 hosted_turn_recovery_declined`, not the retriable `503`.
 
+Cases in `SessionRecoveryInitialStateTest`, on the real schema and store:
+
+- one or more cancelled or failed Turns that no Harness received, after a natively settled Turn, stay `ready` without an attachment, and the next Turn is admitted;
+- such a Turn hides nothing: a settled Turn without a native terminal, a live Runtime execution, a cached attachment, a sealed head, a blocked worktree, or a journal admission of any of the unsubmitted prompts keeps the view not ready;
+- a blocked worktree does not stop a recheck from retrying the cleanup of the settled prompt the Harness names (`SessionRecoveryServiceTest`);
+- a recheck of a failed Turn without live evidence retries the cleanup of the settled Turn's prompt, or of the unsubmitted Turn's own prompt when the journal admitted it.
+
 Still owed: a real-MySQL check of the `ma_public_event` query plan through `idx_ma_event_turn`, and a two-replica stack showing stable reads. The `EXISTS` scans the Turn's rows in `sequence_id` ascending order while the terminal sits at the end of the settlement batch; the agreed minimal rewrite is `ORDER BY sequence_id DESC LIMIT 1` (same index, reverse scan; the negative case still scans fully), to be adopted or quantified by that plan check.
 
 ## 8. Acceptance
 
 - On a live head, a Turn the Harness settled reports `ready` / `nextTurnAllowed = true` from every replica when no durable work is owed. The summary and the recovery endpoint agree.
 - A SQL-authored terminal is never treated as native settlement.
+- A latest Turn that no Harness received leaves the view as the Turn before it did, and never hides that Turn's missing proof.
 - The owner replica's live evidence and every sealed-head arm are unchanged.
 - A status-read failure on the owning replica never grants readiness, even with a native terminal.
 - Recheck of a durably settled Turn returns `ready` without loading the Session, an unreachable Harness yields a coded `503`, and a typed terminal decline yields a coded `409`.

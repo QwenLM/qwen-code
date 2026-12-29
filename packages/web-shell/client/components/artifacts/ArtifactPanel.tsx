@@ -1899,7 +1899,7 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'side_task' ? (
             <SideTaskPanel
-              key={activeTab.id}
+              key={`${activeTab.parentSessionId}:${activeTab.id}`}
               tabId={activeTab.id}
               sessionId={activeTab.sessionId}
               parentSessionId={activeTab.parentSessionId}

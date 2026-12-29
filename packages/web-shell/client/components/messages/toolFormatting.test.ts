@@ -239,6 +239,15 @@ describe('toolFormatting', () => {
     ).toBe('pwd');
   });
 
+  it('omits the plan placeholder but keeps descriptive tool titles', () => {
+    const plan = tool({ toolName: 'exit_plan_mode', title: 'Plan:' });
+    expect(getToolSummaryDescription(plan)).toBe('');
+    expect(getToolDescription({ ...plan, title: 'Plan: Add tests' })).toBe(
+      'Plan: Add tests',
+    );
+    expect(getToolDescription(tool({ title: 'Plan:' }))).toBe('Plan:');
+  });
+
   it('names Generated UI calls by their card title', () => {
     const call = tool({
       toolName: 'mcp__generated-ui__generated_ui_show',
@@ -712,6 +721,7 @@ describe('toolFormatting', () => {
     it('translates known tool names in Chinese', () => {
       const t = getTranslator('zh-CN');
       expect(localizeToolDisplayName('todo_write', t)).toBe('任务清单');
+      expect(localizeToolDisplayName('exit_plan_mode', t)).toBe('确认执行计划');
       expect(localizeToolDisplayName('run_shell_command', t)).toBe('运行命令');
       expect(localizeToolDisplayName('read_file', t)).toBe('读取文件');
       expect(localizeToolDisplayName('agent', t)).toBe('智能体');

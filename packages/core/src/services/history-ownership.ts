@@ -50,7 +50,11 @@ function localDomain() {
 
 // A unique name publishes the complete claim atomically. Foreground Serve
 // instances never wait for maintenance or need to recover another owner's files.
-function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
+function claim(
+  root: string,
+  key: string,
+  kind: 'owner' | 'maintenance' | 'offline',
+) {
   const dir = fs.mkdtempSync(
     path.join(
       root,
@@ -61,7 +65,7 @@ function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
   const owns = () => {
     const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
     return (
-      current?.isDirectory() &&
+      current?.isDirectory() === true &&
       current.ino !== 0n &&
       current.ino === identity.ino &&
       current.dev === identity.dev
@@ -76,7 +80,15 @@ function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
   };
 }
 
-export function holdHistoryOwner(root: string, cwd: string) {
+// A transfer can run on the owning daemon. Never exempt a recorder simply
+// because it happens to be running in the same process.
+const localRuntimes = new Map<string, () => boolean>();
+
+export function holdHistoryOwner(
+  root: string,
+  cwd: string,
+  owner: 'recorder' | 'runtime' | 'offline' = 'recorder',
+) {
   try {
     const resolvedRoot = path.resolve(root);
     const resolvedCwd = path.resolve(cwd);
@@ -93,7 +105,9 @@ export function holdHistoryOwner(root: string, cwd: string) {
     const claims: Array<ReturnType<typeof claim>> = [];
     try {
       for (const key of ownerPrefixes(resolvedCwd)) {
-        claims.push(claim(dirRoot, key, 'owner'));
+        claims.push(
+          claim(dirRoot, key, owner === 'offline' ? 'offline' : 'owner'),
+        );
       }
     } catch {
       for (const item of claims) {
@@ -105,8 +119,13 @@ export function holdHistoryOwner(root: string, cwd: string) {
       }
       return undefined;
     }
+    if (owner === 'runtime') {
+      for (const item of claims)
+        localRuntimes.set(path.join(dirRoot, item.name), item.owns);
+    }
     return () => {
       for (const item of claims) {
+        localRuntimes.delete(path.join(dirRoot, item.name));
         try {
           item.release();
         } catch {
@@ -120,13 +139,16 @@ export function holdHistoryOwner(root: string, cwd: string) {
   }
 }
 
-function hasExited(marker: string) {
+function localClaim(marker: string) {
   const match =
-    /^(?:owner|maintenance)-([a-f0-9]{64})-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(
+    /^(owner|maintenance|offline)-([a-f0-9]{64})-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(
       marker,
     );
-  if (!match || match[1] !== localDomain()) return false;
-  const pid = Number(match[2]);
+  if (!match || match[2] !== localDomain()) return undefined;
+  return { kind: match[1], pid: Number(match[3]) };
+}
+
+function hasExited(pid: number) {
   try {
     process.kill(pid, 0);
     return isZombie(pid);
@@ -152,19 +174,33 @@ export async function withHistoryMaintenance<T>(
   root: string,
   cwd: string,
   run: (assertExclusive: () => void) => Promise<T>,
+  transfer?: { transcript: string },
 ) {
   const dirRoot = fs.realpathSync.native(path.resolve(root));
   const key = storagePrefix(cwd);
+  const keys = transfer ? [key, ...ownerPrefixes(transfer.transcript)] : [key];
   const marker = claim(dirRoot, key, 'maintenance');
   try {
     const assertExclusive = () => {
       if (!marker.owns()) throw new HistoryBusyError();
+      let allowRuntime = !!transfer;
       const stale: string[] = [];
       for (const entry of fs.readdirSync(dirRoot, { withFileTypes: true })) {
-        if (!entry.name.startsWith(key) || entry.name === marker.name) continue;
-        if (!entry.isDirectory() || !hasExited(entry.name.slice(key.length))) {
-          throw new HistoryBusyError();
+        const matched = keys.find((prefix) => entry.name.startsWith(prefix));
+        if (!matched || entry.name === marker.name) continue;
+        if (
+          allowRuntime &&
+          matched === key &&
+          localRuntimes.get(path.join(dirRoot, entry.name))?.()
+        ) {
+          allowRuntime = false;
+          continue;
         }
+        const owner =
+          entry.isDirectory() && localClaim(entry.name.slice(matched.length));
+        if (!owner) throw new HistoryBusyError();
+        if (transfer && matched === key && owner.kind === 'offline') continue;
+        if (!hasExited(owner.pid)) throw new HistoryBusyError();
         stale.push(entry.name);
       }
       for (const name of stale) {

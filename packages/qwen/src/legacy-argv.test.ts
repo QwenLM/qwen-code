@@ -332,4 +332,20 @@ describe('translateLegacyArgv', () => {
     expect(headless('-m', 'x')).toBe(false);
     expect(headless('--system-prompt', '-p')).toBe(false);
   });
+
+  it('reports whether the argv asks for ACP mode', () => {
+    const acp = (...argv: string[]) => {
+      const result = translateLegacyArgv(argv);
+      if ('error' in result) throw new Error(result.error);
+      return result.acp;
+    };
+    expect(acp('--acp')).toBe(true);
+    expect(acp('--ACP')).toBe(false);
+    expect(acp('--yolo', '--acp')).toBe(true);
+    expect(acp('--acp', '--sdk')).toBe(false);
+    expect(acp('-p', 'hi')).toBe(false);
+    expect(acp('--system-prompt', '--acp')).toBe(false);
+    expect(acp('--', '--acp')).toBe(false);
+    expect(acp('mcp', 'add', '--acp')).toBe(false);
+  });
 });

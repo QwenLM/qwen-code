@@ -2004,6 +2004,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(verifiedRecovery);
@@ -2070,6 +2071,7 @@ class QwenHostedHarnessConnectorTest {
         var execution = mock(JdbcWorkspaceExecutionStore.class);
         if (bound) {
             var session = mock(SessionRecord.class);
+            when(session.askUserQuestionEnabled()).thenReturn(true);
             when(session.tenantId()).thenReturn("tenant-a");
             when(session.sessionId()).thenReturn(SESSION_ID);
             when(session.workspace()).thenReturn(new ContextBinding("tenant-a", "workspace-a", 1,
@@ -2143,6 +2145,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);
@@ -2350,6 +2353,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(false);
@@ -2470,6 +2474,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);
@@ -2769,6 +2774,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);

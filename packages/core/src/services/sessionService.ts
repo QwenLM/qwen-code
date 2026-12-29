@@ -7,6 +7,11 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import { cleanupWorktreeSidecarsAfterPublish } from './session-move-sidecars.js';
 import {
+  removeTransferredTranscript,
+  runTransferredSessionRemoval,
+  type TransferTranscriptRemoval,
+} from './session-transfer-cleanup.js';
+import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
   captureTranscriptIdentity,
@@ -102,6 +107,7 @@ import {
   cleanupRemovedSessionFiles,
   createSessionDeleteBatchContext,
   PROMPT_LEDGER_SUFFIX,
+  unlinkFileIfPresent,
   type SessionDeleteBatchContext,
 } from './session-delete-cleanup.js';
 import {
@@ -248,6 +254,7 @@ import {
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
+  SESSION_TITLE_MAX_LENGTH,
   sessionTitleSidecarPath,
   truncateTitleForList,
   writeSessionTitleSidecar,
@@ -668,11 +675,7 @@ export interface ResumedSessionData
 const MAX_FILES_TO_PROCESS = 10000;
 const SESSION_LIST_STAT_CONCURRENCY = 16;
 
-/**
- * Maximum character length for a session custom title.
- * Shared across CLI, browser, VS Code, and ACP clients.
- */
-export const SESSION_TITLE_MAX_LENGTH = 200;
+export { SESSION_TITLE_MAX_LENGTH };
 
 /**
  * Pattern for validating session file names.
@@ -2159,16 +2162,6 @@ export class SessionService {
       }
     }
     return owners.length === 1 ? owners[0] : undefined;
-  }
-
-  private removeFileIfExists(filePath: string): void {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
-    }
   }
 
   private async removeSessionOrganization(
@@ -4956,6 +4949,21 @@ export class SessionService {
     return removed;
   }
 
+  removeTransferredSession(
+    sessionId: string,
+    assertCurrent: () => void,
+    transfer: TransferTranscriptRemoval = {},
+  ): Promise<boolean> {
+    return runTransferredSessionRemoval({
+      service: this,
+      storage: this.storage,
+      sessionId,
+      assertCurrent,
+      transfer,
+      remove: this.removeSessionTranscripts.bind(this, sessionId),
+    });
+  }
+
   async removeUnusedSubSession(
     sessionId: string,
     assertStillClosed: () => void,
@@ -5103,6 +5111,7 @@ export class SessionService {
     options: RemoveSessionOptions = {},
     expectedLocation?: SessionArchiveState,
     expectedParentIdentity?: SessionTranscriptParentIdentity,
+    transfer?: TransferTranscriptRemoval,
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
@@ -5111,8 +5120,11 @@ export class SessionService {
     let durableParent: DurableDirectoryHandle | undefined;
     let transcriptRemoved = false;
     try {
-      const physicalSnapshot =
-        await this.resolveMaintainableSessionSnapshot(sessionId);
+      const physicalSnapshot = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        Boolean(transfer),
+      );
       if (physicalSnapshot.location === undefined) return false;
       if (options.onlyIfSubSessionStartup) {
         const [identity] = physicalSnapshot.identities;
@@ -5201,13 +5213,15 @@ export class SessionService {
       const preparedSessionIds = new Set<string>();
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
-        artifactSnapshots.push(
-          ...(await collectSessionArtifactSnapshotsForDeletion(
-            identity.filePath,
-            sessionId,
-            this.storage.getRuntimeBaseDir(),
-          )),
-        );
+        if (!transfer) {
+          artifactSnapshots.push(
+            ...(await collectSessionArtifactSnapshotsForDeletion(
+              identity.filePath,
+              sessionId,
+              this.storage.getRuntimeBaseDir(),
+            )),
+          );
+        }
         const prepared = await this.prepareUsageSalvageBestEffort(
           identity.filePath,
         );
@@ -5233,18 +5247,29 @@ export class SessionService {
         }
       }
       await options.assertStorageUnchanged?.();
+      if (durableParent) await assertDurableDirectoryHandle(durableParent);
       options.assertCanMutate?.();
       this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
-      if (durableParent) {
-        await assertDurableDirectoryHandle(durableParent);
-      }
       for (const identity of physicalSnapshot.identities) {
-        this.removeFileIfExists(identity.filePath);
+        const saveUsage = () =>
+          this.commitUsageSalvageBestEffort(
+            preparedUsage.get(identity.filePath) ?? null,
+          );
+        if (transfer) {
+          const commit = removeTransferredTranscript(
+            identity.filePath,
+            transfer,
+            options,
+            () => syncDurableDirectory(durableParent!),
+            saveUsage,
+          );
+          if (commit) await commit;
+        } else {
+          unlinkFileIfPresent(identity.filePath);
+        }
         this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         transcriptRemoved = true;
-        this.commitUsageSalvageBestEffort(
-          preparedUsage.get(identity.filePath) ?? null,
-        );
+        if (!transfer?.commit) saveUsage();
       }
       if (durableParent) {
         await syncDurableDirectory(durableParent);
@@ -5427,8 +5452,9 @@ export class SessionService {
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
           lock.advanceGeneration(plan.sourceIdentities);
-          harnessWrite.applyConflictIdentityResolution(plan, (p) =>
-            this.removeFileIfExists(p),
+          harnessWrite.applyConflictIdentityResolution(
+            plan,
+            unlinkFileIfPresent,
           );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
@@ -5457,11 +5483,11 @@ export class SessionService {
             );
           }
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getWorktreeSessionPathForState(sessionId, 'active'),
           );
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getPromptLedgerPathForState(sessionId, 'active'),
           );
           try {
@@ -5819,7 +5845,7 @@ export class SessionService {
         } catch (error) {
           for (const stagedPath of stagedSidecars) {
             try {
-              this.removeFileIfExists(stagedPath);
+              unlinkFileIfPresent(stagedPath);
             } catch (cleanupError) {
               this.warn(
                 `Failed to remove staged worktree sidecar ${stagedPath}: ${cleanupError}`,
@@ -5890,7 +5916,7 @@ export class SessionService {
           if (move.targetPublished) continue;
           try {
             assertCleanupOwned();
-            this.removeFileIfExists(worktreePath);
+            unlinkFileIfPresent(worktreePath);
           } catch (cleanupError) {
             this.warn(
               `Failed to remove moved worktree sidecar ${worktreePath}: ${cleanupError}`,
@@ -5944,7 +5970,7 @@ export class SessionService {
           hasRelocation: relocation !== undefined,
           relocationHasWorktree: Boolean(relocation?.worktreeSession),
           assertCleanupOwned,
-          removeFileIfExists: (file) => this.removeFileIfExists(file),
+          removeFileIfExists: unlinkFileIfPresent,
           warn: (message) => this.warn(message),
         });
         // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
@@ -5982,7 +6008,7 @@ export class SessionService {
       }
     } finally {
       try {
-        for (const { tempPath } of moves) this.removeFileIfExists(tempPath);
+        for (const { tempPath } of moves) unlinkFileIfPresent(tempPath);
       } finally {
         // Releasing a writer opens its directory. Bound descriptor use even
         // for large trees and attempt every release if one fails.
@@ -6100,8 +6126,9 @@ export class SessionService {
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
           lock.advanceGeneration(plan.sourceIdentities);
-          harnessWrite.applyConflictIdentityResolution(plan, (p) =>
-            this.removeFileIfExists(p),
+          harnessWrite.applyConflictIdentityResolution(
+            plan,
+            unlinkFileIfPresent,
           );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
@@ -6130,11 +6157,11 @@ export class SessionService {
             );
           }
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getWorktreeSessionPathForState(sessionId, 'archived'),
           );
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getPromptLedgerPathForState(sessionId, 'archived'),
           );
           try {

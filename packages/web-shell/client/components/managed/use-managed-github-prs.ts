@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -25,6 +26,7 @@ export interface ManagedGitHubPrsWorkspace {
   workspaceId: string;
   label: string;
   cwdRelative?: string;
+  preview?: boolean;
 }
 
 export interface ManagedSessionPrActions {
@@ -34,6 +36,7 @@ export interface ManagedSessionPrActions {
 
 export interface UseManagedGitHubPrsOptions {
   provider: ManagedAgentProvider;
+  workspaceId?: string;
   interactive: boolean;
   clientId: string;
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -47,6 +50,7 @@ export interface UseManagedGitHubPrsOptions {
 
 export function useManagedGitHubPrs({
   provider,
+  workspaceId: selectedWorkspaceId,
   interactive,
   clientId,
   t,
@@ -54,8 +58,19 @@ export function useManagedGitHubPrs({
   setListRevision,
   applyOpenSessionPrs,
 }: UseManagedGitHubPrsOptions) {
-  const [githubPrsWorkspace, setGithubPrsWorkspace] =
-    useState<ManagedGitHubPrsWorkspace>();
+  const api = provider.githubPrs?.preview;
+  const scope = useMemo(
+    () => ({ provider, clientId, selectedWorkspaceId, interactive, api }),
+    [provider, clientId, selectedWorkspaceId, interactive, api],
+  );
+  const [githubPrsWorkspace, setGithubPrsWorkspace] = useState<
+    ManagedGitHubPrsWorkspace & {
+      scope: typeof scope;
+      previewTrigger?: React.RefObject<HTMLElement | null>;
+      githubPrListCache?: boolean;
+    }
+  >();
+  useEffect(() => setGithubPrsWorkspace(undefined), [scope]);
   const [bindPrTarget, setBindPrTarget] =
     useState<ManagedAgentSessionSummary>();
   const [bindPrBusy, setBindPrBusy] = useState(false);
@@ -67,7 +82,6 @@ export function useManagedGitHubPrs({
   const requestToken = useRef(0);
   useEffect(() => {
     requestToken.current += 1;
-    setGithubPrsWorkspace(undefined);
     setBindPrTarget(undefined);
     setBindPrError(undefined);
     setBindPrBusy(false);
@@ -210,10 +224,32 @@ export function useManagedGitHubPrs({
     [handleRefreshSessionPrs, interactive, provider.githubPrs],
   );
 
+  const invalidatePreview = useCallback(() => {
+    setGithubPrsWorkspace((current) =>
+      current?.preview || current?.githubPrListCache ? undefined : current,
+    );
+  }, []);
   const openWorkspace =
     interactive && provider.githubPrs
-      ? (workspaceId: string, label: string, cwdRelative?: string) =>
-          setGithubPrsWorkspace({ workspaceId, label, cwdRelative })
+      ? (
+          workspaceId: string,
+          label: string,
+          cwdRelative?: string,
+          previewTrigger?: HTMLButtonElement,
+          githubPrListCache?: boolean,
+        ) => {
+          setGithubPrsWorkspace({
+            githubPrListCache,
+            previewTrigger: previewTrigger
+              ? { current: previewTrigger }
+              : githubPrsWorkspace?.previewTrigger,
+            workspaceId,
+            label,
+            cwdRelative,
+            preview: !!previewTrigger,
+            scope,
+          });
+        }
       : undefined;
 
   return {
@@ -221,7 +257,9 @@ export function useManagedGitHubPrs({
     storageKey: provider.storageKey,
     clientId,
     interactive,
-    githubPrsWorkspace,
+    githubPrsWorkspace:
+      githubPrsWorkspace?.scope === scope ? githubPrsWorkspace : undefined,
+    invalidatePreview,
     bindPrTriggerRef,
     bindPrTarget,
     bindPrBusy,

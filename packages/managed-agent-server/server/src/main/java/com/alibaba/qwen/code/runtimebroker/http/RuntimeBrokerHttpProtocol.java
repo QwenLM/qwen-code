@@ -805,7 +805,11 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             Boolean.parseBoolean(reconcile), true), spanExecutor(exchange)),
                     observation -> {
                         enrichSpanFromRecord(exchange, observation.getRecord());
-                        return observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        Map<String, Object> response = observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        if (service.isResumable(observation.getRecord())) {
+                            response.put("resumable", true);
+                        }
+                        return response;
                     });
             return;
         }

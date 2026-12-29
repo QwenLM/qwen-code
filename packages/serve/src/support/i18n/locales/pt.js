@@ -1810,6 +1810,9 @@ export default {
   'Background agent needs approval':
     'Agente em segundo plano precisa de aprovação',
   'from nested agent': 'do agent aninhado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" precisa da sua aprovação. Envie ou limpe sua entrada para responder.',
   'Approve or deny the request above': 'Aprove ou negue a solicitação acima',
   Running: 'Em execução',
   Pausing: 'Pausando',

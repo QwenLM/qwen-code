@@ -59,6 +59,30 @@ describe('managed workspace GitHub repository resolution guards', () => {
     );
   }
 
+  async function initLinkedWorktree(worktreeConfig = true) {
+    const ws = path.join(tmp, 'ws');
+    const mainDir = path.join(ws, 'main');
+    const wtDir = path.join(ws, 'wt');
+    await initRepo(mainDir, 'https://github.com/base/app.git');
+    git(
+      mainDir,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'init',
+    );
+    if (worktreeConfig) {
+      git(mainDir, 'config', 'extensions.worktreeConfig', 'true');
+    }
+    git(mainDir, 'worktree', 'add', '-q', '-b', 'wt-branch', wtDir);
+    return { ws, mainDir, wtDir };
+  }
+
   it('fails closed when a newline in a remote URL injects a git remote -v record', async () => {
     const ws = path.join(tmp, 'ws');
     await initRepo(ws, 'https://github.com/victim/repo.git');
@@ -371,25 +395,43 @@ describe('managed workspace GitHub repository resolution guards', () => {
     });
   });
 
-  it('honors worktree-scoped gh-resolved in a real linked worktree', async () => {
+  it.each([
+    ['mirror.git', 'url'],
+    ['mirrors/copy.git', 'url'],
+    ['./mirrors/copy.git', 'url'],
+    ['mirrors/copy.git', 'pushurl'],
+    ['file:///srv/mirror/copy.git', 'url'],
+    ['C:/mirrors/copy.git', 'url'],
+    ['C:\\mirrors\\copy.git', 'url'],
+  ])(
+    'ignores local upstream %s (%s) in favor of GitHub origin',
+    async (mirror, key) => {
+      const ws = path.join(tmp, 'ws');
+      await initRepo(ws, 'https://github.com/org/app.git');
+      if (key === 'pushurl') {
+        git(ws, 'config', 'remote.upstream.pushurl', mirror);
+      } else {
+        git(ws, 'remote', 'add', 'upstream', mirror);
+      }
+      expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+        kind: 'ok',
+        repo: 'github.com/org/app',
+      });
+    },
+  );
+
+  it('rejects a symlinked repository config', async () => {
     const ws = path.join(tmp, 'ws');
-    const mainDir = path.join(ws, 'main');
-    const wtDir = path.join(ws, 'wt');
-    await initRepo(mainDir, 'https://github.com/base/app.git');
-    git(
-      mainDir,
-      '-c',
-      'user.name=Test',
-      '-c',
-      'user.email=test@example.com',
-      'commit',
-      '-q',
-      '--allow-empty',
-      '-m',
-      'init',
-    );
-    git(mainDir, 'config', 'extensions.worktreeConfig', 'true');
-    git(mainDir, 'worktree', 'add', '-q', '-b', 'wt-branch', wtDir);
+    await initRepo(ws, 'https://github.com/org/app.git');
+    const config = path.join(ws, '.git', 'config');
+    const external = path.join(tmp, 'external.cfg');
+    await fs.rename(config, external);
+    await fs.symlink(external, config);
+    expect(findGitRootWithin(ws, ws).escaped).toBe(true);
+  });
+
+  it('honors worktree-scoped gh-resolved in a real linked worktree', async () => {
+    const { ws, wtDir } = await initLinkedWorktree();
     git(
       wtDir,
       'config',
@@ -411,5 +453,38 @@ describe('managed workspace GitHub repository resolution guards', () => {
       kind: 'ok',
       repo: 'github.com/forkuer/repo',
     });
+  });
+
+  it('resolves a linked worktree without worktreeConfig enabled', async () => {
+    const { ws, wtDir } = await initLinkedWorktree(false);
+    expect(await resolveRepo(findGitRootWithin(wtDir, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/base/app',
+    });
+  });
+
+  it('rejects includes and symlinked configs in a linked worktree', async () => {
+    const { ws, mainDir, wtDir } = await initLinkedWorktree();
+    const external = path.join(tmp, 'external.cfg');
+    await fs.writeFile(external, '');
+    git(wtDir, 'config', '--worktree', 'include.path', external);
+    expect(await resolveRepo(findGitRootWithin(wtDir, ws))).toEqual({
+      kind: 'unresolved',
+    });
+
+    git(wtDir, 'config', '--worktree', '--unset', 'include.path');
+    const shared = path.join(mainDir, '.git', 'config');
+    await fs.rename(shared, external);
+    await fs.symlink(external, shared);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(true);
+    await fs.unlink(shared);
+    await fs.rename(external, shared);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(false);
+
+    const gitDir = git(wtDir, 'rev-parse', '--absolute-git-dir').trim();
+    const config = path.join(gitDir, 'config.worktree');
+    await fs.rename(config, external);
+    await fs.symlink(external, config);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(true);
   });
 });

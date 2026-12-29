@@ -548,6 +548,44 @@ export async function cleanupOldRunLogDirs(
     } catch (error) {
       if (errnoCode(error) === 'ENOENT') result.skipped++;
       else result.errors++;
+      continue;
+    }
+    const auditsDir = path.join(options.logsDir, 'audits');
+    try {
+      const auditsStat = await lstat(auditsDir);
+      if (!auditsStat.isDirectory() || auditsStat.isSymbolicLink()) continue;
+      const realAuditsDir = await safeRealpath(auditsDir);
+      if (!realAuditsDir) {
+        result.errors++;
+        continue;
+      }
+      const auditDir = path.join(auditsDir, name);
+      try {
+        const auditStat = await lstat(auditDir);
+        if (!auditStat.isDirectory() || auditStat.isSymbolicLink()) continue;
+      } catch (error) {
+        if (errnoCode(error) === 'ENOENT') continue;
+        result.errors++;
+        continue;
+      }
+      const auditOutcome = await verifyNoSymlinkAncestors(
+        auditsDir,
+        realAuditsDir,
+        auditDir,
+      );
+      if (auditOutcome !== 'ok') {
+        if (auditOutcome === 'error') result.errors++;
+        continue;
+      }
+      try {
+        await rm(auditDir, { recursive: true, force: false });
+        result.removed++;
+        result.removedPaths.push(auditDir);
+      } catch (error) {
+        if (errnoCode(error) !== 'ENOENT') result.errors++;
+      }
+    } catch (error) {
+      if (errnoCode(error) !== 'ENOENT') result.errors++;
     }
   }
   return result;

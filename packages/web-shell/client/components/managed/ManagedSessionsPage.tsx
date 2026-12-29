@@ -135,6 +135,11 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import {
+  resolveManagedGitSession,
+  useManagedGitCatalog,
+} from './managed-git-session';
+import { useManagedGitDialog } from './use-managed-git-dialog';
+import {
   ManagedStandaloneWorkspaceBinding,
   useManagedSessionHeaderWorkspaceDisplay,
 } from './ManagedSessionWorkspaceBadges';
@@ -794,6 +799,9 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
+  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
+  const { gitCatalog, recordGitPage, clearGitCatalog } =
+    useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
     ManagedAgentSessionSummary[]
   >([]);
@@ -967,6 +975,8 @@ function ManagedSessionsContent({
   outputTargetRef.current = outputTarget;
   useEffect(() => {
     outputTriggerRef.current = null;
+  }, [provider, sessionId, hasAnyRightPanelSurface]);
+  useEffect(() => {
     if (!sessionId || !hasAnyRightPanelSurface) {
       restoredPanelRef.current = null;
       setOutputTarget(undefined);
@@ -1092,6 +1102,7 @@ function ManagedSessionsContent({
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
   const githubPrs = useManagedGitHubPrs({
     provider,
+    workspaceId,
     interactive,
     clientId,
     t,
@@ -1109,18 +1120,11 @@ function ManagedSessionsContent({
       t('managed.truncated'),
     );
   }, [provider, sessionId, clientId, t]);
-  const openResult = useCallback(
+  const openTranscriptResult = useCallback(
     (itemId: string) => {
-      if (!sessionId) return;
-      captureOutputTrigger();
-      setDeliverablePanelState(undefined);
-      setOutputTarget({
-        sessionId,
-        itemId,
-        requestId: ++outputRequestSeq.current,
-      });
+      if (sessionId) openRightPanel({ sessionId, itemId });
     },
-    [captureOutputTrigger, sessionId],
+    [openRightPanel, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
@@ -1233,6 +1237,18 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
+  const { openGit, gitDialog } = useManagedGitDialog({
+    provider,
+    workspaceId,
+    sessionId,
+    interactive,
+    findSession: (id) => {
+      const target =
+        lifecycleSummaries.find((s) => s.sessionId === id) ??
+        unfilteredSessions.find((s) => s.sessionId === id);
+      return resolveManagedGitSession(target, gitCatalog.get(id));
+    },
+  });
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
@@ -1320,6 +1336,11 @@ function ManagedSessionsContent({
       }
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
+      }
+      onGit={
+        openGit && session.workspace
+          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
+          : undefined
       }
       {...githubPrs.sessionActions(session)}
       onExport={
@@ -2000,6 +2021,12 @@ function ManagedSessionsContent({
       titleQuery: rawListQuery,
     };
     if (searchSuppressed) {
+      if (
+        prevListScope.current &&
+        (prevListScope.current.provider !== provider ||
+          prevListScope.current.clientId !== clientId)
+      )
+        clearGitCatalog();
       prevListScope.current = scope;
       setListLoading(false);
       return;
@@ -2019,7 +2046,10 @@ function ManagedSessionsContent({
     listBusy.current = false;
     if (!preserveSessions) {
       setSessions([]);
-      if (catalogChanged) setUnfilteredSessions([]);
+      if (catalogChanged) {
+        setUnfilteredSessions([]);
+        clearGitCatalog();
+      }
       setSettledListQuery('');
       setSearchState(EMPTY_MANAGED_SEARCH_STATE);
       setListLoaded(false);
@@ -2047,6 +2077,7 @@ function ManagedSessionsContent({
               ? replaceManagedSessionCatalog(current, page.sessions)
               : mergeManagedSessionCatalog(current, page.sessions),
           );
+          recordGitPage(page.sessions);
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
           setSearchState({
             matches: page.searchMatches,
@@ -2083,6 +2114,8 @@ function ManagedSessionsContent({
   }, [
     gateway,
     provider,
+    recordGitPage,
+    clearGitCatalog,
     clientId,
     listRevision,
     archiveState,
@@ -2240,6 +2273,7 @@ function ManagedSessionsContent({
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      recordGitPage(page.sessions);
       setSessions((current) => [
         ...new Map(
           [
@@ -3256,7 +3290,9 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
+          onOpenGit={openGit}
           onOpenGitHubPrs={githubPrs.openWorkspace}
+          onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3542,6 +3578,7 @@ function ManagedSessionsContent({
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>
@@ -3560,6 +3597,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
+      {gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
@@ -4050,7 +4088,7 @@ function ManagedSessionsContent({
                   tailKey: 'managed-pending-discard',
                   onToolResultOpen:
                     summary?.capabilities.artifacts && provider.toolResults
-                      ? openResult
+                      ? openTranscriptResult
                       : undefined,
                   turnArtifacts:
                     deliverablesByTurn.size > 0
@@ -4158,7 +4196,8 @@ function ManagedSessionsContent({
                   approvals.action && managedActionKey(approvals.action)
                 }
                 questionKey={
-                  approvals.action && managedActionKey(approvals.action)
+                  approvals.action &&
+                  `${managedActionKey(approvals.action)}:${approvals.questionRetry}`
                 }
                 planExecutionMode={
                   approvals.action?.sessionId === sessionId &&
@@ -4981,6 +5020,8 @@ function ManagedSessionsContent({
               provider={provider}
               files={panelFiles}
               capabilities={panelCapabilities}
+              messages={messages}
+              transcriptState={chatController.transcriptState}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
@@ -4991,6 +5032,13 @@ function ManagedSessionsContent({
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
+              onOpenResult={(itemId) =>
+                setOutputTarget({
+                  sessionId,
+                  itemId,
+                  requestId: ++outputRequestSeq.current,
+                })
+              }
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               interactive={interactive}

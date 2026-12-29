@@ -796,6 +796,35 @@ describe('composer tag input annotations', () => {
       { type: 'text', text: ' @two' },
     ]);
   });
+
+  it('never marks local-device file references as remote workspace previews', () => {
+    expect(
+      isPreviewableFileComposerTag({
+        id: 'local-file:dir:README.md',
+        kind: 'file',
+        label: 'dir/README.md · On device',
+        value: 'dir/README.md · On device',
+        serialized: '@local-files/README.md',
+        metadata: {
+          fileKind: 'file',
+          filePath: 'README.md',
+          localFile: {
+            source: 'local-device',
+            rootName: 'dir',
+            path: 'README.md',
+          },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isPreviewableFileComposerTag({
+        id: 'file:@README.md',
+        kind: 'file',
+        value: 'README.md',
+        metadata: { fileKind: 'file', filePath: 'README.md' },
+      }),
+    ).toBe(true);
+  });
 });
 
 describe('normalizeDraftTags', () => {

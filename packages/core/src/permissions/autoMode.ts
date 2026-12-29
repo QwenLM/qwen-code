@@ -17,7 +17,8 @@ import path from 'node:path';
 import type { Content } from '@google/genai';
 import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
-import { ApprovalMode, type Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import {
   getAllMemoryFilenames,
@@ -58,6 +59,7 @@ import {
   evaluateShellAutoReview,
   hasExecutableGitAmend,
   hasProtectedShellWrite,
+  hasUncertainShellGuardMatch,
 } from './auto-shell-review.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -724,6 +726,7 @@ export function formatClassifierBlockMessage(
 
 export interface EvaluateAutoModeInput {
   ctx: PermissionCheckContext;
+  hasSessionAccess?: (target: string) => Promise<boolean>;
   /** True when a user-provided `permissions.ask` rule matched this call. */
   pmForcedAsk: boolean;
   /** True when the tool invocation explicitly requires AUTO classifier review. */
@@ -814,7 +817,8 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       filePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath) &&
+      !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
@@ -823,7 +827,8 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       readFilePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath) &&
+      !(await input.hasSessionAccess?.(readFilePath))
     ) {
       return { via: 'fallback', reason: 'external_read' };
     }
@@ -860,12 +865,32 @@ export async function evaluateAutoMode(
         message: formatAutoModeMessage('safety_check'),
       };
     }
+    if (
+      collected.uncertainGuardInputs.length > 0 &&
+      hasUncertainShellGuardMatch(
+        collected.uncertainGuardInputs,
+        command,
+        input.ctx.cwd ?? input.config.getCwd(),
+        userPrompt,
+      )
+    ) {
+      return {
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message:
+          'AUTO could not verify which parts of this shell command execute.',
+      };
+    }
     if (input.pmForcedAsk) {
       return { via: 'fallback', reason: 'ask_rule' };
     }
     if (
       input.ctx.cwd &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+      !input.config
+        .getWorkspaceContext()
+        .isPathWithinWorkspace(input.ctx.cwd) &&
+      !(await input.hasSessionAccess?.(input.ctx.cwd))
     ) {
       return { via: 'fallback', reason: 'external_directory' };
     }
@@ -873,7 +898,8 @@ export async function evaluateAutoMode(
     return { via: 'fallback', reason: 'ask_rule' };
   } else if (
     input.ctx.cwd &&
-    !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+    !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd) &&
+    !(await input.hasSessionAccess?.(input.ctx.cwd))
   ) {
     return { via: 'fallback', reason: 'external_directory' };
   }

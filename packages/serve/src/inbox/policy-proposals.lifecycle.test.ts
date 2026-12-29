@@ -251,6 +251,28 @@ function createHarness(options?: {
   };
 }
 describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scope superseding, and races', () => {
+  it('preserves a paused execution model when rolling back a policy', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine()).created;
+    h.service.decide(proposal!.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+    });
+    const view = h.settingsService.current();
+    vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...view,
+      settings: { ...view.settings, mode: 'off' },
+      unavailableModels: { mode: 'off', executionModelServiceId: 'removed' },
+    });
+    h.service.rollback(proposal!.id, { settingsRevision: view.revision });
+    expect(h.state.settings).toEqual(
+      makeSettings({
+        mode: 'off',
+        executionModelServiceId: 'removed',
+      }),
+    );
+  });
   it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
     const h = createHarness();
     h.addEpisodes(3, dismissTurn);

@@ -442,7 +442,7 @@ function parse<T>(check: Check<T>) {
 }
 
 function createLearningValidators() {
-  const { isPolicy, isView } = schedulerValidators();
+  const { isPolicy, isStrictView } = schedulerValidators();
   const text = (v: unknown): v is string => typeof v === 'string';
   const id = (v: unknown): v is string =>
     text(v) && v.length > 0 && !/\p{Cc}/u.test(v);
@@ -691,14 +691,14 @@ function createLearningValidators() {
     object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
-      settingsView: optional(isView),
+      settingsView: optional(isStrictView),
     });
 
   const rollbackCheck = (proposalId: string) =>
     object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
-      settingsView: isView,
+      settingsView: isStrictView,
     });
 
   return {
@@ -740,7 +740,7 @@ function createLearningValidators() {
     manageApplyResult: parse(
       object({
         applied: (v): v is true => v === true,
-        settingsView: optional(isView),
+        settingsView: optional(isStrictView),
         proposal: optional(proposal),
       }),
     ),
