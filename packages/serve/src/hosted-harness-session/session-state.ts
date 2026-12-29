@@ -167,6 +167,7 @@ export interface HostedSession {
   recoveryCancelPromptId?: string;
   toolProfile?: HostedWorkspaceToolProfile | typeof HOSTED_MCP_PROFILE;
   foregroundOnly?: boolean;
+  askUserQuestionEnabled?: boolean;
   publicChildAgentsVersion?: 1;
   externalPackageChildren?: true;
   publicChildModelRoute?: PublicChildModelRoute;

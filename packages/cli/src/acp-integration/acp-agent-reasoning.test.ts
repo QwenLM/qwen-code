@@ -1212,17 +1212,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(switchModel).toHaveBeenCalledWith('api-key', 'qwen3.7-plus');
-      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledOnce();
       expect(
-        lastSessionMock!.reloadReasoningSelection.mock.invocationCallOrder[0],
+        lastSessionMock!.reloadReasoningForModelChange,
+      ).toHaveBeenCalledOnce();
+      expect(
+        lastSessionMock!.reloadReasoningForModelChange.mock
+          .invocationCallOrder[0],
       ).toBeGreaterThan(switchModel.mock.invocationCallOrder[0]);
 
       reasoningEffort = 'low';
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(switchModel).toHaveBeenCalledOnce();
-      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledTimes(
-        2,
-      );
+      expect(
+        lastSessionMock!.reloadReasoningForModelChange,
+      ).toHaveBeenCalledOnce();
+      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledOnce();
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

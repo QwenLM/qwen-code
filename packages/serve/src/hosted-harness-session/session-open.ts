@@ -728,6 +728,15 @@ export function registerHostedSessionOpenRoutes({
       error(res, 400, 'invalid_hosted_foreground_only');
       return;
     }
+    const requestedAskUserQuestionEnabled = body?.['askUserQuestionEnabled'];
+    if (
+      requestedAskUserQuestionEnabled !== undefined &&
+      typeof requestedAskUserQuestionEnabled !== 'boolean'
+    ) {
+      error(res, 400, 'invalid_hosted_ask_user_question_enabled');
+      return;
+    }
+    let askUserQuestionEnabled = requestedAskUserQuestionEnabled !== false;
     if (
       foregroundOnly &&
       ((toolProfile !== undefined &&
@@ -908,6 +917,17 @@ export function registerHostedSessionOpenRoutes({
     ) {
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
+    const matchesResidentScope = (session: HostedSession) => {
+      const key = session.managed.authority.sessionHeader.sessionKey;
+      const initial = session.storeDescriptor;
+      return (
+        key.sessionId === sessionId &&
+        key.tenantId === store.tenantId &&
+        key.workspaceId === store.workspaceId &&
+        key.tenantId === initial.tenantId &&
+        key.workspaceId === initial.workspaceId
+      );
+    };
     let resident = sessions.get(sessionId);
     let cancelledIngest: HostedEventIngest | undefined;
     if (
@@ -939,11 +959,7 @@ export function registerHostedSessionOpenRoutes({
         return error(res, 409, 'hosted_harness_placement_mismatch');
       if (body?.['lineage'] !== undefined && body['lineage'] !== null)
         return error(res, 400, 'invalid_hosted_lineage');
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      )
+      if (!matchesResidentScope(resident))
         return error(res, 409, 'hosted_session_already_attached');
       if (resident.storeBaseUrl !== store.baseUrl)
         return error(res, 409, 'hosted_session_store_mismatch');
@@ -980,6 +996,14 @@ export function registerHostedSessionOpenRoutes({
       resident &&
       requestedForegroundOnly !== undefined &&
       (resident.foregroundOnly === true) !== foregroundOnly
+    ) {
+      error(res, 409, 'hosted_tool_profile_conflict');
+      return;
+    }
+    if (
+      resident &&
+      requestedAskUserQuestionEnabled !== undefined &&
+      (resident.askUserQuestionEnabled !== false) !== askUserQuestionEnabled
     ) {
       error(res, 409, 'hosted_tool_profile_conflict');
       return;
@@ -1036,11 +1060,7 @@ export function registerHostedSessionOpenRoutes({
         return error(res, 400, 'invalid_mcp_management_attachment');
       if (!resident || resident.recoveryCleanupOnly)
         return error(res, 409, 'hosted_mcp_session_load_required');
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      )
+      if (!matchesResidentScope(resident))
         return error(res, 409, 'hosted_session_already_attached');
       if (resident.storeBaseUrl !== store.baseUrl)
         return error(res, 409, 'hosted_session_store_mismatch');
@@ -1078,11 +1098,9 @@ export function registerHostedSessionOpenRoutes({
     }
     const takeoverFlags = passiveRecovery || driveRecovery;
     if (resident && typeof cancellationPromptId === 'string') {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
       const definition = resident.definition;
       if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId ||
+        !matchesResidentScope(resident) ||
         resident.storeBaseUrl !== store.baseUrl ||
         (toolProfile !== undefined && toolProfile !== resident.toolProfile) ||
         JSON.stringify(definition?.['mcpServers']) !==
@@ -1138,10 +1156,8 @@ export function registerHostedSessionOpenRoutes({
       resident &&
       (cleanupPromptId !== undefined || resident.recoveryCleanupOnly)
     ) {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
       if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId ||
+        !matchesResidentScope(resident) ||
         resident.storeBaseUrl !== store.baseUrl ||
         resident.active ||
         resident.hooksBusy ||
@@ -1277,6 +1293,7 @@ export function registerHostedSessionOpenRoutes({
     }
     if (resident !== undefined && lifecycle) {
       if (
+        !matchesResidentScope(resident) ||
         !isDeepStrictEqual(store, resident.storeDescriptor) ||
         toolProfile !== resident.toolProfile ||
         (mcpServers !== undefined &&
@@ -1330,11 +1347,7 @@ export function registerHostedSessionOpenRoutes({
     // continue for. A drifted Session Store address is the caller's own
     // lookup failing, so it answers a retryable conflict with its own code.
     if (resident !== undefined && !create) {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      ) {
+      if (!matchesResidentScope(resident)) {
         error(res, 409, 'hosted_session_already_attached');
         return;
       }
@@ -2073,6 +2086,9 @@ export function registerHostedSessionOpenRoutes({
                   ...(userInstructionsRef ? { userInstructionsRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
+                  ...(askUserQuestionEnabled
+                    ? {}
+                    : { askUserQuestionEnabled: false }),
                   ...(mcpServers ? { mcpServers } : {}),
                   ...(hookCatalog ? { hookCatalog } : {}),
                   ...(isHostedWorkspaceShellProfile(toolProfile) ||
@@ -2274,7 +2290,12 @@ export function registerHostedSessionOpenRoutes({
         (definition?.['foregroundOnly'] !== undefined &&
           typeof definition['foregroundOnly'] !== 'boolean') ||
         (requestedForegroundOnly !== undefined &&
-          foregroundOnly !== (definition?.['foregroundOnly'] === true))
+          foregroundOnly !== (definition?.['foregroundOnly'] === true)) ||
+        (definition?.['askUserQuestionEnabled'] !== undefined &&
+          typeof definition['askUserQuestionEnabled'] !== 'boolean') ||
+        (requestedAskUserQuestionEnabled !== undefined &&
+          askUserQuestionEnabled !==
+            (definition?.['askUserQuestionEnabled'] !== false))
       ) {
         await managed.close();
         error(res, 409, 'hosted_tool_profile_conflict');
@@ -2308,6 +2329,7 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       foregroundOnly = definition?.['foregroundOnly'] === true;
+      askUserQuestionEnabled = definition?.['askUserQuestionEnabled'] !== false;
       if (
         !create &&
         toolProfile === undefined &&
@@ -2449,6 +2471,7 @@ export function registerHostedSessionOpenRoutes({
         ...(childSnapshots ? { childSnapshots: true } : {}),
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
+        ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
         ...((isHostedWorkspaceShellProfile(toolProfile) ||
           isHostedWorkspaceExternalShellProfile(toolProfile)) &&
         captureBytes !== undefined

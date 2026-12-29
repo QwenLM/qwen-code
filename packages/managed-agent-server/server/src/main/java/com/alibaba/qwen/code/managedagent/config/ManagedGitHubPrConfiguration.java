@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionPrStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceGitHubCredentialStore;
@@ -13,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,6 +41,13 @@ public class ManagedGitHubPrConfiguration {
     }
 
     @Bean
+    public ManagedGitHubPrPreview managedGitHubPrPreview(WorkspaceGitHubCredentialStore credentials,
+            ObjectProvider<WorkspaceGitHubExecutor> executor,
+            @Value("${QWEN_MANAGED_GITHUB_PR_CI_PREVIEW:false}") boolean enabled) {
+        return new ManagedGitHubPrPreview(enabled, executor.getIfAvailable(), credentials, System::nanoTime);
+    }
+
+    @Bean
     public ManagedGitHubPrService managedGitHubPrService(
             ManagedAgentService sessions,
             ManagedWorkspaceRegistry workspaces,
@@ -47,6 +56,7 @@ public class ManagedGitHubPrConfiguration {
             ObjectProvider<WorkspaceGitHubExecutor> executorProvider,
             ObjectProvider<ManagedSessionStore> internalSessionsProvider,
             ManagedAgentProperties properties,
+            @Value("${QWEN_MANAGED_GITHUB_PR_LIST_CACHE:false}") boolean listCache,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
         return new ManagedGitHubPrService(
                 sessions,
@@ -56,6 +66,6 @@ public class ManagedGitHubPrConfiguration {
                 executorProvider.getIfAvailable(),
                 internalSessionsProvider.getIfAvailable(),
                 properties,
-                json);
+                json, listCache);
     }
 }

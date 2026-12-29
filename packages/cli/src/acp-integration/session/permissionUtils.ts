@@ -303,7 +303,12 @@ export function resolvePermissionOutcome(
   response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],
   confirmation: ToolCallConfirmationDetails,
-): { outcome: ToolConfirmationOutcome; answers?: Record<string, string> } {
+): {
+  outcome: ToolConfirmationOutcome;
+  answers?: Record<string, string>;
+  planApprovalId?: string;
+  grantSessionAccess?: boolean;
+} {
   if (response.outcome.outcome === 'cancelled') {
     return { outcome: ToolConfirmationOutcome.Cancel };
   }
@@ -316,6 +321,22 @@ export function resolvePermissionOutcome(
     throw new Error(
       `Permission response selected unoffered option: ${optionId}`,
     );
+  }
+  if (confirmation.type === 'plan' && optionId === 'execute_in_sub_session') {
+    const planApprovalId = response._meta?.['planApprovalId'];
+    if (typeof planApprovalId !== 'string' || !planApprovalId) {
+      throw new Error('Missing sub-session plan approval.');
+    }
+    return { outcome: ToolConfirmationOutcome.RestorePrevious, planApprovalId };
+  }
+  if (
+    optionId === 'allow_session_workspace' ||
+    optionId === 'allow_session_directory'
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      grantSessionAccess: true,
+    };
   }
   if (
     confirmation.type === 'ask_user_question' &&
@@ -434,6 +455,15 @@ export function toPermissionOptions(
           name: `Yes, restore previous mode (${confirmation.prePlanMode ?? 'default'})`,
           kind: 'allow_once',
         },
+        ...(confirmation.canExecuteInSubSession
+          ? [
+              {
+                optionId: 'execute_in_sub_session',
+                name: 'Implement in a new sub-session with only the plan',
+                kind: 'allow_once' as const,
+              },
+            ]
+          : []),
         {
           optionId: ToolConfirmationOutcome.ProceedAlways,
           name: 'Yes, and auto-accept edits',

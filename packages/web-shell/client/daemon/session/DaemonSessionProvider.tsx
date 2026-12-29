@@ -812,6 +812,11 @@ function projectSubagentToolUpdate(
         ...(taskDescription ? { taskDescription } : {}),
         ...(status ? { status } : {}),
         ...(isTaskExecutionMode(executionMode) ? { executionMode } : {}),
+        ...(rawOutput['executor'] === 'acp' ||
+        rawOutput['executor'] === 'codex' ||
+        rawOutput['executor'] === 'in-process'
+          ? { executor: rawOutput['executor'] }
+          : {}),
         ...(typeof rawOutput['subagentSessionReady'] === 'boolean'
           ? { subagentSessionReady: rawOutput['subagentSessionReady'] }
           : {}),
@@ -4109,7 +4114,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
+                configSnapshotCurrent && context && !context.unavailable
                   ? context
                   : (current.context ??
                     (context?.recovery
@@ -4128,13 +4133,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
-                // command list has already arrived on the stream.
+                // command list has already arrived on the stream or the engine
+                // marked the status method unavailable (`-32601`).
                 commands:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? commands
                     : current.commands,
                 skills:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? skills
                     : current.skills,
                 models:
@@ -4155,15 +4165,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
                 ...(configSnapshotCurrent && context !== undefined
-                  ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
-                    : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
-                        workflowModeStatus: 'syncing' as const,
-                      }
+                  ? context.unavailable
+                    ? current.workflowModeStatus === 'syncing'
+                      ? { workflowModeStatus: 'unknown' as const }
+                      : {}
+                    : isFreshEmptySession
+                      ? mapWorkflowMode(context.state.configOptions ?? [])
+                      : {
+                          ...mapWorkflowMode(context.state.configOptions ?? []),
+                          workflowModeStatus: 'syncing' as const,
+                        }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
+                  modelCurrent && context !== undefined && !context.unavailable
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
                 contextSummaryCount:
@@ -4738,10 +4752,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     const next =
                       policyConfigCurrent?.() && isConfigOwner()
                         ? updated?.sessionId === activeSession.sessionId
-                          ? applyConfigOptions(
-                              current,
-                              updated.state.configOptions ?? [],
-                            )
+                          ? updated.unavailable
+                            ? current.workflowModeStatus === 'syncing'
+                              ? {
+                                  ...current,
+                                  workflowModeStatus: 'unknown' as const,
+                                }
+                              : current
+                            : applyConfigOptions(
+                                current,
+                                updated.state.configOptions ?? [],
+                              )
                           : configReadSettled
                             ? {
                                 ...current,
@@ -4750,6 +4771,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                             : current
                         : current;
                     return updated?.sessionId === activeSession.sessionId &&
+                      !updated.unavailable &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {

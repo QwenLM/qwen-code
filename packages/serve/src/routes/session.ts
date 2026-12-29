@@ -100,6 +100,7 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
+import * as cwdInit from './session/initial-working-dir.js';
 import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
 import { registerSessionExternalRecordsRoute } from './session-external-records.js';
 import {
@@ -108,6 +109,10 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import {
+  resolveSessionModRow,
+  sessionStatus,
+} from './session-status-fallback.js';
 import {
   MAX_WORKSPACE_PATH_LENGTH,
   translateAndCheckAbsoluteWorkspacePath,
@@ -185,7 +190,9 @@ import {
   streamBtwSnapshots,
 } from '../btw-stream.js';
 import {
+  acpMethodNotFoundPayload,
   errorMessage,
+  isAcpMethodNotFoundError,
   type SendBridgeError,
 } from '../server/error-response.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
@@ -476,6 +483,8 @@ interface RegisterSessionRoutesDeps {
     workspaceCwd: string;
     sessionId: string;
   }) => void;
+  onFirstTurnSettled?: () => void;
+  handleFusedAttemptTurnLookup?: RequestHandler;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
@@ -2651,6 +2660,9 @@ export function registerSessionRoutes(
     if (initialDisplayName === null) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
+    const wd = cwdInit.parseInitialWorkingDir(body, workspaceCwd, runtime, res);
+    if (wd === null) return;
+    if (wd) sessionScope = 'thread';
 
     const parsedSessionId = parseCallerSuppliedSessionId(body['sessionId']);
     if (parsedSessionId.kind === 'invalid') {
@@ -2731,6 +2743,15 @@ export function registerSessionRoutes(
           runtimeWorkspaceCwd: workspaceCwd,
         }),
       );
+    const rollbackBranch = () =>
+      branchMeta
+        ? rollbackBranchCreation(
+            workspaceCwd,
+            branchMeta,
+            branchBaseCommit,
+            daemonLog,
+          )
+        : Promise.resolve();
 
     try {
       // ── Branch creation ────────────────────────────────────────────
@@ -3175,7 +3196,7 @@ export function registerSessionRoutes(
       // lack of a boundary. A failed read stays undefined (no boundary).
       const plainBaseCommit =
         !branchMeta && !worktreeMeta
-          ? await getHeadCommit(workspaceCwd).catch(() => undefined)
+          ? await cwdInit.resolvePlainBaseCommit(workspaceCwd, getHeadCommit)
           : undefined;
 
       assertRuntimeGenerationOpen?.();
@@ -3201,8 +3222,8 @@ export function registerSessionRoutes(
           worktreeAllowedRoots,
           failedSpawnTeardowns,
         ),
+        ...cwdInit.buildSpawnFields(wd, plainBaseCommit),
         ...(branchMeta ? { branch: branchMeta } : {}),
-        ...(plainBaseCommit ? { baseCommit: plainBaseCommit } : {}),
         ...(requestedSessionId !== undefined
           ? { sessionId: requestedSessionId }
           : {}),
@@ -3248,14 +3269,7 @@ export function registerSessionRoutes(
             'worktree removal failed during session_id_not_honored rollback',
           daemonLog,
         });
-        if (branchMeta) {
-          await rollbackBranchCreation(
-            workspaceCwd,
-            branchMeta,
-            branchBaseCommit,
-            daemonLog,
-          );
-        }
+        await rollbackBranch();
         res.status(500).json({
           error: 'Agent did not honor the requested session id',
           code: 'session_id_not_honored',
@@ -3384,14 +3398,7 @@ export function registerSessionRoutes(
                 });
               }
               // Roll back the branch if one was created for this session.
-              if (branchMeta) {
-                await rollbackBranchCreation(
-                  workspaceCwd,
-                  branchMeta,
-                  branchBaseCommit,
-                  daemonLog,
-                );
-              }
+              await rollbackBranch();
               logReleaseOutcome(
                 daemonLog,
                 'session reaped (client disconnected before response)',
@@ -3594,6 +3601,35 @@ export function registerSessionRoutes(
         }
       }
 
+      if (
+        wd &&
+        !(await cwdInit.finalizeAfterSpawn(
+          runtime.bridge,
+          session,
+          wd,
+          async () => {
+            const removed = await deleteCreatedSession(session.sessionId).catch(
+              () => false,
+            );
+            if (!removed) {
+              if (branchMeta) {
+                activeBranchSessions.set(workspaceCwd, session.sessionId);
+                inFlightBranchWorkspaces.delete(workspaceCwd);
+                daemonLog?.warn(
+                  'preserving branch after workingDir relocation failure',
+                  { sessionId: session.sessionId },
+                );
+              }
+              return;
+            }
+            await rollbackBranch();
+          },
+          res,
+          daemonLog,
+        ))
+      )
+        return;
+
       if (branchMeta) {
         activeBranchSessions.set(workspaceCwd, session.sessionId);
         inFlightBranchWorkspaces.delete(workspaceCwd);
@@ -3620,14 +3656,7 @@ export function registerSessionRoutes(
       }
       // Roll back the branch if spawn failed — switch back to the base
       // branch and delete the newly created one.
-      if (branchMeta) {
-        await rollbackBranchCreation(
-          workspaceCwd,
-          branchMeta,
-          branchBaseCommit,
-          daemonLog,
-        );
-      }
+      await rollbackBranch();
       // A definite startup-config rejection already closed the live
       // session in the bridge, but the recording the spawn persisted
       // survives — and reserveCreate would answer every retry of the
@@ -3694,17 +3723,16 @@ export function registerSessionRoutes(
         });
       }
       if (
-        worktreeMeta &&
         !spawnCompleted &&
-        wtInit.sendWorktreeInitialCwdRejectionResponse(
+        cwdInit.handleSpawnInitialCwdRejection(
           res,
-          worktreeMeta,
           err,
+          worktreeMeta,
+          wd,
           daemonLog,
         )
-      ) {
+      )
         return;
-      }
       // Only the plain creation path can promise that the initialize
       // handshake preceded every durable mutation: `branch`/`worktree`
       // bodies mutate git BEFORE spawn, and their rollback above is
@@ -3945,6 +3973,14 @@ export function registerSessionRoutes(
           onWorkspaceResolved: (cwd) => setDaemonTelemetryWorkspace(res, cwd),
         });
         if (outcome.kind === 'cancelled') return;
+        if (action === 'load') {
+          res.once('finish', () => {
+            const ack = runtime.bridge.ackRecoveredShells?.(
+              outcome.session.sessionId,
+            );
+            if (ack) void ack.catch(() => undefined);
+          });
+        }
         res
           .status(200)
           .json(redactSdkSurfaceReplay(outcome.session, runtime.trusted));
@@ -4705,6 +4741,7 @@ export function registerSessionRoutes(
                   sessionId: targetSessionId,
                   workspaceCwd: runtime.workspaceCwd,
                   historyReplay: 'response',
+                  deferShellAck: true,
                   ...(clientId !== undefined ? { clientId } : {}),
                 });
                 restored = {
@@ -4748,6 +4785,11 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
+                res.once('finish', () => {
+                  const ack =
+                    runtime.bridge.ackRecoveredShells?.(targetSessionId);
+                  if (ack) void ack.catch(() => undefined);
+                });
                 res.status(201).json(redactSdkSurfaceReplay(restored, true));
                 return;
               } catch (error) {
@@ -4798,6 +4840,7 @@ export function registerSessionRoutes(
                 const errorKind = (error as { data?: { errorKind?: unknown } })
                   .data?.errorKind;
                 const settledPrecommitFailure =
+                  isAcpMethodNotFoundError(error) ||
                   error instanceof BranchWhilePromptActiveError ||
                   error instanceof BridgeChannelQuarantinedError ||
                   error instanceof InvalidClientIdError ||
@@ -5436,7 +5479,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/context',
       async (_req, res, sessionId, runtime) => {
-        const status = await runtime.bridge.getSessionContextStatus(sessionId);
+        const status = await sessionStatus(runtime).context(sessionId);
         res
           .status(200)
           .json(
@@ -5454,7 +5497,7 @@ export function registerSessionRoutes(
       'GET /session/:id/context-usage',
       async (req, res, sessionId, runtime) => {
         res.status(200).json(
-          await runtime.bridge.getSessionContextUsageStatus(sessionId, {
+          await sessionStatus(runtime).contextUsage(sessionId, {
             detail: req.query['detail'] === 'true',
           }),
         );
@@ -5470,7 +5513,7 @@ export function registerSessionRoutes(
         sendSessionStatsConditional(
           req,
           res,
-          await runtime.bridge.getSessionStatsStatus(sessionId),
+          await sessionStatus(runtime).stats(sessionId),
         );
       },
     ),
@@ -5513,7 +5556,7 @@ export function registerSessionRoutes(
       'GET /session/:id/supported-commands',
       async (_req, res, sessionId, runtime) => {
         const status =
-          await runtime.bridge.getSessionSupportedCommandsStatus(sessionId);
+          await sessionStatus(runtime).supportedCommands(sessionId);
         res
           .status(200)
           .json(
@@ -5530,7 +5573,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/tasks',
       async (req, res, sessionId, runtime) => {
-        const status = await runtime.bridge.getSessionTasksStatus(sessionId, {
+        const status = await sessionStatus(runtime).tasks(sessionId, {
           // Same fail-closed shape as the workflow control surfaces:
           // opting in here leaks strictly more than the redacted
           // supported-commands surface on an untrusted workspace.
@@ -5605,9 +5648,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/agents',
       async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionAgentsStatus(sessionId));
+        res.status(200).json(await sessionStatus(runtime).agents(sessionId));
       },
     ),
   );
@@ -5633,7 +5674,7 @@ export function registerSessionRoutes(
         res
           .status(200)
           .json(
-            await runtime.bridge.getSessionAgentTrace(sessionId, rootAgentId),
+            await sessionStatus(runtime).agentTrace(sessionId, rootAgentId),
           );
       },
     ),
@@ -5658,7 +5699,7 @@ export function registerSessionRoutes(
           .status(200)
           .json(
             runtime.trusted
-              ? await runtime.bridge.getSessionSavedWorkflow(sessionId, name)
+              ? await sessionStatus(runtime).savedWorkflow(sessionId, name)
               : { v: 1, sessionId, name, workflow: null },
           );
       },
@@ -5670,9 +5711,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/lsp',
       async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionLspStatus(sessionId));
+        res.status(200).json(await sessionStatus(runtime).lsp(sessionId));
       },
     ),
   );
@@ -5838,9 +5877,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/resources',
       async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionResourcesStatus(sessionId));
+        res.status(200).json(await sessionStatus(runtime).resources(sessionId));
       },
     ),
   );
@@ -5851,7 +5888,7 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/hooks',
       async (req, res, sessionId, runtime) => {
-        const status = await runtime.bridge.getSessionHooksStatus(sessionId, {
+        const status = await sessionStatus(runtime).hooks(sessionId, {
           includeHealth: req.query['includeHealth'] === 'true',
         });
         res.status(200).json(sanitizeChildHooksStatus(status));
@@ -5866,7 +5903,7 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        const result = await runtime.bridge.getSessionSources(
+        const result = await sessionStatus(runtime).sources(
           sessionId,
           clientId !== undefined ? { clientId } : undefined,
         );
@@ -6648,8 +6685,11 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/goal',
       async (_req, res, sessionId, runtime) => {
-        const goal = await runtime.bridge.getSessionGoal(sessionId);
-        res.status(200).json({ snapshot: goal.snapshot });
+        const goal = await sessionStatus(runtime).goal(sessionId);
+        res.status(200).json({
+          snapshot: goal.snapshot,
+          ...(goal.readOnly ? { readOnly: true as const } : {}),
+        });
       },
     ),
   );
@@ -7346,14 +7386,13 @@ export function registerSessionRoutes(
           }
           abort.signal.throwIfAborted();
           runtime.generationGuard?.assertOpen();
-          const primedTailUuid =
+          const primedTailUuid = await cwdInit.resolvePromptPrimedTailUuid(
+            runtime.bridge,
+            sessionId,
             idempotencyKey !== undefined &&
-            findPromptReceipt(receiptScope, idempotencyKey) !== undefined
-              ? undefined
-              : await prefetchBridgeTranscriptTailUuid(
-                  runtime.bridge,
-                  sessionId,
-                );
+              findPromptReceipt(receiptScope, idempotencyKey) !== undefined,
+            prefetchBridgeTranscriptTailUuid,
+          );
           abort.signal.throwIfAborted();
           runtime.generationGuard?.assertOpen();
           if (hasIncompatibleReceipt()) {
@@ -7426,6 +7465,10 @@ export function registerSessionRoutes(
           });
           return;
         }
+        cwdInit.notifyFirstTurnSettled(
+          admission.settled,
+          deps.onFirstTurnSettled,
+        );
         recordInputHistory();
         recordPromptLinkSent(admission.promptId);
         res.status(202).json({
@@ -7569,6 +7612,16 @@ export function registerSessionRoutes(
           }
         } catch (err) {
           if (!abort.signal.aborted && !res.destroyed) {
+            if (isAcpMethodNotFoundError(err)) {
+              await write(
+                formatGenerationSse('error', {
+                  type: 'error',
+                  code: 'not_implemented',
+                  message: acpMethodNotFoundPayload(err).error,
+                }),
+              ).catch(() => undefined);
+              return;
+            }
             daemonLog?.error(
               'session generation failed',
               err instanceof Error ? err : new Error(String(err)),
@@ -10283,7 +10336,7 @@ export function registerSessionRoutes(
             };
           },
         );
-        res.status(200).json(await answer);
+        res.status(200).json(await resolveSessionModRow(answer));
       },
     ),
   );
@@ -10768,6 +10821,9 @@ export function registerSessionRoutes(
 
   app.get(
     '/session/:id/turns/:promptId',
+    ...(deps.handleFusedAttemptTurnLookup
+      ? [deps.handleFusedAttemptTurnLookup]
+      : []),
     withOwnerReadSession(
       'GET /session/:id/turns/:promptId',
       async (req, res, sessionId, runtime) => {
@@ -10910,7 +10966,9 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/message-groups',
       async (_req, res, sessionId, runtime) => {
-        res.status(200).json(await runtime.bridge.getMessageGroups(sessionId));
+        res
+          .status(200)
+          .json(await sessionStatus(runtime).messageGroups(sessionId));
       },
     ),
   );
@@ -10958,7 +11016,8 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/rewind/snapshots',
       async (_req, res, sessionId, runtime) => {
-        const response = await runtime.bridge.getRewindSnapshots(sessionId);
+        const response =
+          await sessionStatus(runtime).rewindSnapshots(sessionId);
         if (daemonLog) {
           daemonLog.info('rewind snapshots loaded', {
             sessionId,

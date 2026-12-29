@@ -20,6 +20,7 @@ const KEYS_ON_THE_WIRE = {
   DESKTOP_PROJECT_CAPABILITY: 'qwen.desktopProject',
   MOD_ROWS_CLIENT_CAPABILITY: 'qwen.modRows',
   SAME_HOST_STAGING_CAPABILITY_META_KEY: 'qwenSameHostStaging',
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY: 'qwen.recoveredShellReportsAck',
   EXTERNAL_TOOL_GUARD_READY_META_KEY: 'qwen-code/external-tool-guard-ready',
   SESSION_SOURCE_META_KEY: 'qwen.session.source',
   SESSION_EXECUTION_ENGINE_META_KEY: 'qwen.session.executionEngine',

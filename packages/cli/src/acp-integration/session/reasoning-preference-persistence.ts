@@ -216,15 +216,17 @@ export interface ReasoningPersistenceSession {
   seedReasoningDefault(
     effort: ReasoningEffort,
   ): PersistedReasoningScope | undefined;
-  setSessionReasoningSelection(selection: ReasoningSelection | undefined): void;
+  setSessionReasoningSelection(
+    selection: ReasoningSelection | undefined,
+  ): void | Promise<void>;
 }
 
-export function commitSessionReasoningPersistence(options: {
+export async function commitSessionReasoningPersistence(options: {
   session: ReasoningPersistenceSession;
   selected: ReasoningSelection;
   meta: Record<string, unknown> | undefined;
   tierSelected: boolean;
-}): { persisted: boolean; _meta?: Record<string, unknown> } {
+}): Promise<{ persisted: boolean; _meta?: Record<string, unknown> }> {
   const { session, selected, meta, tierSelected } = options;
   const persist = meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
   let persistedScope: PersistedReasoningScope | undefined;
@@ -236,7 +238,7 @@ export function commitSessionReasoningPersistence(options: {
     settingsKey = saved?.settingsKey;
     persisted = saved?.persisted !== false;
   }
-  session.setSessionReasoningSelection(selected);
+  await session.setSessionReasoningSelection(selected);
   if (
     !persisted &&
     meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true

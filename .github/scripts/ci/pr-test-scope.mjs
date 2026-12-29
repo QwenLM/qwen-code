@@ -9,7 +9,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
 import {
-  SATELLITE_ONLY_ROOTS,
+  CI_META_READ_EXACT,
+  CI_META_READ_PREFIXES,
+  CI_PROFILES,
+  classifyChangedFiles,
   isInertMarkdownFile,
   isJavaOnlyFile,
   isSatelliteOnlyFile,
@@ -22,40 +25,24 @@ const VALID_CHANGE_STATUSES = new Set([
   'renamed',
 ]);
 
-// Product files directly read by CI/workflow/helper meta-tests. Touching any of
-// these keeps CI meta-tests enabled.
-const CI_META_READ_PREFIXES = [
-  'packages/core/src/skills/bundled/autofix-pr/',
-  'packages/core/src/skills/bundled/review/',
-  'packages/serve/src/support/commands/autofix-pr/',
-  'packages/browser-use/scripts/',
-  'packages/chrome-extension/config/',
-  'packages/chrome-extension/scripts/',
-  'integrations/generated-ui/scripts/',
-  'integrations/test-failure-explorer/scripts/',
-  'packages/managed-agent-server/',
-  'packages/sdk-java/',
-  'integration-tests/',
-  'packages/web-shell/client/e2e/visuals/',
-  ...SATELLITE_ONLY_ROOTS,
-];
-
-const CI_META_READ_EXACT = new Set([
-  'packages/web-shell/client/styles/globals.css',
-  'packages/web-shell/client/pwa-registration.ts',
-  'packages/web-shell/client/sw.js',
-  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
-  'packages/web-shell/playwright.config.ts',
-  'packages/web-shell/playwright.visuals.config.ts',
-  'packages/cli/src/commands/review/lib/prebuild.ts',
-  'packages/cli/src/commands/review/lib/sandbox-trust.ts',
-  'packages/cli/src/commands/review/lib/sandboxed-exec.ts',
-  'packages/cli/src/commands/review/run.ts',
-  'packages/cli/src/ui/utils/textUtils.ts',
-  'packages/core/src/utils/errorParsing.ts',
-  'packages/audio-capture/install.js',
-  'packages/browser-use/build.mjs',
+const GITHUB_METADATA = new Set([
+  '.github/dependabot.yml',
+  '.github/issue-owners.json',
+  '.github/pull_request_template.md',
+  '.github/release.yml',
+  '.github/spam-blocklist.txt',
 ]);
+
+function isCiTestOrMetadata(path) {
+  if (path.startsWith('scripts/tests/')) return true;
+  if (!path.startsWith('.github/')) return false;
+  return (
+    GITHUB_METADATA.has(path) ||
+    path.startsWith('.github/assets/') ||
+    path.startsWith('.github/ISSUE_TEMPLATE/') ||
+    classifyChangedFiles([path]) !== CI_PROFILES.FULL
+  );
+}
 
 // Workspaces whose runtime changes can affect the required no-AK integration
 // test suite (CLI, daemon/serve, SDK, ACP, transcript, web-shell/templates,
@@ -78,17 +65,22 @@ const NO_AK_INTEGRATION_WORKSPACES = new Set([
   'integrations/external-context-mem0',
 ]);
 
-// Workspaces whose changes fan out broadly across the monorepo (including
-// non-manifest consumers); keep full workspace unit tests when touched directly
-// or reached by production changes.
-const FULL_SUITE_TRIGGER_WORKSPACES = new Set(['packages/core']);
+function isDirectCoreSourceChange({ status, filename }) {
+  return (
+    (status === 'added' || status === 'modified') &&
+    /^packages\/core\/src\/.+\.[cm]?[jt]sx?$/.test(filename) &&
+    filename !== 'packages/core/src/index.ts' &&
+    !/\.d\.[cm]?ts$/.test(filename) &&
+    !/\/(?:__mocks__|__fixtures__|fixtures|__snapshots__|e2e)\//.test(filename)
+  );
+}
 
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
 // Note: packages/core is deliberately NOT listed here — the sole core test that
 // reads packages/web-shell is targeted via EXTRA_TARGETED_TESTS below so
 // upstream packages (acp-bridge, acp-protocol, sdk-typescript, channels/*) do
-// not transitively trip FULL_SUITE_TRIGGER_WORKSPACES.
+// not transitively trigger the full Core suite.
 const EXTRA_REVERSE_EDGES = {
   'packages/web-shell': ['packages/cli', 'packages/serve'],
 };
@@ -133,11 +125,14 @@ const UNIT_TEST_FILE_RE =
 
 function isValidEntry(entry) {
   const { status, filename, previous_filename: previous } = entry ?? {};
-  if (!VALID_CHANGE_STATUSES.has(status) || typeof filename !== 'string') {
-    return false;
-  }
-  if (status === 'renamed' && typeof previous !== 'string') return false;
-  return true;
+  if (!VALID_CHANGE_STATUSES.has(status)) return false;
+  const paths = status === 'renamed' ? [filename, previous] : [filename];
+  return paths.every(
+    (path) =>
+      typeof path === 'string' &&
+      !path.includes('\\') &&
+      path.split('/').every((part) => part && part !== '.' && part !== '..'),
+  );
 }
 
 function entryPaths(entry) {
@@ -302,6 +297,11 @@ export function classifyPrTestScope(files, root) {
   }
 
   const allCodePaths = codeFiles.flatMap(entryPaths);
+  // Some scripts/tests suites need dist, but none exercise the no-AK runtime.
+  if (allCodePaths.every(isCiTestOrMetadata)) {
+    return { ...failClosed, skip_no_ak_integration: true };
+  }
+
   const runCiMetaTests = allCodePaths.some(needsCiMetaTestsForPath);
 
   // Pure Java and satellite-tree files are tested by their dedicated workflows
@@ -437,22 +437,19 @@ export function classifyPrTestScope(files, root) {
     }
   }
 
-  // If the closure reaches a foundation workspace like packages/core, keep the
-  // full unit suite (still benefiting from skipping CI meta-tests).
-  for (const fullTrigger of FULL_SUITE_TRIGGER_WORKSPACES) {
-    if (closure.has(fullTrigger)) {
-      return {
-        run_ci_meta_tests: runCiMetaTests,
-        affected_workspaces: [],
-        extra_tests: [],
-        skip_unit_tests: false,
-        skip_no_ak_integration: false,
-        unit_test_only: false,
-      };
-    }
+  // Core has consumers outside the manifest closure. Let the file selector
+  // inspect every testable workspace, so a missing selection also runs them all.
+  const reachesCore = closure.has('packages/core');
+  if (
+    reachesCore &&
+    (!codeFiles.every(isDirectCoreSourceChange) ||
+      !manifestsByDir.get('packages/core')?.scripts?.['test:ci'])
+  ) {
+    return { ...failClosed, run_ci_meta_tests: runCiMetaTests };
   }
 
-  const affectedTestable = [...closure]
+  const candidates = reachesCore ? manifestsByDir.keys() : closure;
+  const affectedTestable = [...candidates]
     .filter((dir) => Boolean(manifestsByDir.get(dir)?.scripts?.['test:ci']))
     .sort();
 

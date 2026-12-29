@@ -196,4 +196,19 @@ describe('squad routes', () => {
     expect(badId.status).toBe(404);
     expect(store.updateSquad).not.toHaveBeenCalled();
   });
+
+  it('hides unexpected store errors from squad writes', async () => {
+    store.createSquad.mockRejectedValueOnce(
+      new Error("EACCES: permission denied, scandir '/srv/secret/squads'"),
+    );
+    const app = setup();
+    const response = await request(app)
+      .post(BASE)
+      .send({ name: 'bob', leaderAgentId: 'ag_lead' });
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'Session agent squads request failed.',
+    });
+    expect(response.text).not.toContain('/srv/secret');
+  });
 });

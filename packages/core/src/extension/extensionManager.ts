@@ -184,7 +184,9 @@ import {
   computeExtensionStoreFingerprint,
   exportExtensionManagerCacheSnapshot,
   hydrateExtensionManagerFromCacheSnapshot,
+  isExtensionSourcesUnchanged,
   type ExtensionManagerCacheSnapshot,
+  type ExtensionSourceBaseline,
 } from './workspace-extension-cache.js';
 import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
@@ -554,7 +556,7 @@ export class ExtensionManager {
   private discoverCache: DiscoveredPlugin[] | null = null;
   private discoverCacheCwd: string | undefined;
   /** See `sourceFingerprint`. `undefined` until the first refresh commits. */
-  private lastSourceFingerprint: string | undefined;
+  private lastSourceFingerprint: ExtensionSourceBaseline | undefined;
   private inFlightSourceRevalidation: Promise<boolean> | undefined;
   // Subresource stamps sampled before each extension's async subresource load,
   // keyed by Extension instance so two installs sharing a linked source path
@@ -2231,15 +2233,12 @@ export class ExtensionManager {
     });
   }
 
-  private extensionStoreFingerprint(): string {
-    return computeExtensionStoreFingerprint(
+  private sourceFingerprint(dirFingerprint: string): string {
+    const store = computeExtensionStoreFingerprint(
       this.configFilePath,
       this.extensionStore.storeDir,
     );
-  }
-
-  private sourceFingerprint(dirFingerprint: string): string {
-    return `${dirFingerprint}||${this.extensionStoreFingerprint()}`;
+    return `${dirFingerprint}||${store}`;
   }
 
   /**
@@ -2260,7 +2259,8 @@ export class ExtensionManager {
     const inFlight = this.inFlightSourceRevalidation;
     if (inFlight) return await inFlight;
     const current = this.sourceFingerprint(this.extensionDirFingerprint());
-    if (this.lastSourceFingerprint === current) return false;
+    if (isExtensionSourcesUnchanged(this.lastSourceFingerprint, current))
+      return false;
     const revalidation = (async () => {
       // `refreshCache` commits the new baseline itself, from its pre-load
       // fingerprint. A throw leaves the old baseline in place so the next call
@@ -2309,6 +2309,7 @@ export class ExtensionManager {
         workspaceDir: this.workspaceDir,
         configDir: this.configDir,
         storeDir: this.extensionStore.storeDir,
+        versionsDir: this.extensionStore.versionsDir,
         isWorkspaceTrusted: this.isWorkspaceTrusted,
         locale: this.locale,
         enabledExtensionNamesOverride: this.enabledExtensionNamesOverride,

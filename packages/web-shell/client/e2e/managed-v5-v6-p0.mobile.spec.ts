@@ -144,6 +144,7 @@ async function installManagedMobileMock(
           {
             actionId: 'act-mob-q1',
             sessionId,
+            source: { kind: 'tool_call', id: 'fc-mob-q1' },
             turnId: 't-mob',
             functionCallId: 'fc-mob-q1',
             kind: 'question',

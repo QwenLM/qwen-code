@@ -269,11 +269,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         process.env.PUBLISH_AUDIO_CAPTURE !== 'true'
       )
         continue;
-      if (
-        name === '@qwen-code/external-context-mem0' &&
-        process.env.PUBLISH_EXTERNAL_CONTEXT_MEM0 !== 'true'
-      )
-        continue;
       console.log(name);
     }
   }

@@ -216,7 +216,9 @@ describe('Session', () => {
       'handles Send now %s of a shared tool batch',
       async (stage) => {
         const call = { id: 'call-shared', name: 'read_file', args: {} };
-        useSharedRounds([toolCall(call), finished()]);
+        const send = useSharedRounds([toolCall(call), finished()]);
+        const clearToolCallCap = vi.fn();
+        Object.assign(mockLlmClient, { clearToolCallCap });
         let finishBatch!: () => void;
         const releaseBatch = new Promise<void>((resolve) => {
           finishBatch = resolve;
@@ -250,11 +252,15 @@ describe('Session', () => {
         }
         const done = prompt();
         await vi.waitFor(() => expect(batchSignal).toBeDefined());
+        expect(clearToolCallCap).not.toHaveBeenCalled();
         if (stage === 'during execution') session.sendMidTurnInputNow();
         finishBatch();
         await expect(done).resolves.toEqual({
           stopReason: stage === 'during execution' ? 'cancelled' : 'end_turn',
         });
+        expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith(
+          send.mock.calls[0]![2],
+        );
         expect(batchSignal?.aborted).toBe(stage === 'during execution');
         expect(mockChat.addHistory).toHaveBeenCalledWith({
           role: 'user',
@@ -1918,6 +1924,28 @@ describe('Session', () => {
       expect(send).toHaveBeenCalledOnce();
     });
 
+    it('closes the planner turn in live recovery after a successful handoff', async () => {
+      const call = { id: 'plan', name: 'exit_plan_mode', args: {} };
+      const send = useSharedRounds([toolCall(call), finished()]);
+      runAcpToolBatchSpy.mockResolvedValue({
+        stop: 'tool_ended_turn',
+        parts: [
+          {
+            functionResponse: {
+              id: call.id,
+              name: call.name,
+              response: { output: 'sent' },
+            },
+          },
+        ],
+        results: [],
+        stopAfterPermissionCancel: false,
+      });
+      await expect(prompt()).resolves.toMatchObject({ stopReason: 'end_turn' });
+      expect(send).toHaveBeenCalledOnce();
+      expect(mockChat.getCompletedToolCallIds()).toEqual([call.id]);
+    });
+
     it('ends the turn when a tool asks to end it', async () => {
       useTool(core.Kind.Other, 'goal_checkpoint');
       runAcpToolBatchSpy.mockImplementation(
@@ -2684,7 +2712,9 @@ describe('Session', () => {
       });
 
       it('ends a notification turn that loop protection stopped as partial', async () => {
-        automaticRounds(() => [
+        const clearToolCallCap = vi.fn();
+        Object.assign(mockLlmClient, { clearToolCallCap });
+        const sends = automaticRounds(() => [
           text('looping'),
           {
             type: core.LlmEventType.LoopDetected,
@@ -2699,6 +2729,8 @@ describe('Session', () => {
             expect.objectContaining({ source: 'background_notification' }),
           ),
         );
+
+        expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith(sends[0][2]);
 
         const last = backgroundResponses().at(-1)!;
         expect(

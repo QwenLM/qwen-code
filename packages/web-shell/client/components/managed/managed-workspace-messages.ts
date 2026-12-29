@@ -28,10 +28,14 @@ export const WORKSPACE_REGISTRATION_MESSAGES_EN: Record<string, string> = {
     'The machine has not confirmed this registration yet. It completes, or releases the directory, on its own once the machine answers; if it stays blocked, it needs administrator review. You can clear this browser draft to register another directory.',
   'managed.remoteWorkspaceUnconfirmed':
     'Registration is unconfirmed. Continue confirming the saved request.',
+  'managed.githubPrs.credential.title': 'Git HTTPS credentials',
+  'managed.githubPrs.credential.description':
+    'This workspace’s GitHub HTTPS token is also used for GitHub PRs. Clearing it removes only the workspace token and leaves fallback credentials intact.',
   'managed.githubPrs.credential.checking': 'Checking credentials…',
   'managed.githubPrs.credential.sourceWorkspace': 'Workspace GitHub token',
-  'managed.githubPrs.credential.sourceChannel': 'GitHub Channel token',
-  'managed.githubPrs.credential.sourceLocalGh': 'Host gh CLI login',
+  'managed.githubPrs.credential.sourceChannel':
+    'Fallback: GitHub Channel token',
+  'managed.githubPrs.credential.sourceLocalGh': 'Fallback: Host gh CLI login',
   'managed.githubPrs.credential.sourceNone': 'No GitHub token configured',
   'managed.githubPrs.credential.loadFailed':
     'Failed to load GitHub credentials',
@@ -74,11 +78,16 @@ export const WORKSPACE_REGISTRATION_MESSAGES_JA: Record<string, string> = {
     'マシンはまだこの登録を確認していません。マシンが応答すると、自動的に完了するかディレクトリを解放します。ブロックされたままの場合は、管理者による確認が必要です。このブラウザの下書きをクリアして、別のディレクトリを登録できます。',
   'managed.remoteWorkspaceUnconfirmed':
     '登録が未確認です。保存されたリクエストの確認を続けてください。',
+  'managed.githubPrs.credential.title': 'Git HTTPS 認証情報',
+  'managed.githubPrs.credential.description':
+    'このワークスペースの GitHub HTTPS トークンは GitHub のプルリクエストにも使用されます。クリアしてもワークスペースのトークンだけが削除され、代替の認証情報は残ります。',
   'managed.githubPrs.credential.checking': '認証情報を確認中…',
   'managed.githubPrs.credential.sourceWorkspace':
     'ワークスペース GitHub トークン',
-  'managed.githubPrs.credential.sourceChannel': 'GitHub チャネルトークン',
-  'managed.githubPrs.credential.sourceLocalGh': 'ホスト gh CLI ログイン',
+  'managed.githubPrs.credential.sourceChannel':
+    '代替認証：GitHub チャネルトークン',
+  'managed.githubPrs.credential.sourceLocalGh':
+    '代替認証：ホストの gh CLI ログイン',
   'managed.githubPrs.credential.sourceNone':
     'GitHub トークンが設定されていません',
   'managed.githubPrs.credential.loadFailed':
@@ -124,10 +133,13 @@ export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Record<string, string> = {
     '机器尚未确认此登记。机器给出结果后，它会自动完成或释放该目录；若一直保持阻塞，则需要管理员检查。可以清除此浏览器草稿并登记其他目录。',
   'managed.remoteWorkspaceUnconfirmed':
     '登记结果尚未确认，请继续确认已保存的请求。',
+  'managed.githubPrs.credential.title': 'Git HTTPS 凭据',
+  'managed.githubPrs.credential.description':
+    '此工作区的 GitHub HTTPS Token 也用于 GitHub PR。清除仅移除工作区 Token，不影响回退凭据。',
   'managed.githubPrs.credential.checking': '检查凭据状态…',
   'managed.githubPrs.credential.sourceWorkspace': '工作区 GitHub Token',
-  'managed.githubPrs.credential.sourceChannel': 'GitHub Channel Token',
-  'managed.githubPrs.credential.sourceLocalGh': '本机 gh 登录态',
+  'managed.githubPrs.credential.sourceChannel': '回退：GitHub Channel Token',
+  'managed.githubPrs.credential.sourceLocalGh': '回退：本机 gh 登录态',
   'managed.githubPrs.credential.sourceNone': '未配置 GitHub Token',
   'managed.githubPrs.credential.loadFailed': '加载 GitHub 凭据状态失败',
   'managed.githubPrs.credential.saveFailed': '保存 GitHub Token 失败',
@@ -170,11 +182,16 @@ export const WORKSPACE_REGISTRATION_MESSAGES_RU: Record<string, string> = {
     'Машина ещё не подтвердила эту регистрацию. Она завершится или освободит каталог сама, как только машина ответит; если блокировка сохраняется, нужна проверка администратора. Можно очистить этот черновик браузера и зарегистрировать другой каталог.',
   'managed.remoteWorkspaceUnconfirmed':
     'Регистрация не подтверждена. Продолжите подтверждение сохранённого запроса.',
+  'managed.githubPrs.credential.title': 'Учётные данные Git по HTTPS',
+  'managed.githubPrs.credential.description':
+    'Токен GitHub для HTTPS в этой рабочей области также используется для пул-реквестов GitHub. При удалении токена рабочей области резервные учётные данные сохраняются.',
   'managed.githubPrs.credential.checking': 'Проверка учётных данных…',
   'managed.githubPrs.credential.sourceWorkspace':
     'Токен GitHub рабочей области',
-  'managed.githubPrs.credential.sourceChannel': 'Токен канала GitHub',
-  'managed.githubPrs.credential.sourceLocalGh': 'Вход через локальный gh CLI',
+  'managed.githubPrs.credential.sourceChannel':
+    'Резервный источник: токен канала GitHub',
+  'managed.githubPrs.credential.sourceLocalGh':
+    'Резервный источник: вход через локальный gh CLI',
   'managed.githubPrs.credential.sourceNone': 'Токен GitHub не настроен',
   'managed.githubPrs.credential.loadFailed':
     'Не удалось загрузить учётные данные GitHub',
@@ -221,10 +238,14 @@ export const WORKSPACE_REGISTRATION_MESSAGES_AR: Record<string, string> = {
     'لم يؤكد الجهاز هذا التسجيل بعد. سيكتمل أو يحرر المجلد تلقائياً فور استجابة الجهاز؛ وإذا بقي محجوباً فسيحتاج مراجعة المسؤول. يمكنك مسح مسودة المتصفح هذه لتسجيل مجلد آخر.',
   'managed.remoteWorkspaceUnconfirmed':
     'التسجيل غير مؤكد. تابع تأكيد الطلب المحفوظ.',
+  'managed.githubPrs.credential.title': 'بيانات اعتماد Git عبر HTTPS',
+  'managed.githubPrs.credential.description':
+    'يُستخدم رمز GitHub عبر HTTPS لمساحة العمل هذه أيضًا لطلبات السحب في GitHub. يؤدي مسحه إلى إزالة رمز مساحة العمل فقط، وتبقى بيانات الاعتماد البديلة كما هي.',
   'managed.githubPrs.credential.checking': 'جارٍ التحقق من بيانات الاعتماد…',
   'managed.githubPrs.credential.sourceWorkspace': 'رمز GitHub لمساحة العمل',
-  'managed.githubPrs.credential.sourceChannel': 'رمز قناة GitHub',
-  'managed.githubPrs.credential.sourceLocalGh': 'تسجيل دخول gh CLI المحلي',
+  'managed.githubPrs.credential.sourceChannel': 'البديل: رمز قناة GitHub',
+  'managed.githubPrs.credential.sourceLocalGh':
+    'البديل: تسجيل الدخول المحلي عبر gh CLI',
   'managed.githubPrs.credential.sourceNone': 'لم يتم إعداد رمز GitHub',
   'managed.githubPrs.credential.loadFailed': 'تعذر تحميل بيانات اعتماد GitHub',
   'managed.githubPrs.credential.saveFailed': 'تعذر حفظ رمز GitHub',

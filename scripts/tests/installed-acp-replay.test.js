@@ -30,11 +30,11 @@ describe.skipIf(process.platform === 'win32')('installed-acp replay', () => {
   // request and records the answer exactly as it does for a real candidate.
   function stubAgent(
     stopReason,
-    { stream = false, incrementalMemory = false } = {},
+    { stream = false, incrementalMemory = '' } = {},
   ) {
     const bin = join(
       root,
-      `acp-agent-${stopReason}-${stream ? 'sse' : 'json'}-${incrementalMemory ? 'mem' : 'nomem'}.mjs`,
+      `acp-agent-${stopReason}-${stream ? 'sse' : 'json'}-${incrementalMemory || 'nomem'}.mjs`,
     );
     writeFileSync(
       bin,
@@ -71,24 +71,32 @@ for await (const line of createInterface({ input: process.stdin })) {
       text = completion.choices[0].message.content;
     }
     if (incrementalMemory) {
+      const select = incrementalMemory === 'keep';
       const memResponse = await fetch(
         process.env.OPENAI_BASE_URL + '/chat/completions',
         {
           method: 'POST',
           body: JSON.stringify({
             stream: false,
+            tools: [{
+              type: 'function',
+              function: {
+                name: 'respond_in_schema',
+                parameters: { type: 'object', required: [incrementalMemory] },
+              },
+            }],
             messages: [
               {
                 role: 'system',
-                content:
-                  'incremental-memory-extractor. Return changes only.',
+                content: select
+                  ? 'incremental-memory-extractor. Select durable user statements conservatively.'
+                  : 'incremental-memory-extractor. Return changes only.',
               },
               {
                 role: 'user',
-                content: JSON.stringify({
-                  statements: [userText],
-                  existing: [],
-                }),
+                content: JSON.stringify(select
+                  ? [{ id: 1, text: userText }]
+                  : { statements: [userText], existing: [] }),
               },
             ],
           }),
@@ -96,8 +104,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       );
       const memBody = await memResponse.json();
       const parsed = JSON.parse(memBody.choices[0].message.content);
-      if (!Array.isArray(parsed.changes)) {
-        throw new Error('Expected changes array from memory stub');
+      if (JSON.stringify(parsed) !== JSON.stringify({ [incrementalMemory]: [] })) {
+        throw new Error('Wrong response for memory ' + incrementalMemory);
       }
     }
     send({
@@ -172,18 +180,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(run.rows.some((row) => row.type === 'turn')).toBe(false);
   });
 
-  it('ignores background incremental memory extraction queries repeating the turn token', () => {
-    const run = replay('end_turn', { stream: true, incrementalMemory: true });
-    expect(run.status, run.stderr).toBe(0);
-    expect(run.rows.find((row) => row.type === 'turn')).toMatchObject({
-      turn: 1,
-      reply: 'ACK_1',
-      stopReason: 'end_turn',
-    });
-    expect(run.rows.find((row) => row.type === 'summary')).toMatchObject({
-      turns: 1,
-      unexpected: 0,
-      cancelledMemory: 0,
-    });
-  });
+  it.each(['keep', 'changes'])(
+    'ignores background incremental memory %s queries repeating the turn token',
+    (incrementalMemory) => {
+      const run = replay('end_turn', { stream: true, incrementalMemory });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.rows.find((row) => row.type === 'turn')).toMatchObject({
+        turn: 1,
+        reply: 'ACK_1',
+        stopReason: 'end_turn',
+      });
+      expect(run.rows.find((row) => row.type === 'summary')).toMatchObject({
+        turns: 1,
+        unexpected: 0,
+        cancelledMemory: 0,
+      });
+    },
+  );
 });

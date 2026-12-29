@@ -13,3 +13,4 @@ export * from './redaction.js';
 export * from './extension-store.js';
 export * from './extension-version-key.js';
 export * from './workspace-extension-manifest.js';
+export * from './compiled-extension-catalog.js';

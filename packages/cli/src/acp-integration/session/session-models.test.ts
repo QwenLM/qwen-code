@@ -1216,7 +1216,7 @@ describe('Session', () => {
       'keeps a session tier out of a fixed route %j and restores it on return',
       async (reasoning) => {
         const state = installReasoningPreference('low');
-        session.setSessionReasoningSelection('high');
+        await session.setSessionReasoningSelection('high');
         Object.assign(state.live, {
           authType: AuthType.USE_OPENAI,
           baseUrl: 'https://gateway.example/v1',
@@ -1237,7 +1237,7 @@ describe('Session', () => {
 
     it('falls back to a compatible persisted tier after dropping a session-only tier', async () => {
       const state = installReasoningPreference('low');
-      session.setSessionReasoningSelection('max');
+      await session.setSessionReasoningSelection('max');
 
       await session.setModel({
         sessionId: 'test-session-id',
@@ -1278,7 +1278,7 @@ describe('Session', () => {
             getGenerationConfig: () => rebuildable,
           })),
         });
-        session.setSessionReasoningSelection(selection);
+        await session.setSessionReasoningSelection(selection);
         switchModelSpy.mockImplementation(async (authType, nextModelId) => {
           setTestAuthType(authType);
           setTestModel(nextModelId);

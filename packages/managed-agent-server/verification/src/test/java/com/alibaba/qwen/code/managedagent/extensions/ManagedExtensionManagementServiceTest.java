@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -51,10 +52,11 @@ class ManagedExtensionManagementServiceTest {
         savedCommand.set("extensions", command.get("extensions"));
         when(records.currentMcpSettings("tenant", "session")).thenReturn(accepted);
         org.mockito.Mockito.doThrow(new ManagedAgentException(404, "extension_package_not_found", "revoked"))
-                .when(packages).authorizeSelection(anyString(), anyString(), anyString(), any());
-        var service = new ManagedExtensionManagementService(store, sessions, records, packages, json, harness);
+                .when(packages).authorizeSelection(anyString(), anyString(), anyString(), any(), any());
+        var service = new ManagedExtensionManagementService(store, sessions, records, packages, json, harness,
+                mock(ManagedSessionSkills.class, call -> null));
         assertThat(service.submit("tenant", "actor", "session", "original", command).path("operation").path("operationId").asText()).isEqualTo(operation);
-        verify(packages, never()).authorizeSelection(anyString(), anyString(), anyString(), any());
+        verify(packages, never()).authorizeSelection(anyString(), anyString(), anyString(), any(), any());
         command.put("expectedConfigRevision", 1);
         assertThatThrownBy(() -> service.submit("tenant", "actor", "session", "original", command))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("idempotency_conflict"));
@@ -72,7 +74,7 @@ class ManagedExtensionManagementServiceTest {
         when(session.workspace()).thenReturn(null);
         ManagedExtensionManagementService service = new ManagedExtensionManagementService(store, sessions,
                 mock(ManagedExtensionRecordStore.class), mock(ManagedExtensionPackageService.class), new ObjectMapper(),
-                mock(HarnessConnector.class));
+                mock(HarnessConnector.class), mock(ManagedSessionSkills.class, call -> null));
 
         assertThat(service.query("tenant", "actor", "legacy", null).path("supported").asBoolean()).isFalse();
         assertThatThrownBy(() -> service.lookup("tenant", "actor", "legacy", "never-submitted"))
@@ -163,7 +165,8 @@ class ManagedExtensionManagementServiceTest {
                     resourceId, "managed-extension-config-bundle", 1, bytes.length,
                     org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), bytes);
         });
-        var service = new ManagedExtensionManagementService(store, sessions, records, packages, json, harness);
+        var service = new ManagedExtensionManagementService(store, sessions, records, packages, json, harness,
+                mock(ManagedSessionSkills.class, call -> null));
         var snapshot = service.query("tenant", "actor", "session", null);
         assertThat(snapshot.path("degradedComponents").path("ext_mixed").toString()).isEqualTo("[\"hooks\"]");
         assertThat(snapshot.path("degradedComponents").has("ext_pending")).isFalse();
@@ -195,7 +198,8 @@ class ManagedExtensionManagementServiceTest {
                 new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource(
                         "bundle-1", "managed-extension-config-bundle", 1, bytes.length,
                         org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), bytes));
-        return new ManagedExtensionManagementService(store, sessions, records, packages, json, harness);
+        return new ManagedExtensionManagementService(store, sessions, records, packages, json, harness,
+                mock(ManagedSessionSkills.class, call -> null));
     }
 
     private static String bundleWithDegradation(String degradedJson) {

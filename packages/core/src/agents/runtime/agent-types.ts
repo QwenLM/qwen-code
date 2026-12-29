@@ -12,6 +12,7 @@
  */
 
 import type { Content, FunctionDeclaration } from '@google/genai';
+import type { Config } from '../../config/config.js';
 import type { ReasoningEffort } from '../../core/reasoning-effort.js';
 
 // ─── Agent Configuration ─────────────────────────────────────
@@ -110,6 +111,9 @@ export interface ToolConfig {
    * patterns (e.g., "mcp__server" blocks all tools from that server).
    */
   disallowedTools?: string[];
+
+  /** Default workflow agents share the parent's Config, but not its conversation. */
+  getConditionalRulesRegistry?: Config['getConditionalRulesRegistry'];
 }
 
 /**

@@ -65,6 +65,19 @@ public interface SessionAdmissionStore {
                 requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig);
     }
 
+    public default Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            boolean askUserQuestionEnabled) {
+        if (!askUserQuestionEnabled) {
+            throw new UnsupportedOperationException("Per-Session ask_user_question control is unavailable");
+        }
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
+    }
+
     /**
      * H4b: creates a child Session under its parent's exact binding,
      * stamping the lineage in the same transaction. The idempotency key

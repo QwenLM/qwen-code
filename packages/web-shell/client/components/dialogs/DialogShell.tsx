@@ -41,6 +41,7 @@ interface DialogShellProps {
   dismissible?: boolean;
   modal?: boolean;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
+  goalFocusOwner?: string;
   'aria-busy'?: boolean;
   onClose: () => void;
   children: ReactNode;
@@ -96,6 +97,7 @@ export function DialogShell({
   dismissible = true,
   modal = true,
   modalRestoreFocusRef,
+  goalFocusOwner,
   'aria-busy': ariaBusy,
   onClose,
   children,
@@ -242,6 +244,7 @@ export function DialogShell({
           }`}
           aria-label={title}
           aria-busy={ariaBusy}
+          data-goal-focus-owner={goalFocusOwner}
           data-keyboard-scope
           data-web-shell-dialog
           data-fullscreen={fullscreen ? 'true' : undefined}

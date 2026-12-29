@@ -464,6 +464,11 @@ ${v.url}`
   'managed.result.emptyStream': '空の出力（0 バイト）',
   'managed.result.close': '出力を閉じる',
   'managed.result.refresh': '出力を更新',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': 'ターン ID',
+  'managed.result.catalog.reasonCode': '理由コード',
+  'managed.result.catalog.stdoutArtifact': 'stdout アーティファクトあり',
+  'managed.result.catalog.noStdoutArtifact': 'stdout アーティファクトなし',
   'managed.phase.created': '作成済み',
   'managed.creationSkillsFromSettings':
     'スキルページで有効にしたスキルは、新しいマネージドセッションに追加されます。既存のセッションは元のスキルを維持します。',
@@ -1334,6 +1339,10 @@ ${v.url}`
   'approval.option.rejectOnce': '拒否',
   'approval.option.allowAllEdits': 'すべての編集を許可',
   'approval.option.allowAlwaysProject': 'このプロジェクトでは常に許可',
+  'approval.option.sessionWorkspace':
+    'このセッション中はこのワークスペースへのアクセスを許可',
+  'approval.option.sessionDirectory':
+    'このセッション中はこのディレクトリへのアクセスを許可',
   'approval.option.allowAlwaysUser': 'このユーザーには常に許可',
   'approval.option.allowAlwaysServer': 'このサーバーでは常に許可',
   'approval.option.allowAlwaysTool': 'このツールでは常に許可',
@@ -2423,9 +2432,53 @@ ${v.url}`
   'scheduledTasks.never': '未実行',
   'scheduledTasks.repeats': '繰り返し回数',
   'scheduledTasks.runsOnce': '1回実行',
+  'scheduledTasks.list.search': '名前、プロンプト、ワークスペース、#PR',
+  'scheduledTasks.list.filters': '絞り込み',
+  'scheduledTasks.list.clear': '絞り込みを解除',
+  'scheduledTasks.list.empty': '一致するタスクがありません',
+  'scheduledTasks.list.all': 'すべて',
+  'scheduledTasks.list.enabled': '有効',
+  'scheduledTasks.list.paused': '一時停止',
+  'scheduledTasks.list.attention': '要確認',
+  'scheduledTasks.list.mode': 'セッションモード',
+  'scheduledTasks.list.feature': '機能',
+  'scheduledTasks.list.gate': 'ゲート',
+  'scheduledTasks.list.webhook': 'Webhook',
+  'scheduledTasks.list.watch': 'PR 監視',
+  'scheduledTasks.list.created': '新しい順',
+  'scheduledTasks.list.next': '次回実行',
+  'scheduledTasks.list.recent': '最近のトリガー',
+  'scheduledTasks.list.first': '要確認を優先',
   'scheduledTasks.lastFired': (v) => `前回の実行: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `最終チェック: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': '今すぐ実行',
+  'scheduledTasks.more': 'その他のタスク操作',
+  'scheduledTasks.triggered': 'トリガー済み',
+  'scheduledTasks.noTrigger': 'トリガー記録なし',
+  'scheduledTasks.dispatchFailed': '送信失敗 · セッションなし',
+  'scheduledTasks.fallback': 'タスクのセッションにフォールバック',
+  'scheduledTasks.quiet': 'ゲート静音 · プロンプト未送信',
+  'scheduledTasks.delivered': 'ゲートから送信済み',
+  'scheduledTasks.runDiag.withheld':
+    'スキップしました。前提条件を確認してください。',
+  'scheduledTasks.runDiag.gateFailed':
+    'ゲート失敗。コマンドと依存関係を確認してください。',
+  'scheduledTasks.runDiag.gateBlocked':
+    'ゲートがブロックされました。ワークスペースの信頼設定とコマンドの権限を確認してください。',
+  'scheduledTasks.summary': '設定の概要',
+  'scheduledTasks.advanced': '詳細設定',
+  'scheduledTasks.sessionModel': 'セッションのモデルを使用',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `次に条件に一致したときに1回だけ実行（${v?.schedule}）`,
+  'scheduledTasks.previousCheck': (v) => `前回のチェック · ${v?.result}`,
+  'scheduledTasks.confirmOneShot': (v) =>
+    `「${v?.name}」を今すぐ実行しますか？一度限りの実行なので、予定時刻には実行されません。`,
+  'scheduledTasks.nextRunLocal': (v) =>
+    `次回の実行: ${v?.when}（ブラウザーの現地時間）`,
+  'scheduledTasks.dailyTriggers': (v) =>
+    `1 日（24 時間）あたりの理論上のトリガー回数は ${v?.count} 回です。`,
+  'scheduledTasks.gateTip':
+    'ゲートコマンドで変化がないときの実行をスキップできます。',
   'scheduledTasks.enable': '有効化',
   'scheduledTasks.disable': '無効化',
   'scheduledTasks.delete': '削除',
@@ -2465,9 +2518,9 @@ ${v.url}`
   'scheduledTasks.runKind.manual': '手動',
   'scheduledTasks.runKind.withheld': 'スキップ済み',
   'scheduledTasks.runKind.sessionDispatchFailed':
-    '新しいセッションの作成に失敗し、実行されませんでした',
+    '新規セッションを作成できず未送信です。モデルとグループを確認して再試行してください。',
   'scheduledTasks.runKind.sessionDispatchFallback':
-    '新しいセッションの作成に失敗し、タスクセッションで実行しました',
+    '新規セッションを作成できずタスクセッションに切り替えました。再試行前に会話を確認してください。',
   'scheduledTasks.openRunSession': 'この実行セッションを開く',
   'scheduledTasks.runContext.title': 'スケジュールタスクの実行',
   'scheduledTasks.runContext.taskId': 'タスク ID',
@@ -2479,7 +2532,6 @@ ${v.url}`
   'scheduledTasks.error.oneShotConsumedButFailed':
     'タスクは削除されましたが、プロンプトを配信できませんでした — 実行されていません。再試行するには作成し直してください。',
   'scheduledTasks.dueNow': '期限到来',
-  'scheduledTasks.nextRunTooltip': (v) => `次回の実行: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'd',
   'scheduledTasks.dur.h': 'h',
   'scheduledTasks.dur.m': 'm',
@@ -2857,6 +2909,42 @@ ${v.url}`
   'localFiles.disconnect': '切断',
   'localFiles.openInNewTab': '新しいタブで開く',
   'localFiles.directory': 'ディレクトリ',
+  'localFiles.browser.title': 'ローカルファイルを参照',
+  'localFiles.browser.description':
+    '接続中のローカルディレクトリにあるファイルを参照します。',
+  'localFiles.browser.search': 'ファイルを検索',
+  'localFiles.browser.close': 'ファイルブラウザーを閉じる',
+  'localFiles.browser.copyPath': 'パスをコピー',
+  'localFiles.browser.pathCopied': 'パスをコピーしました',
+  'localFiles.browser.pathCopyFailed': 'パスをコピーできませんでした',
+  'localFiles.browser.reference': '引用',
+  'localFiles.staleReference':
+    'ローカルファイルの参照が無効です。参照を削除し、ファイルを選択し直してください。',
+  'localFiles.browser.selectFile':
+    '内容をプレビューするファイルを選択してください。',
+  'localFiles.browser.loading': '読み込み中…',
+  'localFiles.browser.empty': 'ファイルが見つかりません。',
+  'localFiles.browser.noMatches': '一致するファイルがありません。',
+  'localFiles.browser.retry': '再試行',
+  'localFiles.browser.emptyDirectory': '空のディレクトリ',
+  'localFiles.browser.truncated':
+    'このディレクトリは一部の項目が省略されています。',
+  'localFiles.browser.previewLoading': 'ファイルを読み込み中…',
+  'localFiles.browser.previewTruncated':
+    'プレビューは途中まで表示されています。ファイルには続きがあります。',
+  'localFiles.browser.emptyFile': '（空のファイル）',
+  'localFiles.browser.lines': (v) => `${v?.count ?? 0} 行`,
+  'localFiles.browser.expand': '展開',
+  'localFiles.browser.collapse': '折りたたむ',
+  'localFiles.device': 'この端末',
+  'localFiles.workspace': 'ワークスペース',
+  'localFiles.examples': 'プロンプトを挿入',
+  'localFiles.analyze':
+    '接続中のローカルディレクトリの構成を説明してください。',
+  'localFiles.search':
+    '接続中のローカルディレクトリで次の内容を検索してください： ',
+  'localFiles.readme':
+    '接続中のローカルディレクトリ用に README の下書きを作成してください。',
   'localFiles.tools': (v) => `${v?.count ?? 0} ツール`,
   'localFiles.status.idle': '未接続',
   'localFiles.status.connecting': '接続中…',
@@ -3517,6 +3605,9 @@ ${v.url}`
   'queue.insertCommandDisabled':
     'ターンの途中にコマンドを挿入することはできません',
   'queue.sendNow': '今すぐ送信',
+  'queue.sendingNow': '送信中...',
+  'queue.sendNowPending':
+    '今すぐ送信をリクエストしました — 現在のステップが受け取れる状態になるのを待っています。',
   'queue.sendAll': '今すぐすべて送信',
   'queue.thisTurn': 'このターン',
   'queue.midTurnCount': (v) => `${v?.count} 件がこのターンで待機中`,
@@ -4375,6 +4466,30 @@ ${v.url}`
   'goals.notYetEvaluated': '未評価',
   'goals.openSessionHint': 'この目標のセッションを開く',
   'goals.viewAll': 'すべての目標を表示',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'すべて',
+        'goals.filterActive': '進行中',
+        'goals.attention': '要対応',
+        'goals.search': '目標またはセッションを検索',
+        'goals.allWorkspaces': 'すべてのワークスペース',
+        'goals.sort': '目標の並べ替え',
+        'goals.newest': '新しい順',
+        'goals.budgetSort': '予算使用率が高い順',
+        'goals.reset': '絞り込みをリセット',
+        'goals.noMatches': '条件に一致する目標はありません。',
+        'goals.confirmClear':
+          '目標をクリアしますか？自律的な続行を停止し、会話は保持します。',
+        'goals.confirmRenew': '再開すると、自律実行の予算枠を再度承認します。',
+        'goals.renew': '承認して再開',
+        'goals.details': '目標の詳細',
+        'goals.blockedHint':
+          'セッションを開いて問題を解決してから再開してください。',
+        'goals.limitedHint': '再試行の前にセッションで原因を確認してください。',
+        'goals.error.goalChanged':
+          '目標が変更されました。確認してからやり直してください。',
+      }),
   'goals.budget.turns': 'ターン数',
   'goals.budget.tokens': 'トークン',
   'goals.budget.time': 'アクティブ時間',
@@ -4469,7 +4584,26 @@ ${v.url}`
   'plan.toggle.on': '実行前に計画を立てる',
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
+  'toolName.exit_plan_mode': '計画の実行を確認',
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
+  'approval.option.executeHereShort': 'このセッションで実行',
+  'approval.planSubSessionFailed':
+    'サブセッションの開始を確認できませんでした。ツールの結果を確認してから再試行してください。',
+  'approval.option.executeInSubSession': (v) =>
+    `新しいサブセッションで実行（計画のみ） · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': '新サブセッションで実行',
+  'approval.plan.hereDescription':
+    '計画の文脈を保持し、プランモードを終了して実行します',
+  'approval.plan.subSessionDescription':
+    '計画のみを引き継ぎ、親セッションをプランモードのまま維持します',
+  'approval.plan.chooseDestination': '実行先を選択',
+  'approval.plan.chooseMode': '実行承認モード',
+  'approval.plan.chooseModel': 'モデルと思考強度',
+  'approval.plan.switchedToSubSession':
+    '親セッションのモデルを変更しないよう、新しいサブセッションに切り替えました。',
+  'approval.plan.resetModel': '戻す',
+  'approval.plan.noReasoning': '非対応',
   'mode.label.plan': 'プラン',
   'mode.label.default': '承認を求める',
   'mode.label.auto-edit': '自動編集',
@@ -4786,6 +4920,7 @@ ${v.url}`
   'stats.toolTime': 'ツール時間',
   'stats.total': '合計',
   'stats.totalReviewed': 'レビュー済み提案の合計:',
+  'stats.unavailable': 'このセッションでは使用量を取得できません。',
   'contextUsage.refresh': '更新',
   'contextUsage.remaining': '残り',
   'contextUsage.advanced': '詳細 · カテゴリ別の使用量',

@@ -47,7 +47,7 @@ type Result =
 type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 ```
 
-- 定位器必须二选一（工作区根为 `.`）；拒绝未知、混用、空值或不适用于当前操作的字段。`path` 是非空、按字面解释、以斜杠分隔的仓库相对路径；拒绝绝对路径、盘符、反斜杠、NUL、空段、`.` 或 `..` 段及符号链接逃逸。日志参数为整数：`skip` 0–10000（默认 0），`limit` 1–200（默认 50）；当 `hasMore` 且未越界时按返回条数推进。
+- 定位器必须二选一（工作区根为 `.`）；拒绝未知、混用、空值或不适用于当前操作的字段。`path` 是非空、按字面解释、以斜杠分隔的仓库相对路径，最长 1024 个 UTF-16 代码单元。拒绝绝对路径、盘符、反斜杠、控制字符、空段、`.` 或 `..` 段及符号链接逃逸。日志参数为整数：`skip` 0–10000（默认 0），`limit` 1–200（默认 50）；当 `hasMore` 且未越界时按返回条数推进。
 - 响应操作必须与请求匹配。Managed 复用 SDK 数据结构，并遵循以下规则。已授权的普通目录找不到仓库时，`status`、`diff`、`diffFile` 和 `log` 均返回 HTTP 409 `workspace_git_not_repository`。这样界面可区分非仓库与没有差异的有效检出。非仓库绝不返回 `branch:null` 或 `available:false`。预期的 Session worktree 缺失属于范围错误。
 - `status` 成功时必须包含 `v: 2`、非空分支名或分离状态下的短 SHA、`detached`、`hasHead` 和四项计数。仅 `Pick` 选出的六个字段可选。未知的可选值省略，拒绝额外字段。
 - 其余成功响应使用 `v: 1`，保留 SDK 总数、`hiddenCount`、截断和分页语义。有效仓库尚无提交时，状态显示分支名和 `hasHead:false`，`diff`、`diffFile` 和 `log` 均不可用。合并、变基、拣选或还原操作进行中时，`diff` 和 `diffFile` 与 daemon 一样不可用。未变化、二进制或仅重命名的文件没有可用差异块。不可用表示 `available:false`、数组为空、总数为零、适用时 `hasMore:false`。执行失败不得返回成功响应。
@@ -70,6 +70,9 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 - 在 I/O 前后分别调用 `readScope(tenant, actor, locator, true)`，I/O 在事务外。Workspace 使用 `resolveForReader`；Session 使用持久化绑定、所有者可见性、`canCreate`、代际和 SSH 访问检查。比较绑定、版本、挂载、围栏和身份；丢弃过期结果。保留 `JdbcSessionWorktreeStore.descriptor` 与 `requireReady`，通过 `sessionFileScope` 核实前缀、摘要、版本和设备号/inode。应有的描述符缺失、worktree 过期、移位或无法验证时拒绝，绝不按工作区重试。
 - `LOCAL` 扩展 `LocalWorkspaceFiles` / `WorkspaceFileProcess`，`SSH_LOCAL` 扩展 `SshWorkspaceFiles`。要求 `workspaceGit: 1`；保留现有 probe 身份/标记信封，新增与其他操作互斥的 `git: {protocolVersion:1,...query}`。返回 `{qwenVersion,git:{protocolVersion:1,...result}}`，失败时同一信封内用 `git:{protocolVersion:1,error:{code}}`。校验版本、结构、操作及错误码白名单；剥离传输字段。交换限时 30 秒、输出上限 2 MiB。SSH 不回退到本地。
 - `packages/serve/src/managed-workspace-git.ts` 导出 `runManagedWorkspaceGit(root: string, cwdRelative: string, rawRequest: unknown, expected: {device:string; inode:string}, sessionScope: SessionWorkspaceFileScope | undefined, read: GitReader): Promise<Record<string, unknown>>`，返回内层 `git` 对象。集成前在本地声明兼容类型。参照 `managed-workspace-github.ts` 调用 `workspaceFileDirectories`，读取后复核身份。仅在授权根内发现仓库；worktree 必须命中对应检出并验证 Git 元数据关联，绝不上溯至父仓库。除验证过的 worktree 关联外，拒绝外部 gitdir/common dir、alternates 和保留路径。只向 `read` 传检出根和已校验的查询。
+- Git worker 每次只能返回一个 UTF-8 JSON 对象。拒绝任意层级的重复键和末尾多余的值。`diff` 列表的 `path`、`oldPath` 和 `diffFile` 请求使用相同的路径规则。worker 数据无效时返回 `502 workspace_git_unavailable`，请求无效时返回 `400 invalid_request`。
+- 读取前后分别遍历整个公共 Git 目录，包括日志和各 worktree 的元数据。拒绝符号链接和特殊文件。比对路径与元数据签名时，跳过普通 `sharedindex.*` 文件、`worktrees` 容器目录及其他 worktree。读取 linked worktree 时还跳过主检出的索引和 HEAD 日志。worktree 指针解析出的实际路径必须与规范路径一致。
+- 从公共 Git 目录第 0 层开始计算，每轮最多深入 32 层，检查 20,000 个条目。`lfs/objects` 和 `modules/` 下子模块对象库的后代条目另计，合计上限 100,000，避免大缓存占用主仓库额度。两种计数均包括文件和目录，缓存仍执行相同的深度与身份检查。超限时丢弃结果，返回 `502 workspace_git_unavailable`。
 
 ## C — Managed 界面
 

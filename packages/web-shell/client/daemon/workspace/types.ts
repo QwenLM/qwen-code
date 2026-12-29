@@ -530,6 +530,11 @@ export interface DaemonGoal {
   hasActivePrompt: boolean;
   /** Canonical lifecycle state; UI controls must use its goalId/revision. */
   snapshot: GoalSnapshotV2;
+  /**
+   * True when the goal was read from disk because the live engine does not
+   * support goal control extension methods.
+   */
+  readOnly?: boolean;
   /** The owning workspace's cwd, tagged client-side by the Goals page (in
    * every listing branch) so opening a goal's session restores it in that
    * workspace's context. Absent when the daemon advertises no workspaces. */

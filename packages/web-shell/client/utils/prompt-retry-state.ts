@@ -29,6 +29,22 @@ export interface CancelledRetryOwner {
   snapshot: DaemonSessionOwnerSnapshot;
 }
 
+export function retryOwnerMatchesCurrent(
+  owner: CancelledRetryOwner,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+  sourceVersion: number,
+): boolean {
+  const workspaceMatches =
+    (owner.workspaceCwd !== undefined && owner.workspaceCwd === workspaceCwd) ||
+    owner.snapshot.isCurrent();
+  return (
+    owner.sessionId === sessionId &&
+    owner.sourceVersion === sourceVersion &&
+    workspaceMatches
+  );
+}
+
 export interface FailedPrompt {
   sessionId: string;
   messageId: string;

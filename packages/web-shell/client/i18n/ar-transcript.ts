@@ -759,6 +759,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'stats.toolTime': 'زمن الأدوات',
   'stats.total': 'الإجمالي',
   'stats.totalReviewed': 'إجمالي الاقتراحات المراجعة:',
+  'stats.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'contextUsage.remaining': 'المتبقي',
   'contextUsage.advanced': 'متقدم · الاستخدام حسب الفئة',
   'contextUsage.snapshot': 'لقطة',
@@ -1136,5 +1137,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'thinking.cancelTranslation': 'إلغاء',
   'thinking.closeTranslation': 'إغلاق',
   'thinking.inputTokens': (v) => `رموز الإدخال: ${v?.count ?? '--'}`,
+  'localFiles.device': 'على الجهاز',
+  'localFiles.workspace': 'مساحة العمل',
   'thinking.outputTokens': (v) => `رموز الإخراج: ${v?.count ?? '--'}`,
 };
