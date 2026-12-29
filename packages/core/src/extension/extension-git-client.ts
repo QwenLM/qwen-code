@@ -6,6 +6,7 @@
 
 import type { SimpleGit, SimpleGitFactory, SimpleGitOptions } from 'simple-git';
 import type { ExtensionInstallMetadata } from '../config/config.js';
+import { configKeyOf } from '../utils/gitUtils.js';
 import type { GitCredential } from './extension-git-credentials.js';
 
 interface ExtensionGitAuthentication {
@@ -140,12 +141,7 @@ export function createExtensionGitClient(
   const environment = restrictEnvironment
     ? restrictedChildEnvironment(authentication)
     : undefined;
-  const networkAllowConfig = networkConfig
-    .map((entry) => {
-      const equalsIndex = entry.indexOf('=');
-      return equalsIndex === -1 ? entry : entry.slice(0, equalsIndex);
-    })
-    .filter(Boolean);
+  const networkAllowConfig = networkConfig.map(configKeyOf).filter(Boolean);
   const allowedConfig = [...new Set([...networkAllowConfig, ...allowConfig])];
   const git = simpleGit(baseDir, {
     ...(signal ? { abort: signal } : {}),

@@ -8,6 +8,7 @@ import * as childProcess from 'node:child_process';
 import { gitEnv } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
+  configKeyOf,
   getFilterDisabledConfigArgs,
   getFilterDisabledConfigSettings,
 } from '../utils/gitUtils.js';
@@ -39,9 +40,7 @@ async function getWorktreeSafeSimpleGit(repoPath: string): Promise<SimpleGit> {
     'core.alternateRefsCommand=',
     ...(await getFilterDisabledConfigSettings(repoPath, env)),
   ];
-  const allowConfig = extraConfig.map((entry) =>
-    entry.slice(0, entry.indexOf('=')),
-  );
+  const allowConfig = extraConfig.map(configKeyOf);
   const { simpleGit } = await loadSimpleGit();
   return simpleGit(repoPath, {
     config: extraConfig,
