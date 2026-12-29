@@ -1546,8 +1546,8 @@ describe('StandaloneRecents', () => {
       nextCursor: 'page-2',
     });
     window.localStorage.setItem(
-      'qwen-code-web-shell-workspace-expanded',
-      JSON.stringify({ __standalone_active__: false }),
+      'qwen.web-shell.sidebar.workspace-expanded:standalone:active',
+      'false',
     );
     const onNewSession = vi.fn();
 
@@ -1588,8 +1588,8 @@ describe('StandaloneRecents', () => {
 
   it('hides the active group header while keeping sessions visible when groupLabel is false', async () => {
     window.localStorage.setItem(
-      'qwen-code-web-shell-workspace-expanded',
-      JSON.stringify({ __standalone_active__: false }),
+      'qwen.web-shell.sidebar.workspace-expanded:standalone:active',
+      'false',
     );
 
     await act(async () =>
