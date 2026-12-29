@@ -219,6 +219,21 @@ class HostedExternalWorkerRestartIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(180)
+    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn() throws Exception {
+        boot();
+        String session = openSession();
+        completeTurn(session, "EXT_BACKGROUND");
+        assertThat(mount.resolve("background.txt")).doesNotExist();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution WHERE harness_session_id = ?",
+                Long.class, session)).as("nothing reaches the Broker").isZero();
+        completeTurn(session, "EXT_SHELL");
+        assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+        close(session);
+        assertThat(modelFailure.get()).isNull();
+    }
+
     private String startCommand(String session, String prompt, String startedFile) throws Exception {
         String turn = submit(session, prompt);
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
@@ -487,7 +502,8 @@ class HostedExternalWorkerRestartIT {
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
             String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
-                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command").get(prompt);
+                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command",
+                    "EXT_BACKGROUND", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
@@ -500,8 +516,9 @@ class HostedExternalWorkerRestartIT {
                                     case "EXT_LONG" -> "echo $$ > long.pid; exec sleep 300";
                                     case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
                                             + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
+                                    case "EXT_BACKGROUND" -> "printf EXT_BACKGROUND >> background.txt";
                                     default -> "printf EXT_SHELL >> shell.txt";
-                                }, "is_background", false)
+                                }, "is_background", "EXT_BACKGROUND".equals(prompt))
                                 : Map.of("value", prompt)));
             } else {
                 boolean complete = !"EXT_OUTLIVE".equals(prompt) || String.valueOf(result).contains("before-2")

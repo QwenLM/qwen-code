@@ -83,6 +83,7 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.stepHandOver()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
             assertThat(advertised.commitBatches()).isTrue();
+            assertThat(advertised.extendedCommitBatches()).isTrue();
             assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
         }
         properties.getActionParking().setEnabled(false);
@@ -101,6 +102,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
         assertThat(grant.commitBatches()).isFalse();
+        assertThat(grant.extendedCommitBatches()).isFalse();
         assertThat(grant.actionParkIdleMs()).isNull();
         assertThat(grant.bootLease()).isFalse();
 
