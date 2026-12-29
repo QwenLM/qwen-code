@@ -25,6 +25,7 @@ import { getSessionCatalogStore } from '../session-catalog/session-catalog-store
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
+const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
 
 /**
  * The launches this session made that the daemon lists for it: a person's
@@ -136,7 +137,7 @@ function useSubSessionTasks(
     successfulRequest !== undefined &&
     successfulRequest.owner === owner &&
     successfulRequest.sessionId === sessionId;
-  const snapshotTasks = hasTaskSnapshot ? visible : [];
+  const snapshotTasks = hasTaskSnapshot ? visible : EMPTY_TASKS;
   return {
     tasks: snapshotTasks,
     currentTasks: successfulRequest === request ? snapshotTasks : undefined,
