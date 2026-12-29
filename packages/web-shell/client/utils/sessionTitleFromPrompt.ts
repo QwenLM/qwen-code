@@ -115,7 +115,7 @@ export function titleFromPrompt(
           )
       : inputAnnotations;
 
-  let trimmed = sourceText.trim();
+  let trimmed = effectiveText.trim();
   if (!trimmed) return undefined;
   let strippedQuoteFence = false;
   if (stripQuoteFences) {
@@ -187,10 +187,10 @@ export function titleFromPrompt(
   // stripped quote fence the original-text offsets no longer match the
   // re-based text, so fall back to the untouched pair; otherwise check
   // the quote-stripped body with its re-based annotations.
-  const tagCheckText = strippedQuoteFence ? text : sourceText;
+  const tagCheckText = strippedQuoteFence ? text : effectiveText;
   const tagCheckAnnotations = strippedQuoteFence
     ? inputAnnotations
-    : sourceAnnotations;
+    : effectiveAnnotations;
   if (
     tagCheckAnnotations?.length &&
     splitComposerTagContentByAnnotations(
