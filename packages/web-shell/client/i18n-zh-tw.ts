@@ -6507,6 +6507,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.validation.invalidOption': '請移除不在允許列表中的值。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需開啟「投遞到 PR 繫結會話」才能要求活躍監視。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '需開啟「投遞到 PR 繫結會話」才能使用繫結會話動作模板。',
   'channels.editor.validation.repoFilterRequired':
     '請至少列出一個倉庫，或把「按倉庫過濾」設為關閉。',
   'channels.editor.validation.number': '請輸入有效數字。',

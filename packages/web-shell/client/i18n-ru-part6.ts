@@ -995,6 +995,8 @@ export const RU_PART6: Record<
     'Удалите значения, которых нет в списке разрешённых.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Включите «Доставлять в сессии, привязанные к PR», чтобы требовать активное наблюдение.',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Включите «Доставлять в сессии, привязанные к PR», чтобы использовать шаблоны действий.',
   'channels.editor.validation.repoFilterRequired':
     'Укажите хотя бы один репозиторий или установите «Фильтр репозиториев» в «Выкл.».',
   'channels.editor.validation.number': 'Введите допустимое число.',

@@ -6506,6 +6506,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     "Remove values that aren't in the allowed list.",
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
   'channels.editor.validation.repoFilterRequired':
     'List at least one repository, or set Repository Filter to Off.',
   'channels.editor.validation.number': 'Enter a valid number.',

@@ -5298,6 +5298,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'أزل القيم غير الموجودة في القائمة المسموح بها.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'فعّل "التسليم إلى الجلسات المرتبطة بـ PR" لتطلّب مراقبة نشطة.',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'فعّل "التسليم إلى الجلسات المرتبطة بـ PR" لاستخدام قوالب الإجراءات.',
   'channels.editor.validation.repoFilterRequired':
     'أدرج مستودعًا واحدًا على الأقل، أو اضبط مرشح المستودعات على متوقف.',
   'channels.editor.validation.number': 'أدخل رقمًا صالحًا.',

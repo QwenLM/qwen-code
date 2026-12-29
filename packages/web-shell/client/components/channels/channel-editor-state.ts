@@ -65,7 +65,8 @@ export type ChannelEditorValidationCode =
   | 'number'
   | 'outOfRange'
   | 'policy'
-  | 'requiresBoundDeliveryForWatchGate';
+  | 'requiresBoundDeliveryForWatchGate'
+  | 'requiresBoundDeliveryForActions';
 
 export type ChannelEditorValidationErrors = Record<
   string,
@@ -620,6 +621,13 @@ export function validateChannelEditorDraft(
       // Own code: the copy names the watch gate, not the watch events, so a
       // shared message would point at a control this operator never touched.
       errors['requireBoundWatch'] = 'requiresBoundDeliveryForWatchGate';
+    }
+    if (
+      draft.values['deliverToBoundSessions'] !== true &&
+      parseRouteRecord(String(draft.values['boundSessionActions'] ?? '')) !==
+        undefined
+    ) {
+      errors['deliverToBoundSessions'] = 'requiresBoundDeliveryForActions';
     }
     // Mirror validateRepoFilterConfig: an active mode needs a non-empty list
     // of owner/repo entries. While the mode is off the list is ignored (and

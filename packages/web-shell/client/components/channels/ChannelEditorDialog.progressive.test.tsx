@@ -106,6 +106,24 @@ async function fill(key: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+function fieldByLabel(label: string) {
+  const item = Array.from(document.querySelectorAll('label')).find(
+    (labelElement) => labelElement.textContent?.includes(label),
+  );
+  return item?.htmlFor ? document.getElementById(item.htmlFor) : null;
+}
+async function selectFirstOption(label: string) {
+  const trigger = fieldByLabel(label);
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  const option = document.querySelector<HTMLElement>('[role="option"]');
+  expect(option).not.toBeNull();
+  await act(async () => {
+    option!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+}
 
 it('keeps required credentials visible and restores a collapsed error without changing the save payload', async () => {
   const save = await render();
@@ -233,17 +251,141 @@ it('shows the chosen isolation when named tasks conflict with a shared scope', a
   );
 });
 
-it('ships the draft preview label in every locale', () => {
-  const en = getTranslator('en')('channels.editor.draftPreview');
-  expect(en).toBe('Draft preview');
-  for (const language of WEB_SHELL_LANGUAGES) {
-    const value = getTranslator(language)('channels.editor.draftPreview');
-    expect(value).not.toBe('channels.editor.draftPreview');
-    if (language !== 'en') {
-      expect(value).not.toBe(en);
+it('ships the new draft and action-template copy in every locale', () => {
+  const keys = [
+    'channels.editor.draftPreview',
+    'channels.editor.validation.requiresBoundDeliveryForActions',
+  ] as const;
+  for (const key of keys) {
+    const en = getTranslator('en')(key);
+    expect(en).not.toBe(key);
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const value = getTranslator(language)(key);
+      expect(value).not.toBe(key);
+      if (language !== 'en') {
+        expect(value).not.toBe(en);
+      }
     }
   }
 });
+
+it('blocks saving retained bound templates after delivery is disabled and restores focus to the switch', async () => {
+  const save = await render({
+    descriptor: {
+      type: 'github',
+      displayName: 'GitHub',
+      manageable: true,
+      fields: [
+        {
+          key: 'useLocalGh',
+          label: 'Use Local GitHub CLI Authentication',
+          kind: 'boolean',
+        },
+        {
+          key: 'deliverToBoundSessions',
+          label: 'Deliver To PR-Bound Sessions',
+          kind: 'boolean',
+          default: 'false',
+        },
+        {
+          key: 'boundSessionActions',
+          label: 'Bound Session Actions',
+          kind: 'record',
+          options: [{ value: 'fix:comment', label: 'fix:comment' }],
+        },
+      ],
+    },
+  });
+  await fill('name', 'bot');
+  const panel = button('PR-bound sessions');
+  await act(async () => panel.click());
+  await act(async () => field('useLocalGh').click());
+  await act(async () => field('deliverToBoundSessions').click());
+  await selectFirstOption('Bound Session Actions');
+  const template = document.querySelector('textarea') as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(template, 'Address the comments');
+    template.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => field('deliverToBoundSessions').click());
+  await act(async () => panel.click());
+  expect(panel.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(panel.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(field('deliverToBoundSessions'));
+  expect(document.body.textContent).toContain(
+    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
+  );
+  expect(template.value).toBe('Address the comments');
+  await act(async () => field('deliverToBoundSessions').click());
+  expect(document.body.textContent).not.toContain(
+    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
+  );
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    'bot',
+    expect.objectContaining({
+      expectedRevision: 'rev',
+      config: expect.objectContaining({
+        useLocalGh: true,
+        deliverToBoundSessions: true,
+        boundSessionActions: { 'fix:comment': 'Address the comments' },
+      }),
+    }),
+  );
+});
+
+it.each([1, 9])(
+  'focuses the first blank Action Templates row when %i options are used',
+  async (count) => {
+    const save = await render({
+      descriptor: {
+        type: 'gitlab',
+        displayName: 'GitLab',
+        manageable: true,
+        fields: [
+          {
+            key: 'token',
+            label: 'Personal Access Token',
+            kind: 'secret',
+            required: true,
+          },
+          {
+            key: 'action_prompt_template',
+            label: 'Action Templates',
+            kind: 'record',
+            required: true,
+            options: Array.from({ length: 9 }, (_, index) => ({
+              value: `action_${index}`,
+              label: `Action ${index}`,
+            })),
+          },
+        ],
+      },
+    });
+    await fill('name', 'gitlab-bot');
+    await fill('token', 'glpat-test');
+    for (let index = 0; index < count; index++) {
+      await selectFirstOption('Action Templates');
+    }
+    const rows = Array.from(
+      document.querySelectorAll<HTMLTextAreaElement>('textarea'),
+    );
+    expect(rows).toHaveLength(count);
+    const saveButton = button('Save');
+    saveButton.focus();
+    await act(async () => saveButton.click());
+    expect(save).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(
+      'Action Templates is required.',
+    );
+    expect(document.activeElement).toBe(rows[0]);
+  },
+);
 
 it('reveals the invalid watch gate even after re-collapsing it', async () => {
   const save = await render({

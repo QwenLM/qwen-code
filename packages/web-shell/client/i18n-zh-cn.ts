@@ -6132,6 +6132,8 @@ export const ZH: Messages = {
   'channels.editor.validation.invalidOption': '请移除不在允许列表中的值。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需开启「投递到 PR 绑定会话」才能要求活跃监视。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '需开启「投递到 PR 绑定会话」才能使用绑定会话动作模板。',
   'channels.editor.validation.repoFilterRequired':
     '请至少列出一个仓库，或把「按仓库过滤」设为关闭。',
   'channels.editor.validation.number': '请输入有效数字。',

@@ -534,13 +534,25 @@ export function ChannelEditorDialog({
     const field = Array.from(
       formRef.current?.querySelectorAll<HTMLElement>('[id]') ?? [],
     ).find((element) => element.id === id || element.id === `${id}-replace`);
+    const errorField = descriptor.fields.find(
+      (item) => item.key === scrollToErrorKey,
+    );
+    const firstRecordTextarea =
+      errorField?.kind === 'record'
+        ? Array.from(
+            formRef.current?.querySelectorAll<HTMLTextAreaElement>(
+              'textarea:enabled:not([readonly])',
+            ) ?? [],
+          ).find((textarea) => textarea.id.startsWith(`${id}-`))
+        : undefined;
     const target =
+      firstRecordTextarea ??
       field?.querySelector<HTMLElement>('input:enabled, [role="radio"]') ??
       field;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: 'center' });
     setScrollToErrorKey(undefined);
-  }, [scrollToErrorKey, formId]);
+  }, [scrollToErrorKey, formId, descriptor]);
 
   const isFieldVisible = (field: DaemonChannelConfigFieldDescriptor) => {
     // A stored default route must stay repairable even with no routes left.
@@ -620,6 +632,8 @@ export function ChannelEditorDialog({
       return t('channels.editor.validation.invalidOption');
     if (code === 'requiresBoundDeliveryForWatchGate')
       return t('channels.editor.validation.requiresBoundDeliveryForWatchGate');
+    if (code === 'requiresBoundDeliveryForActions')
+      return t('channels.editor.validation.requiresBoundDeliveryForActions');
     if (code === 'number') return t('channels.editor.validation.number');
     if (code === 'outOfRange') {
       const numberField = field && field.kind === 'number' ? field : undefined;

@@ -6415,6 +6415,8 @@ ${v?.facts ?? ''}`,
     '許可リストにない値を削除します。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'アクティブなウォッチを必須にするには、"PR に紐づくセッションに配信" を有効にしてください。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'アクション テンプレートを使用するには、"PR に紐づくセッションに配信" を有効にしてください。',
   'channels.editor.validation.repoFilterRequired':
     'リポジトリを 1 つ以上指定するか、リポジトリフィルターをオフに設定してください。',
   'channels.editor.validation.number': '有効な数値を入力してください。',
