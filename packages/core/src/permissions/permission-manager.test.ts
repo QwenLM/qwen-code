@@ -997,7 +997,11 @@ describe('splitCompoundCommand', () => {
 // ─── splitCompoundCommandSegments ────────────────────────────────────────────
 
 describe('splitCompoundCommandSegments', () => {
-  const segments = splitCompoundCommandSegments;
+  const segments = (command: string) =>
+    splitCompoundCommandSegments(command).map(({ command, terminator }) => ({
+      command,
+      terminator,
+    }));
 
   it('reports the operator that terminated each segment', async () => {
     expect(segments('a & b && c | d')).toEqual([
@@ -3933,7 +3937,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     return `${prefix}cat <<'EOF' > /tmp/probe.mjs\n${bodyLines.join('\n')}\nEOF\nnode /tmp/probe.mjs`;
   }
 
-  it('memoizes full-command resolveDefaultPermission to at most 1 call when changesDirectory is true on fallback commands', async () => {
+  it('checks the full command once when a directory change affects default permissions', async () => {
     const pm = makeHeredocPm();
     const resolveSpy = vi
       .spyOn(
@@ -3960,11 +3964,12 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
 
     expect(decision).toBe('ask');
     expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo', undefined);
+    expect(resolveSpy.mock.calls[0]?.slice(0, 2)).toEqual([
+      fallbackCmd,
+      '/repo',
+    ]);
 
-    // Also verify `fullCommandDefaultDecision ??=` memoization directly when
-    // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
-    // short-circuit does not trigger).
+    // A successful default check also happens once for the whole command.
     for (const command of [
       'cd /tmp && ls && pwd && echo a && echo b && echo c',
       '! cd src; ls',
@@ -3977,15 +3982,12 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
           cwd: '/repo',
         }),
       ).toBe('allow');
-      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(
-        command,
-        '/repo',
-        undefined,
-      );
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      expect(resolveSpy.mock.calls[0]?.slice(0, 2)).toEqual([command, '/repo']);
     }
   });
 
-  it('skips further resolveDefaultPermission calls once mostRestrictive is ask while still catching trailing deny rules', async () => {
+  it('skips default checks when a trailing deny rule decides the command', async () => {
     const pm = makeHeredocPm({ permissionsDeny: ['Bash(rm *)'] });
     const resolveSpy = vi
       .spyOn(
@@ -4007,10 +4009,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
         cwd: '/repo',
       }),
     ).toBe('deny');
-    // Only the first default segment (`node a.js`) invokes AST resolution;
-    // `node b.js` and `node c.js` skip it once `ask`, and `rm -rf` still denies.
-    expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo', undefined);
+    expect(resolveSpy).not.toHaveBeenCalled();
   });
 
   it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {

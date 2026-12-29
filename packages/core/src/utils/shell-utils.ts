@@ -1040,7 +1040,8 @@ export function stripShellWrapper(command: string): string {
   // Check for a known shell wrapper (bash, sh, zsh, cmd.exe — with or
   // without absolute path like /bin/bash or /usr/bin/zsh).
   const wrapperToken = takeLeadingToken(rest);
-  if (!wrapperToken || !isKnownMonitorWrapperToken(wrapperToken.token)) {
+  const wrapperShell = wrapperToken && getShellWrapperType(wrapperToken.token);
+  if (!wrapperToken || !wrapperShell) {
     return trimmed;
   }
   rest = wrapperToken.rest;
@@ -1051,13 +1052,13 @@ export function stripShellWrapper(command: string): string {
     const token = takeLeadingToken(rest);
     if (!token) return trimmed;
 
-    if (isMonitorCommandMarker(wrapperToken.token, token.token)) {
+    if (isMonitorCommandMarker(wrapperShell, token.token)) {
       // `sh -c -- '…'` puts an option terminator before the command string;
       // reading it as the program handed the guard a lone `--` while bash
       // ran the next word. Every spelling of the same decoded word counts.
       // cmd/PowerShell have no option parser: `--` stays a literal program.
       let markerRest = token.rest;
-      if (!shellWrapperCommandConsumesRest(wrapperToken.token)) {
+      if (wrapperShell === 'bash') {
         const afterTerminator = restAfterOptionTerminator(markerRest);
         if (afterTerminator !== null) {
           markerRest = afterTerminator;
@@ -1069,10 +1070,9 @@ export function stripShellWrapper(command: string): string {
       // The resolved word, not its spelling: an ANSI-C or locale payload
       // (`$'cat > /etc/motd'`, `$"…"`) is the script bash runs, so the
       // operators and paths inside it stay visible to the callers.
-      const innerCommand = shellWrapperCommandConsumesRest(wrapperToken.token)
-        ? value
-        : resolveShellWord(commandToken.token);
-      if (!quote && shellWrapperCommandConsumesRest(wrapperToken.token)) {
+      const innerCommand =
+        wrapperShell !== 'bash' ? value : resolveShellWord(commandToken.token);
+      if (!quote && wrapperShell !== 'bash') {
         return markerRest.trimStart() || trimmed;
       }
       return innerCommand || trimmed;
@@ -1110,15 +1110,16 @@ function unresolvedWrapperAlternatePayload(command: string): string | null {
     rest = token.rest;
   }
   const wrapperToken = takeLeadingToken(rest);
-  if (!wrapperToken || !isKnownMonitorWrapperToken(wrapperToken.token)) {
+  const wrapperShell = wrapperToken && getShellWrapperType(wrapperToken.token);
+  if (!wrapperToken || !wrapperShell) {
     return null;
   }
-  if (shellWrapperCommandConsumesRest(wrapperToken.token)) return null;
+  if (wrapperShell !== 'bash') return null;
   rest = wrapperToken.rest;
   while (true) {
     const token = takeLeadingToken(rest);
     if (!token) return null;
-    if (isMonitorCommandMarker(wrapperToken.token, token.token)) {
+    if (isMonitorCommandMarker(wrapperShell, token.token)) {
       const markerRest = restAfterOptionTerminator(token.rest) ?? token.rest;
       const payload = takeLeadingToken(markerRest);
       if (!payload) return null;
@@ -1789,6 +1790,7 @@ export function hasNonFinalTopLevelBackgroundOperator(
 
 interface ParsedMonitorShellWrapper {
   wrapperTokens?: string[];
+  wrapperShell?: ShellType;
   innerCommand: string;
   innerQuote: '"' | "'" | '';
   innerArgsSuffix?: string;
@@ -1796,7 +1798,17 @@ interface ParsedMonitorShellWrapper {
   payloadInTerminator?: boolean;
 }
 
+export interface MonitorScript {
+  shell: ShellType;
+  startIndex: number;
+  endIndex: number;
+  /** A Bash launcher removes continuations from this statically known word. */
+  joinsBashContinuations: boolean;
+}
+
 export interface NormalizedMonitorCommand {
+  /** The script's range in safetyCommand, before the launcher's arguments. */
+  script?: MonitorScript;
   analysisCommand: string;
   safetyCommand: string;
   spawnCommand: string;
@@ -1947,22 +1959,20 @@ function getShellWrapperBase(token: string): string | undefined {
   return getNormalizedShellToken(token).split('/').pop();
 }
 
-function isKnownMonitorWrapperToken(token: string): boolean {
-  const base = getShellWrapperBase(token);
-  return (
-    base === 'sh' ||
-    base === 'sh.exe' ||
-    base === 'bash' ||
-    base === 'bash.exe' ||
-    base === 'zsh' ||
-    base === 'zsh.exe' ||
-    base === 'cmd' ||
-    base === 'cmd.exe' ||
-    base === 'powershell' ||
-    base === 'powershell.exe' ||
-    base === 'pwsh' ||
-    base === 'pwsh.exe'
-  );
+function getShellWrapperType(token: string): ShellType | undefined {
+  switch (getShellWrapperBase(token)?.replace(/\.exe$/, '')) {
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+      return 'bash';
+    case 'cmd':
+      return 'cmd';
+    case 'pwsh':
+    case 'powershell':
+      return 'powershell';
+    default:
+      return undefined;
+  }
 }
 
 function isShellWrapperFlagToken(normalizedToken: string): boolean {
@@ -1987,38 +1997,15 @@ function shellWrapperFlagConsumesOperand(token: string): boolean {
   );
 }
 
-function shellWrapperCommandConsumesRest(wrapperToken: string): boolean {
-  const base = getShellWrapperBase(wrapperToken);
-  // POSIX shells pass exactly one argument after -c as the command string.
-  // cmd.exe and PowerShell treat the remaining tokens after /c or -Command as
-  // the command, so unquoted inner commands need the full rest of the line.
-  return (
-    base === 'cmd' ||
-    base === 'cmd.exe' ||
-    base === 'powershell' ||
-    base === 'powershell.exe' ||
-    base === 'pwsh' ||
-    base === 'pwsh.exe'
-  );
-}
-
-function isMonitorCommandMarker(wrapperToken: string, token: string): boolean {
-  const base = getShellWrapperBase(wrapperToken);
+function isMonitorCommandMarker(shell: ShellType, token: string): boolean {
   const normalized = getNormalizedShellToken(token);
 
-  if (base === 'cmd' || base === 'cmd.exe') {
+  if (shell === 'cmd') {
     return normalized === '/c';
   }
-
-  if (
-    base === 'powershell' ||
-    base === 'powershell.exe' ||
-    base === 'pwsh' ||
-    base === 'pwsh.exe'
-  ) {
+  if (shell === 'powershell') {
     return normalized === '-command' || normalized === '-c';
   }
-
   return normalized === '-c' || /^-[a-z]*c[a-z]*$/i.test(normalized);
 }
 
@@ -2037,7 +2024,8 @@ function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
   }
 
   const wrapperToken = takeLeadingToken(rest);
-  if (!wrapperToken || !isKnownMonitorWrapperToken(wrapperToken.token)) {
+  const wrapperShell = wrapperToken && getShellWrapperType(wrapperToken.token);
+  if (!wrapperToken || !wrapperShell) {
     return {
       innerCommand: trimmed,
       innerQuote: '',
@@ -2056,18 +2044,15 @@ function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
       };
     }
 
-    if (isMonitorCommandMarker(wrapperToken.token, token.token)) {
+    if (isMonitorCommandMarker(wrapperShell, token.token)) {
       wrapperTokens.push(token.token);
       // Same option-terminator reading as stripShellWrapper: every decoded
       // spelling of `--` hands `-c` the NEXT word, except for cmd/PowerShell
       // which have no option parser.
       let markerRest = token.rest;
       let payloadInTerminator = false;
-      const afterTerminator = shellWrapperCommandConsumesRest(
-        wrapperToken.token,
-      )
-        ? null
-        : restAfterOptionTerminator(markerRest);
+      const afterTerminator =
+        wrapperShell !== 'bash' ? null : restAfterOptionTerminator(markerRest);
       if (afterTerminator !== null) {
         const terminatorToken = takeLeadingToken(markerRest)!.token;
         wrapperTokens.push(terminatorToken);
@@ -2086,6 +2071,7 @@ function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
       );
       return {
         wrapperTokens,
+        wrapperShell,
         innerCommand,
         innerQuote,
         // Blanks only: a newline right after the script separates the
@@ -2119,11 +2105,28 @@ function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
   }
 }
 
+function joinsBashScriptContinuations(
+  script: string,
+  quote: ParsedMonitorShellWrapper['innerQuote'],
+): boolean {
+  if (quote === "'" || !script.includes('\\\n')) return false;
+  // Remove active line continuations before looking for expansions. Escaped
+  // characters cannot start one, but a dollar followed by a space is literal.
+  const unescaped = script.replace(/\\[\s\S]/g, (pair) =>
+    pair === '\\\n' ? '' : ' ',
+  );
+  return (
+    !/["`]|\$(?:[\p{L}\p{N}_*@#?$!({-]|\[)/u.test(unescaped) &&
+    (quote === '"' || !unescaped.includes("'"))
+  );
+}
+
 export function normalizeMonitorCommand(
   command: string,
 ): NormalizedMonitorCommand {
   const {
     wrapperTokens,
+    wrapperShell,
     innerCommand,
     innerQuote,
     innerArgsSuffix,
@@ -2164,6 +2167,24 @@ export function normalizeMonitorCommand(
             .filter(Boolean)
             .join(' ')
         : analysisCommand;
+  const scriptStart = leadingEnvTokens.reduce(
+    (length, token) => length + token.length + 1,
+    0,
+  );
+  const scriptLength = scriptStart
+    ? analysisCommand.length
+    : analysisCommand.trimStart().length;
+  const script = wrapperShell
+    ? {
+        shell: wrapperShell,
+        startIndex: scriptStart,
+        endIndex: Math.min(scriptStart + scriptLength, safetyCommand.length),
+        joinsBashContinuations: joinsBashScriptContinuations(
+          innerCommand,
+          innerQuote,
+        ),
+      }
+    : undefined;
   const strippedTrailingAmp =
     analysisCommand !== innerCommand ||
     normalizedInnerArgsSuffix !== rawInnerArgsSuffix;
@@ -2182,6 +2203,7 @@ export function normalizeMonitorCommand(
     : analysisCommand;
 
   return {
+    script,
     analysisCommand,
     safetyCommand,
     spawnCommand,

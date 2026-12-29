@@ -973,7 +973,10 @@ const BASH_WORD_SEPARATORS = [' ', '\t', '\n'];
  * made of those characters, and the virtual write op disappears from a verdict
  * that was a `deny` (#11865).
  */
-function trimBashWordSeparators(text: string): string {
+function trimCompoundSegment(
+  text: string,
+  offset: number,
+): Pick<CompoundCommandSegment, 'command' | 'startIndex'> {
   let start = 0;
   let end = text.length;
   while (start < end && BASH_WORD_SEPARATORS.includes(text[start]!)) {
@@ -982,7 +985,7 @@ function trimBashWordSeparators(text: string): string {
   while (end > start && BASH_WORD_SEPARATORS.includes(text[end - 1]!)) {
     end--;
   }
-  return text.slice(start, end);
+  return { command: text.slice(start, end), startIndex: offset + start };
 }
 
 /**
@@ -1061,6 +1064,8 @@ const CR_IS_WHOLE_REDIRECT_TARGET =
 export interface CompoundCommandSegment {
   /** The trimmed simple command. */
   command: string;
+  /** Start of the trimmed command in the unsplit input. */
+  startIndex: number;
   /**
    * The operator that terminated this segment, or `''` when the segment ran to
    * the end of the input. Lets callers tell a foreground segment from one the
@@ -1103,19 +1108,23 @@ export function splitCompoundCommandSegments(
     const raw = command.substring(lastSplit, start);
     const dropsLineEndingCR =
       operator === '\n' && !CR_IS_WHOLE_REDIRECT_TARGET.test(raw);
-    const segment = trimBashWordSeparators(
+    const segment = trimCompoundSegment(
       dropsLineEndingCR ? raw.replace(/\r$/, '') : raw,
+      lastSplit,
     );
-    if (segment) {
-      segments.push({ command: segment, terminator: operator });
+    if (segment.command) {
+      segments.push({ ...segment, terminator: operator });
     }
     lastSplit = end;
   }
 
   // Add the last segment
-  const lastSegment = trimBashWordSeparators(command.substring(lastSplit));
-  if (lastSegment) {
-    segments.push({ command: lastSegment, terminator: '' });
+  const lastSegment = trimCompoundSegment(
+    command.substring(lastSplit),
+    lastSplit,
+  );
+  if (lastSegment.command) {
+    segments.push({ ...lastSegment, terminator: '' });
   }
 
   return segments;

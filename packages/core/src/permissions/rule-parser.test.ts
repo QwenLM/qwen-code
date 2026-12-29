@@ -100,21 +100,28 @@ describe('splitCompoundCommandSegments', () => {
         '1>|',
         'cat 1>|\r\necho hi',
         [
-          { command: 'cat 1>|\r', terminator: '\n' },
-          { command: 'echo hi', terminator: '' },
+          { command: 'cat 1>|\r', startIndex: 0, terminator: '\n' },
+          { command: 'echo hi', startIndex: 9, terminator: '' },
         ],
       ],
       [
         '2>|',
         'cat 2>|\r\necho hi',
         [
-          { command: 'cat 2>|\r', terminator: '\n' },
-          { command: 'echo hi', terminator: '' },
+          { command: 'cat 2>|\r', startIndex: 0, terminator: '\n' },
+          { command: 'echo hi', startIndex: 9, terminator: '' },
         ],
       ],
     ],
   )('keeps the CR target behind %s', (_title, command, expected) => {
     expect(splitCompoundCommandSegments(command)).toEqual(expected);
+  });
+
+  it('locates each trimmed segment in the original input', () => {
+    expect(splitCompoundCommandSegments('  cd src &&\t head file  ')).toEqual([
+      { command: 'cd src', startIndex: 2, terminator: '&&' },
+      { command: 'head file', startIndex: 13, terminator: '' },
+    ]);
   });
 });
 

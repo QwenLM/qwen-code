@@ -17,6 +17,8 @@ import {
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
+  splitCompoundCommandSegments,
+  type CompoundCommandSegment,
   normalizeBashRuleContinuedCommand,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
@@ -37,6 +39,7 @@ import {
   getShellConfiguration,
   normalizeMonitorCommand,
   unwrapPlainShell,
+  type MonitorScript,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -105,6 +108,17 @@ const VIRTUAL_SHELL_OP_TOOLS = Object.keys(
 
 const MAX_HEREDOC_PARTITION_CACHE_ENTRIES = 2;
 const MAX_BODY_SPLIT_DEPTH = 16;
+
+interface RuleCheckContext extends PermissionCheckContext {
+  monitorScript?: MonitorScript;
+}
+
+type CommandRuleContext = RuleCheckContext & { command: string };
+
+type ResolveShellDefault = (
+  command: string,
+  allowedSegments?: readonly CompoundCommandSegment[],
+) => Promise<'allow' | 'ask'>;
 
 interface HeredocPartitionCacheEntry {
   command: string;
@@ -179,6 +193,68 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   }
 
   return splitCompoundCommand(command);
+}
+
+function splitRuleContexts(
+  ctx: RuleCheckContext,
+  command: string,
+): CommandRuleContext[] {
+  const script = ctx.monitorScript;
+  if (!script) {
+    return splitCommandForRules(command, ctx.toolName).map((command) => ({
+      ...ctx,
+      command,
+    }));
+  }
+
+  const segments = splitCompoundCommandSegments(command);
+  if (segments.length < 2) return [{ ...ctx, command }];
+  return segments.map(({ command, startIndex }) => {
+    const start = Math.max(script.startIndex - startIndex, 0);
+    const end = Math.min(script.endIndex - startIndex, command.length);
+    return {
+      ...ctx,
+      command,
+      monitorScript:
+        start < end
+          ? { ...script, startIndex: start, endIndex: end }
+          : undefined,
+    };
+  });
+}
+
+/**
+ * A Bash launcher can join continuations in its own arguments and in a script
+ * it passes as an unquoted or double-quoted static word.
+ */
+function normalizeWrappedMonitorContinuations(
+  command: string,
+  script: MonitorScript,
+): string {
+  const prefix = command.slice(0, script.startIndex);
+  const body = command.slice(script.startIndex, script.endIndex);
+  const suffix = command.slice(script.endIndex);
+  const joinedPrefix = normalizeBashRuleContinuedCommand(prefix);
+  const joinedSuffix = normalizeBashRuleContinuedCommand(suffix);
+  let joinedBody = body;
+  if (script.joinsBashContinuations && body.includes('\\\n')) {
+    const normalized = normalizeBashRuleContinuedCommand(body);
+    // Keep the simple rule spelling when all continuations join. A pair in
+    // a quoted word of the script can still be joined by its Bash launcher.
+    joinedBody =
+      normalized !== body && !normalized.includes('\\\n')
+        ? normalized
+        : body.replace(/\\[\s\S]/g, (pair) => (pair === '\\\n' ? '' : pair));
+  }
+  return (
+    (joinedPrefix !== prefix && joinedPrefix
+      ? joinedPrefix + ' '
+      : joinedPrefix) +
+    joinedBody +
+    (joinedSuffix !== suffix && joinedSuffix
+      ? ' ' + joinedSuffix
+      : joinedSuffix)
+  );
 }
 
 /**
@@ -484,13 +560,14 @@ export class PermissionManager {
       unwrapPlainShell(spawned.spawnCommand) === spawned.spawnCommand;
     ctx = this.normalizePermissionContext(ctx);
     const { command, toolName } = ctx;
-    const resolveDefault = (part: string): Promise<'allow' | 'ask'> =>
+    const resolveDefault: ResolveShellDefault = (part, allowedSegments) =>
       asksByDefault
         ? Promise.resolve('ask')
         : this.resolveDefaultPermission(
             part,
             ctx.cwd ?? this.config.getCwd?.(),
             shellReadCheck,
+            allowedSegments,
           );
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -546,8 +623,8 @@ export class PermissionManager {
     if (partition && heredocEntry) {
       if (partition.outerCommands.length > 1) {
         bashDecision = await this.evaluateCompoundCommand(
-          { ...ctx, command: partition.outerWithoutBodies },
-          partition.outerCommands,
+          partition.outerWithoutBodies,
+          partition.outerCommands.map((command) => ({ ...ctx, command })),
           resolveDefault,
         );
       } else {
@@ -585,11 +662,11 @@ export class PermissionManager {
         }
       }
     } else if (command !== undefined) {
-      const subCommands = splitCommandForRules(command, toolName);
-      if (subCommands.length > 1) {
+      const subContexts = splitRuleContexts(ctx, command);
+      if (subContexts.length > 1) {
         bashDecision = await this.evaluateCompoundCommand(
-          ctx,
-          subCommands,
+          command,
+          subContexts,
           resolveDefault,
         );
       } else {
@@ -646,7 +723,7 @@ export class PermissionManager {
    *      via `extractShellOperationsAcrossCommand` — allows Read/Edit/Write/WebFetch rules
    *      to match equivalent shell commands (e.g. `cat` → Read, `curl` → WebFetch).
    */
-  private evaluateSingle(ctx: PermissionCheckContext): PermissionDecision {
+  private evaluateSingle(ctx: RuleCheckContext): PermissionDecision {
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -732,7 +809,7 @@ export class PermissionManager {
   }
 
   private createRuleMatcher(
-    ctx: PermissionCheckContext,
+    ctx: RuleCheckContext,
     pathCtx: PathMatchContext | undefined,
   ): (rule: PermissionRule, restrictive?: boolean) => boolean {
     const {
@@ -744,6 +821,7 @@ export class PermissionManager {
       toolParams,
       toolAliases,
       mcpIdentity,
+      monitorScript,
     } = ctx;
     const continued =
       command?.includes('\\\n') &&
@@ -752,7 +830,9 @@ export class PermissionManager {
         (ctx.shellType === undefined &&
           !this.config.getShellExecutionSandbox?.() &&
           getShellConfiguration().shell === 'bash'))
-        ? normalizeBashRuleContinuedCommand(command)
+        ? monitorScript
+          ? normalizeWrappedMonitorContinuations(command, monitorScript)
+          : normalizeBashRuleContinuedCommand(command)
         : command;
     const spellings = continued === command ? [command] : [command, continued];
     return (rule, restrictive = false) =>
@@ -835,80 +915,44 @@ export class PermissionManager {
     );
   }
 
-  /**
-   * Evaluate a compound command by splitting it into sub-commands,
-   * evaluating each independently, and returning the most restrictive result.
-   *
-   * Restriction order: deny > ask > allow
-   *
-   * When a sub-command returns 'default' (no rule matches), it is resolved to
-   * the actual default permission using AST analysis:
-   *   - Read-only command (cd, ls, git status, etc.) → 'allow'
-   *   - Otherwise (including command substitution) → 'ask'
-   *
-   * Example: with rules `allow: [git checkout *]`
-   *   - "cd /path && git checkout -b feature" → allow (cd) + allow (rule) → allow
-   *   - "rm /path && git checkout -b feature" → ask (rm) + allow (rule) → ask
-   *   - "evil-cmd && git checkout" (deny: [evil-cmd]) → deny + allow → deny
-   */
   private async evaluateCompoundCommand(
-    ctx: PermissionCheckContext,
-    subCommands: string[],
-    resolveDefault: (command: string) => Promise<'allow' | 'ask'>,
+    command: string,
+    subContexts: CommandRuleContext[],
+    resolveDefault: ResolveShellDefault,
   ): Promise<PermissionDecision> {
-    // Type for resolved decisions (excludes 'default' since it's resolved)
-    type ResolvedDecision = 'allow' | 'ask' | 'deny';
-    const PRIORITY: Record<ResolvedDecision, number> = {
-      deny: 3,
-      ask: 2,
-      allow: 0,
-    };
+    const allowed = new Set<string>();
+    const unmatched: string[] = [];
+    let asks = false;
+    for (const subCtx of subContexts) {
+      const decision = this.evaluateSingle(subCtx);
+      if (decision === 'deny') return 'deny';
+      if (decision === 'ask') asks = true;
+      if (decision === 'allow') allowed.add(subCtx.command);
+      if (decision === 'default') unmatched.push(subCtx.command);
+    }
+    if (asks) return 'ask';
+    if (unmatched.length === 0) return 'allow';
 
-    let mostRestrictive: ResolvedDecision = 'allow';
-    let changesShellState: boolean | undefined =
-      subCommands.some((command) => /^\s*(?:cd|pushd)(?:\s|$)/.test(command)) ||
-      undefined;
-    let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
-
-    for (const subCmd of subCommands) {
-      const subCtx: PermissionCheckContext = {
-        ...ctx,
-        command: subCmd,
-      };
-      const rawDecision = this.evaluateSingle(subCtx);
-
-      // Resolve 'default' to actual permission using AST analysis
-      // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command AST parse when `changesShellState` is true, and
-      // skip further AST calls once `mostRestrictive` is already `'ask'` since
-      // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
-      let decision: ResolvedDecision;
-      if (rawDecision === 'default') {
-        if (mostRestrictive === 'ask') {
-          decision = 'ask';
-        } else if (
-          (changesShellState ??= await mayChangeShellState(ctx.command!))
-        ) {
-          fullCommandDefaultDecision ??= await resolveDefault(ctx.command!);
-          decision = fullCommandDefaultDecision;
-        } else {
-          decision = await resolveDefault(subCmd);
-        }
-      } else {
-        decision = rawDecision as ResolvedDecision;
-      }
-
-      if (PRIORITY[decision] > PRIORITY[mostRestrictive]) {
-        mostRestrictive = decision;
-      }
-
-      // Short-circuit: deny is the most restrictive possible
-      if (mostRestrictive === 'deny') {
-        return 'deny';
-      }
+    if (
+      subContexts.some(({ command }) =>
+        /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
+      ) ||
+      (await mayChangeShellState(command))
+    ) {
+      // Check scope changes over the full command, but leave reads covered by
+      // explicit command rules to those rules.
+      const allowedSegments = allowed.size
+        ? splitCompoundCommandSegments(command).filter((segment) =>
+            allowed.has(segment.command),
+          )
+        : undefined;
+      return resolveDefault(command, allowedSegments);
     }
 
-    return mostRestrictive;
+    for (const part of unmatched) {
+      if ((await resolveDefault(part)) === 'ask') return 'ask';
+    }
+    return 'allow';
   }
 
   private getHeredocPartitionEntry(
@@ -1257,10 +1301,18 @@ export class PermissionManager {
     command: string,
     cwd?: string,
     canRead: ShellReadCheck | null = this.canRead,
+    allowedSegments?: readonly CompoundCommandSegment[],
   ): Promise<'allow' | 'ask'> {
     if (!canRead || this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      if (await isUnpromptedShellRead(command, cwd ?? process.cwd(), canRead)) {
+      if (
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          canRead,
+          allowedSegments,
+        )
+      ) {
         return 'allow';
       }
     } catch (e) {
@@ -1275,23 +1327,21 @@ export class PermissionManager {
     return 'ask';
   }
 
-  private normalizePermissionContext(
-    ctx: PermissionCheckContext,
-  ): PermissionCheckContext {
-    if (ctx.toolName !== 'monitor' || ctx.command === undefined) {
+  private normalizePermissionContext(ctx: RuleCheckContext): RuleCheckContext {
+    if (
+      ctx.toolName !== 'monitor' ||
+      ctx.command === undefined ||
+      ctx.monitorScript
+    ) {
       return ctx;
     }
 
-    // Note on cwd: callers wired through `buildPermissionCheckContext`
-    // already populate `ctx.cwd` from the monitor's `directory` parameter
-    // (see permission-helpers.ts), and the spread below preserves it. That
-    // is what makes relative-path rules — including those derived from
-    // virtual shell ops in evaluateSingle() — resolve against the monitor's
-    // working directory rather than the global config cwd. Direct callers
-    // of `evaluate()` that bypass that helper must pass `cwd` themselves.
+    // Keep the invocation cwd so relative path rules use the Monitor directory.
+    const { safetyCommand, script } = normalizeMonitorCommand(ctx.command);
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: safetyCommand,
+      monitorScript: script?.shell !== 'bash' ? script : undefined,
     };
   }
 
@@ -1666,10 +1716,10 @@ export class PermissionManager {
       // Mirrors evaluate(): each segment is evaluated independently, so a deny
       // rule matching any segment is the deciding rule. Recurse per segment so
       // nested compounds and per-segment virtual ops are covered.
-      const subCommands = splitCommandForRules(command, toolName);
-      if (subCommands.length > 1) {
-        for (const subCmd of subCommands) {
-          const rule = this.findMatchingDenyRule({ ...ctx, command: subCmd });
+      const subContexts = splitRuleContexts(ctx, command);
+      if (subContexts.length > 1) {
+        for (const subCtx of subContexts) {
+          const rule = this.findMatchingDenyRule(subCtx);
           if (rule) {
             return rule;
           }
@@ -1868,11 +1918,9 @@ export class PermissionManager {
     }
 
     if (isShellTool) {
-      const subCommands = splitCommandForRules(command, toolName);
-      if (subCommands.length > 1) {
-        return subCommands.some((subCmd) =>
-          this.hasRelevantRules({ ...ctx, command: subCmd }),
-        );
+      const subContexts = splitRuleContexts(ctx, command);
+      if (subContexts.length > 1) {
+        return subContexts.some((subCtx) => this.hasRelevantRules(subCtx));
       }
     }
 
@@ -2026,11 +2074,9 @@ export class PermissionManager {
     }
 
     if (isShellTool) {
-      const subCommands = splitCommandForRules(command, toolName);
-      if (subCommands.length > 1) {
-        return subCommands.some((subCmd) =>
-          this.hasMatchingAskRule({ ...ctx, command: subCmd }),
-        );
+      const subContexts = splitRuleContexts(ctx, command);
+      if (subContexts.length > 1) {
+        return subContexts.some((subCtx) => this.hasMatchingAskRule(subCtx));
       }
     }
 
@@ -2073,10 +2119,10 @@ export class PermissionManager {
         return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
       }
 
-      const subCommands = splitCommandForRules(command, toolName);
-      if (subCommands.length > 1) {
-        const decisions = subCommands.map((subCmd) =>
-          this.evaluateSingle({ ...ctx, command: subCmd }),
+      const subContexts = splitRuleContexts(ctx, command);
+      if (subContexts.length > 1) {
+        const decisions = subContexts.map((subCtx) =>
+          this.evaluateSingle(subCtx),
         );
         if (!decisions.includes('allow')) return false;
         for (const [index, decision] of decisions.entries()) {
@@ -2084,7 +2130,7 @@ export class PermissionManager {
           if (
             decision !== 'default' ||
             (await classifyShellCommandSafetyInDirectory(
-              subCommands[index]!,
+              subContexts[index]!.command,
               cwdForPartition,
             )) !== 'read-only'
           ) {

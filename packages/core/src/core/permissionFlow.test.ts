@@ -871,6 +871,69 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     const rule = (specifier: string) =>
       `${toolName === ToolNames.SHELL ? 'Shell' : 'Monitor'}(${specifier})`;
 
+    it('honors the offered Always Allow rule on retry after a directory change', async ({
+      onTestFinished,
+    }) => {
+      const root = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'qwen-reads-')),
+      );
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const cwd = path.join(root, 'workspace');
+      mkdirSync(path.join(cwd, 'src'), { recursive: true });
+      const command = 'cd ./src && head -n 1 ../package.json';
+      let allow: string[] = [];
+      let deny: string[] = [];
+      const config = mockConfig({
+        ...readableIn(cwd),
+        getProjectRoot: () => cwd,
+        getCwd: () => cwd,
+        getPermissionsAllow: () => allow,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => deny,
+        permissionsAllowOnly: [],
+      });
+      const build = (command: string) =>
+        toolName === ToolNames.SHELL
+          ? new ShellToolInvocation(config, { command, is_background: false })
+          : new MonitorTool(config).build({ command });
+      const decide = async (command: string) => {
+        const pm = createSessionPermissionManager(config);
+        pm.initialize();
+        vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+        const flow = await evaluatePermissionFlow(
+          config,
+          build(command),
+          toolName,
+          { command },
+        );
+        return flow.finalPermission;
+      };
+
+      expect(await decide(command)).toBe('ask');
+      const details = await build(command).getConfirmationDetails(
+        new AbortController().signal,
+      );
+      expect(details.type).toBe('exec');
+      if (details.type !== 'exec')
+        throw new Error('Expected a shell confirmation');
+      const ruleName = toolName === ToolNames.SHELL ? 'Bash' : 'Monitor';
+      expect(details.permissionRules).toEqual([ruleName + '(head *)']);
+      allow = details.permissionRules ?? [];
+      expect(await decide(command)).toBe('allow');
+      expect(await decide(command + ' && wc -c ../package.json')).toBe('ask');
+      expect(await decide(command + ' && pwd')).toBe('allow');
+      expect(await decide("echo '项目' && " + command)).toBe('allow');
+      expect(await decide('cd ./src && head -n 1 < ../package.json')).toBe(
+        'allow',
+      );
+      expect(await decide('cd ./src && head \\\n  -n 1 ../package.json')).toBe(
+        'allow',
+      );
+
+      deny = [ruleName + '(head *)'];
+      expect(await decide(command)).toBe('deny');
+    });
+
     it.for(['agent', 'worktree'] as const)(
       'checks the %s workspace alongside an inherited allow rule',
       async (kind, { onTestFinished }) => {

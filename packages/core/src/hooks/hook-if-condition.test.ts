@@ -91,6 +91,40 @@ describe('hookIfMatches', () => {
     },
   );
 
+  it.each<{ shellType: ShellType | null; matches: boolean }>([
+    { shellType: 'bash', matches: true },
+    { shellType: 'cmd', matches: false },
+    { shellType: 'powershell', matches: false },
+    { shellType: null, matches: false },
+  ])(
+    'matches a Bash-wrapped Monitor script in $shellType',
+    async ({ shellType, matches }) => {
+      expect(
+        await hookIfMatches(
+          'Monitor(pwd -P)',
+          HookEventName.PreToolUse,
+          {
+            cwd: root,
+            tool_name: 'monitor',
+            tool_input: { command: "bash -c 'pwd \\\n  -P'" },
+          },
+          { ...runtime, getShellType: () => shellType },
+        ),
+      ).toBe(matches);
+    },
+  );
+
+  it.each(["pwsh -Command 'Get-Location'", 'cmd /c "cd"'])(
+    'uses the launch shell for a command after %s',
+    async (wrapper) => {
+      expect(
+        await runs('Monitor(pwd -P)', 'monitor', {
+          command: wrapper + ' && pwd \\\n  -P',
+        }),
+      ).toBe(true);
+    },
+  );
+
   it('does not classify an unmatched shell command as allow or ask', async () => {
     expect(
       await runs('Bash(rm *)', 'run_shell_command', { command: 'git status' }),

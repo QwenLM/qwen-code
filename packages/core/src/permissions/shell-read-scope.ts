@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { CompoundCommandSegment } from './rule-parser.js';
 import { isNodeError } from '../utils/errors.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
 import {
@@ -513,6 +514,11 @@ function readOperands(
   return operands;
 }
 
+interface CommandRange {
+  start: number;
+  end: number;
+}
+
 /**
  * Whether the options of a read-only command are known and every path it
  * names passes `canRead`. What cannot be resolved without running the command
@@ -523,6 +529,7 @@ async function namesOnlyReadablePaths(
   cwd: string,
   canRead: (filePath: string) => boolean,
   shell: ShellType,
+  allowedRanges: readonly CommandRange[],
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
@@ -571,7 +578,18 @@ async function namesOnlyReadablePaths(
     };
     const currentDirectory = { value: '.', wildcard: false };
 
+    let allowedIndex = 0;
+    let allowed = allowedRanges[allowedIndex];
     for (const node of operations) {
+      while (allowed && allowed.end <= node.startIndex) {
+        allowed = allowedRanges[++allowedIndex];
+      }
+      // A rule can cover only operations wholly inside its source segment.
+      const covered =
+        allowed !== undefined &&
+        allowed.start <= node.startIndex &&
+        node.endIndex <= allowed.end;
+      const canReadWord = (word: Word) => covered || isReadable(word);
       const isCommand = node.type === 'command';
       const name = isCommand ? (getCommandName(node) ?? '') : '';
       const wordNodes = isCommand
@@ -594,17 +612,18 @@ async function namesOnlyReadablePaths(
         words.push(word);
       }
       if (!isCommand) {
-        if (!words.every(isReadable)) return false;
+        if (!words.every(canReadWord)) return false;
         continue;
       }
 
       if (COMMANDS_THAT_OPEN_NO_FILES.has(name)) {
-        if (!words.every((word) => !word.wildcard || isReadable(word))) {
+        if (!words.every((word) => !word.wildcard || canReadWord(word))) {
           return false;
         }
         continue;
       }
       if (name === 'cd') {
+        // Always track and check directory changes, even if a rule allowed them.
         // Bash keeps an inherited logical PWD when it names the launch directory.
         if (
           inheritedPwd &&
@@ -650,9 +669,9 @@ async function namesOnlyReadablePaths(
       const operands = readOperands(
         isGit ? `git ${words[0]?.value}` : name,
         isGit ? words.slice(1) : words,
-        isReadable,
+        canReadWord,
       );
-      if (!operands || ![currentDirectory, ...operands].every(isReadable)) {
+      if (!operands || ![currentDirectory, ...operands].every(canReadWord)) {
         return false;
       }
     }
@@ -662,14 +681,37 @@ async function namesOnlyReadablePaths(
   }
 }
 
+function joinedAllowedRanges(
+  command: string,
+  allowedRanges: readonly CommandRange[],
+): CommandRange[] {
+  const continuations = command.matchAll(/\\\n/g);
+  let next = continuations.next();
+  let removed = 0;
+  const joinedIndex = (index: number): number => {
+    while (!next.done && next.value.index + 2 <= index) {
+      removed += 2;
+      next = continuations.next();
+    }
+    const insidePair = !next.done && next.value.index + 1 === index;
+    return index - removed - Number(insidePair);
+  };
+
+  return allowedRanges.map(({ start, end }) => ({
+    start: joinedIndex(start),
+    end: joinedIndex(end),
+  }));
+}
+
 /**
  * Whether a command may run without approval: it only reads, its options are
- * known, and `canRead` accepts every path it names.
+ * known, and paths outside rule-approved segments pass `canRead`.
  */
 export async function isUnpromptedShellRead(
   command: string,
   cwd: string,
   canRead: (filePath: string) => boolean,
+  allowedSegments: readonly CompoundCommandSegment[] = [],
 ): Promise<boolean> {
   if (!canInspectShellDirectory(cwd)) return false;
   if (!(await isShellCommandReadOnlyASTInDirectory(command, cwd))) return false;
@@ -679,14 +721,23 @@ export async function isUnpromptedShellRead(
   if (shell !== 'bash' && !/^[\w\s./"*?=|&~+-]*$/.test(command)) {
     return false;
   }
-  return (
-    (await namesOnlyReadablePaths(command, cwd, canRead, shell)) &&
-    (!command.includes('\\\n') ||
-      (await namesOnlyReadablePaths(
-        command.replaceAll('\\\n', ''),
-        cwd,
-        canRead,
-        shell,
-      )))
+  const allowedRanges = allowedSegments.map(({ startIndex, command }) => ({
+    start: startIndex,
+    end: startIndex + command.length,
+  }));
+  if (
+    !(await namesOnlyReadablePaths(command, cwd, canRead, shell, allowedRanges))
+  ) {
+    return false;
+  }
+  if (!command.includes('\\\n')) return true;
+
+  const joined = command.replaceAll('\\\n', '');
+  return namesOnlyReadablePaths(
+    joined,
+    cwd,
+    canRead,
+    shell,
+    joinedAllowedRanges(command, allowedRanges),
   );
 }

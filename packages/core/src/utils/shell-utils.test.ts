@@ -1192,12 +1192,39 @@ describe('normalizeMonitorCommand', () => {
     spawnCommand = command,
     strippedTrailingAmp = false,
   ) =>
-    expect(normalizeMonitorCommand(command)).toEqual({
+    expect(normalizeMonitorCommand(command)).toMatchObject({
       analysisCommand,
       safetyCommand,
       spawnCommand,
       strippedTrailingAmp,
     });
+
+  it.each([
+    ["bash -c 'pwd'", 'bash'],
+    ["FOO=bar /bin/sh -lc 'pwd'", 'bash'],
+    ["zsh -c 'pwd'", 'bash'],
+    ["pwsh -Command 'Get-Location'", 'powershell'],
+    ['"C:\\\\Tools\\\\PowerShell.EXE" -c "Get-Location"', 'powershell'],
+    ['cmd.exe /c "cd"', 'cmd'],
+    ['pwd', undefined],
+  ])('reports the wrapper interpreter for %s', (command, shell) => {
+    const normalized = normalizeMonitorCommand(command);
+    expect(normalized.script?.shell).toBe(shell);
+    if (normalized.script) {
+      const { startIndex, endIndex } = normalized.script;
+      expect(normalized.safetyCommand.slice(startIndex, endIndex)).toBe(
+        normalized.analysisCommand,
+      );
+    }
+    expect(normalized.spawnCommand).toBe(command);
+  });
+
+  it('keeps a script with a parameter expansion outside static Bash joining', () => {
+    expect(
+      normalizeMonitorCommand('pwsh -Command "Write-Output $\\\nNAME"').script
+        ?.joinsBashContinuations,
+    ).toBe(false);
+  });
 
   it('unwraps quoted env-prefixed shell wrappers for analysis', () => {
     expectNormalized(
@@ -1276,12 +1303,24 @@ describe('normalizeMonitorCommand', () => {
 
   it('reads `--` as the -c option terminator', () => {
     expect(normalizeMonitorCommand("sh -c -- 'ls -l'")).toEqual({
+      script: {
+        shell: 'bash',
+        startIndex: 0,
+        endIndex: 5,
+        joinsBashContinuations: false,
+      },
       analysisCommand: 'ls -l',
       safetyCommand: 'ls -l',
       spawnCommand: "sh -c -- 'ls -l'",
       strippedTrailingAmp: false,
     });
     expect(normalizeMonitorCommand("sh -c $'--\\0x' 'ls -l'")).toEqual({
+      script: {
+        shell: 'bash',
+        startIndex: 0,
+        endIndex: 5,
+        joinsBashContinuations: false,
+      },
       analysisCommand: 'ls -l',
       safetyCommand: 'ls -l',
       spawnCommand: "sh -c $'--\\0x' 'ls -l'",
@@ -1294,12 +1333,24 @@ describe('normalizeMonitorCommand', () => {
   // would run a different argv than the user wrote.
   it('spawns a brace-expanded terminator once', () => {
     expect(normalizeMonitorCommand("sh -c {--,'ls -l'}")).toEqual({
+      script: {
+        shell: 'bash',
+        startIndex: 0,
+        endIndex: 5,
+        joinsBashContinuations: false,
+      },
       analysisCommand: 'ls -l',
       safetyCommand: 'ls -l',
       spawnCommand: "sh -c {--,'ls -l'}",
       strippedTrailingAmp: false,
     });
     expect(normalizeMonitorCommand("sh -c {--,'ls -l'} arg")).toEqual({
+      script: {
+        shell: 'bash',
+        startIndex: 0,
+        endIndex: 5,
+        joinsBashContinuations: false,
+      },
       analysisCommand: 'ls -l',
       safetyCommand: 'ls -l arg',
       spawnCommand: "sh -c {--,'ls -l'} arg",
