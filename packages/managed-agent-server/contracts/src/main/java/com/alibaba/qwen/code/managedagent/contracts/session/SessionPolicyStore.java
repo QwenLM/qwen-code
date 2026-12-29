@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.HashSet;
@@ -156,6 +157,10 @@ public interface SessionPolicyStore {
 
     public default WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) { return null; }
+
+    public default TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        return new TurnSelection(findTurnModelSnapshot(tenantId, sessionId, promptId), null);
+    }
 
     public default TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
             String promptId) {
