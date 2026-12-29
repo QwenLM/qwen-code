@@ -3923,6 +3923,15 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void gitCommandImplementationStatusesMatchDeclaredReadiness() {
+        for (var expected : Map.of("webShellWorkspaceGitInspect", "implemented",
+                "webShellWorkspaceGitMutate", "partial", "webShellWorkspaceGitClone", "partial").entrySet()) {
+            assertThat(CONTRACT.operation(expected.getKey()).node().path("x-qwen-implementation-status").asText())
+                    .as(expected.getKey()).isEqualTo(expected.getValue());
+        }
+    }
+
+    @Test
     void gitCommandResultSchemasMatchHttpEnvelopes() throws Exception {
         String suffix = "/content/application~1json/schema";
         String inspect = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitInspect"), 200) + suffix;

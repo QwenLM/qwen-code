@@ -261,6 +261,13 @@ class ManagedWorkspaceGitControllerTest {
         send("mutate", STAGE.replace("\".\"", "\"../x\""), 400)
                 .andExpect(jsonPath("$.error.code").value("invalid_request"));
         send("mutate", STAGE.replace("\"r\"", "\"bad id\""), 400);
+        var rejectedId = mvc.perform(post(BASE + "mutate")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                        .contentType("application/json").content(STAGE.replace(HEAD, "abc")))
+                .andExpect(status().isBadRequest()).andReturn().getResponse();
+        assertThat(rejectedId.getHeader(RequestIdFilter.HEADER)).isNotEqualTo("r");
+        assertThat(mapper.readTree(rejectedId.getContentAsString()).path("error").path("request_id").asText())
+                .isNotEqualTo("r");
         send("inspect", PREVIEW.replace("sessionId", "scopeVersion"), 400);
         send("clone", CLONE.replace("requestId", "actor"), 400);
         send("clone", CLONE.replace("/o/", "/a--b/"), 400);

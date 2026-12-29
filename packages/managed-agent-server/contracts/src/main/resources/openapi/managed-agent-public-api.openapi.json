@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.184.2",
+    "version": "1.184.3",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -23329,7 +23329,8 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). Server-side fail-closed checks (400 invalid_request) also reject control or bidi characters, '<' or '>', and names whose first or last character is an edge quote, period, comma, colon, semicolon, angle bracket, backslash, whitespace (including Unicode space separators such as NBSP) or U+FEFF."
           },
           "email": {
             "type": "string",
@@ -23384,7 +23385,8 @@
                     "path": {
                       "type": "string",
                       "minLength": 1,
-                      "maxLength": 1024
+                      "maxLength": 1024,
+                      "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
                     },
                     "version": {
                       "type": "string",
@@ -23445,7 +23447,8 @@
                     "path": {
                       "type": "string",
                       "minLength": 1,
-                      "maxLength": 1024
+                      "maxLength": 1024,
+                      "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
                     },
                     "version": {
                       "type": "string",
@@ -23508,7 +23511,8 @@
               "message": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 8192
+                "maxLength": 8192,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters."
               },
               "sessionId": {
                 "type": "string",
@@ -23557,7 +23561,8 @@
               "message": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 8192
+                "maxLength": 8192,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters."
               },
               "workspaceId": {
                 "type": "string",
@@ -23916,6 +23921,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units).",
                 "pattern": "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}](?![\\s\\S]))[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
               },
               "url": {

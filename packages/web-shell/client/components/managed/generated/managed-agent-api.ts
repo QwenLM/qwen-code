@@ -6126,6 +6126,7 @@ export interface components {
             };
         };
         WebShellWorkspaceGitIdentity: {
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). Server-side fail-closed checks (400 invalid_request) also reject control or bidi characters, '<' or '>', and names whose first or last character is an edge quote, period, comma, colon, semicolon, angle bracket, backslash, whitespace (including Unicode space separators such as NBSP) or U+FEFF. */
             name: string;
             email: string;
         };
@@ -6137,6 +6138,7 @@ export interface components {
             expectedHead: string;
             previewId: string;
             files: {
+                /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
                 path: string;
                 version: string;
             }[];
@@ -6149,6 +6151,7 @@ export interface components {
             expectedHead: string;
             previewId: string;
             files: {
+                /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
                 path: string;
                 version: string;
             }[];
@@ -6163,6 +6166,7 @@ export interface components {
             expectedHead: string;
             previewId: string;
             identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
             message: string;
             sessionId: string;
         } | {
@@ -6173,6 +6177,7 @@ export interface components {
             expectedHead: string;
             previewId: string;
             identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
             message: string;
             workspaceId: string;
             /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
@@ -6253,6 +6258,7 @@ export interface components {
             /** @enum {string} */
             operation: "cloneStart";
             requestId: string;
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). */
             name: string;
             url: string;
         } | {
