@@ -397,6 +397,17 @@ describe('worker-gateway-client', () => {
     expect(nodes[1].fleet).toBeUndefined();
   });
 
+  it('treats a node list containing malformed entries as unsupported', async () => {
+    const fetchMalformed = vi.fn(async () =>
+      jsonResponse({ nodes: [makeNode(), { nodeId: 123 }, null] }),
+    );
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMalformed,
+    });
+    expect(await client.listNodes()).toEqual({ supported: false, nodes: [] });
+  });
+
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),

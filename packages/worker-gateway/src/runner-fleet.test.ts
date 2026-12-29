@@ -5,6 +5,7 @@
  */
 
 import { mkdtemp, rm } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -36,6 +37,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       const url = () => `${base()}/nodes/${json['nodeId']}`;
       return {
         url,
+        token: json['deviceToken'] as string,
         report: (body: unknown) =>
           postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
             Authorization: `Bearer ${json['deviceToken']}`,
@@ -366,6 +368,64 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
+    const d = await enroll();
+    const staleBody = JSON.stringify(body);
+    const slow = httpRequest(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${d.token}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(staleBody),
+        },
+      },
+    );
+    const staleResponse = new Promise<{
+      status: number;
+      json: Record<string, unknown>;
+    }>((resolve, reject) => {
+      slow.on('response', (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => (text += chunk));
+        response.on('end', () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            json: JSON.parse(text) as Record<string, unknown>,
+          }),
+        );
+      });
+      slow.on('error', reject);
+    });
+    slow.write(staleBody.slice(0, 5));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const rotated = await postJson(d.url() + '/rotate-token', {}, owner);
+    expect(rotated.status).toBe(200);
+    const nextToken = rotated.json['deviceToken'] as string;
+    const nextReport = (payload: unknown) =>
+      postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', payload, {
+        Authorization: `Bearer ${nextToken}`,
+      });
+    const freshBody = { ...body, runner: { ...body.runner, poolId: 'host-d' } };
+    expect((await nextReport(freshBody)).json).toEqual({ enabled: false });
+    const freshNode = await d.read();
+    expect(
+      (
+        await postJson(
+          d.url() + '/runner',
+          { enabled: true, revision: freshNode.fleet?.revision },
+          owner,
+        )
+      ).status,
+    ).toBe(200);
+    slow.end(staleBody.slice(5));
+    const stale = await staleResponse;
+    expect(stale.status).toBe(401);
+    expect(
+      (stale.json['error'] as Record<string, unknown> | undefined)?.['code'],
+    ).toBe('worker_token_revoked');
+    expect((await nextReport(freshBody)).json).toEqual({ enabled: true });
   } finally {
     await gateway.close();
     vi.useRealTimers();

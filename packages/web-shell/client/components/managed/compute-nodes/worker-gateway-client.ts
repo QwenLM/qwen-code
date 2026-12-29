@@ -1089,15 +1089,18 @@ export function createWorkerGatewayClient(
       if (!response.ok) {
         throw parseErrorPayload(response.status, parsed);
       }
-      if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
+      if (
+        !isRecord(parsed) ||
+        !Array.isArray(parsed['nodes']) ||
+        !parsed['nodes'].every(
+          (item) => isRecord(item) && typeof item['nodeId'] === 'string',
+        )
+      ) {
         return { supported: false, nodes: [] };
       }
       return {
         supported: true,
-        nodes: parsed['nodes']
-          .filter(isRecord)
-          .filter((item) => typeof item['nodeId'] === 'string')
-          .map(normalizeWorkerNode),
+        nodes: parsed['nodes'].map(normalizeWorkerNode),
       };
     },
 
