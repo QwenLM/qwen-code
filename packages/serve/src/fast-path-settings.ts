@@ -37,7 +37,11 @@ import {
 } from '@qwen-code/settings/config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
-import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import {
+  normalizeSettingsEnv,
+  recordWorkspaceSourcedEnvKeys,
+  selectWorkspaceSettingsEnv,
+} from '@qwen-code/settings/config/environment.js';
 import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
@@ -830,7 +834,10 @@ function mergeFastPathSettings(
   const merged: ServeFastPathSettings = {};
   for (const source of sources) {
     if (source.env) {
-      merged.env = { ...(merged.env ?? {}), ...source.env };
+      merged.env = {
+        ...(merged.env ?? {}),
+        ...normalizeSettingsEnv(source.env),
+      };
     }
     if (source.general) {
       merged.general = { ...(merged.general ?? {}), ...source.general };
@@ -1078,9 +1085,8 @@ export function loadServeFastPathSettings(
       channels: workspaceFromDisk.serve.channels,
     };
   }
-  const workspaceEnv = workspace.env ?? {};
-  const workspaceEnvKeys = Object.keys(workspaceEnv).filter(
-    (key) => merged.env?.[key] === workspaceEnv[key],
+  const workspaceEnvKeys = Object.keys(
+    selectWorkspaceSettingsEnv(workspace.env, system.env),
   );
   if (
     systemDefaults.serve?.allowedOrigins !== undefined ||

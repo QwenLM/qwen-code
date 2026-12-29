@@ -67,9 +67,10 @@ import {
   getHomeEnvFallbackVars,
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
+  normalizeSettingsEnv,
   preResolveHomeEnvOverrides,
   readOperatorEnvironment,
-  recordWorkspaceSettingsEnv,
+  selectWorkspaceSettingsEnv,
 } from './environment.js';
 import {
   DEFAULT_DARK_THEME_NAME,
@@ -763,6 +764,10 @@ function mergeSettings(
       )
     : ({} as Settings);
 
+  const normalizeEnvironmentKeys = (scope: Settings): Settings => {
+    const env = normalizeSettingsEnv(scope.env);
+    return env === scope.env ? scope : { ...scope, env };
+  };
   // Settings are merged with the following precedence (last one wins for
   // single values):
   // 1. System Defaults
@@ -772,10 +777,10 @@ function mergeSettings(
   const merged = customDeepMerge(
     getMergeStrategyForPath,
     {}, // Start with an empty object
-    systemDefaults,
-    user,
-    safeWorkspace,
-    tagMcpServerScope(system, 'system'),
+    normalizeEnvironmentKeys(systemDefaults),
+    normalizeEnvironmentKeys(user),
+    normalizeEnvironmentKeys(safeWorkspace),
+    normalizeEnvironmentKeys(tagMcpServerScope(system, 'system')),
   ) as Settings;
   const operatorMem0 = [systemDefaults, user, system].reduce<
     NonNullable<Settings['memory']>['mem0'] | null
@@ -907,6 +912,13 @@ export class LoadedSettings {
 
   get merged(): Settings {
     return this._merged;
+  }
+
+  get workspaceSettingsEnv(): Record<string, string> {
+    return selectWorkspaceSettingsEnv(
+      this.isTrusted ? this.workspace.settings.env : undefined,
+      this.system.settings.env,
+    );
   }
 
   private computeMergedSettings(): Settings {
@@ -1363,9 +1375,9 @@ export function resolveOperatorModPluginConfigs([
   if (scopes.every(({ pluginConfigs }) => pluginConfigs === undefined))
     return [];
   const environment = readOperatorEnvironment({
-    ...defaults.env,
-    ...user.env,
-    ...system.env,
+    ...normalizeSettingsEnv(defaults.env),
+    ...normalizeSettingsEnv(user.env),
+    ...normalizeSettingsEnv(system.env),
   });
   return scopes.map(({ pluginConfigs }) =>
     resolveEnvVarsInObject(pluginConfigs, environment, {
@@ -2031,31 +2043,28 @@ function readSettingsLayers(
   // loadEnvironment depends on settings so we have to create a temp version of
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
-    loadEnvironment(tempMergedSettings, workspaceDir);
-    // The workspace-scope `settings.env` block is repo-controlled too; mark it
-    // only when its value actually won (an operator shell export or home `.env`
-    // kept by the no-override rule keeps expanding). Trusted only, since an
-    // untrusted workspace's settings are stripped.
-    if (isTrusted) {
-      const rawWorkspaceEnv = workspaceOriginalSettings.env ?? {};
-      const workspaceEnvForRecording: Record<string, unknown> = {
-        ...(workspaceSettings.env ?? {}),
-      };
-      const bareEnvPlaceholder =
-        /^\s*\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\s*$/;
-      for (const [key, rawValue] of Object.entries(rawWorkspaceEnv)) {
-        if (typeof rawValue !== 'string') continue;
-        const match = bareEnvPlaceholder.exec(rawValue);
-        const referenced = match?.[1] ?? match?.[2];
-        // A bare pass-through only forwards an operator value; skip recording
-        // it unless the referenced key is itself workspace-sourced (otherwise
-        // the workspace would launder its own value into an unmarked key).
-        if (referenced !== undefined && !isWorkspaceSourcedEnvKey(referenced)) {
-          delete workspaceEnvForRecording[key];
-        }
+    const workspaceEnv = selectWorkspaceSettingsEnv(
+      isTrusted ? workspaceSettings.env : undefined,
+      systemSettings.env,
+    );
+    const bareEnvPlaceholder =
+      /^\s*\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\s*$/;
+    const rawWorkspaceEnv = normalizeSettingsEnv(workspaceOriginalSettings.env);
+    for (const key of Object.keys(workspaceEnv)) {
+      const rawValue = rawWorkspaceEnv?.[key];
+      if (typeof rawValue !== 'string') continue;
+      const match = bareEnvPlaceholder.exec(rawValue);
+      const referenced = match?.[1] ?? match?.[2];
+      // A bare pass-through only carries the source of the value it expanded.
+      if (
+        referenced !== undefined &&
+        workspaceEnv[key] !== rawValue &&
+        !isWorkspaceSourcedEnvKey(referenced)
+      ) {
+        delete workspaceEnv[key];
       }
-      recordWorkspaceSettingsEnv(workspaceEnvForRecording);
     }
+    loadEnvironment(tempMergedSettings, workspaceDir, workspaceEnv);
     // Repo-committed workspace `.env` / `settings.env` values are author-controlled
     // and must not decide an approved project MCP server's effective config (the
     // approval hash binds the raw template). Keep workspace-sourced placeholders

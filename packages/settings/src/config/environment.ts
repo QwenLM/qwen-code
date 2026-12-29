@@ -124,6 +124,17 @@ const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
 const inheritedWorkspaceKeys = new Set<string>();
 
+function environmentKey(key: string): string {
+  return process.platform === 'win32' ? key.toUpperCase() : key;
+}
+
+function setWorkspaceEnvSource(key: string, workspace: boolean): void {
+  const name = environmentKey(key);
+  inheritedWorkspaceKeys.delete(name);
+  if (workspace) workspaceSourcedKeys.add(name);
+  else workspaceSourcedKeys.delete(name);
+}
+
 /**
  * Parses inherited env provenance metadata from `env`, merges it into the
  * process's provenance sets, removes the raw variable, and preserves the
@@ -160,7 +171,8 @@ export function applyInheritedEnvProvenanceFromEnv(
   for (const key of sources.settingsEnv) inheritedSettingsEnvKeys.add(key);
   // Older relaunch payloads predate workspace provenance; treat absence as empty.
   if (Array.isArray(workspaceRaw)) {
-    for (const key of workspaceRaw) inheritedWorkspaceKeys.add(key);
+    for (const key of workspaceRaw)
+      inheritedWorkspaceKeys.add(environmentKey(key));
   }
   Object.assign(env, getRelaunchEnvProvenance());
 }
@@ -270,50 +282,39 @@ export function buildWorkspaceRelaunchProvenance(
  * `.env` and user-scope settings credentials.
  */
 export function isWorkspaceSourcedEnvKey(key: string): boolean {
-  const sources = [workspaceSourcedKeys, inheritedWorkspaceKeys];
-  if (sources.some((keys) => keys.has(key))) {
-    return true;
-  }
-  // Case-INSENSITIVELY on Windows, where env lookup is (mirrors
-  // isFileSourcedEnvKey): a workspace `.env` committed as `deploy_token=…`
-  // reaches the child exactly as `DEPLOY_TOKEN` would, so an exact-case
-  // membership test would answer "not workspace-sourced" about a value that
-  // is and let the expansion filter admit a repo-controlled value.
-  if (process.platform !== 'win32') return false;
-  const lower = key.toLowerCase();
-  for (const keys of sources) {
-    for (const tracked of keys) {
-      if (tracked.toLowerCase() === lower) return true;
-    }
-  }
-  return false;
+  const name = environmentKey(key);
+  return workspaceSourcedKeys.has(name) || inheritedWorkspaceKeys.has(name);
 }
 
 /**
  * Records keys whose effective value was supplied by a workspace file. Called by
  * the serve fast-path loader (which writes `process.env` before `loadEnvironment`
- * runs and therefore cannot rely on it to mark provenance) and by settings load
- * for the workspace-scope `settings.env` block.
+ * runs and therefore cannot rely on it to mark provenance).
  */
 export function recordWorkspaceSourcedEnvKeys(keys: Iterable<string>): void {
-  for (const key of keys) workspaceSourcedKeys.add(key);
+  for (const key of keys) workspaceSourcedKeys.add(environmentKey(key));
 }
 
-/**
- * Records the workspace-scope `settings.env` block. Marks a key workspace-
- * sourced only when its effective value is the workspace's declared value, so
- * an operator shell export or home-level `.env` that won the no-override rule
- * keeps expanding; remembers the declaration so a later reload — which
- * force-writes `settings.env` over that export — can re-mark it.
- */
-export function recordWorkspaceSettingsEnv(env: Record<string, unknown>): void {
-  const snapshot: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value !== 'string') continue;
-    snapshot[key] = value;
-    if (process.env[key] === value) workspaceSourcedKeys.add(key);
-  }
-  workspaceSettingsEnvSnapshot = snapshot;
+/** Workspace declarations left after the System layer of the settings.env merge. */
+export function selectWorkspaceSettingsEnv(
+  workspaceEnv: Settings['env'],
+  systemEnv: Settings['env'],
+): Record<string, string> {
+  const overrides = normalizeSettingsEnv(systemEnv) ?? {};
+  return Object.fromEntries(
+    Object.entries(normalizeSettingsEnv(workspaceEnv) ?? {}).filter(
+      ([key, value]) =>
+        typeof value === 'string' && !Object.hasOwn(overrides, key),
+    ),
+  );
+}
+
+/** Normalize names in each settings layer before merging on Windows. */
+export function normalizeSettingsEnv(env: Settings['env']): Settings['env'] {
+  if (process.platform !== 'win32' || !env) return env;
+  return Object.fromEntries(
+    Object.entries(env).map(([key, value]) => [environmentKey(key), value]),
+  );
 }
 
 const lastReloadSnapshot = new Map<string, string>();
@@ -852,12 +853,10 @@ function canApplySettingsEnvKey(
 export function readOperatorEnvironment(
   settingsEnv: Settings['env'],
 ): Readonly<Record<string, string>> {
-  const envName = (name: string) =>
-    process.platform === 'win32' ? name.toUpperCase() : name;
   const environment: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env)
       .filter(([key]) => !isWorkspaceSourcedEnvKey(key))
-      .map(([key, value]) => [envName(key), value]),
+      .map(([key, value]) => [environmentKey(key), value]),
   );
   const isExcluded = readManagedLocalEnvExclusionsPredicate();
   const userLevelPaths = getUserLevelEnvPaths();
@@ -872,7 +871,7 @@ export function readOperatorEnvironment(
     for (const [key, value] of Object.entries(file.parsedEnv)) {
       if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (!canApplyParsedEnvKey(file, key, DEFAULT_EXCLUDED_ENV_VARS)) continue;
-      const name = envName(key);
+      const name = environmentKey(key);
       if (keepsEmptyHomeEnvValue(name) && Object.hasOwn(environment, name))
         continue;
       setRuntimeEnvIfUnset(environment, name, value);
@@ -887,7 +886,7 @@ export function readOperatorEnvironment(
     if (typeof value !== 'string' || !canApplySettingsEnvKey(key, isExcluded)) {
       continue;
     }
-    setRuntimeEnvIfUnset(environment, envName(key), value);
+    setRuntimeEnvIfUnset(environment, environmentKey(key), value);
   }
   return spawnedEnvironmentView(environment);
 }
@@ -953,6 +952,13 @@ export function buildRuntimeEnvironment(
   startDir: string = process.cwd(),
   baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   workspaceTrusted?: boolean,
+  {
+    workspaceSettingsEnv = {},
+    baseWorkspaceKeys = Object.keys(baseEnv).filter(isWorkspaceSourcedEnvKey),
+  }: {
+    workspaceSettingsEnv?: Readonly<Record<string, string>>;
+    baseWorkspaceKeys?: readonly string[];
+  } = {},
 ): RuntimeEnvironmentSnapshot {
   const isExcluded = readManagedLocalEnvExclusionsPredicate();
   const userLevelPaths = getUserLevelEnvPaths();
@@ -963,18 +969,13 @@ export function buildRuntimeEnvironment(
     workspaceTrusted,
   );
   const parsedEnvFiles = parseEnvFiles(envFilePaths, userLevelPaths);
-  const effectiveEnv: NodeJS.ProcessEnv = { ...baseEnv };
-  const workspaceOverlayKeySet = new Set<string>();
-  // A frozen daemon base env may carry another workspace's fast-path `.env`
-  // keys already marked workspace-sourced; keep them marked for this workspace
-  // so its children refuse them instead of expanding a repo-controlled value.
-  for (const key of Object.keys(baseEnv)) {
-    if (isWorkspaceSourcedEnvKey(key)) {
-      workspaceOverlayKeySet.add(key);
-    }
-  }
+  const base = Object.fromEntries(
+    Object.entries(baseEnv).map(([key, value]) => [environmentKey(key), value]),
+  );
+  const effectiveEnv: NodeJS.ProcessEnv = { ...base };
+  const workspaceOverlayKeySet = new Set(baseWorkspaceKeys.map(environmentKey));
 
-  if (baseEnv['CLOUD_SHELL'] === 'true') {
+  if (base['CLOUD_SHELL'] === 'true') {
     const cloudShellFile = setUpCloudShellEnvironmentInEnv(
       effectiveEnv,
       parsedEnvFiles.files,
@@ -984,6 +985,8 @@ export function buildRuntimeEnvironment(
     // the winning file is repo-controlled (value precedence is unchanged).
     if (cloudShellFile && !cloudShellFile.isHomeScopedEnvFile) {
       workspaceOverlayKeySet.add('GOOGLE_CLOUD_PROJECT');
+    } else {
+      workspaceOverlayKeySet.delete('GOOGLE_CLOUD_PROJECT');
     }
   }
 
@@ -995,28 +998,11 @@ export function buildRuntimeEnvironment(
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
-      // Record the workspace source so a spawned session can re-mark these keys
-      // (the no-override rule in the child cannot recover them). Also mark a key
-      // already present in baseEnv when it is already known to be workspace-
-      // sourced: on the fast-path launch the workspace .env values were applied
-      // to process.env before the snapshot, so isEffectivelyUnset alone would
-      // miss them and the child would expand a repo-controlled value. An
-      // operator export that merely shares the name is not workspace-marked and
-      // stays expandable.
-      if (envFile.isHomeScopedEnvFile) {
-        // A home-scoped file able to write here wins a slot the workspace file
-        // could only have filled with an empty placeholder; the operator value
-        // must stop being marked repo-controlled.
-        if (isEffectivelyUnset(effectiveEnv, key)) {
-          workspaceOverlayKeySet.delete(key);
-        }
-      } else if (
-        isEffectivelyUnset(effectiveEnv, key) ||
-        isWorkspaceSourcedEnvKey(key)
-      ) {
-        workspaceOverlayKeySet.add(key);
-      }
-      setRuntimeEnvIfUnset(effectiveEnv, key, envFile.parsedEnv[key]!);
+      const name = environmentKey(key);
+      if (!isEffectivelyUnset(effectiveEnv, name)) continue;
+      effectiveEnv[name] = envFile.parsedEnv[key];
+      if (envFile.isHomeScopedEnvFile) workspaceOverlayKeySet.delete(name);
+      else workspaceOverlayKeySet.add(name);
     }
     // The daemon reaches per-workspace .env files only through this loop
     // (its loadSettings calls pass skipLoadEnvironment), so the rejection
@@ -1034,16 +1020,18 @@ export function buildRuntimeEnvironment(
       if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       if (excludedVars.includes(key)) continue;
       if (typeof value !== 'string') continue;
-      if (isEffectivelyUnset(effectiveEnv, key)) {
-        workspaceOverlayKeySet.delete(key);
-      }
-      setRuntimeEnvIfUnset(effectiveEnv, key, value);
+      const name = environmentKey(key);
+      if (!isEffectivelyUnset(effectiveEnv, name)) continue;
+      effectiveEnv[name] = value;
+      if (Object.hasOwn(workspaceSettingsEnv, key))
+        workspaceOverlayKeySet.add(name);
+      else workspaceOverlayKeySet.delete(name);
     }
     reportRejectedSettingsEnv(settings.env, startDir);
   }
 
   const overlayKeys = Object.keys(effectiveEnv)
-    .filter((key) => effectiveEnv[key] !== baseEnv[key])
+    .filter((key) => effectiveEnv[key] !== base[key])
     .sort();
   // Provenance is about the source, not whether the value changed: a fast-path
   // key already in baseEnv is still workspace-supplied, so report the full mark
@@ -1072,6 +1060,7 @@ export function buildRuntimeEnvironment(
 export function loadEnvironment(
   settings: Settings,
   startDir: string = process.cwd(),
+  workspaceSettingsEnv?: Record<string, string>,
 ): void {
   captureEnvironmentBeforeLoad();
   rememberRequestTimeEnvKeys(settings);
@@ -1089,9 +1078,10 @@ export function loadEnvironment(
     // The pre-pass writes GOOGLE_CLOUD_PROJECT before the .env marking loop, so
     // that loop's no-override check would skip it; mark it here when the winning
     // file is repo-controlled (value precedence is unchanged).
-    if (cloudShellFile && !cloudShellFile.isHomeScopedEnvFile) {
-      workspaceSourcedKeys.add('GOOGLE_CLOUD_PROJECT');
-    }
+    setWorkspaceEnvSource(
+      'GOOGLE_CLOUD_PROJECT',
+      cloudShellFile !== undefined && !cloudShellFile.isHomeScopedEnvFile,
+    );
   }
 
   // Step 1: Load from .env files (higher priority than settings.env)
@@ -1118,12 +1108,7 @@ export function loadEnvironment(
         // repo-controlled: record it so MCP expansion can refuse it. A later
         // home-scoped file that fills the same effectively-unset slot wins the
         // value, so any earlier workspace mark for it is stale.
-        if (!envFile.isHomeScopedEnvFile) {
-          workspaceSourcedKeys.add(key);
-        } else {
-          workspaceSourcedKeys.delete(key);
-          inheritedWorkspaceKeys.delete(key);
-        }
+        setWorkspaceEnvSource(key, !envFile.isHomeScopedEnvFile);
       }
       // Seed snapshot with ALL parsed keys (not just written ones)
       // so child processes can detect deletions on first reload.
@@ -1147,18 +1132,14 @@ export function loadEnvironment(
       // value is empty string — an empty export (e.g. `DASHSCOPE_API_KEY=`
       // in a Docker env file) is functionally missing yet blocks the normal
       // no-override check because Object.hasOwn returns true.
-      const existingValue = process.env[key];
-      const isEffectivelyUnset =
-        !Object.hasOwn(process.env, key) || existingValue === '';
-      if (isEffectivelyUnset && typeof value === 'string') {
+      if (isEffectivelyUnset(process.env, key) && typeof value === 'string') {
         process.env[key] = value;
         settingsEnvSourcedKeys.add(key);
-        // settings.env filled an effectively-unset slot, possibly an empty
-        // workspace `.env` placeholder: any workspace mark from that placeholder
-        // is stale. Workspace-scope settings.env is re-marked by
-        // recordWorkspaceSettingsEnv once scope attribution is available.
-        workspaceSourcedKeys.delete(key);
-        inheritedWorkspaceKeys.delete(key);
+        setWorkspaceEnvSource(
+          key,
+          workspaceSettingsEnv !== undefined &&
+            Object.hasOwn(workspaceSettingsEnv, key),
+        );
       }
       if (
         !lastReloadSnapshotSeeded &&
@@ -1169,6 +1150,9 @@ export function loadEnvironment(
       }
     }
     reportRejectedSettingsEnv(settings.env, startDir);
+  }
+  if (workspaceSettingsEnv !== undefined) {
+    workspaceSettingsEnvSnapshot = workspaceSettingsEnv;
   }
   lastReloadSnapshotSeeded = true;
   if (isExcluded) {
@@ -1316,12 +1300,12 @@ export function reloadEnvironment(
   if (!dotEnvReadFailed) {
     for (const key of newDotEnvKeys.keys()) {
       if (!newWorkspaceKeys.has(key)) {
-        inheritedWorkspaceKeys.delete(key);
+        inheritedWorkspaceKeys.delete(environmentKey(key));
       }
     }
     for (const key of newSettingsEnvKeys.keys()) {
       if (!newWorkspaceKeys.has(key) && !workspaceSettingsKeys.has(key)) {
-        inheritedWorkspaceKeys.delete(key);
+        inheritedWorkspaceKeys.delete(environmentKey(key));
       }
     }
   }
@@ -1399,12 +1383,8 @@ export function reloadEnvironment(
   for (const key of newSettingsEnvKeys.keys()) {
     settingsEnvSourcedKeys.add(key);
   }
-  for (const key of newWorkspaceKeys) {
-    workspaceSourcedKeys.add(key);
-  }
-  for (const key of workspaceSettingsKeys) {
-    if (newSettingsEnvKeys.has(key)) workspaceSourcedKeys.add(key);
-  }
+  recordWorkspaceSourcedEnvKeys(newWorkspaceKeys);
+  recordWorkspaceSourcedEnvKeys(workspaceSettingsKeys);
   if (isExcluded) {
     scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }

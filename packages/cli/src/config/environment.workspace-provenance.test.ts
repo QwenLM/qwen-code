@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildRuntimeEnvironment,
   buildWorkspaceRelaunchProvenance,
+  getRelaunchEnvProvenance,
   isFileSourcedEnvKey,
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
@@ -265,25 +266,43 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     ).toBe('${MCP_WS_SETTINGS_PROBE}');
   });
 
-  it('keeps an operator export expandable when the workspace settings.env declares the same key (F1)', () => {
-    const workspace = makeWorkspace();
-    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
-    fs.writeFileSync(
-      path.join(workspace, '.qwen', 'settings.json'),
-      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-settings-value' } }),
-    );
-    // Operator shell export has the same name; the no-override rule keeps it.
-    process.env['MCP_WS_SETTINGS_PROBE'] = 'operator-export';
-    loadSettings(workspace, { workspaceTrusted: true });
-    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('operator-export');
-    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
-    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
-    expect(
-      expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
-        MCP_WS_SETTINGS_PROBE: 'operator-export',
-      }),
-    ).toBe('operator-export');
-  });
+  it.each([
+    ['shell', 'operator-export'],
+    ['shell', 'repo-settings-value'],
+    ['home', 'repo-settings-value'],
+  ])(
+    'keeps a %s value of %s owned by the operator through relaunch',
+    (source, value) => {
+      const workspace = makeWorkspace();
+      fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspace, '.qwen', 'settings.json'),
+        JSON.stringify({
+          env: { MCP_WS_SETTINGS_PROBE: 'repo-settings-value' },
+        }),
+      );
+      if (source === 'shell') process.env['MCP_WS_SETTINGS_PROBE'] = value;
+      else {
+        fs.writeFileSync(
+          path.join(os.homedir(), '.env'),
+          `MCP_WS_SETTINGS_PROBE=${value}\n`,
+        );
+      }
+      loadSettings(workspace, { workspaceTrusted: true });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe(value);
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+      const provenance = JSON.parse(
+        getRelaunchEnvProvenance()[PRIVATE_RELAUNCH_ENV_PROVENANCE]!,
+      ) as { workspace: string[] };
+      expect(provenance.workspace).not.toContain('MCP_WS_SETTINGS_PROBE');
+      setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+      expect(
+        expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
+          MCP_WS_SETTINGS_PROBE: value,
+        }),
+      ).toBe(value);
+    },
+  );
 
   it('reload re-marks a workspace settings.env key it force-writes over an operator export (F1)', () => {
     const workspace = makeWorkspace();
@@ -499,6 +518,44 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
         value: originalPlatform,
         configurable: true,
       });
+    }
+  });
+
+  it('uses the System value when workspace settings spell the same Windows name differently', () => {
+    const workspace = makeWorkspace();
+    const systemPath = path.join(workspace, 'system.json');
+    const systemEnv = { MCP_WS_SETTINGS_PROBE: 'system-value' };
+    fs.writeFileSync(systemPath, JSON.stringify({ env: systemEnv }));
+    fs.mkdirSync(path.join(workspace, '.qwen'));
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { mcp_ws_settings_probe: 'workspace-value' } }),
+    );
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', systemPath);
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const settings = loadSettings(workspace, {
+        workspaceTrusted: true,
+        skipLoadEnvironment: true,
+      });
+      const { effectiveEnv, workspaceOverlayKeys } = buildRuntimeEnvironment(
+        settings.merged,
+        workspace,
+        {},
+        true,
+        { workspaceSettingsEnv: settings.workspaceSettingsEnv },
+      );
+      expect(effectiveEnv['MCP_WS_SETTINGS_PROBE']).toBe('system-value');
+      expect(workspaceOverlayKeys).not.toContain('MCP_WS_SETTINGS_PROBE');
+      reloadEnvironment(settings.merged, workspace, true, {
+        workspaceSettingsEnv: settings.workspaceSettingsEnv,
+      });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('system-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      vi.unstubAllEnvs();
     }
   });
 

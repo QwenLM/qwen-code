@@ -138,9 +138,9 @@ import {
   createServeFastPathGlobalScopesSnapshotReader,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
-import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import type { RuntimeEnvironmentSnapshot } from '@qwen-code/settings/config/environment.js';
 import { snapshotGeneratedUiModelEnv } from './support/config/generated-ui-settings.js';
-import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
+import { replaceRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
 import {
   createRuntimeEnvironmentExclusions,
   scrubExcludedChildEnvKeys,
@@ -3384,12 +3384,15 @@ async function runQwenServeImpl(
   }
   const daemonRuntimeBaseEnv: Readonly<NodeJS.ProcessEnv> =
     Object.freeze(baseEnv);
-  const { buildExcludedRuntimeEnvironment, reloadExcludedEnvironment } =
-    createRuntimeEnvironmentExclusions(
-      daemonRuntimeBaseEnv,
-      process.env,
-      excludeChildEnvKey,
-    );
+  const {
+    baseWorkspaceKeys,
+    buildExcludedRuntimeEnvironment,
+    reloadExcludedEnvironment,
+  } = createRuntimeEnvironmentExclusions(
+    daemonRuntimeBaseEnv,
+    process.env,
+    excludeChildEnvKey,
+  );
   // The daemon process itself is done with loader vars either way:
   // session-shell subprocesses run here with process.env while their cwd is
   // another workspace. The scrub is reference-counted (see
@@ -5373,14 +5376,14 @@ async function runQwenServeImpl(
     const runtimeEnvSnapshot = runtimeBootSettings
       ? buildExcludedRuntimeEnvironment(
           settingsRuntime.environment,
-          runtimeBootSettings.merged,
+          runtimeBootSettings,
           boundWorkspace,
           trustedWorkspace,
         )
       : {
           effectiveEnv: { ...daemonRuntimeBaseEnv },
           overlayKeys: Object.freeze([] as string[]),
-          workspaceOverlayKeys: Object.freeze([] as string[]),
+          workspaceOverlayKeys: baseWorkspaceKeys,
           envFilePaths: Object.freeze([] as string[]),
           envFileReadFailed: false,
           envFileReadFailures: Object.freeze([]),
@@ -5403,17 +5406,14 @@ async function runQwenServeImpl(
       });
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
-    // The spawned session inherits these overlay values already present in its
-    // env, so loadEnvironment's no-override rule cannot mark them.
-    recordWorkspaceSourcedEnvKeys(runtimeEnvSnapshot.workspaceOverlayKeys);
     const bindRuntimeEffectiveEnv = (
       workspace: string,
       runtimeBaseDir: string,
-      initialEnv: Readonly<NodeJS.ProcessEnv>,
+      initialSnapshot: RuntimeEnvironmentSnapshot,
     ) => {
       const memoryBaseKey = 'QWEN_CODE_MEMORY_BASE_DIR';
       const memoryBaseOverride = readEnvironmentVariable(
-        initialEnv,
+        initialSnapshot.effectiveEnv,
         memoryBaseKey,
       );
       const pinnedMemoryBase = memoryBaseOverride
@@ -5424,21 +5424,14 @@ async function runQwenServeImpl(
           )
         : memoryBaseOverride;
       const effectiveEnv: NodeJS.ProcessEnv = {};
-      const replace = (nextEnv: Readonly<NodeJS.ProcessEnv>): void => {
-        for (const key of Object.keys(effectiveEnv)) {
-          delete effectiveEnv[key];
-        }
-        for (const [key, value] of Object.entries(nextEnv)) {
-          const envKey = process.platform === 'win32' ? key.toUpperCase() : key;
-          if (envKey !== memoryBaseKey) effectiveEnv[key] = value;
-        }
-        effectiveEnv['QWEN_RUNTIME_DIR'] = runtimeBaseDir;
-        if (pinnedMemoryBase !== undefined) {
-          effectiveEnv[memoryBaseKey] = pinnedMemoryBase;
-        }
-        mcpProvenance.applyStagedReloadProvenance(effectiveEnv, nextEnv);
-      };
-      replace(initialEnv);
+      const replace = (next: RuntimeEnvironmentSnapshot): void =>
+        replaceRuntimeEffectiveEnvironment(
+          effectiveEnv,
+          next,
+          runtimeBaseDir,
+          pinnedMemoryBase,
+        );
+      replace(initialSnapshot);
       return { effectiveEnv, replace };
     };
     const retainHistory = await historyOwners.loadRetainHistory();
@@ -5459,13 +5452,7 @@ async function runQwenServeImpl(
     } = bindRuntimeEffectiveEnv(
       boundWorkspace,
       primarySessionRuntimeBaseDir,
-      runtimeEnvSnapshot.effectiveEnv,
-    );
-    mcpProvenance.applyWorkspaceMcpProvenance(
-      runtimeEffectiveEnv,
-      runtimeEnvSnapshot.workspaceOverlayKeys,
-      runtimeBootSettings?.workspace?.settings?.env,
-      trustedWorkspace,
+      runtimeEnvSnapshot,
     );
     const primaryRuntimeEnv: {
       mode: 'runtime-overlay';
@@ -6815,7 +6802,7 @@ async function runQwenServeImpl(
         try {
           refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
             settingsRuntime.environment,
-            fresh.merged,
+            fresh,
             workspace,
             trustedWorkspace,
           );
@@ -6836,7 +6823,6 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
-        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -6846,10 +6832,9 @@ async function runQwenServeImpl(
         }
         const result = reloadExcludedEnvironment(
           settingsRuntime.settings,
-          fresh.merged,
+          fresh,
           workspace,
           trustedWorkspace,
-          mcpProvenance.reloadOptionsFor(fresh),
         );
         if (result.envFileReadFailed) {
           return {
@@ -6858,7 +6843,7 @@ async function runQwenServeImpl(
             runtimeEnvironmentApplied: false,
           };
         }
-        replaceRuntimeEffectiveEnv(refreshedRuntimeEnv.effectiveEnv);
+        replaceRuntimeEffectiveEnv(refreshedRuntimeEnv);
         primaryRuntimeEnv.workflowsEnabledBySettings =
           fresh.merged.tools?.workflowsEnabled === true;
         delete primaryRuntimeEnv.fallbackReason;
@@ -6984,19 +6969,19 @@ async function runQwenServeImpl(
       };
       effectiveEnv: NodeJS.ProcessEnv;
       sessionRuntimeBaseDir: string;
-      replace: (nextEnv: Readonly<NodeJS.ProcessEnv>) => void;
+      replace: (next: RuntimeEnvironmentSnapshot) => void;
     } => {
       const snapshot = settings
         ? buildExcludedRuntimeEnvironment(
             settingsRuntime.environment,
-            settings.merged,
+            settings,
             workspace,
             trusted,
           )
         : {
             effectiveEnv: { ...daemonRuntimeBaseEnv },
             overlayKeys: Object.freeze([] as string[]),
-            workspaceOverlayKeys: Object.freeze([] as string[]),
+            workspaceOverlayKeys: baseWorkspaceKeys,
             envFilePaths: Object.freeze([] as string[]),
             envFileReadFailed: false,
             envFileReadFailures: Object.freeze([]),
@@ -7010,7 +6995,7 @@ async function runQwenServeImpl(
       const { effectiveEnv, replace } = bindRuntimeEffectiveEnv(
         workspace,
         sessionRuntimeBaseDir,
-        snapshot.effectiveEnv,
+        snapshot,
       );
       const metadata: {
         mode: 'runtime-overlay';
@@ -7031,12 +7016,6 @@ async function runQwenServeImpl(
         envFileReadFailed: snapshot.envFileReadFailed,
         envFileReadFailures: [...snapshot.envFileReadFailures],
       };
-      mcpProvenance.applyWorkspaceMcpProvenance(
-        effectiveEnv,
-        snapshot.workspaceOverlayKeys,
-        settings?.workspace?.settings?.env,
-        trusted,
-      );
       return {
         metadata,
         effectiveEnv,
@@ -7068,7 +7047,7 @@ async function runQwenServeImpl(
         try {
           refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
             settingsRuntime.environment,
-            fresh.merged,
+            fresh,
             workspace,
             trusted,
           );
@@ -7086,7 +7065,6 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
-        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -7096,7 +7074,7 @@ async function runQwenServeImpl(
         }
         assertGenerationOpen?.();
         try {
-          env.replace(refreshedRuntimeEnv.effectiveEnv);
+          env.replace(refreshedRuntimeEnv);
           env.metadata.envFileReadFailed =
             refreshedRuntimeEnv.envFileReadFailed;
           env.metadata.envFileReadFailures.splice(
@@ -7513,7 +7491,7 @@ async function runQwenServeImpl(
             try {
               refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
                 settingsRuntime.environment,
-                fresh.merged,
+                fresh,
                 workspace,
                 secondaryTrusted,
               );
@@ -7534,7 +7512,6 @@ async function runQwenServeImpl(
               };
             }
             logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
-            mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
             if (refreshedRuntimeEnv.envFileReadFailed) {
               return {
                 updatedKeys: [],
@@ -7544,10 +7521,9 @@ async function runQwenServeImpl(
             }
             const result = reloadExcludedEnvironment(
               settingsRuntime.settings,
-              fresh.merged,
+              fresh,
               workspace,
               secondaryTrusted,
-              mcpProvenance.reloadOptionsFor(fresh),
             );
             if (result.envFileReadFailed) {
               return {
@@ -7557,7 +7533,7 @@ async function runQwenServeImpl(
               };
             }
             try {
-              secondaryEnv.replace(refreshedRuntimeEnv.effectiveEnv);
+              secondaryEnv.replace(refreshedRuntimeEnv);
               secondaryEnv.metadata.workflowsEnabledBySettings =
                 fresh.merged.tools?.workflowsEnabled === true;
               secondaryEnv.metadata.envFileReadFailed =
@@ -8362,7 +8338,7 @@ async function runQwenServeImpl(
               try {
                 refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
                   settingsRuntime.environment,
-                  fresh.merged,
+                  fresh,
                   workspace,
                   trusted,
                 );
@@ -8383,7 +8359,6 @@ async function runQwenServeImpl(
                 };
               }
               logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
-              mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
               if (refreshedRuntimeEnv.envFileReadFailed) {
                 return {
                   updatedKeys: [],
@@ -8393,10 +8368,9 @@ async function runQwenServeImpl(
               }
               const result = reloadExcludedEnvironment(
                 settingsRuntime.settings,
-                fresh.merged,
+                fresh,
                 workspace,
                 trusted,
-                mcpProvenance.reloadOptionsFor(fresh),
               );
               if (result.envFileReadFailed) {
                 return {
@@ -8406,7 +8380,7 @@ async function runQwenServeImpl(
                 };
               }
               try {
-                wsEnv.replace(refreshedRuntimeEnv.effectiveEnv);
+                wsEnv.replace(refreshedRuntimeEnv);
                 wsEnv.metadata.workflowsEnabledBySettings =
                   fresh.merged.tools?.workflowsEnabled === true;
                 wsEnv.metadata.envFileReadFailed =
@@ -10209,7 +10183,7 @@ async function runQwenServeImpl(
               skipLoadEnvironment: true,
               skipWorkspaceSettings: false,
               workspaceTrusted: true,
-            }).merged,
+            }),
             workspace.cwd,
             trusted,
           ).effectiveEnv;
@@ -10244,7 +10218,7 @@ async function runQwenServeImpl(
           ? workspaceRuntimeEffectiveEnv(runtime, daemonRuntimeBaseEnv)
           : buildExcludedRuntimeEnvironment(
               validationSettingsRuntime.environment,
-              settings.merged,
+              settings,
               workspace.cwd,
               trusted,
             ).effectiveEnv,

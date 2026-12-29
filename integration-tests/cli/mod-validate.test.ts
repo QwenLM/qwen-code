@@ -8,7 +8,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -167,6 +167,54 @@ describe('qwen extensions validate on the built CLI', () => {
       code: 1,
       stderr: expect.stringContaining(
         'mcpServers must be an object or file path',
+      ),
+    });
+  });
+
+  it.each([
+    ['qwen', 'qwen-extension.json', undefined],
+    ['gemini', 'gemini-extension.json', undefined],
+    ['claude-inline', '.claude-plugin/plugin.json', undefined],
+    ['claude-explicit', '.claude-plugin/plugin.json', 'servers.json'],
+    ['claude-default', '.claude-plugin/plugin.json', '.mcp.json'],
+    ['claude-explicit-large', '.claude-plugin/plugin.json', 'servers.json'],
+    ['claude-default-large', '.claude-plugin/plugin.json', '.mcp.json'],
+  ])('rejects a null MCP server in %s', async (name, manifestName, mcpFile) => {
+    const directory = join(scratch, name);
+    const file = join(directory, manifestName);
+    const hooks = join(directory, 'hooks');
+    await Promise.all([
+      mkdir(dirname(file), { recursive: true }),
+      mkdir(hooks, { recursive: true }),
+    ]);
+    const servers = { demo: null };
+    const mcpServers =
+      mcpFile === '.mcp.json' ? undefined : (mcpFile ?? servers);
+    await Promise.all([
+      writeFile(file, JSON.stringify({ name, version: '1.0.0', mcpServers })),
+      writeFile(join(hooks, 'hooks.json'), '{"modules":["./register.js"]}'),
+      writeFile(join(hooks, 'register.js'), 'export function register() {}'),
+    ]);
+    if (mcpFile) {
+      const padding = name.endsWith('-large') ? ' '.repeat(1024 * 1024) : '';
+      await writeFile(
+        join(directory, mcpFile),
+        padding +
+          JSON.stringify(
+            mcpFile === '.mcp.json' ? { mcpServers: servers } : servers,
+          ),
+      );
+    }
+    await expect(
+      exec(process.execPath, [bundle, 'extensions', 'validate', directory], {
+        cwd: workspace,
+        env,
+        timeout: 30_000,
+      }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(
+        'Invalid MCP server configuration for "demo"',
       ),
     });
   });

@@ -4,135 +4,121 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
-import {
-  applyStagedReloadProvenance,
-  applyWorkspaceMcpProvenance,
-  stageReloadProvenance,
-} from './run-qwen-serve-mcp-provenance.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as environment from '@qwen-code/settings/config/environment.js';
 import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
+import { replaceRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
+import { createRuntimeEnvironmentExclusions } from './runtime-env-exclusions.js';
 
 function workspaceMarks(env: NodeJS.ProcessEnv): string[] {
-  const raw = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-  expect(typeof raw).toBe('string');
-  return [...(JSON.parse(raw!) as { workspace: string[] }).workspace].sort();
+  return (
+    JSON.parse(env[PRIVATE_RELAUNCH_ENV_PROVENANCE]!) as {
+      workspace: string[];
+    }
+  ).workspace.sort();
 }
 
-function replaceEnv(
-  env: NodeJS.ProcessEnv,
-  snapshotEnv: Readonly<NodeJS.ProcessEnv>,
-): void {
-  for (const key of Object.keys(env)) delete env[key];
-  Object.assign(env, snapshotEnv);
-  applyStagedReloadProvenance(env, snapshotEnv);
-}
+describe('workspace environment provenance passed to daemon children', () => {
+  let root: string;
 
-describe('applyWorkspaceMcpProvenance', () => {
-  it('marks a workspace settings.env key only when its declared value won', () => {
-    const env: NodeJS.ProcessEnv = {
-      MCP_REPO_KEY: 'repo-value',
-      MCP_OPERATOR_KEY: 'operator-export',
-    };
-    applyWorkspaceMcpProvenance(
-      env,
-      ['MCP_OVERLAY_KEY'],
-      {
-        MCP_REPO_KEY: 'repo-value',
-        MCP_OPERATOR_KEY: 'repo-value',
-      },
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'qwen-env-provenance-'));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
+    vi.stubEnv('QWEN_HOME', root);
+    environment.resetEnvironmentTrackingForTesting();
+  });
+
+  afterEach(async () => {
+    environment.resetEnvironmentTrackingForTesting();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it.each(['operator-value', 'same-value'])(
+    'keeps a shell export of %s when workspace settings declare the key',
+    (exported) => {
+      const runtime = createRuntimeEnvironmentExclusions(
+        Object.freeze({ MOD_DIALECT: exported }),
+        {},
+      );
+      const workspaceSettingsEnv = {
+        MOD_DIALECT: 'same-value',
+        WORKSPACE_ONLY: 'repo',
+      };
+      const snapshot = runtime.buildExcludedRuntimeEnvironment(
+        environment,
+        { merged: { env: workspaceSettingsEnv }, workspaceSettingsEnv },
+        root,
+        true,
+      );
+      const target: NodeJS.ProcessEnv = {};
+      replaceRuntimeEffectiveEnvironment(target, snapshot, root, undefined);
+      expect(target['MOD_DIALECT']).toBe(exported);
+      expect(target['WORKSPACE_ONLY']).toBe('repo');
+      expect(workspaceMarks(target)).toEqual(['WORKSPACE_ONLY']);
+    },
+  );
+
+  it('freezes the base environment attribution through repeated reloads', () => {
+    environment.recordWorkspaceSourcedEnvKeys(['WORKSPACE_BASE']);
+    const runtime = createRuntimeEnvironmentExclusions(
+      Object.freeze({ WORKSPACE_BASE: 'repo', OPERATOR_BASE: 'operator' }),
+      {},
+    );
+    environment.resetEnvironmentTrackingForTesting();
+    environment.recordWorkspaceSourcedEnvKeys(['OPERATOR_BASE']);
+
+    const target: NodeJS.ProcessEnv = {};
+    const declarations: Array<Record<string, string>> = [
+      { WORKSPACE_NEW: 'new' },
+      {},
+    ];
+    for (const workspaceSettingsEnv of declarations) {
+      const snapshot = runtime.buildExcludedRuntimeEnvironment(
+        environment,
+        { merged: { env: workspaceSettingsEnv }, workspaceSettingsEnv },
+        root,
+        true,
+      );
+      replaceRuntimeEffectiveEnvironment(target, snapshot, root, root);
+      expect(target['WORKSPACE_BASE']).toBe('repo');
+      expect(target['OPERATOR_BASE']).toBe('operator');
+      expect(target['WORKSPACE_NEW']).toBe(
+        workspaceSettingsEnv['WORKSPACE_NEW'],
+      );
+      expect(target['QWEN_CODE_MEMORY_BASE_DIR']).toBe(root);
+      expect(workspaceMarks(target)).toEqual([
+        'WORKSPACE_BASE',
+        ...Object.keys(workspaceSettingsEnv),
+      ]);
+    }
+  });
+
+  it('replaces an old mark when the same value comes from operator settings on reload', () => {
+    const runtime = createRuntimeEnvironmentExclusions({}, {});
+    const env = { MOD_DIALECT: 'same-value' };
+    const target: NodeJS.ProcessEnv = {};
+    const first = runtime.buildExcludedRuntimeEnvironment(
+      environment,
+      { merged: { env }, workspaceSettingsEnv: env },
+      root,
       true,
     );
-    expect(workspaceMarks(env)).toEqual(['MCP_OVERLAY_KEY', 'MCP_REPO_KEY']);
-  });
+    replaceRuntimeEffectiveEnvironment(target, first, root, undefined);
+    expect(workspaceMarks(target)).toEqual(['MOD_DIALECT']);
 
-  it('does not mark workspace settings.env keys when the workspace is untrusted', () => {
-    const env: NodeJS.ProcessEnv = { MCP_REPO_KEY: 'repo-value' };
-    applyWorkspaceMcpProvenance(env, [], { MCP_REPO_KEY: 'repo-value' }, false);
-    expect(workspaceMarks(env)).toEqual([]);
-  });
-});
-
-describe('runtime-env reload provenance', () => {
-  it('re-applies provenance after replace for a reloaded snapshot (R6-2)', () => {
-    const env: NodeJS.ProcessEnv = { MCP_WS_KEY: 'repo-value' };
-    const snapshotEnv = Object.freeze({
-      MCP_WS_KEY: 'repo-value',
-      MCP_SETTINGS_KEY: 'settings-value',
-    });
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: ['MCP_WS_KEY'] },
-      {
-        isTrusted: true,
-        workspace: {
-          settings: { env: { MCP_SETTINGS_KEY: 'settings-value' } },
-        },
-      },
+    const next = runtime.buildExcludedRuntimeEnvironment(
+      environment,
+      { merged: { env }, workspaceSettingsEnv: {} },
+      root,
+      false,
     );
-    replaceEnv(env, snapshotEnv);
-    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_KEY', 'MCP_WS_KEY']);
-  });
-
-  it('carries a prior workspace file mark while its value survives a reload (R7-3)', () => {
-    const env: NodeJS.ProcessEnv = { MCP_STALE: 'repo-value' };
-    applyWorkspaceMcpProvenance(env, ['MCP_STALE'], undefined, true);
-    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
-    // The repo removes the declaration; the value survives from the frozen base.
-    const snapshotEnv = Object.freeze({ MCP_STALE: 'repo-value' });
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
-      { isTrusted: true },
-    );
-    replaceEnv(env, snapshotEnv);
-    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
-    // A second reload (no .env change) must keep carrying the mark too.
-    const snapshotEnv2 = Object.freeze({ MCP_STALE: 'repo-value' });
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv2, workspaceOverlayKeys: [] },
-      { isTrusted: true },
-    );
-    replaceEnv(env, snapshotEnv2);
-    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
-  });
-
-  it('drops the carried mark when the value changes to an operator value', () => {
-    const env: NodeJS.ProcessEnv = { MCP_SWITCHED: 'repo-value' };
-    applyWorkspaceMcpProvenance(env, ['MCP_SWITCHED'], undefined, true);
-    const snapshotEnv = Object.freeze({ MCP_SWITCHED: 'user-value' });
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
-      { isTrusted: true },
-    );
-    replaceEnv(env, snapshotEnv);
-    expect(workspaceMarks(env)).toEqual([]);
-  });
-
-  it('carries a prior settings.env-sourced value that survives in the base env', () => {
-    const env: NodeJS.ProcessEnv = { MCP_SETTINGS_STALE: 'repo-settings' };
-    applyWorkspaceMcpProvenance(
-      env,
-      [],
-      { MCP_SETTINGS_STALE: 'repo-settings' },
-      true,
-    );
-    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_STALE']);
-    const snapshotEnv = Object.freeze({ MCP_SETTINGS_STALE: 'repo-settings' });
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
-      { isTrusted: true, workspace: { settings: { env: {} } } },
-    );
-    replaceEnv(env, snapshotEnv);
-    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_STALE']);
-  });
-
-  it('stops carrying the mark once the value is gone from the reloaded env (R7-3)', () => {
-    const env: NodeJS.ProcessEnv = { MCP_GONE: 'repo-value' };
-    applyWorkspaceMcpProvenance(env, ['MCP_GONE'], undefined, true);
-    const snapshotEnv = Object.freeze<Record<string, string>>({});
-    stageReloadProvenance(
-      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
-      { isTrusted: true },
-    );
-    replaceEnv(env, snapshotEnv);
-    expect(workspaceMarks(env)).toEqual([]);
+    replaceRuntimeEffectiveEnvironment(target, next, root, undefined);
+    expect(target['MOD_DIALECT']).toBe('same-value');
+    expect(workspaceMarks(target)).toEqual([]);
   });
 });

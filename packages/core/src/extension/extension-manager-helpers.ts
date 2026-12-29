@@ -10,6 +10,7 @@ import { glob } from 'glob';
 
 import type { MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { assertMcpServerEntriesArePresent } from './extension-mcp-config.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS');
 
@@ -37,6 +38,7 @@ export function filterExtensionMcpServers(
   if (!mcpServers) {
     return undefined;
   }
+  assertMcpServerEntriesArePresent(mcpServers);
   const filtered: Record<string, MCPServerConfig> = options?.nullPrototype
     ? (Object.create(null) as Record<string, MCPServerConfig>)
     : {};

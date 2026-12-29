@@ -15,6 +15,10 @@ import {
   resolveQwenExtensionManifest,
   validateName,
 } from '../extension/extension-manifest.js';
+import {
+  assertMcpServerEntriesArePresent,
+  readClaudeMcpConfig,
+} from '../extension/extension-mcp-config.js';
 import { readQoderMcpServers } from '../extension/qoder-mcp-config.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
@@ -260,6 +264,15 @@ export async function inspectMod(
     await readQoderMcpServers(root, qoder['mcpServers'], (relative) =>
       readFormatFile(root, relative, { ignoreOutside: true }),
     );
+  } else if (qwenManifest) {
+    assertMcpServerEntriesArePresent(manifest['mcpServers']);
+  } else {
+    const { servers } = await readClaudeMcpConfig(
+      root,
+      manifest['mcpServers'],
+      true,
+    );
+    assertMcpServerEntriesArePresent(servers);
   }
   const source = await loadModSource(
     root,

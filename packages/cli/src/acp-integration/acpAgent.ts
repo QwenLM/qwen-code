@@ -16964,9 +16964,7 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           merged,
-          this.settings.isTrusted
-            ? this.settings.workspace?.settings?.env
-            : undefined,
+          this.settings.workspaceSettingsEnv,
         );
         // This replaces the process-wide env, so no previously applied
         // workspace stamp may survive it.
@@ -17108,9 +17106,7 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           newMerged,
-          this.settings.isTrusted
-            ? this.settings.workspace?.settings?.env
-            : undefined,
+          this.settings.workspaceSettingsEnv,
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
@@ -19312,9 +19308,7 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
-              settings.isTrusted
-                ? settings.workspace?.settings?.env
-                : undefined,
+              settings.workspaceSettingsEnv,
             );
             this.workspaceSessionCache.invalidateOwnWorkspaceEnv();
           } else {

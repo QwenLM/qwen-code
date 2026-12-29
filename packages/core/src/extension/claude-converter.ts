@@ -32,6 +32,10 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { normalizeContent, stripAnsiAndControl } from '../utils/textUtils.js';
 import { substituteHookVariables } from './variables.js';
 import { parseAgentExecutionBackend } from '../subagents/execution-backend.js';
+import {
+  assertMcpServerEntriesArePresent,
+  readClaudeMcpConfig,
+} from './extension-mcp-config.js';
 
 const debugLogger = createDebugLogger('CLAUDE_CONVERTER');
 
@@ -384,6 +388,7 @@ export function normalizeClaudeMcpServer(
 function normalizeClaudeMcpServers(
   servers: Record<string, MCPServerConfig>,
 ): Record<string, MCPServerConfig> {
+  assertMcpServerEntriesArePresent(servers);
   const normalized: Record<string, MCPServerConfig> = {};
   for (const [name, raw] of Object.entries(servers)) {
     normalized[name] = normalizeClaudeMcpServer(raw);
@@ -610,30 +615,20 @@ export function resolvePluginRelativeFile(
 export async function buildQwenExtensionFromPlugin(
   pluginSource: string,
   mergedConfig: ClaudePluginConfig,
+  useDefaultMcpFile = false,
 ): Promise<{ config: ExtensionConfig; convertedDir: string }> {
+  const { declaration, servers } = await readClaudeMcpConfig(
+    pluginSource,
+    mergedConfig.mcpServers,
+    useDefaultMcpFile,
+  );
   // Mod discovery needs the effective paths before classic config is resolved.
-  const claudeManifest = JSON.stringify(mergedConfig, null, 2);
-  // Resolve MCP servers from a JSON file path if needed.
-  if (mergedConfig.mcpServers && typeof mergedConfig.mcpServers === 'string') {
-    const mcpServersPath = resolvePluginRelativeFile(
-      pluginSource,
-      mergedConfig.mcpServers,
-    );
-
-    if (mcpServersPath && fs.existsSync(mcpServersPath)) {
-      try {
-        const mcpContent = fs.readFileSync(mcpServersPath, 'utf-8');
-        mergedConfig.mcpServers = JSON.parse(mcpContent) as Record<
-          string,
-          MCPServerConfig
-        >;
-      } catch (error) {
-        debugLogger.warn(
-          `Failed to parse MCP servers file ${mcpServersPath}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-  }
+  const claudeManifest = JSON.stringify(
+    { ...mergedConfig, mcpServers: declaration },
+    null,
+    2,
+  );
+  mergedConfig.mcpServers = servers as ClaudePluginConfig['mcpServers'];
 
   const tmpDir = await ExtensionStorage.createTmpDir();
 
@@ -796,46 +791,11 @@ export async function convertClaudePluginStandalone(
       `Invalid plugin configuration at ${pluginJsonPath}: expected a JSON object`,
     );
   }
-  const mergedConfig = parsedConfig as ClaudePluginConfig;
-
-  if (!mergedConfig.mcpServers) {
-    const mcpJsonPath = path.join(extensionDir, '.mcp.json');
-    if (
-      fs.existsSync(mcpJsonPath) &&
-      realPathWithin(mcpJsonPath, extensionDir)
-    ) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(mcpJsonPath, 'utf-8'));
-        if (
-          parsed?.mcpServers &&
-          typeof parsed.mcpServers === 'object' &&
-          !Array.isArray(parsed.mcpServers)
-        ) {
-          mergedConfig.mcpServers = parsed.mcpServers as Record<
-            string,
-            MCPServerConfig
-          >;
-        } else {
-          debugLogger.warn(
-            `.mcp.json at ${mcpJsonPath} has no valid "mcpServers" object; skipping.`,
-          );
-        }
-      } catch (error) {
-        debugLogger.warn(
-          `Failed to parse .mcp.json at ${mcpJsonPath}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    } else if (fs.existsSync(mcpJsonPath)) {
-      // The file exists but resolves through a symlink outside the plugin.
-      // Mirror the plugin.json skip-warning so a missing-MCP-servers
-      // investigation has a breadcrumb instead of a silent drop.
-      debugLogger.warn(
-        `Ignoring .mcp.json at ${mcpJsonPath}; it resolves through a symlink outside the plugin.`,
-      );
-    }
-  }
-
-  return buildQwenExtensionFromPlugin(extensionDir, mergedConfig);
+  return buildQwenExtensionFromPlugin(
+    extensionDir,
+    parsedConfig as ClaudePluginConfig,
+    true,
+  );
 }
 
 /**

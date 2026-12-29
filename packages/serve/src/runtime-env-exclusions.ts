@@ -4,12 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { RuntimeEnvironmentSnapshot } from '@qwen-code/settings/config/environment.js';
+import {
+  isWorkspaceSourcedEnvKey,
+  type RuntimeEnvironmentSnapshot,
+} from '@qwen-code/settings/config/environment.js';
 import { scrubManagedLocalEnvExclusions } from '@qwen-code/settings/config/managed-env-exclusions.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 type EnvironmentRuntime =
   typeof import('@qwen-code/settings/config/environment.js');
 type SettingsRuntime = typeof import('@qwen-code/settings/config/settings.js');
+type RuntimeEnvSettings = Pick<
+  LoadedSettings,
+  'merged' | 'workspaceSettingsEnv'
+>;
 
 export function scrubExcludedChildEnvKeys(
   env: NodeJS.ProcessEnv,
@@ -56,36 +64,46 @@ export function createRuntimeEnvironmentExclusions(
   processEnv: NodeJS.ProcessEnv,
   exclude?: (name: string) => boolean,
 ) {
+  const baseWorkspaceKeys = Object.freeze(
+    Object.keys(baseEnv).filter(isWorkspaceSourcedEnvKey),
+  );
   return {
+    baseWorkspaceKeys,
     buildExcludedRuntimeEnvironment(
       environment: EnvironmentRuntime,
-      settings: Parameters<EnvironmentRuntime['buildRuntimeEnvironment']>[0],
+      settings: RuntimeEnvSettings,
       workspace: string,
       workspaceTrusted?: boolean,
     ): RuntimeEnvironmentSnapshot {
       return filterRuntimeEnvironmentSnapshot(
         environment.buildRuntimeEnvironment(
-          settings,
+          settings.merged,
           workspace,
           baseEnv,
           workspaceTrusted,
+          {
+            baseWorkspaceKeys,
+            workspaceSettingsEnv: settings.workspaceSettingsEnv,
+          },
         ),
         exclude,
       );
     },
     reloadExcludedEnvironment(
       settingsModule: SettingsRuntime,
-      settings: Parameters<SettingsRuntime['reloadEnvironment']>[0],
+      settings: RuntimeEnvSettings,
       workspace: string,
       workspaceTrusted: boolean | undefined,
-      options: Parameters<SettingsRuntime['reloadEnvironment']>[3],
     ): ReturnType<SettingsRuntime['reloadEnvironment']> {
       return filterEnvironmentReloadResult(
         settingsModule.reloadEnvironment(
-          settings,
+          settings.merged,
           workspace,
           workspaceTrusted,
-          options,
+          {
+            failClosedOnEnvFileReadError: true,
+            workspaceSettingsEnv: settings.workspaceSettingsEnv,
+          },
         ),
         processEnv,
         exclude,

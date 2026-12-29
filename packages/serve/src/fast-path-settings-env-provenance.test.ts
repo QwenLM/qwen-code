@@ -39,7 +39,13 @@ function makeDir(prefix: string): string {
 }
 
 beforeEach(() => {
-  for (const key of [...PROBE_KEYS, 'HOME', 'USERPROFILE', 'QWEN_HOME']) {
+  for (const key of [
+    ...PROBE_KEYS,
+    'HOME',
+    'USERPROFILE',
+    'QWEN_HOME',
+    'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+  ]) {
     savedEnv.set(key, process.env[key]);
   }
   const home = makeDir('qws-fast-env-home-');
@@ -64,32 +70,53 @@ afterEach(() => {
 });
 
 describe('fast-path settings.env provenance', () => {
-  it('marks a workspace-scope settings.env key but not a user-scope one', () => {
-    const home = process.env['QWEN_HOME']!;
-    writeFileSync(
-      join(home, 'settings.json'),
-      JSON.stringify({ env: { FAST_PATH_USER_SETTINGS_PROBE: 'user-value' } }),
-    );
-    const workspace = makeDir('qws-fast-env-ws-');
-    mkdirSync(join(workspace, '.qwen'), { recursive: true });
-    writeFileSync(
-      join(workspace, '.qwen', 'settings.json'),
-      JSON.stringify({
-        env: { FAST_PATH_WS_SETTINGS_PROBE: 'workspace-value' },
-      }),
-    );
+  it.each([false, true])(
+    'tracks the winning settings scope with a System override of %s',
+    (systemWins) => {
+      const home = process.env['QWEN_HOME']!;
+      writeFileSync(
+        join(home, 'settings.json'),
+        JSON.stringify({
+          env: { FAST_PATH_USER_SETTINGS_PROBE: 'user-value' },
+        }),
+      );
+      const workspace = makeDir('qws-fast-env-ws-');
+      mkdirSync(join(workspace, '.qwen'), { recursive: true });
+      writeFileSync(
+        join(workspace, '.qwen', 'settings.json'),
+        JSON.stringify({
+          env: { FAST_PATH_WS_SETTINGS_PROBE: 'workspace-value' },
+        }),
+      );
+      if (systemWins) {
+        const systemPath = join(home, 'system.json');
+        process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = systemPath;
+        writeFileSync(
+          systemPath,
+          JSON.stringify({
+            env: { FAST_PATH_WS_SETTINGS_PROBE: 'workspace-value' },
+          }),
+        );
+      }
 
-    const settings = loadServeFastPathSettings(workspace);
-    expect(settings.workspaceEnvKeys).toEqual(['FAST_PATH_WS_SETTINGS_PROBE']);
-    loadServeFastPathEnvironment(settings, workspace);
+      const settings = loadServeFastPathSettings(workspace);
+      expect(settings.workspaceEnvKeys).toEqual(
+        systemWins ? undefined : ['FAST_PATH_WS_SETTINGS_PROBE'],
+      );
+      loadServeFastPathEnvironment(settings, workspace);
 
-    expect(process.env['FAST_PATH_WS_SETTINGS_PROBE']).toBe('workspace-value');
-    expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('user-value');
-    expect(isWorkspaceSourcedEnvKey('FAST_PATH_WS_SETTINGS_PROBE')).toBe(true);
-    expect(isWorkspaceSourcedEnvKey('FAST_PATH_USER_SETTINGS_PROBE')).toBe(
-      false,
-    );
-  });
+      expect(process.env['FAST_PATH_WS_SETTINGS_PROBE']).toBe(
+        'workspace-value',
+      );
+      expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('user-value');
+      expect(isWorkspaceSourcedEnvKey('FAST_PATH_WS_SETTINGS_PROBE')).toBe(
+        !systemWins,
+      );
+      expect(isWorkspaceSourcedEnvKey('FAST_PATH_USER_SETTINGS_PROBE')).toBe(
+        false,
+      );
+    },
+  );
 
   it('leaves an operator shell export of a workspace settings.env key expandable', () => {
     const workspace = makeDir('qws-fast-env-shadow-');

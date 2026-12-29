@@ -704,9 +704,7 @@ export async function reconcileSessionSettingsBeforePublish(
               daemonRoot,
               config.getTargetDir(),
               settings.merged,
-              settings.isTrusted
-                ? settings.workspace?.settings?.env
-                : undefined,
+              settings.workspaceSettingsEnv,
             );
             if (ownEnvStamp !== undefined && !envReload.envFileReadFailed) {
               workspaceSessionCache.markOwnWorkspaceEnvApplied(
@@ -790,7 +788,7 @@ export async function reconcileSessionSettingsBeforePublish(
         daemonRoot,
         config.getTargetDir(),
         settings.merged,
-        settings.isTrusted ? settings.workspace?.settings?.env : undefined,
+        settings.workspaceSettingsEnv,
       );
       if (ownEnvStamp !== undefined && !envReload.envFileReadFailed) {
         workspaceSessionCache.markOwnWorkspaceEnvApplied(
