@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import {
   ActivityIcon,
@@ -47,6 +48,7 @@ import type {
   ManagedSessionSearchMatch,
 } from './managed-agent-provider';
 import { useManagedStatusLauncher } from './status/ManagedStatusLauncher';
+import { useManagedDialogFocus } from './use-managed-dialog-focus';
 import {
   computeManagedStandaloneSearchItems,
   ManagedStandaloneSearchResults,
@@ -68,6 +70,7 @@ export const ManagedLocalUpdateContext = createContext<
 
 export function ManagedStandaloneSidebar({
   navigation,
+  mobileTriggerRef,
   primaryNavigation,
   children,
   busy,
@@ -94,6 +97,7 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  mobileTriggerRef?: RefObject<HTMLButtonElement | null>;
   primaryNavigation?: ReactNode;
   children: ReactNode;
   busy: boolean;
@@ -137,7 +141,9 @@ export function ManagedStandaloneSidebar({
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);
   const searchPanelRef = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const fallbackTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = mobileTriggerRef ?? fallbackTrigger;
+  const localOpsFocus = useManagedDialogFocus();
   const search = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
@@ -242,7 +248,7 @@ export function ManagedStandaloneSidebar({
       ?.querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')
       ?.focus();
     return () => button?.focus();
-  }, [mobileOpen]);
+  }, [mobileOpen, trigger]);
   const list = (
     <ManagedSheetContext.Provider value={useActionSheet}>
       {navigation}
@@ -380,8 +386,10 @@ export function ManagedStandaloneSidebar({
                   </Button>
                 )}
               </div>
-              {primaryNavigation}
-              {list}
+              <div className="min-h-0 space-y-2 overflow-y-auto">
+                {primaryNavigation}
+                {list}
+              </div>
               {searchOpen && (
                 <SearchDialogShell
                   query={query}
@@ -446,7 +454,10 @@ export function ManagedStandaloneSidebar({
           // inside that override: a bare 48rem cap wins over the base
           // max-w-[calc(100%-2rem)] and goes edge-to-edge between 640 and 800px.
           <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
-            <DialogContent className="max-h-[85vh] sm:max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto">
+            <DialogContent
+              {...localOpsFocus}
+              className="max-h-[85vh] sm:max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto"
+            >
               <DialogHeader>
                 <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
                 <DialogDescription>

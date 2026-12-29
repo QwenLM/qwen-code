@@ -1,4 +1,10 @@
-import { useContext, useEffect, useState } from 'react';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useContext } from 'react';
 import { useI18n } from '../../i18n';
 import type {
   ManagedAgentProvider,
@@ -16,7 +22,6 @@ export function ManagedGatewayNavigation({
   workspace,
   workspaceLabels,
   openPullRequests,
-  artifactLibrary,
   onHome,
   onSessions,
   onCloseSidebar,
@@ -34,46 +39,24 @@ export function ManagedGatewayNavigation({
     label: string,
     cwdRelative?: string,
   ) => void;
-  artifactLibrary?: boolean;
   onHome: () => void;
   onSessions: () => void;
   onCloseSidebar: () => void;
   onOpenSession: (sessionId: string) => void;
   onFocusInboxItem: (item: ManagedFleetPendingItem) => void;
-  onOpenArtifactLibrary: (workspace: {
+  onOpenArtifactLibrary?: (workspace: {
     workspaceId: string;
     label: string;
   }) => void;
 }) {
   const { t } = useI18n();
   const renderLocalOps = useContext(ManagedLocalOpsContext);
-  const binding = provider.workspaceBinding;
-  const [serverArtifactLibrary, setServerArtifactLibrary] = useState(false);
-  useEffect(() => {
-    setServerArtifactLibrary(false);
-    if (!artifactLibrary || !binding) return;
-    const abort = new AbortController();
-    void binding.list({ clientId, limit: 1, signal: abort.signal }).then(
-      (page) => {
-        if (!abort.signal.aborted) {
-          setServerArtifactLibrary(page.artifactLibrary === true);
-        }
-      },
-      () => undefined,
-    );
-    return () => abort.abort();
-  }, [artifactLibrary, binding, clientId]);
   const currentWorkspaceId = workspace?.workspaceId;
   const currentWorkspaceLabel = currentWorkspaceId
     ? (workspaceLabels.get(currentWorkspaceId) ?? currentWorkspaceId)
     : undefined;
   const openArtifactLibrary =
-    artifactLibrary &&
-    serverArtifactLibrary &&
-    currentWorkspaceId &&
-    currentWorkspaceLabel &&
-    provider.workspaceArtifacts &&
-    provider.toolResults
+    onOpenArtifactLibrary && currentWorkspaceId && currentWorkspaceLabel
       ? () => {
           onCloseSidebar();
           onOpenArtifactLibrary({

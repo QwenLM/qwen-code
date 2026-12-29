@@ -536,6 +536,8 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -3290,6 +3292,7 @@ function ManagedSessionsContent({
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
+          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) =>
@@ -4927,6 +4930,9 @@ function ManagedSessionsContent({
             )}
           <ManagedGitHubPrsDialogs
             controller={githubPrs}
+            restoreFocusRef={
+              gateway && !sidebarOpen ? sidebarTrigger : undefined
+            }
             sessions={lifecycleSummaries}
             onOpenSession={openSession}
           />
@@ -5126,6 +5132,7 @@ function ManagedSessionsContent({
   );
   return gateway ? (
     <ManagedStandaloneSidebar
+      mobileTriggerRef={sidebarTrigger}
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation
@@ -5135,19 +5142,19 @@ function ManagedSessionsContent({
           workspace={summary?.workspace}
           workspaceLabels={workspaceLabelMap}
           openPullRequests={githubPrs.openWorkspace}
-          artifactLibrary={
-            interactive &&
-            Boolean(provider.workspaceArtifacts && provider.toolResults)
-          }
           onHome={goHome}
           onSessions={() => {
             setTitleQuery(undefined);
             setArchiveState('unarchived');
+            sessionsNavRef.current?.focus({ preventScroll: true });
+            sessionsNavRef.current?.scrollIntoView?.({ block: 'start' });
           }}
           onCloseSidebar={() => setSidebarOpen(false)}
           onOpenSession={openSession}
           onFocusInboxItem={approvals.focusInboxAction}
-          onOpenArtifactLibrary={setArtifactLibraryWorkspace}
+          onOpenArtifactLibrary={
+            canOpenLibrary ? setArtifactLibraryWorkspace : undefined
+          }
         />
       }
       busy={busy}

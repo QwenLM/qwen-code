@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -53,18 +58,8 @@ function renderNav(
     onCloseSidebar: vi.fn(),
     onOpenSession: vi.fn(),
     onFocusInboxItem: vi.fn(),
-    onOpenArtifactLibrary: vi.fn(),
+    provider: {} as ManagedAgentProvider,
     ...props,
-    provider: {
-      workspaceBinding: {
-        list: vi.fn().mockResolvedValue({
-          data: [],
-          supported: true,
-          artifactLibrary: true,
-        }),
-      },
-      ...props.provider,
-    } as unknown as ManagedAgentProvider,
   };
   return act(async () =>
     root.render(
@@ -117,22 +112,13 @@ describe('ManagedGatewayNavigation', () => {
     const openPullRequests = vi.fn();
     const onOpenArtifactLibrary = vi.fn();
     const onCloseSidebar = vi.fn();
-    const provider = {
-      workspaceArtifacts: {},
-      toolResults: {},
-      githubPrs: {},
-    } as unknown as ManagedAgentProvider;
-
     await renderNav({
-      provider,
       workspace: { workspaceId: 'ws-1', cwdRelative: 'packages/web' },
       workspaceLabels: new Map([['ws-1', 'Web workspace']]),
       openPullRequests,
-      artifactLibrary: true,
       onOpenArtifactLibrary,
       onCloseSidebar,
     });
-    await act(async () => {});
 
     await act(async () =>
       host
@@ -179,50 +165,22 @@ describe('ManagedGatewayNavigation', () => {
     expect(openLocalOps).toHaveBeenCalledOnce();
   });
 
-  it('hides artifact library when server artifactLibrary capability is false', async () => {
+  it('hides workspace actions without an active session workspace', async () => {
     await renderNav({
-      provider: {
-        workspaceArtifacts: {},
-        toolResults: {},
-        workspaceBinding: {
-          list: vi.fn().mockResolvedValue({
-            data: [],
-            supported: true,
-            artifactLibrary: false,
-          }),
-        },
-      } as unknown as ManagedAgentProvider,
-      workspace: { workspaceId: 'ws-1' },
-      artifactLibrary: true,
+      workspace: undefined,
+      onOpenArtifactLibrary: vi.fn(),
+      openPullRequests: vi.fn(),
     });
-    await act(async () => {});
     expect(
       host.querySelector('[data-managed-primary-nav-item="artifacts"]'),
     ).toBeNull();
-  });
-
-  it('hides artifact library when outer client capability is false even if server supports it', async () => {
-    await renderNav({
-      provider: {
-        workspaceArtifacts: {},
-        toolResults: {},
-      } as unknown as ManagedAgentProvider,
-      workspace: { workspaceId: 'ws-1' },
-      artifactLibrary: false,
-    });
-    await act(async () => {});
     expect(
-      host.querySelector('[data-managed-primary-nav-item="artifacts"]'),
+      host.querySelector('[data-managed-primary-nav-item="pull-requests"]'),
     ).toBeNull();
   });
 
   it('hides workspace entries when client capabilities or open handler are missing', async () => {
-    await renderNav({
-      provider: {} as ManagedAgentProvider,
-      workspace: { workspaceId: 'ws-1' },
-      artifactLibrary: true,
-      openPullRequests: undefined,
-    });
+    await renderNav();
 
     expect(
       host.querySelector('[data-managed-primary-nav-item="pull-requests"]'),
