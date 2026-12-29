@@ -6092,6 +6092,9 @@ export interface components {
             cwdRelative: string;
         }) & ({
             /** @constant */
+            operation: "capabilities";
+        } | {
+            /** @constant */
             operation: "status";
         } | {
             /** @constant */
@@ -6110,6 +6113,22 @@ export interface components {
             limit?: number;
         });
         WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "capabilities";
+            data: {
+                /** @constant */
+                v: 1;
+                /** @constant */
+                gitRead: true;
+                /** @description Only for a verified READY LOCAL Session worktree with independent inspect v1 support. */
+                gitInspect: boolean;
+                workspaceId: string;
+                cwdRelative: string;
+                sessionId?: string;
+                worktreeId?: string;
+                worktreeRevision?: number;
+            };
+        } | {
             /** @constant */
             operation: "status";
             data: components["schemas"]["WebShellGitStatus"];

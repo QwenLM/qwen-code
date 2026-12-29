@@ -1122,7 +1122,29 @@ public class ManagedAgentService implements UserMessagePolicy {
                                     "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
+        prewarmReadyWorkspaceExtensions(tenantId, admission, extensionPins, worktreePlan);
         return response(admission);
+    }
+
+    private void prewarmReadyWorkspaceExtensions(String tenantId, Admission admission,
+            List<ManagedExtensionPackages.Pin> extensionPins, SessionWorktreeStore.Plan worktreePlan) {
+        if (admission.replayed() || admission.turnId() != null || worktreePlan != null
+                || extensionPins == null || extensionPins.isEmpty()
+                || runtimeWarmer == null || !runtimeWarmer.isEnabled()
+                || !harness.isWorkspaceFilesAvailable()) {
+            return;
+        }
+        List<ManagedExtensionPackages.Pin> pins = List.copyOf(extensionPins);
+        Runnable prewarm = () -> runtimeWarmer.prewarmReadyWorkspaceExtensions(tenantId, admission.sessionId(), pins);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() { prewarm.run(); }
+                    });
+        } else {
+            prewarm.run();
+        }
     }
 
     /**
