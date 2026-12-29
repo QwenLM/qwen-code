@@ -193,6 +193,7 @@ test(
                 return Promise.reject(
                   Object.assign(new Error('real cleanup failure'), {
                     retryAt: Date.now() + 60000,
+                    quotaPaused: true,
                   }),
                 );
               }

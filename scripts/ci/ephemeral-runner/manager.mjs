@@ -487,6 +487,7 @@ export function createManager(config, dependencies = {}) {
     const now = Date.now();
     expireWindow(now);
     if (requestGeneration !== (quota.generation ?? 0)) return;
+    const priorResetSynthetic = quota.resetSynthetic === true;
     const retryHonored = status >= 300 && retry !== undefined && retry > 0;
     const limited =
       status === 429 ||
@@ -519,34 +520,54 @@ export function createManager(config, dependencies = {}) {
       quota.resetAt !== undefined &&
       !replacesReset &&
       resetAt < quota.resetAt;
-    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
+    const knownResetAt = replacesReset
+      ? resetAt
+      : quota.resetSynthetic === true
+        ? 0
+        : quota.resetAt || resetAt;
     const retryDelayMs =
       retryHonored && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS ? retry * 1000 : 0;
-    const syntheticUntilReplaceable =
-      quota.resetSynthetic === true &&
-      (quota.until === undefined || quota.until <= quota.resetAt);
-    const shortenSynthetic =
-      exhausted &&
-      resetAt === 0 &&
-      quota.resetAt !== undefined &&
-      syntheticUntilReplaceable &&
-      retryDelayMs > 0 &&
-      now + retryDelayMs < quota.resetAt;
-    if (limited || (exhausted && !staleReset)) {
-      const deadline = Math.max(
-        exhausted && !staleReset && !shortenSynthetic ? knownResetAt : 0,
+    const priorUntilSynthetic =
+      quota.untilSynthetic ??
+      (quota.resetSynthetic === true &&
+        quota.until !== undefined &&
+        quota.until <= quota.resetAt);
+    const priorExplicitUntil =
+      quota.untilExplicit ?? (priorUntilSynthetic ? 0 : (quota.until ?? 0));
+    const handledExplicit = limited || exhausted;
+    if (handledExplicit) {
+      const explicitDeadline = Math.max(
+        exhausted && (!staleReset || retryDelayMs === 0) ? knownResetAt : 0,
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
-      quota.until =
-        syntheticUntilReplaceable && (shortenSynthetic || replacesReset)
-          ? deadline
-          : Math.max(
-              quota.until ?? 0,
-              deadline || now + backoffDelay(quota.failures, true),
-            );
+      if (explicitDeadline > 0) {
+        const explicitFloor = Math.max(priorExplicitUntil, explicitDeadline);
+        quota.untilExplicit = explicitFloor;
+        quota.until = explicitFloor;
+        quota.untilSynthetic = false;
+      } else {
+        if (priorExplicitUntil > 0) quota.untilExplicit = priorExplicitUntil;
+        const fallback = now + backoffDelay(quota.failures, true);
+        const oldUntil = quota.until ?? 0;
+        if (!priorUntilSynthetic && oldUntil >= fallback) {
+          quota.until = oldUntil;
+        } else {
+          quota.until = Math.max(oldUntil, fallback);
+          quota.untilSynthetic = true;
+        }
+      }
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
+    if (
+      !handledExplicit &&
+      replacesReset &&
+      priorUntilSynthetic &&
+      resetAt < (quota.until ?? Infinity)
+    ) {
+      quota.until = Math.max(resetAt, priorExplicitUntil);
+      quota.untilSynthetic = false;
+    }
     if (replacesReset) {
       quota.left =
         remaining !== undefined
@@ -569,10 +590,18 @@ export function createManager(config, dependencies = {}) {
         quota.resetSynthetic = !resetAt;
       } else {
         quota.left = Math.min(quota.left ?? Infinity, remaining);
-        if (shortenSynthetic && quota.until < quota.resetAt)
-          quota.resetAt = quota.until;
       }
     }
+    if (exhausted && staleReset && retryDelayMs === 0)
+      quota.left = Math.min(quota.left ?? Infinity, 0);
+    if (
+      quota.resetSynthetic === true &&
+      priorResetSynthetic &&
+      quota.until !== undefined &&
+      quota.until > now &&
+      quota.resetAt !== undefined
+    )
+      quota.resetAt = quota.until;
     if (limited || remaining <= reserve)
       log(
         `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
@@ -1255,8 +1284,10 @@ export function createManager(config, dependencies = {}) {
             anchorError?.cause?.retryAt === undefined &&
             !anchorError?.ownershipLost &&
             !anchorError?.shutdownInterrupted
-          )
+          ) {
             anchorError.retryAt = quotaRetryAt;
+            anchorError.quotaPaused = true;
+          }
           throw anchorError;
         }
         throw error;
@@ -2071,6 +2102,7 @@ export function createManager(config, dependencies = {}) {
       const isQuotaFailure = (error) =>
         !error?.ownershipLost &&
         !error?.shutdownInterrupted &&
+        error?.quotaPaused !== true &&
         Boolean(error?.retryAt ?? error?.cause?.retryAt);
       const quotaFailure = failures.find(isQuotaFailure);
       const failure =
@@ -2087,8 +2119,10 @@ export function createManager(config, dependencies = {}) {
         quotaFailure &&
         !failure.ownershipLost &&
         !isQuotaFailure(failure)
-      )
+      ) {
         failure.retryAt ??= quotaFailure.retryAt ?? quotaFailure.cause?.retryAt;
+        failure.quotaPaused = true;
+      }
       if (failure) throw failure;
     }
     const lock = await acquireLock();

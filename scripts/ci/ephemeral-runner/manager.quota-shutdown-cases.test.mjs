@@ -502,6 +502,7 @@ test('resource-anchored cleanup failure preserves quota retryAt', async (t) => {
   await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
     assert.equal(error.message, 'docker unavailable');
     assert.ok(error.retryAt > Date.now());
+    assert.equal(error.quotaPaused, true);
     return true;
   });
 });
@@ -533,6 +534,7 @@ test('resource-anchored top-level quota retryAt survives anchor creation failure
   await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
     assert.match(error.message, /network/);
     assert.equal(error.retryAt, retryAt);
+    assert.equal(error.quotaPaused, true);
     return true;
   });
 });

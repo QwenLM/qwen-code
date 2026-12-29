@@ -163,11 +163,11 @@ async function concurrentQuotaErrors(t, errors) {
     errors.map((_, index) => manager.cycle(index + 1)),
   );
   await allStarted.promise;
-  return { quota, gates, runs };
+  return { quota, gates, runs, manager };
 }
 
 test('short Retry-After shortens a preexisting synthetic window', async (t) => {
-  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
     { status: 403, remaining: 0 },
     { status: 429, remaining: 0, retry: 1 },
   ]);
@@ -180,6 +180,31 @@ test('short Retry-After shortens a preexisting synthetic window', async (t) => {
   await runs;
   assert.equal(quota.until, 1_001_000);
   assert.equal(quota.resetAt, 1_001_000);
+  assert.equal(quota.resetSynthetic, true);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_001_000);
+    return true;
+  });
+});
+
+test('repeated exhausted responses without reset keep synthetic backoff replaceable', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 0, limitMessage: true },
+    { status: 429, remaining: 0, retry: 2 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_030_000);
+  assert.equal(quota.resetAt, 1_030_000);
+  assert.equal(quota.untilSynthetic, true);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_002_000);
+  assert.equal(quota.resetAt, 1_002_000);
   assert.equal(quota.resetSynthetic, true);
 });
 
@@ -227,4 +252,205 @@ test('rejects overlength repository names', async (t) => {
       repo: `${'a'.repeat(100)}/${'b'.repeat(100)}`,
     }),
   );
+});
+
+test('non-exhausted Retry-After shortens a synthetic window', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 50, retry: 2 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.until, 1_002_000);
+  assert.equal(quota.resetAt, 1_002_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_002_000);
+    return true;
+  });
+});
+
+test('fallback extension preserves an earlier explicit Retry-After floor', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 429, remaining: 50, retry: 10 },
+    { status: 429, remaining: 50 },
+    { status: 429, remaining: 50, retry: 1 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_010_000);
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_030_000);
+  assert.equal(quota.untilExplicit, 1_010_000);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_010_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_010_000);
+    return true;
+  });
+});
+
+test('expired until does not replace a new synthetic reserve window', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  let jitCalls = 0;
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        jitCalls++;
+        if (jitCalls === 1)
+          throw Object.assign(new Error('limited'), {
+            status: 429,
+            remaining: 50,
+            retry: 30,
+          });
+      }
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        return 'HTTP/2 200 OK\nX-RateLimit-Remaining: 2\n\n{"runners":[],"total_count":0}';
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_030_000);
+    return true;
+  });
+  assert.equal(quota.resetAt, undefined);
+  advance(30_001);
+  await manager.cleanup(1, {
+    name: 'ecs-qwen-trial-01-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+    runnerId: 1,
+    uncertain: false,
+  });
+  assert.equal(quota.left, 2);
+  assert.equal(quota.resetSynthetic, true);
+  assert.equal(quota.resetAt, 1_060_001);
+  const before = jitCalls;
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_060_001);
+    return true;
+  });
+  assert.equal(jitCalls, before);
+});
+
+test('explicit shorter Retry-After protects its deadline from further shortening', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, retry: 10 },
+    { status: 429, retry: 1 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_010_000);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_010_000);
+});
+
+test('fresh exhaustion with a stale reset pauses until the known window reset', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 201, remaining: 50, reset: 1100 },
+    { status: 201, remaining: 0, reset: 1090 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.resetAt, 1_100_000);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, 1_100_000);
+  assert.equal(quota.until, 1_100_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_100_000);
+    return true;
+  });
+});
+
+test('limited reset-only response never zeroes quota.until', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 50, reset: 1006 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[1].resolve();
+  await runs;
+  assert.ok(quota.until >= 1_015_000);
+  assert.equal(quota.resetAt, 1_006_000);
+  assert.equal(quota.resetSynthetic, false);
+});
+
+test('2xx authoritative reset shortens a synthetic window deadline', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 201, remaining: 50, reset: 1005 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.until, 1_005_000);
+  assert.equal(quota.resetAt, 1_005_000);
+  assert.equal(quota.resetSynthetic, false);
+});
+
+test('authoritative reset shortening a synthetic window preserves the explicit floor', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 50, retry: 60 },
+    { status: 429, remaining: 50 },
+    { status: 429, remaining: 50 },
+    { status: 201, remaining: 50, reset: 1020 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_060_000);
+  gates[2].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[3].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(quota.until > 1_060_000);
+  assert.equal(quota.untilSynthetic, true);
+  gates[4].resolve();
+  await runs;
+  assert.equal(quota.until, 1_060_000);
+  assert.equal(quota.resetAt, 1_020_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_060_000);
+    return true;
+  });
+});
+
+test('2xx authoritative reset later than a synthetic window does not extend it', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 201, remaining: 50, reset: 1030 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.until, 1_015_000);
+  assert.equal(quota.resetAt, 1_030_000);
+  assert.equal(quota.resetSynthetic, false);
 });
