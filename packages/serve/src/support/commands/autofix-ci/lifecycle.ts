@@ -1021,7 +1021,17 @@ function unsafeRootAttributesProblem(root: string): string | null {
     const firstToken = line.split(/\s/, 1)[0] ?? '';
     let rest = line;
     if (rest.startsWith('"')) {
-      const end = rest.indexOf('"', 1);
+      let end = -1;
+      for (let i = 1; i < rest.length; i++) {
+        if (rest[i] === '\\') {
+          i += 1;
+          continue;
+        }
+        if (rest[i] === '"') {
+          end = i;
+          break;
+        }
+      }
       if (end < 0) {
         return `Repository git attributes at ${attributesPath} has a malformed quoted pattern; refusing to continue.`;
       }
@@ -1083,11 +1093,33 @@ function userGitConfigFingerprint(): string {
     join(home, '.config', 'git', 'config'),
     join(home, '.config', 'git', 'attributes'),
   ]);
+  const addConfigOrigins = (scope: '--global' | '--system') => {
+    const listing = safeGitOpt(
+      'config',
+      scope,
+      '--list',
+      '--show-origin',
+      '--includes',
+      '--name-only',
+    );
+    if (!listing) return;
+    for (const line of listing.split('\n')) {
+      const tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      const origin = line.slice(0, tab);
+      if (origin.startsWith('file:')) {
+        const file = origin.slice('file:'.length);
+        if (file) candidates.add(file);
+      }
+    }
+  };
+  addConfigOrigins('--global');
+  addConfigOrigins('--system');
   const attributesFile = safeGitOpt(
     'config',
     '--global',
     '--path',
-    '--no-includes',
+    '--includes',
     '--get',
     'core.attributesfile',
   );

@@ -58,6 +58,11 @@ interface TruthyResult {
   lines: Set<number>;
 }
 
+interface DescriptorTruth {
+  defined: boolean;
+  truthy: boolean;
+}
+
 class SkipDetector {
   private scopes: Array<Map<string, Binding>> = [new Map()];
   private lines = new Set<number>();
@@ -515,44 +520,66 @@ class SkipDetector {
     return null;
   }
 
-  private descriptorValueTruthiness(
+  private descriptorValueTruth(
     expr: t.Node | null | undefined,
     visiting = new Set<t.Node>(),
-    memo = new Map<t.Node, boolean>(),
-  ): boolean {
+    memo = new Map<t.Node, DescriptorTruth>(),
+  ): DescriptorTruth {
     const node = this.unwrap(expr);
-    if (!node) return false;
-    if (memo.has(node)) return memo.get(node) ?? false;
-    if (visiting.has(node)) return false;
+    const empty: DescriptorTruth = { defined: false, truthy: false };
+    if (!node) return empty;
+    const cached = memo.get(node);
+    if (cached) return cached;
+    if (visiting.has(node)) return empty;
     visiting.add(node);
-    let result = false;
+    let result: DescriptorTruth = empty;
     if (node.type === 'ObjectExpression') {
+      let defined = false;
+      let truthy = false;
       for (const prop of node.properties) {
         if (prop.type === 'SpreadElement') {
-          result = this.descriptorValueTruthiness(
+          const spread = this.descriptorValueTruth(
             prop.argument,
             visiting,
             memo,
           );
+          if (spread.defined) {
+            defined = true;
+            truthy = spread.truthy;
+          }
+          continue;
+        }
+        if (prop.type === 'ObjectMethod') {
+          const key = this.staticKeyName(prop.key, prop.computed);
+          if (key === 'value' || key === 'get' || key === 'set') {
+            defined = true;
+            truthy = true;
+          }
           continue;
         }
         if (prop.type !== 'ObjectProperty') continue;
         const key = this.staticKeyName(prop.key, prop.computed);
         if (key === 'value') {
           const lines = new Set<number>();
-          result = this.truthiness(prop.value, lines);
+          defined = true;
+          truthy = this.truthiness(prop.value, lines);
         } else if (key === 'get' || key === 'set') {
-          result = true;
+          defined = true;
+          truthy = true;
         }
       }
+      result = { defined, truthy };
     } else if (node.type === 'Identifier') {
       const binding = this.lookup(node.name);
       if (binding?.kind === 'value' && binding.init) {
-        result = this.descriptorValueTruthiness(binding.init, visiting, memo);
+        result = this.descriptorValueTruth(binding.init, visiting, memo);
+      } else {
+        const lines = new Set<number>();
+        result = { defined: true, truthy: this.truthiness(node, lines) };
       }
     } else {
       const lines = new Set<number>();
-      result = this.truthiness(node, lines);
+      result = { defined: true, truthy: this.truthiness(node, lines) };
     }
     visiting.delete(node);
     memo.set(node, result);
@@ -700,7 +727,7 @@ class SkipDetector {
               ? this.staticKeyName(property, true)
               : null;
             if (!propKey || !SKIP_KEYS.has(propKey)) return base;
-            const truthy = this.descriptorValueTruthiness(descriptor);
+            const truthy = this.descriptorValueTruth(descriptor).truthy;
             return {
               skip: truthy,
               hasSkipKey: true,
@@ -713,31 +740,112 @@ class SkipDetector {
             const target = node.arguments[0];
             const descriptors = node.arguments[1];
             if (!target || target.type === 'SpreadElement') return empty;
-            let state = this.resolveOption(target, visiting, memo);
+            const base = this.resolveOption(target, visiting, memo);
             const descriptorAlias = this.resolveObjectExpressionAlias(
               descriptors,
               visiting,
             );
-            if (descriptorAlias) {
-              for (const prop of descriptorAlias.node.properties) {
-                if (prop.type !== 'ObjectProperty') continue;
-                const propKey = this.staticKeyName(prop.key, prop.computed);
-                if (!propKey || !SKIP_KEYS.has(propKey)) continue;
-                const truthy = this.descriptorValueTruthiness(prop.value);
-                state = {
-                  skip: truthy,
-                  hasSkipKey: true,
-                  lines: truthy
-                    ? new Set([
-                        ...state.lines,
-                        ...descriptorAlias.declLines,
-                        ...this.nodeLines(prop),
-                      ])
-                    : new Set(),
-                };
+            if (!descriptorAlias) return base;
+            const truthyKeys = new Set<string>();
+            const keyLines = new Map<string, Set<number>>();
+            const addTruthyKey = (name: string, lines: Set<number>) => {
+              truthyKeys.add(name);
+              keyLines.set(name, lines);
+            };
+            if (base.skip) {
+              const baseAlias = this.resolveObjectExpressionAlias(
+                target,
+                visiting,
+              );
+              if (baseAlias) {
+                let sawSkipKey = false;
+                for (const prop of baseAlias.node.properties) {
+                  if (prop.type === 'SpreadElement') {
+                    truthyKeys.add('*');
+                    continue;
+                  }
+                  if (prop.type !== 'ObjectProperty') continue;
+                  const baseKey = this.staticKeyName(prop.key, prop.computed);
+                  if (!baseKey || !SKIP_KEYS.has(baseKey)) continue;
+                  const valueLines = new Set<number>();
+                  if (this.truthiness(prop.value, valueLines)) {
+                    sawSkipKey = true;
+                    addTruthyKey(
+                      baseKey,
+                      this.combineLines(
+                        baseAlias.declLines,
+                        this.nodeLines(prop),
+                        valueLines,
+                      ),
+                    );
+                  }
+                }
+                if (!sawSkipKey && truthyKeys.size === 0) {
+                  truthyKeys.add('*');
+                }
+              } else {
+                truthyKeys.add('*');
               }
             }
-            return state;
+            let hasSkipKey = base.hasSkipKey;
+            const descriptorEntries: Array<{
+              key: string;
+              value: t.Node;
+              lines: Set<number>;
+            }> = [];
+            const seenDescriptorObjects = new Set<t.Node>();
+            const collectDescriptorEntries = (
+              object: t.ObjectExpression,
+              declLines: number[],
+            ): void => {
+              if (seenDescriptorObjects.has(object)) return;
+              seenDescriptorObjects.add(object);
+              for (const prop of object.properties) {
+                if (prop.type === 'SpreadElement') {
+                  const spreadAlias = this.resolveObjectExpressionAlias(
+                    prop.argument,
+                    visiting,
+                  );
+                  if (spreadAlias) {
+                    collectDescriptorEntries(
+                      spreadAlias.node,
+                      spreadAlias.declLines,
+                    );
+                  }
+                  continue;
+                }
+                if (prop.type !== 'ObjectProperty') continue;
+                const key = this.staticKeyName(prop.key, prop.computed);
+                if (!key || !SKIP_KEYS.has(key)) continue;
+                descriptorEntries.push({
+                  key,
+                  value: prop.value,
+                  lines: this.combineLines(declLines, this.nodeLines(prop)),
+                });
+              }
+            };
+            collectDescriptorEntries(
+              descriptorAlias.node,
+              descriptorAlias.declLines,
+            );
+            for (const entry of descriptorEntries) {
+              hasSkipKey = true;
+              const truth = this.descriptorValueTruth(entry.value);
+              if (truth.truthy) {
+                addTruthyKey(entry.key, entry.lines);
+              } else {
+                truthyKeys.delete(entry.key);
+                keyLines.delete(entry.key);
+              }
+            }
+            if (truthyKeys.size > 0) {
+              const lines = new Set<number>(base.skip ? base.lines : []);
+              for (const lineSet of keyLines.values()) {
+                for (const line of lineSet) lines.add(line);
+              }
+              return { skip: true, lines, hasSkipKey: true };
+            }
+            return { skip: false, lines: new Set(), hasSkipKey };
           }
         }
         for (const arg of node.arguments) {

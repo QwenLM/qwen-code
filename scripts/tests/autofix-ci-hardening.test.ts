@@ -239,7 +239,12 @@ describe('autofix-ci scanner and classifier hardening', () => {
       "const s = it['sk' + 'ip'];\ns('x', () => {});",
       "const c = 'o';\nit['t' + c + 'd' + c]('x', () => {});",
       "const desc = { value: true };\nconst opts = Object.defineProperty({}, 'skip', desc);\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperty({}, 'skip', { value: true, ...{ writable: false } });\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperty({}, 'skip', { ...{ value: false }, value: true });\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperty({}, 'skip', { get value() { return true; } });\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperties({}, { skip: { value: true }, todo: { value: false } });\ntest('x', opts, () => {});",
       "const opts = Object.defineProperties({}, { skip: { value: true } });\ntest('x', opts, () => {});",
+      "const descriptors = { skip: { value: true } };\nconst opts = Object.defineProperties({}, { ...descriptors });\ntest('x', opts, () => {});",
       "const key = 'sk' + 'ip';\nconst opts = { [key]: true };\nconst alias = opts;\ntest('x', alias[key], () => {});",
       "let a, b;\na = b;\nb = a;\na();\nconst { it: { skip } } = require('vitest');\nskip('x', () => {});",
       "const loop = loop;\ntest('a', { skip: loop }, () => {});\nconst { it: { skip } } = require('vitest');\nskip('x', () => {});",
@@ -247,6 +252,15 @@ describe('autofix-ci scanner and classifier hardening', () => {
       expect(
         detectAddedTestSkips(diffFor('src/a.test.ts', source.split('\n'))),
       ).toEqual(['js_ts_test_skip']);
+    }
+    for (const source of [
+      "const opts = Object.defineProperty({}, 'skip', { value: false });\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperties({}, { skip: { value: false } });\ntest('x', opts, () => {});",
+      "const opts = Object.defineProperty({}, 'skip', { value: true, ...{ value: false } });\ntest('x', opts, () => {});",
+    ]) {
+      expect(
+        detectAddedTestSkips(diffFor('src/a.test.ts', source.split('\n'))),
+      ).toEqual([]);
     }
     const hostile = 'const check = 0 && ' + '&'.repeat(60) + '|';
     const started = performance.now();
@@ -1127,6 +1141,45 @@ describe('autofix-ci hardening round verification', () => {
     }
   });
 
+  it('rejects verification changes to a global config include target', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
+    roots.push(home);
+    const included = join(home, 'included.gitconfig');
+    writeFileSync(included, '');
+    writeFileSync(
+      join(home, '.gitconfig'),
+      `[include]\n\tpath = ${included}\n`,
+    );
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const repo = setupRepo();
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+      });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      const verifyPlant = `printf '[filter "evil"]\\n\\tclean = true\\n' > '${included}'`;
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: verifyPlant,
+        }),
+      ).rejects.toMatchObject({
+        code: 'worktree_untrusted',
+        message: expect.stringContaining('changed during verification'),
+      });
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+    }
+  });
+
   it('rejects filter drivers hidden behind info/attributes macros', async () => {
     const repo = setupRepo();
     const provider = makeProvider(repo.brokenSha);
@@ -1146,6 +1199,20 @@ describe('autofix-ci hardening round verification', () => {
     writeFileSync(
       join(repo.cloneDir, '.git', 'info', 'attributes'),
       '* merge=union\n',
+    );
+    await expect(
+      runPrepare({ cwd: repo.cloneDir, ...REPO, provider }),
+    ).resolves.toMatchObject({
+      worktreePath: expect.any(String),
+    });
+  });
+
+  it('allows quoted info/attributes patterns with escaped quotes', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    writeFileSync(
+      join(repo.cloneDir, '.git', 'info', 'attributes'),
+      '"a\\" filter=evil"\n',
     );
     await expect(
       runPrepare({ cwd: repo.cloneDir, ...REPO, provider }),
