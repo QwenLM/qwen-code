@@ -6,14 +6,12 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 
 import java.nio.file.Path;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 
-/** Thread-bound witness that also forbids rebinding one executionId to a second live Attempt. */
+/** Thread-bound witness whose Attempt executionId is minted internally, never accepted from callers. */
 public final class WorkspaceGitWitness {
     private final LocalGitSupervisor supervisor;
     private final ThreadLocal<Attempt> active = new ThreadLocal<>();
-    private final Set<String> claimedExecutions = ConcurrentHashMap.newKeySet();
 
     public WorkspaceGitWitness(LocalGitSupervisor supervisor) {
         this.supervisor = supervisor;
@@ -35,26 +33,32 @@ public final class WorkspaceGitWitness {
         return supervisor.capabilities();
     }
 
-    Attempt begin(String operationId, long generation, String executionId, String host, String boot) {
+    Attempt begin(String operationId, long generation, String host, String boot) {
         if (active.get() != null || !hostId().equals(host) || !bootId().equals(boot)
-                || operationId == null || executionId == null || generation <= 0 || generation > Integer.MAX_VALUE
-                || !claimedExecutions.add(executionId)) {
+                || operationId == null || generation <= 0 || generation > Integer.MAX_VALUE) {
             throw unavailable();
         }
+        String executionId = UUID.randomUUID().toString().replace("-", "");
         var attempt = new Attempt(operationId, generation, executionId, host, boot);
         active.set(attempt);
         return attempt;
     }
 
     final class Attempt {
+        private final String executionId;
         private final Map<String, Object> identity;
         private LocalGitSupervisor.Domain domain;
         private boolean dispatched;
         private boolean cancelled;
 
         private Attempt(String operationId, long generation, String executionId, String host, String boot) {
+            this.executionId = executionId;
             identity = Map.of("operationId", operationId, "generation", Math.toIntExact(generation),
                     "executionId", executionId, "hostId", host, "bootId", boot);
+        }
+
+        String executionId() {
+            return executionId;
         }
 
         String reserve(Path root) {
@@ -89,7 +93,6 @@ public final class WorkspaceGitWitness {
                 throw unavailable();
             }
             active.remove();
-            claimedExecutions.remove(identity.get("executionId"));
             if (domain != null) {
                 domain.close();
             }
