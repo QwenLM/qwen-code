@@ -489,6 +489,47 @@ it('keeps the question when a preview key lost its quotes', () => {
   }
 });
 
+it('keeps same-line prose after a punctuation edit in the final metadata', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  const bare = preview.slice(TABLE_PREVIEW_PREFIX.length);
+  const question = 'Why does Q3 drop?';
+  for (const edited of [
+    bare.replace(',"omitted"', '"omitted"'),
+    bare.replace('"omitted":', '"omitted"'),
+    bare.replace('"omitted"', '{"omitted"'),
+    bare.replace('"omitted"', '}"omitted"'),
+    bare.replace('"omitted":{', '"omitted":'),
+    bare.replace('"omitted":', '"omitted"}:'),
+    bare.replace('"clipped":false', '"clipped":fa}lse'),
+  ]) {
+    for (const text of [
+      TABLE_PREVIEW_PREFIX + edited,
+      edited,
+      edited.slice(1),
+    ]) {
+      const prompt = `${text} ${question}`;
+      expect(withoutRestoredSnapshots(prompt, [])).toBe(question);
+      expect(withoutRestoredSnapshots(`${prompt} ${preview}`, [])).toBe(
+        question,
+      );
+    }
+  }
+});
+
+it('filters an unclosed sample before another inline preview', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  const bare = preview.slice(TABLE_PREVIEW_PREFIX.length);
+  const first = bare.slice(0, -1);
+  for (const second of [preview, bare]) {
+    expect(withoutRestoredSnapshots(`${first} why? ${second} ask`, [])).toBe(
+      'why? ask',
+    );
+  }
+  expect(
+    withoutRestoredSnapshots(`${first.slice(0, -1)} ${preview} ask`, []),
+  ).toBe('ask');
+});
+
 it('conservatively drops malformed previews without a structural close', () => {
   const preview = previewTag().serialized!;
   const cell = preview.slice(0, preview.indexOf('sample'));
