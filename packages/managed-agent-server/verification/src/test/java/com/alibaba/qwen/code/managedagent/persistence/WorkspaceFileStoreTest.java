@@ -304,6 +304,20 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryRejectsCsiStorageBeforeWorkerHelp() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                });
+        verifyNoInteractions(local, ssh);
+    }
+
+    @Test
     void discoveryRejectsWorkspaceRootReplacementDuringHelp() throws Exception {
         var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
         files.configureLocalFiles(local);
