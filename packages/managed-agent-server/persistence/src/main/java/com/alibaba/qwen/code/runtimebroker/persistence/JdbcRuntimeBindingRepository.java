@@ -300,7 +300,7 @@ public final class JdbcRuntimeBindingRepository
             ToolExecutionRepository executions, ToolExecutionRecord candidate) {
         requireSameDataSource(sessions, executions, "Admission requires the same DataSource");
         ToolExecutionRows.requireCandidate(candidate);
-        ToolExecutionRecord existing = executions.findByIdempotencyKey(candidate.getIdempotencyKey());
+        ToolExecutionRecord existing = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
         RuntimeBindingRecord original = findById(candidate.getBindingId());
         if (original == null) {
             throw new IllegalArgumentException("Binding is unavailable");
@@ -335,10 +335,7 @@ public final class JdbcRuntimeBindingRepository
                                         LockMode.SHARE,
                                         0),
                                 candidate);
-                        ToolExecutionRecord receipt =
-                                ToolExecutionRows.selectByIdempotencyKey(
-                                        connection,
-                                        candidate.getIdempotencyKey());
+                        ToolExecutionRecord receipt = RuntimeAdmissionFences.admittedReceipt(connection, candidate);
                         if (receipt != null) {
                             return receipt;
                         }
@@ -347,8 +344,7 @@ public final class JdbcRuntimeBindingRepository
                     });
         } catch (IllegalStateException failure) {
             if (JdbcRepositorySupport.isConstraintViolation(failure)) {
-                ToolExecutionRecord winner = executions.findByIdempotencyKey(
-                        candidate.getIdempotencyKey());
+                ToolExecutionRecord winner = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
                 if (winner != null) {
                     return winner;
                 }
@@ -846,18 +842,20 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    // Dispatch orders root -> binding -> Runtime Session -> execution
-                    // (design 2026-11-06-managed-binding-control-tenant-guards): lock
-                    // the root, or placement without one, before the binding row.
+                    boolean nonSession = !"session".equals(hint.getRequest().getScope().getIsolationClass());
+                    if (nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     lockBindingControl(connection, expected.getBindingId(), true);
+                    if (!nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
-                    RuntimeAdmission.requireSession(
-                            jdbcSessions.findByIdForUpdate(
-                                    connection,
-                                    binding.getRequest().getScope(),
-                                    expected.getRuntimeSessionId()),
-                            expected);
+                    if (!hint.sameIdentity(binding)) {
+                        throw admissionClosed();
+                    }
+                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
@@ -1065,6 +1063,12 @@ public final class JdbcRuntimeBindingRepository
                     }
                     return List.copyOf(records);
                 });
+    }
+
+    @Override
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
+        return JdbcRepositorySupport.transaction(dataSource,
+                connection -> RuntimeAdmissionFences.reserveControl(connection, dataSource, this, binding));
     }
 
     @Override

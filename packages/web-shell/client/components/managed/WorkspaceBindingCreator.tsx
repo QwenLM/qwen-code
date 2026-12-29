@@ -298,6 +298,7 @@ export function WorkspaceBindingCreator({
   onCreated,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
+  onGitSelection,
   onSelectWorkspace,
   onWorkspaceCreated,
   interactive = true,
@@ -325,6 +326,10 @@ export function WorkspaceBindingCreator({
   onCreated: (sessionId: string, workspaceId: string) => void;
   onAbandoned?: () => void;
   workspaceId?: string;
+  onGitSelection?: (target?: {
+    workspaceId: string;
+    cwdRelative: string;
+  }) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onWorkspaceCreated?: (workspaceId: string) => void;
   interactive?: boolean;
@@ -377,6 +382,16 @@ export function WorkspaceBindingCreator({
   const pendingKey = `qwen-managed-workspace-create:${provider.storageKey}`;
   const [pending, setPending] = useState(() => readPending(pendingKey));
   const pendingRef = useRef(pending);
+  const [pendingRestoreState, setPendingRestoreState] = useState<{
+    key: string;
+    status: 'loading' | 'ready' | 'failed';
+  }>(() => ({ key: pendingKey, status: 'loading' }));
+  const pendingRestoreReady =
+    pendingRestoreState.key === pendingKey &&
+    pendingRestoreState.status === 'ready';
+  const pendingRestoreFailed =
+    pendingRestoreState.key === pendingKey &&
+    pendingRestoreState.status === 'failed';
   const workspacePendingKey = `qwen-managed-workspace-registration:${provider.storageKey}`;
   const [pendingWorkspace, setPendingWorkspace] = useState(() =>
     readPendingWorkspace(workspacePendingKey),
@@ -623,12 +638,91 @@ export function WorkspaceBindingCreator({
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [unconfirmedRetention, setUnconfirmedRetention] = useState<string>();
+  const gitTargetId =
+    !creationOnly &&
+    (!explicitWorkspaceId || explicitWorkspaceId === selected) &&
+    items.some(
+      (item) => item.workspaceId === selected && item.state === 'active',
+    )
+      ? selected
+      : undefined;
+  const gitSelectionCallback = useRef(onGitSelection);
+  gitSelectionCallback.current = onGitSelection;
+  const publishedTargetRef = useRef(false);
+  const hasGitSelectionCallback = Boolean(onGitSelection);
+  const pendingGitTargetId =
+    pending &&
+    !creationOnly &&
+    items.some(
+      (item) =>
+        item.workspaceId === pending.workspaceId && item.state === 'active',
+    )
+      ? pending.workspaceId
+      : undefined;
+  const pendingGitCwd = pending?.cwdRelative ?? '.';
+  const discoverySource = provider.gitDiscovery;
+  const storageNamespace = provider.storageKey;
+  useEffect(() => {
+    const publishTo = gitSelectionCallback.current;
+    if (!publishTo) return;
+    const emit = (target?: { workspaceId: string; cwdRelative: string }) => {
+      publishedTargetRef.current = target !== undefined;
+      publishTo(target);
+    };
+    if (!pendingRestoreReady) {
+      if (publishedTargetRef.current) emit(undefined);
+      return;
+    }
+    if (loading) return;
+    if (pending) {
+      emit(
+        pendingGitTargetId
+          ? { workspaceId: pendingGitTargetId, cwdRelative: pendingGitCwd }
+          : undefined,
+      );
+      return;
+    }
+    if (unconfirmedRetention && unconfirmedRetention === selected) return;
+    if (!gitTargetId) {
+      emit(undefined);
+      return;
+    }
+    const publish = () => emit({ workspaceId: gitTargetId, cwdRelative });
+    if (!cwdEdited.current) {
+      publish();
+      return;
+    }
+    const timer = setTimeout(publish, 300);
+    return () => clearTimeout(timer);
+  }, [
+    gitTargetId,
+    cwdRelative,
+    loading,
+    unconfirmedRetention,
+    selected,
+    hasGitSelectionCallback,
+    pending,
+    pendingGitTargetId,
+    pendingGitCwd,
+    pendingRestoreReady,
+    discoverySource,
+    storageNamespace,
+  ]);
+  useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
+  const [renderedPendingKey, setRenderedPendingKey] = useState(pendingKey);
+  if (renderedPendingKey !== pendingKey) {
+    setRenderedPendingKey(pendingKey);
+    const inline = readPending(pendingKey);
+    pendingRef.current = inline;
+    setPending(inline);
+    setBusy(true);
+  }
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace
   // flow) describes this, and the screen has no queue to report through.
   const [creatingSession, setCreatingSession] = useState(false);
-  const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string>();
   const [pathError, setPathError] = useState<string>();
@@ -839,7 +933,7 @@ export function WorkspaceBindingCreator({
   useEffect(() => {
     const abort = new AbortController();
     commandLifetime.current = abort;
-    setPendingRestoreFailed(false);
+    setPendingRestoreState({ key: pendingKey, status: 'loading' });
     setBusy(true);
     void readManagedPending(pendingKey).then(
       (value) => {
@@ -847,13 +941,16 @@ export function WorkspaceBindingCreator({
         const saved = readPending(pendingKey, value);
         pendingRef.current = saved;
         setPending(saved);
+        setPendingRestoreState({ key: pendingKey, status: 'ready' });
         if (saved?.worktree) {
           setWorktreeMode(true);
         }
         setBusy(false);
       },
       () => {
-        if (!abort.signal.aborted) setPendingRestoreFailed(true);
+        if (!abort.signal.aborted) {
+          setPendingRestoreState({ key: pendingKey, status: 'failed' });
+        }
       },
     );
     return () => abort.abort();
@@ -918,6 +1015,7 @@ export function WorkspaceBindingCreator({
   }, [selectionKey, selected]);
 
   const newWorkspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const creationDialogOpenerRef = useRef<HTMLElement | null>(null);
   const personalWorkerBrowserClient = useMemo(
     () =>
       binding.personalWorker
@@ -998,6 +1096,7 @@ export function WorkspaceBindingCreator({
         }
       : undefined,
     onBoundWorkspace: (workspace) => {
+      setUnconfirmedRetention(undefined);
       setItems((current) => [
         ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
         workspace,
@@ -1083,6 +1182,7 @@ export function WorkspaceBindingCreator({
             if (abort.signal.aborted) return;
             if (retained.workspaceId !== previous)
               throw new Error(t('managed.workspaceLoadFailed'));
+            setUnconfirmedRetention(undefined);
             if (!cwdEdited.current)
               setCwdRelative(retained.defaultCwdRelative ?? '.');
             setItems((current) => [
@@ -1112,6 +1212,7 @@ export function WorkspaceBindingCreator({
           } catch (failure) {
             if (abort.signal.aborted) return;
             if (explicit) {
+              setUnconfirmedRetention(undefined);
               setItems((current) =>
                 current.filter((item) => item.workspaceId !== previous),
               );
@@ -1124,6 +1225,7 @@ export function WorkspaceBindingCreator({
               failure instanceof JavaManagedAgentHttpError &&
               failure.status === 404
             ) {
+              setUnconfirmedRetention(undefined);
               setItems((current) =>
                 current.filter((item) => item.workspaceId !== previous),
               );
@@ -1134,12 +1236,14 @@ export function WorkspaceBindingCreator({
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
             } else {
+              setUnconfirmedRetention(previous);
               setError(
                 `${t('managed.workspaceLoadFailed')} ${message(failure)}`,
               );
             }
           }
         } else {
+          setUnconfirmedRetention(undefined);
           setSelected(page.defaultWorkspace?.workspaceId ?? '');
           setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
         }
@@ -1647,6 +1751,7 @@ export function WorkspaceBindingCreator({
   const selectWorkspace = useCallback(
     (workspaceId: string, target?: ManagedAgentWorkspace) => {
       selectedRef.current = workspaceId;
+      setUnconfirmedRetention(undefined);
       setSelected(workspaceId);
       setCwdRelative(
         (target ?? items.find((item) => item.workspaceId === workspaceId))
@@ -1690,6 +1795,7 @@ export function WorkspaceBindingCreator({
         if (target.workspaceId !== workspaceId || !target.canCreateSession)
           throw new Error(t('managed.workspacePermission'));
         handledWorkspaceRequest.current = workspaceId;
+        setUnconfirmedRetention(undefined);
         setItems((current) => [
           ...current.filter((item) => item.workspaceId !== workspaceId),
           target,
@@ -1699,6 +1805,9 @@ export function WorkspaceBindingCreator({
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
         handledWorkspaceRequest.current = workspaceId;
+        setUnconfirmedRetention(undefined);
+        cwdEdited.current = false;
+        setCwdRelative('.');
         setSelected(workspaceId);
         setItems((current) =>
           current.filter((item) => item.workspaceId !== workspaceId),
@@ -2224,7 +2333,7 @@ export function WorkspaceBindingCreator({
               }
               pendingRef.current = undefined;
               setPending(undefined);
-              setPendingRestoreFailed(false);
+              setPendingRestoreState({ key: pendingKey, status: 'ready' });
               setBusy(false);
               setError(undefined);
             }}
@@ -3051,9 +3160,19 @@ export function WorkspaceBindingCreator({
       >
         <DialogContent
           className="flex flex-col overflow-hidden p-0 sm:max-w-lg"
+          onOpenAutoFocus={() => {
+            const active = document.activeElement;
+            creationDialogOpenerRef.current =
+              active instanceof HTMLElement ? active : null;
+          }}
           onCloseAutoFocus={(event) => {
-            if (directoryPicker || workerSupport.bindDialogOpen)
+            if (directoryPicker || workerSupport.bindDialogOpen) {
               event.preventDefault();
+              return;
+            }
+            event.preventDefault();
+            if (creationDialogOpenerRef.current?.isConnected)
+              creationDialogOpenerRef.current.focus();
           }}
         >
           <form

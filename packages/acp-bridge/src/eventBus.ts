@@ -919,9 +919,18 @@ export class EventBus {
   }
 
   private eventDetailMode: LiveReplayMode = 'full';
+  private publishSuppressed = false;
 
   setEventDetailMode(mode: LiveReplayMode): void {
     this.eventDetailMode = mode;
+  }
+
+  get isPublishSuppressed(): boolean {
+    return this.publishSuppressed;
+  }
+
+  setPublishSuppressed(suppressed: boolean): void {
+    this.publishSuppressed = suppressed;
   }
 
   /**
@@ -962,7 +971,7 @@ export class EventBus {
     // `httpAcpBridge.ts`). Returning undefined keeps callers
     // straightforward; nobody can observe a frame nobody can subscribe
     // to anyway.
-    if (this.closed) return undefined;
+    if (this.closed || this.publishSuppressed) return undefined;
     if (this.onPublish) {
       try {
         this.onPublish(input);

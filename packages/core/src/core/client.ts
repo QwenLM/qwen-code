@@ -43,6 +43,7 @@ import type {
   Tool,
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
+import * as fastStart from './session-start-hook-fast-path.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import {
   hasDeferredToolBridge,
@@ -155,7 +156,7 @@ import type {
 
 // Tools
 import type { RelevantAutoMemoryPromptResult } from '../memory/manager.js';
-import { AUTO_SKILL_THRESHOLD } from '../memory/manager.js';
+import { AUTO_SKILL_THRESHOLD } from '../memory/types.js';
 import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
@@ -210,7 +211,7 @@ import type { UiTelemetryReplaySnapshot } from '../telemetry/uiTelemetry.js';
 import {
   saveCacheSafeParams,
   clearCacheSafeParams,
-} from '../agents/forkedAgent.js';
+} from '../agents/cache-safe-params.js';
 
 // Utilities
 import {
@@ -295,27 +296,8 @@ const MAX_RECENT_TOOL_NAMES_FOR_MEMORY = 20;
 const INITIAL_MEMORY_RECALL_WAIT_MS = 100;
 const MEMORY_RECALL_ABORT_WAIT_MS = 100;
 
-export enum SendMessageType {
-  UserQuery = 'userQuery',
-  ToolResult = 'toolResult',
-  /** User input appended at a sampling boundary within the active turn. */
-  Steer = 'steer',
-  Retry = 'retry',
-  Hook = 'hook',
-  /** Cron-fired prompt. Behaves like UserQuery but skips UserPromptSubmit hook. */
-  Cron = 'cron',
-  /** Background agent notification. Display item is added by the drain loop. */
-  Notification = 'notification',
-  /**
-   * A message delivered to the leader from a teammate. Behaves like a
-   * fresh top-level interaction (loop-detector reset + interaction span)
-   * but is not a user prompt — it does not bump commit attribution or get
-   * recorded as a user message.
-   */
-  Teammate = 'teammate',
-  /** Runtime-owned continuation for an active Goal. */
-  Goal = 'goal',
-}
+import { SendMessageType } from './send-message-type.js';
+export { SendMessageType };
 
 /** A host's reason to continue a turn whose response stopped. */
 export interface StopPolicy {
@@ -2499,7 +2481,9 @@ export class LlmClient {
           markApiHistoryDirectoryContext(context),
           markApiHistoryDirectoryContext(directoryContext),
         );
-        chat.setHistory(history, chat.getCompletedToolCallIds());
+        chat.setHistory(history, chat.getCompletedToolCallIds(), {
+          preserveCountedPrompt: true,
+        });
       } else {
         chat.addHistory(markApiHistoryDirectoryContext(context));
         chat.addHistory(markApiHistoryDirectoryContext(directoryContext));
@@ -2613,6 +2597,7 @@ export class LlmClient {
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
+      { preserveCountedPrompt: true },
     );
   }
 
@@ -3375,7 +3360,13 @@ export class LlmClient {
 
       const sessionStartAdditionalContext = await profiler.time(
         'session_start_hook',
-        () => this.fireSessionStartHook(sessionStartSource, signal),
+        () =>
+          fastStart.runOrDeferSessionStartHooks(
+            this.config,
+            sessionStartSource,
+            () => this.fireSessionStartHook(sessionStartSource),
+            () => this.fireSessionStartHook(sessionStartSource, signal),
+          ),
       );
       this.lastSessionStartContext = sessionStartAdditionalContext;
       this.lastSessionStartSource = sessionStartAdditionalContext
@@ -4115,6 +4106,7 @@ export class LlmClient {
       SendMessageType.UserQuery,
   ): AsyncGenerator<ServerLlmStreamEvent, Turn> {
     const messageType = options?.type ?? SendMessageType.UserQuery;
+    fastStart.armFirstTurnYield(this.config, options?.isConcurrentSideQuery);
     const retainedAsyncHookParts = this.retainedAsyncHookParts;
     const humanInput =
       messageType === SendMessageType.UserQuery &&
@@ -5308,7 +5300,11 @@ export class LlmClient {
       }
 
       if (!options?.isConcurrentSideQuery) {
-        await this.startupGitStatus.ensureApplied(this.getChat(), signal);
+        await this.startupGitStatus.ensureApplied(
+          this.getChat(),
+          signal,
+          fastStart.firstTurnGitWaitOptions(this.sessionTurnCount),
+        );
       }
 
       // Prevent context updates from being sent while a tool call is
@@ -6762,6 +6758,10 @@ export class LlmClient {
       ) {
         this.clearToolCallCap(prompt_id);
       }
+      await fastStart.finishFirstTurnYield(
+        this.config,
+        options?.isConcurrentSideQuery,
+      );
       settleMemoryDelivery();
       if (messageType === SendMessageType.ToolResult && !modelRequestAccepted) {
         this.restoreMemoryBodyStateFromHistory();
