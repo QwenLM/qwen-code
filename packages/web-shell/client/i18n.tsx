@@ -1325,7 +1325,7 @@ const EN: Messages = {
     ? {}
     : {
         'approval.autoMode.external_read':
-          'This read outside the workspace requires manual approval in AUTO mode.',
+          'Reads outside the workspace require manual approval in AUTO mode.',
         'approval.autoMode.external_write':
           'Writes outside the workspace require manual approval in AUTO mode.',
         'approval.autoMode.external_directory':

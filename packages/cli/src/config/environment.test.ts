@@ -125,10 +125,6 @@ const TRACKED_ENV = [
   'QWEN_CODE_PENDING_COMPILE_CACHE',
   'QWEN_CODE_TRUSTED_FOLDERS_PATH',
   'QWEN_RUNTIME_DIR',
-  'QWEN_CODE_MEMORY_BASE_DIR',
-  'QWEN_CODE_MEMORY_LOCAL',
-  'qwen_code_memory_local',
-  'QWEN_ACP_LOCAL_READ_ROOTS',
   'QWEN_CONVERSATIONS_DIR',
   'qwen_conversations_dir',
   'QWEN_SERVE_MAX_WORKSPACES',
@@ -293,14 +289,11 @@ describe('operator container requirement across environment reload', () => {
   it.each([
     'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
     'qwen_code_enable_streaming_tool_dispatch',
-    'QWEN_CODE_MEMORY_BASE_DIR',
-    'qwen_code_memory_local',
-    'QWEN_ACP_LOCAL_READ_ROOTS',
   ])(
-    'warns when settings.env tries to set the operator-only key %s',
+    'warns when settings.env tries to set the streaming tool dispatch switch as %s',
     (spelling) => {
       // The merged settings.env map cannot tell an operator entry from a
-      // workspace one, so the key is dropped at every settings scope; the
+      // workspace one, so the switch is dropped at every settings scope; the
       // diagnostic must name the spelling actually written (the gate folds
       // case) and the channel that works.
       resetEnvironmentTrackingForTesting();

@@ -16,9 +16,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/approval-mode.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
-import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
 import * as glob from 'glob';
@@ -917,97 +915,6 @@ describe('GlobTool', () => {
       expect(reported).not.toContain(path.join(session, 'peek', 'secret.txt'));
     });
 
-    it('finds intra-workspace and ordinary literal symlink targets in AUTO while containing wildcard escapes', async () => {
-      await mkdirp('mono-ws/packages/app');
-      await mkdirp('mono-ws/packages/lib/src');
-      await mkdirp('mono-ws/.qwen');
-      await mkdirp('mono-ws/.agents/skills/demo');
-      await mkdirp('sibling/src');
-      const workspace = await fs.realpath(path.join(tempRootDir, 'mono-ws'));
-      await put('mono-ws/packages/lib/src/util.ts', 'export const x = 1;');
-      await put('mono-ws/.agents/skills/demo/SKILL.md', '# Demo');
-      await put('sibling/src/guide.md', '# Guide');
-      await fs.symlink(
-        path.join('..', 'lib'),
-        path.join(workspace, 'packages', 'app', 'lib'),
-      );
-      await fs.symlink(
-        path.join('..', '.agents', 'skills'),
-        path.join(workspace, '.qwen', 'skills'),
-      );
-      await fs.symlink(
-        await fs.realpath(path.join(tempRootDir, 'sibling')),
-        path.join(workspace, 'sib'),
-      );
-
-      const autoTool = toolWith({
-        getApprovalMode: () => ApprovalMode.AUTO,
-        getTargetDir: () => workspace,
-        getWorkspaceContext: () => new WorkspaceContext(workspace),
-      });
-
-      // Intra-workspace symlinks resolve inside the workspace root and must
-      // be found in AUTO without dropping to "No files found".
-      const appResult = await run(
-        { path: 'packages/app', pattern: 'lib/src/*.ts' },
-        autoTool,
-      );
-      expect(appResult.collectedFilePaths).toEqual([
-        path.join(workspace, 'packages/app/lib/src/util.ts'),
-      ]);
-      const skillsResult = await run(
-        { path: '.qwen', pattern: 'skills/**/*.md' },
-        autoTool,
-      );
-      expect(skillsResult.collectedFilePaths).toEqual([
-        path.join(workspace, '.qwen/skills/demo/SKILL.md'),
-      ]);
-
-      // An ordinary external directory named by a literal symlink prefix is
-      // found in AUTO consistently with `glob({ path: 'sib', ... })`.
-      const sibViaPattern = await run({ pattern: 'sib/src/*.md' }, autoTool);
-      expect(sibViaPattern.collectedFilePaths).toEqual([
-        path.join(workspace, 'sib/src/guide.md'),
-      ]);
-      const sibViaPath = await run(
-        { path: 'sib', pattern: 'src/*.md' },
-        autoTool,
-      );
-      expect(sibViaPath.collectedFilePaths).toEqual([
-        path.join(workspace, 'sib/src/guide.md'),
-      ]);
-
-      // Wildcard traversal into an unlisted external symlink stays contained.
-      const wildcardEscape = await run(
-        { path: session, pattern: 'p*/*' },
-        autoTool,
-      );
-      expect(wildcardEscape.collectedFilePaths ?? []).not.toContain(
-        path.join(session, 'peek/secret.txt'),
-      );
-
-      // Under blockReadsOutsideWorkingDirectories, intra-workspace symlinks
-      // still work while external symlinks remain contained.
-      const blockedTool = toolWith({
-        blockReadsOutsideWorkingDirectories: true,
-        getApprovalMode: () => ApprovalMode.AUTO,
-        getTargetDir: () => workspace,
-        getWorkspaceContext: () => new WorkspaceContext(workspace),
-      });
-      const blockedIntra = await run(
-        { path: 'packages/app', pattern: 'lib/src/*.ts' },
-        blockedTool,
-      );
-      expect(blockedIntra.collectedFilePaths).toEqual([
-        path.join(workspace, 'packages/app/lib/src/util.ts'),
-      ]);
-      const blockedExternal = await run(
-        { pattern: 'sib/src/*.md' },
-        blockedTool,
-      );
-      expect(blockedExternal.collectedFilePaths ?? []).toEqual([]);
-    });
-
     it('contains an implicit search root when external reads are blocked', async () => {
       const tool = toolWith({
         blockReadsOutsideWorkingDirectories: true,
@@ -1198,67 +1105,6 @@ describe('GlobTool', () => {
         .build({ pattern: '*', path: '~/outside-workspace' })
         .getDefaultPermission();
       expect(permission).toBe('ask');
-    });
-
-    it.each([
-      ['../.ssh/*', 'ask'],
-      ['{**/*.ts,../web/*}', 'ask'],
-      ['[.][.]/web/secret.txt', 'ask'],
-      ['{,}../*.txt', 'ask'],
-      ['{.,.}./*.txt', 'ask'],
-      ['.', 'allow'],
-      ['./src/*.ts', 'allow'],
-    ] as const)(
-      'classifies path-less pattern %s as %s',
-      async (pattern, expected) => {
-        expect(await globTool.build({ pattern }).getDefaultPermission()).toBe(
-          expected,
-        );
-      },
-    );
-
-    it('allows in-workspace absolute patterns and asks when braces hide ..', async () => {
-      const root = tempRootDir.split(path.sep).join('/');
-      expect(
-        await globTool
-          .build({ pattern: path.join(tempRootDir, 'src/**/*.ts') })
-          .getDefaultPermission(),
-      ).toBe('allow');
-      expect(
-        await globTool
-          .build({ pattern: `${root}/{..,src}/outside/*.ts` })
-          .getDefaultPermission(),
-      ).toBe('ask');
-    });
-
-    it('should allow a path-less absolute pattern under an additional workspace directory', async () => {
-      const extraDir = await fs.mkdtemp(
-        path.join(os.tmpdir(), 'glob-extra-ws-'),
-      );
-      try {
-        for (const multiWsTool of [
-          toolWith({
-            getWorkspaceContext: () =>
-              createMockWorkspaceContext(tempRootDir, [extraDir]),
-          }),
-          toolWith({
-            getWorkspaceContext: () =>
-              new WorkspaceContext(tempRootDir, [extraDir]),
-          }),
-        ]) {
-          const insideExtra = multiWsTool.build({
-            pattern: `${extraDir.split(path.sep).join('/')}/**/*.ts`,
-          });
-          expect(insideExtra.requiresAutoReviewOnAllow?.()).toBe(false);
-          expect(await insideExtra.getDefaultPermission()).toBe('allow');
-
-          const outsideAll = multiWsTool.build({ pattern: '/etc/host*' });
-          expect(outsideAll.requiresAutoReviewOnAllow?.()).toBe(true);
-          expect(await outsideAll.getDefaultPermission()).toBe('ask');
-        }
-      } finally {
-        await fs.rm(extraDir, { recursive: true, force: true });
-      }
     });
   });
 });

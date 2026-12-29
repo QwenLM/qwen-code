@@ -1260,7 +1260,7 @@ describe('applyAutoModeDecision', () => {
       kind: 'fallback',
       reason: 'external_read',
       message:
-        'This read outside the workspace requires manual approval in AUTO mode.',
+        'Reads outside the workspace require manual approval in AUTO mode.',
     });
     expect(
       apply(

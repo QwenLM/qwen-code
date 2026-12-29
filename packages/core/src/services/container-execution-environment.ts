@@ -546,8 +546,6 @@ export class ContainerExecutionEnvironment implements ExecutionEnvironment {
       shellHeartbeatIntervalMs: config.getShellHeartbeatIntervalMs(),
       maxBufferedOutputBytes:
         config.getShellExecutionConfig().maxBufferedOutputBytes,
-      blockReadsOutsideWorkingDirectories:
-        config.blockReadsOutsideWorkingDirectories,
     };
     await readGitEntry(workspace);
     const temporaryDirectory = await mkdtemp(

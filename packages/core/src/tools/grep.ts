@@ -20,7 +20,7 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 
-import { getSearchDefaultPermission } from './file-read-permission.js';
+import { getMemoryBaseDir } from '../memory/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { isGitRepository, NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import type { Config } from '../config/config.js';
@@ -256,14 +256,26 @@ class GrepToolInvocation extends BaseToolInvocation<
     this.fileExclusions = config.getFileExclusions();
   }
 
+  /**
+   * Returns 'ask' for paths outside the workspace, so that external grep
+   * searches require user confirmation.
+   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }
-    return getSearchDefaultPermission(
-      this.config,
-      resolvePath(this.config.getTargetDir(), this.params.path),
+    const workspaceContext = this.config.getWorkspaceContext();
+    const resolvedPath = resolvePath(
+      this.config.getTargetDir(),
+      this.params.path,
     );
+    if (
+      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
+      isSubpath(getMemoryBaseDir(), resolvedPath)
+    ) {
+      return 'allow';
+    }
+    return 'ask';
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
@@ -615,8 +627,7 @@ class GrepToolInvocation extends BaseToolInvocation<
     glob?: string;
     signal: AbortSignal;
   }): Promise<GrepSearchResult> {
-    const { pattern, path: absolutePath } = options;
-    let { glob } = options;
+    const { pattern, path: absolutePath, glob } = options;
     let strategyUsed = 'none';
 
     try {
@@ -625,22 +636,12 @@ class GrepToolInvocation extends BaseToolInvocation<
       const gitAvailable = isGit && isCommandAvailable('git').available;
 
       // A git pathspec can choose a different root from the approved search.
-      // Relativize an absolute filter that stays within `absolutePath` so both
-      // `git grep` and fallback matchers still match, and keep git-magic or
-      // escaping filters off `git grep`.
-      let scopedGlob = true;
-      if (glob) {
-        if (glob.startsWith(':') || glob.split(/[\\/]/).includes('..')) {
-          scopedGlob = false;
-        } else if (path.isAbsolute(glob)) {
-          const rel = path.relative(absolutePath, glob);
-          if (!rel || !isSubpath(absolutePath, glob) || rel.startsWith(':')) {
-            scopedGlob = false;
-          } else {
-            glob = rel.replaceAll(path.sep, '/');
-          }
-        }
-      }
+      // Let the directory-scoped backends handle such filters instead.
+      const scopedGlob =
+        !glob ||
+        (!glob.startsWith(':') &&
+          !path.isAbsolute(glob) &&
+          !glob.split(/[\\/]/).includes('..'));
       if (gitAvailable && scopedGlob) {
         strategyUsed = 'git grep';
         // The pattern goes behind `-e` so that one beginning with a dash is
@@ -904,9 +905,7 @@ class GrepToolInvocation extends BaseToolInvocation<
           // directory approved for this call, as the native search does.
           const target = await fsPromises.realpath(fileAbsolutePath);
           if (!isSubpath(searchRoot, target)) continue;
-          // Read the path the containment check judged; only the reported name
-          // stays lexical.
-          const content = await fsPromises.readFile(target, 'utf8');
+          const content = await fsPromises.readFile(fileAbsolutePath, 'utf8');
           const lines = content.split(/\r?\n/);
           lines.forEach((line, index) => {
             if (regex.test(line)) {

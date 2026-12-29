@@ -20,7 +20,6 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import {
-  buildSanitizedRipgrepEnv,
   isRipgrepThreadEagain,
   resolveHealthyRipgrep,
   withSingleRipgrepThread,
@@ -168,40 +167,23 @@ export function prepareNativeGlobPattern(
 
 function extractConcreteGlobPrefix(branch: string): string {
   const firstMagic = branch.search(/[*?[{]/);
-  if (firstMagic === -1) {
-    return branch;
-  }
+  if (firstMagic === -1) return branch;
   const slash = Math.max(
     branch.lastIndexOf('/', firstMagic),
     branch.lastIndexOf('\\', firstMagic),
   );
-  if (slash <= 0) {
-    return branch.startsWith('/') ? '/' : '.';
-  }
+  if (slash <= 0) return branch.startsWith('/') ? '/' : '.';
   if (slash === 2 && WINDOWS_DRIVE_PREFIX_RE.test(branch)) {
     return branch.slice(0, 3);
   }
   return branch.slice(0, slash);
 }
 
-/**
- * True when a pattern can match outside `root`.
- *
- * The parsed rows are the authority, not the raw spelling: braces are
- * expanded, `[.][.]` collapses to `..`, and a `..` after a `**` keeps the
- * reading where the `**` matched nothing. A literal `.` segment stays put, so
- * only `..` decides. An absolute pattern is still contained while it names a
- * path under `root`, which `isPathWithinRoot` judges after normalization, so a
- * `..` hidden inside braces (`/repo/{..,src}/x`) is not an ordinary segment.
- */
 export function globPatternLeavesRoots(
   pattern: string,
   roots: readonly string[],
-  isContainedPrefix?: (concretePrefix: string) => boolean,
 ): boolean {
-  if (roots.length === 0) {
-    return true;
-  }
+  if (roots.length === 0) return true;
   let matcher: Minimatch;
   try {
     matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
@@ -213,9 +195,8 @@ export function globPatternLeavesRoots(
   }
   return matcher.globSet.some((expanded) =>
     path.isAbsolute(expanded)
-      ? !roots.some((root) => isPathWithinRoot(expanded, root)) &&
-        (LITERAL_DOT_SEGMENT_RE.test(expanded) ||
-          !isContainedPrefix?.(extractConcreteGlobPrefix(expanded)))
+      ? LITERAL_DOT_SEGMENT_RE.test(expanded) ||
+        !roots.some((root) => isPathWithinRoot(expanded, root))
       : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
   );
 }
@@ -248,33 +229,6 @@ export function getGlobPatternConcreteTargets(
     );
   }
   return [...targets];
-}
-
-export function splitPathlessGlobBranches(pattern: string): {
-  relativeBranches: string[];
-  absoluteBranches: Array<{ pattern: string; prefix: string }>;
-} | null {
-  let branches: readonly string[];
-  try {
-    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
-  } catch {
-    return null;
-  }
-  const relativeBranches: string[] = [];
-  const absoluteBranches: Array<{ pattern: string; prefix: string }> = [];
-  for (const branch of branches) {
-    if (path.isAbsolute(branch)) {
-      absoluteBranches.push({
-        pattern: branch,
-        prefix: extractConcreteGlobPrefix(branch),
-      });
-    } else {
-      relativeBranches.push(branch);
-    }
-  }
-  return absoluteBranches.length > 0
-    ? { relativeBranches, absoluteBranches }
-    : null;
 }
 
 function hasSymlinkAncestorBetween(
@@ -502,7 +456,6 @@ function buildNativeWalkPlan(
 
   const rgArgs = [
     '--files',
-    '--no-config',
     '--hidden',
     '--null',
     '--no-messages',
@@ -527,6 +480,20 @@ function buildNativeWalkPlan(
     rgArgs,
     applyQwenPostFilter,
   };
+}
+
+function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
+  // Strip any case variant (for Windows env case-insensitivity) and pin
+  // RIPGREP_CONFIG_PATH empty so user-level rg configs cannot inject flags
+  // such as `--follow` or `--no-ignore`.
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
+      env[key] = value;
+    }
+  }
+  env['RIPGREP_CONFIG_PATH'] = '';
+  return env;
 }
 
 async function runRipgrepFileWalk(

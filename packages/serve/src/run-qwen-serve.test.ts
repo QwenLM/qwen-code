@@ -11982,6 +11982,13 @@ describe('runQwenServe runtime startup failures', () => {
                     ? 'provider-reloaded'
                     : 'reloaded'
                 : 'boot',
+              ...(isSecondary
+                ? {
+                    QWEN_CODE_MEMORY_BASE_DIR: runtimeMounted
+                      ? path.join(primary, '.primary-runtime')
+                      : '.boot-memory-base',
+                  }
+                : {}),
             },
           },
         } as unknown as ReturnType<typeof settingsRuntime.loadSettings>;
@@ -12002,16 +12009,6 @@ describe('runQwenServe runtime startup failures', () => {
       (
         ...args: Parameters<typeof environmentRuntime.buildRuntimeEnvironment>
       ) => {
-        // Memory routing comes from the launch environment. Simulate a new
-        // value on reload to verify the runtime keeps its original binding.
-        if (args[1] === secondary) {
-          args[2] = {
-            ...args[2],
-            QWEN_CODE_MEMORY_BASE_DIR: runtimeMounted
-              ? path.join(primary, '.primary-runtime')
-              : '.boot-memory-base',
-          };
-        }
         const result = buildRuntimeEnvironmentActual(...args);
         return failEnvFileRead
           ? {

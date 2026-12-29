@@ -34,10 +34,6 @@ export function createExecutionWorkerEnvironment(
     shellExecutionConfig: {
       maxBufferedOutputBytes: options.maxBufferedOutputBytes,
     },
-    permissions: {
-      blockReadsOutsideWorkingDirectories:
-        options.blockReadsOutsideWorkingDirectories,
-    },
     fileCheckpointingEnabled: false,
     shouldUseNodePtyShell: false,
     telemetry: { enabled: false },

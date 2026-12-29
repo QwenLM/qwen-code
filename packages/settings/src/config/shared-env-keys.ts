@@ -83,13 +83,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   ENV_WAS_RECOVERED,
   // Project memory routing is frozen daemon-wide before workspace env files
   // load, so only the operator's launch environment or CLI flag may set it.
-  // Memory base / local-memory overrides and ACP local-read roots also select
-  // L3-allowed read/write roots outside the workspace and must never come from
-  // repository `.env` or workspace `settings.env`.
   'QWEN_CODE_MEMORY_PROJECT_SCOPE',
-  'QWEN_CODE_MEMORY_BASE_DIR',
-  'QWEN_CODE_MEMORY_LOCAL',
-  'QWEN_ACP_LOCAL_READ_ROOTS',
   // The extraction-cadence experiment (#13004) is default-off and changes what
   // the paired runs measure. A repository must not switch it on for every
   // session in that repo through its own `.env`.

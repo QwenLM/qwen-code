@@ -125,12 +125,9 @@ describe('globPatternLeavesRoot', () => {
     '../.ssh/*',
     '{**/*.ts,../web/*}',
     '[.][.]/web/secret.txt',
-    // A `**` can match nothing, so `**/..` reaches the parent of `root`.
     '**/../a/b/target',
     '/etc/host*',
     '{/etc,/tmp}/*',
-    // A brace hides the escaping alternative from a lexical check of the raw
-    // pattern, which reads `{..,src}` as one ordinary segment.
     `${root}/{..,src}/outside/*.ts`,
   ])('reports an escaping pattern: %s', (pattern) => {
     expect(globPatternLeavesRoot(pattern, root)).toBe(true);
@@ -138,7 +135,6 @@ describe('globPatternLeavesRoot', () => {
 
   it.each([
     'src/**/*.ts',
-    // A literal `.` segment stays inside `root`.
     '.',
     './src/*.ts',
     'foo/./bar.ts',

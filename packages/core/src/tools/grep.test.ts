@@ -468,7 +468,7 @@ describe('GrepTool', () => {
             () => run({ pattern: 'needle', glob: '*.js' }),
           );
           expect(unreadable).toHaveBeenCalledWith(
-            await fs.realpath(path.join(tempRootDir, 'fileB.js')),
+            path.join(tempRootDir, 'fileB.js'),
             'utf8',
           );
           expect(result.codeModeData).toEqual({ matches: [], truncated });
@@ -657,37 +657,6 @@ describe('GrepTool', () => {
       'introduces the pattern "%s" with -e for system grep',
       expectDashGuard('grep'),
     );
-
-    // A git pathspec picks its own root, so only in-root filters may reach
-    // git grep while escaping or git-magic filters must stay off it.
-    it('relativizes an in-root absolute glob for git grep and skips escaping or magic globs', async () => {
-      const subDir = path.join(tempRootDir, 'sub');
-      const gitGrepArgs = () => argsFor('git').filter((a) => a[4] === 'grep');
-
-      await grepTool
-        .build({
-          path: 'sub',
-          pattern: 'world',
-          glob: path.join(subDir, '*.js'),
-        })
-        .execute(abortSignal);
-      expect(gitGrepArgs().length).toBeGreaterThan(0);
-      expect(
-        gitGrepArgs().every((args) => hasAdjacent(args, '--', '*.js')),
-      ).toBe(true);
-
-      for (const badGlob of [
-        '../fileA.txt',
-        path.join(tempRootDir, 'other', '*.js'),
-        path.join(subDir, ':(top)secret.txt'),
-      ]) {
-        vi.mocked(spawn).mockClear();
-        await grepTool
-          .build({ path: 'sub', pattern: 'world', glob: badGlob })
-          .execute(abortSignal);
-        expect(gitGrepArgs()).toHaveLength(0);
-      }
-    });
 
     // Guards against over-correcting: the surrounding argv has to keep its
     // shape. These assertions hold both before and after the fix.

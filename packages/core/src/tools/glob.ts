@@ -15,18 +15,12 @@ import {
   resolveAndValidatePath,
   formatDisplayPath,
   resolvePath,
+  isSubpath,
   unescapePath,
 } from '../utils/paths.js';
-import {
-  getGlobLiteralExternalTargets,
-  getSearchDefaultPermission,
-  globPatternLeavesSearchRoots,
-  isNetworkReadOutsideWorkspace,
-  resolveAuthorizedGlobSearchDir,
-} from './file-read-permission.js';
-import { isProtectedExternalRead } from '../permissions/auto-shell-review.js';
+import { globPatternLeavesSearchRoots } from './file-read-permission.js';
+import { getMemoryBaseDir } from '../memory/paths.js';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/approval-mode.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   DEFAULT_FILE_FILTERING_OPTIONS,
@@ -44,10 +38,7 @@ import {
   type GlobPath,
 } from './glob-search.js';
 import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
-import {
-  searchGlobDirectoryNative,
-  splitPathlessGlobBranches,
-} from './glob-native.js';
+import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -161,114 +152,36 @@ class GlobToolInvocation extends BaseToolInvocation<
   }
 
   override requiresAutoReviewOnAllow(): boolean {
-    // An allow rule for the search directory cannot authorize a pattern
-    // that also searches outside it, or a literal symlink prefix that
-    // reaches a protected location.
-    if (
-      globPatternLeavesSearchRoots(
-        this.config,
-        this.params.pattern,
-        this.params.path,
-      )
-    ) {
-      return true;
-    }
-    return getGlobLiteralExternalTargets(
+    return globPatternLeavesSearchRoots(
       this.config,
       this.params.pattern,
       this.params.path,
-    ).some((entry) =>
-      isProtectedExternalRead(entry.targetPath, ToolNames.GLOB),
     );
   }
 
+  /**
+   * Returns 'ask' for paths outside the workspace, so that external glob
+   * searches require user confirmation.
+   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    if (this.requiresAutoReviewOnAllow()) return 'ask';
-    if (
-      getGlobLiteralExternalTargets(
-        this.config,
-        this.params.pattern,
-        this.params.path,
-      ).length > 0
-    ) {
+    if (this.requiresAutoReviewOnAllow()) {
       return 'ask';
     }
-    if (!this.params.path) return 'allow';
-    return getSearchDefaultPermission(
-      this.config,
-      resolvePath(this.config.getTargetDir(), this.params.path),
+    if (!this.params.path) {
+      return 'allow'; // Default workspace directory
+    }
+    const workspaceContext = this.config.getWorkspaceContext();
+    const resolvedPath = resolvePath(
+      this.config.getTargetDir(),
+      this.params.path,
     );
-  }
-
-  private getContainment(
-    searchDir: string,
-    branchPattern: string,
-  ): {
-    containmentRoot?: string;
-    allowedContainmentRoots?: string[];
-  } {
-    if (this.containmentRoot !== undefined) {
-      return { containmentRoot: this.containmentRoot };
-    }
-    const workspaceDirs = this.config
-      .getWorkspaceContext()
-      .getDirectories()
-      .map((dir) => path.resolve(dir));
-    const isWorkspaceSearch = this.config
-      .getWorkspaceContext()
-      .isPathWithinWorkspace(searchDir);
-
-    if (this.config.blockReadsOutsideWorkingDirectories) {
-      return {
-        containmentRoot: searchDir,
-        allowedContainmentRoots: isWorkspaceSearch
-          ? [searchDir, ...workspaceDirs]
-          : [searchDir],
-      };
-    }
     if (
-      globPatternLeavesSearchRoots(
-        this.config,
-        this.params.pattern,
-        this.params.path,
-      )
+      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
+      isSubpath(getMemoryBaseDir(), resolvedPath)
     ) {
-      return {};
+      return 'allow';
     }
-    // Contain automatic walks to the authorized roots (all workspace
-    // directories plus searchDir) and any non-protected, non-network literal
-    // symlink targets already vetted by Auto's permission step, while still
-    // preventing wildcard traversal into unlisted symlinks.
-    if (this.config.getApprovalMode?.() === ApprovalMode.AUTO) {
-      const allowed = new Set<string>([searchDir, ...workspaceDirs]);
-      for (const entry of getGlobLiteralExternalTargets(
-        this.config,
-        branchPattern,
-        searchDir,
-      )) {
-        if (
-          entry.canonicalPath !== undefined &&
-          !isProtectedExternalRead(entry.targetPath, ToolNames.GLOB) &&
-          !isNetworkReadOutsideWorkspace(this.config, entry.targetPath)
-        ) {
-          allowed.add(entry.canonicalPath);
-        }
-      }
-      return {
-        containmentRoot: searchDir,
-        allowedContainmentRoots: [...allowed],
-      };
-    }
-    if (
-      !isWorkspaceSearch &&
-      getSearchDefaultPermission(this.config, searchDir) === 'allow'
-    ) {
-      return {
-        containmentRoot: searchDir,
-        allowedContainmentRoots: [searchDir],
-      };
-    }
-    return {};
+    return 'ask';
   }
 
   private async globInDirectory(
@@ -277,14 +190,18 @@ class GlobToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     entryLimit: number,
   ): Promise<{ entries: GlobPath[]; hitLimit: boolean }> {
-    const containment = this.getContainment(searchDir, pattern);
     const options: GlobDirectorySearch = {
       searchDir,
       pattern,
       entryLimit,
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
-      ...containment,
+      // A pattern can leave its search directory even without a path argument.
+      containmentRoot:
+        this.containmentRoot ??
+        (this.config.blockReadsOutsideWorkingDirectories
+          ? searchDir
+          : undefined),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
@@ -389,53 +306,38 @@ class GlobToolInvocation extends BaseToolInvocation<
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
     try {
-      // Determine which (directory, pattern) pairs to search
-      const pattern = this.params.pattern;
-      const searchTasks: Array<{ dir: string; branchPattern: string }> = [];
+      // Determine which directories to search
+      const searchDirs: string[] = [];
       let searchLocationDescription: string;
 
       if (this.params.path) {
+        // User specified a path — search only that directory
         const searchDirAbs = resolveAndValidatePath(
           this.config,
           this.params.path,
           { allowExternalPaths: true },
         );
-        searchTasks.push({ dir: searchDirAbs, branchPattern: pattern });
+        searchDirs.push(searchDirAbs);
         searchLocationDescription = `within ${searchDirAbs}`;
       } else {
+        // No path specified — search all workspace directories
         const workspaceDirs = this.config
           .getWorkspaceContext()
           .getDirectories();
-        const split = splitPathlessGlobBranches(pattern);
-        if (!split) {
-          for (const dir of workspaceDirs) {
-            searchTasks.push({ dir, branchPattern: pattern });
-          }
-        } else {
-          for (const relBranch of split.relativeBranches) {
-            for (const dir of workspaceDirs) {
-              searchTasks.push({ dir, branchPattern: relBranch });
-            }
-          }
-          const fallbackDir = workspaceDirs[0] ?? this.config.getTargetDir();
-          for (const { pattern: absBranch, prefix } of split.absoluteBranches) {
-            const dir =
-              resolveAuthorizedGlobSearchDir(this.config, prefix) ??
-              fallbackDir;
-            searchTasks.push({ dir, branchPattern: absBranch });
-          }
-        }
+        searchDirs.push(...workspaceDirs);
         searchLocationDescription =
           workspaceDirs.length > 1
             ? `across ${workspaceDirs.length} workspace directories`
             : `in the workspace directory`;
       }
 
+      // Collect entries from all search directories
+      const pattern = this.params.pattern;
       const allFilteredEntries: GlobPath[] = [];
       const seenPaths = new Set<string>();
       let hitCollectionLimit = false;
 
-      for (const { dir, branchPattern } of searchTasks) {
+      for (const searchDir of searchDirs) {
         const remainingEntries =
           MAX_GLOB_COLLECTED_ENTRIES - allFilteredEntries.length;
         if (remainingEntries <= 0) {
@@ -443,8 +345,8 @@ class GlobToolInvocation extends BaseToolInvocation<
           break;
         }
         const { entries, hitLimit } = await this.globInDirectory(
-          dir,
-          branchPattern,
+          searchDir,
+          pattern,
           signal,
           remainingEntries,
         );
