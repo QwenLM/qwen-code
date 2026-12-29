@@ -988,12 +988,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
 // measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
 // third-party inputs unchanged, and the forbidden-input guard passing.
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) adds
+// 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 /
+// 1,713 margins.
+// Chat timeline dividers (#22893: compaction, model switch, and Thinking Effort
+// dividers in SystemMessage, transcriptToMessages, timeline-dividers, and the
+// transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
+// on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
+// and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
 // The merged tree with PR #22528 (transcript-stubbed skill-editor message
-// modules add only empty import/spread scaffolding) and latest main measures
-// 2,181,516 injected JS bytes locally on Node 26.12.1 (component CSS
-// 2,072,711), with the forbidden-input guard passing and third-party inputs
-// unchanged. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_516;
+// modules) measures 2,188,628 injected JS bytes locally on Node 26.12.1
+// (component CSS 2,074,140), with the forbidden-input guard passing and
+// third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_188_628;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

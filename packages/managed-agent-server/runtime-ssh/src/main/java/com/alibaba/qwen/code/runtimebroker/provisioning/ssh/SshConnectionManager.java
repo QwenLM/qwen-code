@@ -160,6 +160,9 @@ public final class SshConnectionManager implements SshConnections {
                     throw new RuntimeBrokerException(502, "workspace_git_unavailable", "SSH Git capability probe failed.", true);
                 }
                 WorkspaceFileProcess.requireCapability(probe, "workspaceGit");
+                if (Map.of("protocolVersion", 1, "operation", "capabilities").equals(fields.get("git"))) {
+                    return Map.of("workspaceGit", 1);
+                }
                 return WorkspaceFileProcess.gitResult(runner.run(List.copyOf(command), input,
                         Duration.ofSeconds(30), WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES));
             }
