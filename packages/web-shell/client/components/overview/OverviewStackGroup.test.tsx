@@ -245,6 +245,136 @@ describe('OverviewStackGroup', () => {
     );
   });
 
+  it('uses stable group-local names in buttons, direct relations and verdicts', () => {
+    const base = member('base', [], ['left', 'right']);
+    const left = { ...member('left', ['base'], ['join']), label: 'Build' };
+    const right = { ...member('right', ['base'], ['join']), label: 'Build' };
+    const join = member('join', ['left', 'right'], []);
+    const onOpenSession = vi.fn();
+    const options: React.ComponentProps<typeof OverviewStackGroup> = {
+      ...props,
+      members: [base, left, right, join],
+      onOpenSession,
+      dependencies: (card) =>
+        card === join
+          ? {
+              state: 'blocked',
+              edges: [
+                {
+                  upstreamSessionId: 'right',
+                  state: 'blocked',
+                  reason: 'open',
+                },
+                {
+                  upstreamSessionId: 'left',
+                  state: 'satisfied',
+                  reason: 'merged',
+                },
+              ],
+            }
+          : undefined,
+    };
+    render(options);
+    const names = () =>
+      Array.from(
+        host.querySelectorAll('li button'),
+        (button) => button.textContent,
+      );
+    const [, leftName, rightName] = names();
+    expect(names()).toEqual([
+      'base',
+      expect.stringMatching(/^Build .+/),
+      expect.stringMatching(/^Build .+/),
+      'join',
+    ]);
+    expect(leftName).not.toBe(rightName);
+    expect(host.querySelector('li p')?.textContent).toBe(
+      `Required by: ${leftName} · ${rightName}`,
+    );
+    expect(host.querySelector('li:last-child')?.textContent).toContain(
+      `${rightName} · Blocked: open`,
+    );
+    act(() =>
+      root.render(
+        <OverviewStackGroup {...options} members={[base, right, left, join]} />,
+      ),
+    );
+    expect(names()).toEqual(['base', rightName, leftName, 'join']);
+    host
+      .querySelector<HTMLButtonElement>(
+        `[aria-label="Open stacked session: ${rightName}"]`,
+      )!
+      .click();
+    expect(onOpenSession.mock.calls[0]?.[0]).toBe(right);
+    act(() =>
+      root.render(
+        <OverviewStackGroup {...options} members={[base, left, join]} />,
+      ),
+    );
+    expect(names()).toEqual(['base', 'Build', 'join']);
+    expect(host.querySelector('li:last-child')?.textContent).toContain(
+      '— · Blocked: open',
+    );
+    expect(host.innerHTML).not.toContain('right');
+  });
+
+  it('announces opening a merged PR in Chinese after filtering non-delivery and mismatched bindings', () => {
+    const card = member('base', [], []);
+    card.prs = [
+      {
+        number: 42,
+        url: 'https://github.com/org/one/pull/42',
+        state: 'merged',
+      },
+      { number: 42, url: 'https://github.com/org/two/pull/42', role: 'verify' },
+      { number: 42, url: 'https://github.com/org/three/pull/43' },
+    ];
+    render({
+      ...props,
+      t: getTranslator('zh-CN'),
+      members: [card],
+      onOpenPr: vi.fn(),
+    });
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toBe(
+      '打开 PR #42',
+    );
+    expect(host.querySelector('button')?.textContent).toBe('#42');
+  });
+
+  it('distinguishes same-number deliveries by validated repository in interactive and read-only rows', () => {
+    const card = member('base', [], []);
+    card.prs = ['one', 'two'].map((repo) => ({
+      number: 42,
+      url: `https://github.com/org/${repo}/pull/42?tab=hidden`,
+    }));
+    card.prs.push({
+      number: 42,
+      url: 'https://code.example.invalid/org/one/pull/42',
+    });
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    const labels = [
+      'org/one#42',
+      'org/two#42',
+      'code.example.invalid/org/one#42',
+    ];
+    expect(
+      Array.from(host.querySelectorAll('button'), (el) => el.textContent),
+    ).toEqual(labels);
+    labels.forEach((label, i) => {
+      host
+        .querySelector<HTMLButtonElement>(`[aria-label="Open PR ${label}"]`)!
+        .click();
+      expect(onOpenPr.mock.calls[i]?.[0]).toBe(card);
+      expect(onOpenPr.mock.calls[i]?.[1]).toBe(card.prs![i]);
+    });
+    act(() => root.render(<OverviewStackGroup {...props} members={[card]} />));
+    expect(
+      Array.from(host.querySelectorAll('li span'), (el) => el.textContent),
+    ).toEqual(labels);
+    expect(host.innerHTML).not.toContain('tab=hidden');
+  });
+
   it('omits an empty group', () => {
     render({ ...props, members: [] });
     expect(host.childElementCount).toBe(0);

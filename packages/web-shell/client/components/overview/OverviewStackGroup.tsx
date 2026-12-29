@@ -13,8 +13,31 @@ import {
   isStackDeliveryPr,
   type SessionCard,
 } from './overview-model';
+import { disambiguateNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
+
+function deliveryLabels(card: SessionCard) {
+  const numbers = new Set<number>();
+  const repeated = new Set<number>();
+  const bindings = [];
+  for (const pr of card.prs ?? []) {
+    if (!isStackDeliveryPr(pr)) continue;
+    const parsed = parseGitHubPrUrl(pr.url);
+    if (!parsed || parsed.number !== pr.number) continue;
+    if (numbers.has(pr.number)) repeated.add(pr.number);
+    numbers.add(pr.number);
+    const repo =
+      parsed.host === 'github.com'
+        ? `${parsed.owner}/${parsed.repo}`
+        : parsed.repoSlug;
+    bindings.push({ pr, repo });
+  }
+  return bindings.map(({ pr, repo }) => ({
+    pr,
+    label: `${repeated.has(pr.number) ? repo : ''}#${pr.number}`,
+  }));
+}
 
 export function OverviewStackGroup({
   title,
@@ -55,6 +78,19 @@ export function OverviewStackGroup({
 )) {
   if (!members.length) return null;
   const index = indexSessionCardsBySessionId(members);
+  const names = disambiguateNames(
+    members
+      .filter((card) => index.get(card.sessionId)?.length === 1)
+      .map((card) => [
+        card.sessionId,
+        card.label || card.sessionId.slice(0, 8),
+      ]),
+  );
+  function displayName(card: SessionCard) {
+    return (
+      names.get(card.sessionId) || card.label || card.sessionId.slice(0, 8)
+    );
+  }
   function memberName(
     id: string,
     downstream?: SessionCard,
@@ -62,7 +98,7 @@ export function OverviewStackGroup({
   ) {
     const matches = id ? index.get(id) : undefined;
     const member = matches?.length === 1 ? matches[0] : undefined;
-    const name = member ? member.label || id.slice(0, 8) : '—';
+    const name = member ? displayName(member) : '—';
     if (!ref || !downstream) return name;
     const visible =
       member &&
@@ -106,7 +142,7 @@ export function OverviewStackGroup({
       <ul className="divide-y divide-border">
         {members.map((card) => {
           const summary = dependencies?.(card);
-          const name = card.label || card.sessionId.slice(0, 8);
+          const name = displayName(card);
           return (
             <li key={getSessionIdentity(card)} className="space-y-1 p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -123,28 +159,24 @@ export function OverviewStackGroup({
                 ) : (
                   <bdi className="font-medium">{name}</bdi>
                 )}
-                {card.prs
-                  ?.filter(
-                    (pr) =>
-                      isStackDeliveryPr(pr) &&
-                      parseGitHubPrUrl(pr.url)?.number === pr.number,
-                  )
-                  .map((pr) =>
-                    onOpenPr ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="min-h-11 min-w-11 tabular-nums"
-                        key={pr.url}
-                        aria-label={`${t('supervisor.openPr')} #${pr.number}`}
-                        onClick={() => onOpenPr(card, pr)}
-                      >
-                        #{pr.number}
-                      </Button>
-                    ) : (
-                      <span key={pr.url}>#{pr.number}</span>
-                    ),
-                  )}
+                {deliveryLabels(card).map(({ pr, label }) =>
+                  onOpenPr ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere"
+                      key={pr.url}
+                      aria-label={`${t('changeOverview.openPr')} ${label}`}
+                      onClick={() => onOpenPr(card, pr)}
+                    >
+                      <bdi>{label}</bdi>
+                    </Button>
+                  ) : (
+                    <span key={pr.url} dir="auto">
+                      {label}
+                    </span>
+                  ),
+                )}
               </div>
               {summary && stateLabels && reasonLabel ? (
                 <>

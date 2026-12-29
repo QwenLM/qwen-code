@@ -33,10 +33,17 @@ export function supervisorNames(
   missing: string[],
   stale: string,
 ) {
+  return disambiguateNames(
+    [...cards.keys(), ...missing].map((id) => {
+      const label = cards.get(id)?.label ?? stale;
+      return [id, label === id ? id.slice(0, 8) : label];
+    }),
+  );
+}
+
+export function disambiguateNames(entries: readonly [string, string][]) {
   const groups = new Map<string, string[]>();
-  for (const id of [...cards.keys(), ...missing]) {
-    const label = cards.get(id)?.label ?? stale;
-    const name = label === id ? id.slice(0, 8) : label;
+  for (const [id, name] of entries) {
     const ids = groups.get(name) ?? [];
     ids.push(id);
     groups.set(name, ids);
