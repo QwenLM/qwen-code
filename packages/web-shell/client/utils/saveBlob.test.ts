@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { Blob as NodeBlob } from 'node:buffer';
+import { atob as nodeAtob, Blob as NodeBlob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleNativeDownload, saveBlob } from './saveBlob.js';
 import { installBridge, type Reply } from '../test/download-bridge';
@@ -476,6 +476,11 @@ describe('saveBlob', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  const maxBytes = 16 * 1024 * 1024;
+  const maxBase64Chars = Math.ceil(maxBytes / 3) * 4;
+  const sizeError =
+    'Android downloads are limited to 16 MiB. Use a browser for this file.';
+
   it.each([
     {
       reason: 'a missing comma',
@@ -484,15 +489,36 @@ describe('saveBlob', () => {
     },
     {
       reason: 'an oversized base64 payload',
-      href: () =>
-        'data:text/plain;base64,' + 'A'.repeat(16 * 1024 * 1024 * 4 + 4),
-      message:
-        'Android downloads are limited to 16 MiB. Use a browser for this file.',
+      href: () => 'data:text/plain;base64,' + 'A'.repeat(maxBytes * 4 + 4),
+      message: sizeError,
+    },
+    {
+      reason: 'one extra base64 quartet',
+      href: () => 'data:;base64,' + 'A'.repeat(maxBase64Chars + 4),
+      message: sizeError,
+    },
+    {
+      reason: 'one extra byte at the same padded base64 length',
+      href: () => 'data:;base64,' + 'A'.repeat(maxBase64Chars - 1) + '=',
+      message: sizeError,
+    },
+    {
+      reason: 'oversized UTF-8 text',
+      href: () => 'data:,' + '界'.repeat(Math.ceil(maxBytes / 3)),
+      message: sizeError,
+    },
+    {
+      reason: 'one extra byte in mixed raw and escaped text',
+      href: () => 'data:,' + '界'.repeat(Math.floor(maxBytes / 3)) + '%41%42',
+      message: sizeError,
     },
   ])(
-    'rejects data URLs with $reason before decoding or saving',
+    'rejects data URLs with $reason before allocating a Blob or saving',
     async ({ href, message }) => {
-      vi.stubGlobal('Blob', NodeBlob);
+      const blob = vi.fn(function () {
+        throw new Error('Unexpected Blob allocation.');
+      });
+      vi.stubGlobal('Blob', blob);
       const { bridge } = installBridge();
       const anchor = document.createElement('a');
       // Avoid parsing the large payload through jsdom's URL setter.
@@ -514,10 +540,43 @@ describe('saveBlob', () => {
       );
       expect(preventDefault).toHaveBeenCalledOnce();
       expect(decode).not.toHaveBeenCalled();
+      expect(blob).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
       expect(bridge.postMessage).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    {
+      encoding: 'padded base64',
+      href: () => 'data:;base64,' + 'A'.repeat(maxBase64Chars - 2) + '==',
+    },
+    {
+      encoding: 'mixed raw and escaped UTF-8',
+      href: () => 'data:,' + '界'.repeat(Math.floor(maxBytes / 3)) + '%41',
+    },
+  ])('accepts exactly 16 MiB of $encoding data', async ({ href }) => {
+    vi.stubGlobal('atob', nodeAtob);
+    vi.stubGlobal('Blob', NodeBlob);
+    const { bridge } = installBridge();
+    const anchor = document.createElement('a');
+    vi.spyOn(anchor, 'href', 'get').mockImplementation(href);
+    const onError = vi.fn();
+    handleNativeDownload(
+      { currentTarget: anchor, preventDefault: vi.fn() },
+      onError,
+    );
+    await vi.waitFor(() =>
+      expect(bridge.removeEventListener).toHaveBeenCalledOnce(),
+    );
+    expect(
+      JSON.parse(bridge.postMessage.mock.calls[0][0] as string),
+    ).toMatchObject({
+      op: 'begin',
+      size: maxBytes,
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   it('decodes image data locally without a CSP-blocked data URL fetch', async () => {
     vi.stubGlobal('Blob', NodeBlob);

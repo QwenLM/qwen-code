@@ -21,6 +21,8 @@ type DownloadBridge = {
 };
 
 const MAX_NATIVE_SIZE = 16 * 1024 * 1024;
+const SIZE_ERROR =
+  'Android downloads are limited to 16 MiB. Use a browser for this file.';
 const CHUNK_SIZE = 64 * 1024;
 let saving = false;
 
@@ -64,9 +66,7 @@ export async function saveBlob(
     return;
   }
   if (blob.size > MAX_NATIVE_SIZE) {
-    throw new Error(
-      'Android downloads are limited to 16 MiB. Use a browser for this file.',
-    );
+    throw new Error(SIZE_ERROR);
   }
   if (saving) throw new Error('Another download is still active.');
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
@@ -203,6 +203,39 @@ export async function saveBlob(
   onSaved?.();
 }
 
+// Check before atob, decodeURIComponent or Blob allocates the decoded payload.
+function checkDataSize(content: string, base64: boolean): void {
+  if (content.length > MAX_NATIVE_SIZE * 4) throw new Error(SIZE_ERROR);
+  if (base64) {
+    // Count six-bit symbols only. Padding and whitespace carry no data.
+    const maxSymbols = Math.ceil((MAX_NATIVE_SIZE * 4) / 3);
+    if (content.length <= maxSymbols) return;
+    let symbols = 0;
+    for (let i = 0; i < content.length; i++) {
+      if (content.charCodeAt(i) <= 32 || content[i] === '=') continue;
+      symbols++;
+      if (symbols > maxSymbols) throw new Error(SIZE_ERROR);
+    }
+    return;
+  }
+
+  // Each %XX contributes one byte. Raw characters use their UTF-8 width.
+  let bytes = 0;
+  for (let i = 0; i < content.length; i++) {
+    const code = content.codePointAt(i)!;
+    if (content[i] === '%') {
+      bytes++;
+      i += 2;
+    } else if (code > 0xffff) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+    }
+    if (bytes > MAX_NATIVE_SIZE) throw new Error(SIZE_ERROR);
+  }
+}
+
 export function handleNativeDownload(
   event: { currentTarget: HTMLAnchorElement; preventDefault(): void },
   onError: (error: unknown) => void,
@@ -225,12 +258,10 @@ export function handleNativeDownload(
       if (comma < 0) throw new Error('Invalid download data.');
       const header = href.slice(5, comma);
       const content = href.slice(comma + 1);
-      if (content.length > MAX_NATIVE_SIZE * 4)
-        throw new Error(
-          'Android downloads are limited to 16 MiB. Use a browser for this file.',
-        );
+      const base64 = /;base64$/i.test(header);
+      checkDataSize(content, base64);
       const type = header.split(';')[0] || 'text/plain';
-      const blob = /;base64$/i.test(header)
+      const blob = base64
         ? base64ToBlob(content, type)
         : new Blob([decodeURIComponent(content)], { type });
       await saveBlob(blob, download || 'download', isCancelled);
