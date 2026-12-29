@@ -83,7 +83,16 @@ it('recognizes an edited preview prefix from the remaining table data', async ()
 
 it.each([
   ['"rows":[{"row":1,"values":["sample"]}],"omitted":{"rows":0}}', true],
+  ['{"row":1,"values":["sample"]}], "omitted" : { "rows" : 0 }}', true],
+  ['"rowBasis" : "worksheet", "rows" : [{"row":1}]}', true],
+  ['"row\nBasis":"worksheet","rows":[{"row":1}]}', true],
+  ['compare\n"values":["Bob",27]}]}', true],
+  ['Why "values":["Bob",27]}]}', false],
   ['"rowBasis":"worksheet","rowCount":1,"rows":[{"row":1}]}', true],
+  [
+    '"rowBasis":"worksheet","rowCount":1,"columns":[{"column":"A","name":"heading"}],"rows":[{"row":1}]}',
+    true,
+  ],
   [`What does "${TABLE_PREVIEW_PREFIX}" mean?`, false],
 ] as const)('checks the history policy for %s', async (text, suppress) => {
   const session = createMockSession('session-a');
@@ -92,6 +101,31 @@ it.each([
   const request = session.submitPrompt.mock.calls[0][0];
   if (suppress) expect(request).toHaveProperty('suppressInputHistory', true);
   else expect(request).not.toHaveProperty('suppressInputHistory');
+});
+
+it('suppresses a space-edited banner-less preview with empty annotations', async () => {
+  const session = createMockSession('session-a');
+  const { actions } = createActionsHarness({ session });
+  const tag = selectionTag(
+    {
+      source: 'CSV',
+      columns: [0],
+      rowCount: 1,
+      sourceRow: () => 2,
+      heading: () => 'heading',
+      value: () => 'CONFIDENTIAL-alpha',
+    },
+    'en',
+  );
+  const edited =
+    tag
+      .serialized!.slice(TABLE_PREVIEW_PREFIX.length + 1)
+      .replace('"rowBasis":', '"rowBasis": ')
+      .replace('"omitted":', '"omitted": ') + '\n\nask';
+  await actions.submitPrompt(edited);
+  expect(session.submitPrompt.mock.calls[0][0]).toMatchObject({
+    suppressInputHistory: true,
+  });
 });
 
 it('keeps ordinary file references eligible for workspace history', async () => {

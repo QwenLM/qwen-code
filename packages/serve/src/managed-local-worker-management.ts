@@ -12,6 +12,7 @@ import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 const base = '/v1/personal-workers';
+const runnerPath = /^\/nodes\/[\w-]{1,128}\/runner$/;
 const responseLimit = 1024 * 1024;
 
 export function isLoopbackWorkerGatewayHost(hostname: string): boolean {
@@ -497,6 +498,12 @@ async function gatewayJson(
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     throw new Error('Invalid gateway response');
   }
+  if (runnerPath.test(path)) {
+    const { enabled } = result as Record<string, unknown>;
+    if (typeof enabled !== 'boolean')
+      throw new Error('Invalid runner response');
+    return { enabled };
+  }
   if (path === '/enrollment-tokens') {
     const { pairingId, displayName, enrollmentToken, expiresAt } =
       result as Record<string, unknown>;
@@ -667,12 +674,12 @@ export function mountManagedLocalWorkerManagement(
         next();
         return;
       }
-      let required: string[];
+      const runner = req.method === 'POST' && runnerPath.test(req.path);
+      let required: string[] = [];
       let optional: string[] = [];
       if (req.method === 'PATCH' && node) {
         required = ['displayName'];
       } else if (req.method === 'POST' && req.path === '/enrollment-tokens') {
-        required = [];
         optional = ['displayName'];
       } else if (
         req.method === 'POST' &&
@@ -690,7 +697,7 @@ export function mountManagedLocalWorkerManagement(
       } else if (req.method === 'POST' && req.path === '/workspaces') {
         required = ['nodeId', 'path'];
         optional = ['displayName', 'isolationClass', 'idempotencyKey'];
-      } else {
+      } else if (!runner) {
         res.sendStatus(404);
         return;
       }
@@ -700,6 +707,22 @@ export function mountManagedLocalWorkerManagement(
           return;
         }
         const input = req.body as Record<string, unknown> | undefined;
+        if (runner) {
+          const enabled = input?.['enabled'];
+          const revision = input?.['revision'];
+          if (
+            typeof enabled !== 'boolean' ||
+            (enabled && (typeof revision !== 'string' || !revision))
+          ) {
+            res.sendStatus(400);
+            return;
+          }
+          res.locals['workerBody'] = JSON.stringify(
+            enabled ? { enabled, revision } : { enabled },
+          );
+          next();
+          return;
+        }
         if (
           !input ||
           Array.isArray(input) ||

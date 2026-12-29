@@ -70,6 +70,13 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
+import {
+  capacityCloseStillAllowed,
+  channelSubscribersAreEvictable,
+  forgetChannelWorkerClient,
+  recordChannelWorkerClient,
+  type ChannelWorkerRole,
+} from './channel-worker-eviction.js';
 import { requestChild } from '../channel/request-child.js';
 import {
   isHumanPrompt,
@@ -194,7 +201,6 @@ import {
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
   type ServeSessionContextStatus,
-  type ServeSessionResourcesStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceMcpToolsStatus,
@@ -320,6 +326,7 @@ import {
   TURN_SKILL_LEASE_META_KEY,
   TURN_SKILL_LEASE_METHOD,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
@@ -486,6 +493,7 @@ import {
   type DaemonSessionArtifact,
   type SessionArtifactChange,
   type SessionArtifactMutationResult,
+  type SessionArtifactPersistence,
 } from './sessionArtifacts.js';
 
 const NOOP_BRIDGE_TELEMETRY: BridgeTelemetry = {
@@ -1108,6 +1116,7 @@ interface SessionEntry extends AdvertisedSessionState {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  channelWorker?: ChannelWorkerRole;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -3516,6 +3525,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      recheckCapacitySubscribers?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3528,6 +3538,15 @@ export function createSessionControlPlane(
     const graceStampAtStart = entry.promptSettledAt;
     let probeRefused = false;
     try {
+      // A granted child close destroys the child Session, so the capacity
+      // subscriber policy must block the probe before it starts rather than
+      // aborting local teardown after the child is already gone.
+      if (
+        opts.recheckCapacitySubscribers === true &&
+        !capacityCloseStillAllowed(entry)
+      ) {
+        return;
+      }
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
         probeRefused = true;
         return;
@@ -3630,8 +3649,9 @@ export function createSessionControlPlane(
       );
       // The child answered, so the run of unanswered probes is over — granted
       // or refused. Hoisted above the `closed` branch because a granted close
-      // can still fail its local teardown and leave the entry registered and
-      // usable, and it must not carry a stale count into the next probe.
+      // still needs local teardown, and it must not carry a stale count into
+      // the next probe. A granted close has already destroyed the child
+      // Session, so local teardown must proceed even if a subscriber appears.
       entry.activeWorkCloseFailures = 0;
       entry.activeWorkCloseRetryAt = null;
       if (response.closed === true) {
@@ -4587,17 +4607,25 @@ export function createSessionControlPlane(
     isStopped: () => shuttingDown || Boolean(runtimeStop),
     getEntries: () => byId,
     getUsedSlots: activeSessionSlots,
-    isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+    isAutoCloseCandidate: (entry, channelSubscribers) =>
+      entryIsAutoCloseCandidate(entry, {
+        allowChannelSubscribers: channelSubscribersAreEvictable(
+          entry,
+          channelSubscribers,
+        ),
+      }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
       }),
-    closeForReason: (entry, reason) =>
+    closeForReason: (entry, reason, options) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
+        ...(options?.recheckCapacitySubscribers
+          ? { recheckCapacitySubscribers: true }
+          : {}),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
@@ -5020,6 +5048,7 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    recordChannelWorkerClient(entry, requestedClientId, clientId);
     return clientId;
   };
 
@@ -5045,6 +5074,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      forgetChannelWorkerClient(entry, clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -7301,8 +7331,17 @@ export function createSessionControlPlane(
     );
   };
 
-  const { refreshChildResource, getChildResourceSnapshot } =
+  const { refreshChildResource, getChildResourceSnapshot, legacyWorkers } =
     createChannelResourceTracker({
+      sessions: (info) =>
+        new Map(
+          [...info.sessionIds].flatMap((id) => {
+            const entry = byId.get(id);
+            return entry?.channel === info.channel
+              ? [[id, entry] as const]
+              : [];
+          }),
+        ),
       boundWorkspace,
       initTimeoutMs,
       liveChannelInfos,
@@ -8143,26 +8182,20 @@ export function createSessionControlPlane(
   function createSessionArtifactPersistence(
     connection: ClientSideConnection,
     sessionId: string,
-  ) {
+  ): SessionArtifactPersistence {
     return {
-      recordEvent: async (payload: unknown): Promise<void> => {
-        await connection.extMethod(
+      recordEvent: async (payload) => {
+        await requestChild(
+          connection,
           SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist,
-          {
-            sessionId,
-            kind: 'event',
-            payload,
-          },
+          { sessionId, kind: 'event', payload },
         );
       },
-      recordSnapshot: async (payload: unknown): Promise<void> => {
-        await connection.extMethod(
+      recordSnapshot: async (payload) => {
+        await requestChild(
+          connection,
           SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist,
-          {
-            sessionId,
-            kind: 'snapshot',
-            payload,
-          },
+          { sessionId, kind: 'snapshot', payload },
         );
       },
     };
@@ -11338,6 +11371,7 @@ export function createSessionControlPlane(
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
         liveChannelCount: liveChannelInfos().length,
+        legacyWorkers: legacyWorkers(),
         ...(quarantinedChannels.length > 0 ? { quarantinedChannels } : {}),
         permissionPolicy: permissionMediator.policy,
         sessions: [...byId.values()].map((entry) => {
@@ -12619,6 +12653,7 @@ export function createSessionControlPlane(
                   if (context?.turnSkillLease)
                     meta[TURN_SKILL_LEASE_META_KEY] = context.turnSkillLease;
                   delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+                  delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
                   delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
                   delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
                   delete meta[DAEMON_ATTACHMENT_REFERENCES_META_KEY];
@@ -12666,6 +12701,18 @@ export function createSessionControlPlane(
                   }
                   if (modelPrompt !== undefined) {
                     meta[DAEMON_MODEL_PROMPT_META_KEY] = modelPrompt;
+                  }
+                  if (!isPromotedMidTurn && context?.turnModelOverride) {
+                    meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY] = {
+                      modelServiceId: context.turnModelOverride.modelServiceId,
+                      ...(context.turnModelOverride.reasoningEffort !==
+                      undefined
+                        ? {
+                            reasoningEffort:
+                              context.turnModelOverride.reasoningEffort,
+                          }
+                        : {}),
+                    };
                   }
                   if (context?.expectedApprovalMode !== undefined) {
                     meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY] =
@@ -13737,16 +13784,16 @@ export function createSessionControlPlane(
                   : [];
                 // Let the child release the target writer before restore, even
                 // if copying sources exceeds the normal request timeout.
-                const copied = (await raceLongLived(
-                  entry.connection.extMethod(SESSION_SOURCES_METHODS.copy, {
+                const copied = await raceLongLived(
+                  requestChild(entry.connection, SESSION_SOURCES_METHODS.copy, {
                     sessionId,
                     targetSessionId: result.newSessionId,
                     targetCwd: boundWorkspace,
                     attachmentIds,
                   }),
                   getTransportClosedReject(entry),
-                )) as { warnings?: string[]; sourceError?: unknown };
-                if (copied.sourceError) {
+                );
+                if ('sourceError' in copied) {
                   sourceWarnings.push('Session sources could not be copied.');
                 } else {
                   sourceWarnings.push(...(copied.warnings ?? []));
@@ -14107,9 +14154,10 @@ export function createSessionControlPlane(
       ) {
         throw standaloneWorkingDirectoryMissingError();
       }
-      const response = (await withTimeout(
+      const response = await withTimeout(
         raceLongLived(
-          entry.connection.extMethod(
+          requestChild(
+            entry.connection,
             SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit,
             {
               sessionId,
@@ -14120,7 +14168,7 @@ export function createSessionControlPlane(
         ),
         initTimeoutMs,
         'commitManagedConversationBinding',
-      )) as { committed?: unknown };
+      );
       if (response?.committed !== true) {
         throw new Error(
           'commitManagedConversationBinding returned an invalid acknowledgement',
@@ -14186,9 +14234,10 @@ export function createSessionControlPlane(
       ) {
         throw standaloneWorkingDirectoryMissingError();
       }
-      const response = (await withTimeout(
+      const response = await withTimeout(
         raceLongLived(
-          entry.connection.extMethod(
+          requestChild(
+            entry.connection,
             SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease,
             {
               sessionId,
@@ -14199,7 +14248,7 @@ export function createSessionControlPlane(
         ),
         initTimeoutMs,
         'releaseManagedConversationBinding',
-      )) as { released?: unknown };
+      );
       if (response?.released !== true) {
         throw new Error(
           'releaseManagedConversationBinding returned an invalid acknowledgement',
@@ -14831,7 +14880,7 @@ export function createSessionControlPlane(
     async getSessionSources(sessionId, context) {
       resolveSessionSourcesEntry(sessionId, context?.clientId, false);
       return statusCache.read(sessionId, 'sources', () =>
-        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list),
+        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list, {}),
       );
     },
 
@@ -15734,9 +15783,10 @@ export function createSessionControlPlane(
       });
     },
     async getSessionResourcesStatus(sessionId) {
-      return requestSessionStatus<ServeSessionResourcesStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionResources,
+        {},
       );
     },
 
@@ -17325,7 +17375,8 @@ export function createSessionControlPlane(
       try {
         const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification,
               { sessionId, ...notification },
             ),
@@ -17334,7 +17385,7 @@ export function createSessionControlPlane(
           ),
           getTransportClosedReject(entry),
         );
-        return { sessionId, accepted: response['accepted'] === true };
+        return { sessionId, accepted: response.accepted === true };
       } finally {
         entry.pendingAgentNotificationCount = Math.max(
           0,
@@ -17359,7 +17410,8 @@ export function createSessionControlPlane(
       try {
         const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionExternalRecord,
               { sessionId, ...request },
             ),
@@ -17368,13 +17420,13 @@ export function createSessionControlPlane(
           ),
           getTransportClosedReject(entry),
         );
-        const recordId = response['recordId'];
-        if (response['deferred'] === true) {
+        const { recordId } = response;
+        if (response.deferred === true) {
           // The child holds the record until its running turn settles.
           return {
             sessionId,
             recordId: typeof recordId === 'string' ? recordId : '',
-            created: response['created'] === true,
+            created: response.created === true,
             deferred: true,
           };
         }
@@ -17383,7 +17435,7 @@ export function createSessionControlPlane(
             `${SERVE_CONTROL_EXT_METHODS.sessionExternalRecord} returned no recordId`,
           );
         }
-        const created = response['created'] === true;
+        const created = response.created === true;
         if (created) markSessionCatalogChanged();
         return { sessionId, recordId, created };
       } finally {

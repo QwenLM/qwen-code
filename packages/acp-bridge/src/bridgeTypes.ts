@@ -15,14 +15,8 @@ import type {
   ApprovalMode,
   ManagedToolV2Client,
   SessionGroupPresetColor,
-  SessionSourceInput,
-  SessionSourcesResult,
-  SessionSourceUpsertResult,
-  SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  SessionExternalRecordRequest,
-  SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
   SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
@@ -93,10 +87,13 @@ import type {
 import type {
   BridgeConversationDirectoryExpectation,
   ChildHeapReport,
+  ShellRootSample,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type {
   BackgroundNotificationTurn,
   SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
   TurnResultCode,
   TurnResultErrorPayload,
   TurnSkillLeaseResult,
@@ -137,6 +134,18 @@ import type {
   GoalStatus,
   SessionGoalResult,
 } from '@qwen-code/acp-protocol/child/families/goal.js';
+import type {
+  BridgeBackgroundNotification,
+  SessionBackgroundNotificationResult,
+  SessionExternalRecordRequest,
+  SessionExternalRecordResponse,
+} from '@qwen-code/acp-protocol/child/families/session-records.js';
+import type {
+  SessionSourceInput,
+  SessionSourceRemoveResult,
+  SessionSourcesResult,
+  SessionSourceUpsertResult,
+} from '@qwen-code/acp-protocol/child/families/sources.js';
 import type {
   SessionTaskCancelParams,
   SessionTaskCancelResult,
@@ -211,6 +220,8 @@ export type {
   BridgeSessionTitleSuggestionResult,
   BridgeWorkspaceGenerationOptions,
 } from '@qwen-code/acp-protocol/child/families/generation.js';
+
+export type { BridgeBackgroundNotification } from '@qwen-code/acp-protocol/child/families/session-records.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -527,7 +538,12 @@ export interface BridgeStandaloneSpawnRequest {
   automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
-export type { BackgroundNotificationTurn, SessionRetryStatus };
+export type {
+  BackgroundNotificationTurn,
+  SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
+};
 
 export function parseBackgroundNotificationTurn(
   value: unknown,
@@ -739,6 +755,7 @@ export {
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_PROMPT_SOURCE_META_KEY,
@@ -1681,6 +1698,13 @@ export interface BridgeClientRequestContext {
   modelPrompt?: string;
   /** Server-owned child reservation, never taken from prompt metadata. */
   turnSkillLease?: string;
+  /**
+   * Transient per-turn model and optional reasoning effort override injected by
+   * trusted daemon routes (for example, Inbox model-pool dispatch). Never
+   * populated from untrusted prompt `_meta`; restored after the turn finishes
+   * without mutating the session's manual model selection or defaults.
+   */
+  turnModelOverride?: TurnModelOverride;
   /** Original text explicitly declared by a supported submission producer. */
   submittedPrompt?: string;
   /** User-facing projection supplied by an authenticated channel worker. */
@@ -2012,7 +2036,16 @@ export interface BridgeChannelQuarantineSnapshot {
   executionEngine?: BridgeExecutionEngine;
 }
 
+export interface LegacyWorkerSample {
+  pid: number;
+  sampledAt: number;
+  rssBytes?: number;
+  sessionIds: string[];
+  shellRoots?: ShellRootSample[];
+}
+
 export interface BridgeDaemonStatusSnapshot {
+  legacyWorkers?: LegacyWorkerSample[];
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   /** Live private threads included in `sessionCount`; they own no ACP channel. */
@@ -2063,7 +2096,6 @@ export type BridgeWorkspaceGenerationStreamEvent =
   | BridgeWorkspaceGenerationNotificationEvent
   | GenerationDone;
 
-/** A daemon-owned worker completion injected into its parent session. */
 /**
  * `SessionExternalRecordRequest` without `sessionId` (the bridge method takes
  * it separately). Distributive, so `kind` still discriminates `payload`; a
@@ -2075,18 +2107,6 @@ export type BridgeSessionExternalRecordRequest =
       ? Omit<T, 'sessionId'>
       : never
     : never;
-
-export interface BridgeBackgroundNotification {
-  displayText: string;
-  modelText: string;
-  taskId: string;
-  status: 'completed' | 'failed' | 'cancelled';
-  kind: 'agent';
-  toolUseId?: string;
-  label?: string;
-  fromSession?: { sessionId: string; workspaceCwd: string };
-  sentMessageContext?: string;
-}
 
 export interface WorkspaceEventPublisher {
   /**
@@ -3478,7 +3498,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   enqueueBackgroundNotification(
     sessionId: string,
     notification: BridgeBackgroundNotification,
-  ): Promise<{ sessionId: string; accepted: boolean }>;
+  ): Promise<SessionBackgroundNotificationResult>;
 
   /**
    * Session multi-agent: ask the session's ACP child to write an

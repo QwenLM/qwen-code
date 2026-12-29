@@ -119,6 +119,7 @@ function createTurn(
   depth = 0,
   hooksMountHeld = false,
   harness?: ReturnType<typeof createManagedHarnessHandle>,
+  shellEnvironment?: Record<string, string | null>,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -153,6 +154,7 @@ function createTurn(
     undefined,
     {
       profile: 'hosted-workspace-shell/1',
+      shellEnvironment,
       childAgents: {
         funnel: children,
         depth,
@@ -785,7 +787,8 @@ it('refuses an escape-dense or oversize script per call once its encoding passes
 });
 
 it('commits a pinned workflow launch and names it in the answer', async () => {
-  const turn = createTurn();
+  const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+  const turn = createTurn(0, false, undefined, shellEnvironment);
   const responses = await executeWorkflow(
     turn,
     call({ script: SCRIPT, args: { x: 1 } }),
@@ -814,6 +817,7 @@ it('commits a pinned workflow launch and names it in the answer', async () => {
     definition: workflowDefinitionPin(SCRIPT),
     script: SCRIPT,
     args: { x: 1 },
+    shellEnvironment,
   });
   expect(envelope.definition.definitionDigest).toBe(
     createHash('sha256').update(envelope.script, 'utf8').digest('hex'),

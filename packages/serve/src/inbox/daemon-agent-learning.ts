@@ -54,7 +54,10 @@ import {
   createInboxExperienceStore,
   type InboxExperienceEntry,
 } from './experience-store.js';
-import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
+import {
+  createInboxKnowledgePreferenceStore,
+  InboxKnowledgePreferencesUnavailableError,
+} from './knowledge-preference-store.js';
 import { createInboxManageAgent } from './manage-agent.js';
 import {
   createInboxObservationStore,
@@ -495,6 +498,9 @@ export function createDaemonInboxLearning(
     return {
       listVisibleEpisodes: () => {
         throw new Error('Inbox learning unavailable');
+      },
+      readPreferences: () => {
+        throw new InboxKnowledgePreferencesUnavailableError();
       },
       readActiveExperience: () => [],
       recordDecision: noop,

@@ -576,6 +576,36 @@ describe('overview-model stack derivation', () => {
     },
   );
 
+  it('excludes ambiguous owners and non-delivery branch evidence without dropping cards', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('base', {
+          prs: [makePr(1, { headRefName: 'feature', role: 'fix' })],
+        }),
+        makeSession('review', {
+          prs: [makePr(2, { baseRefName: 'feature', role: 'review' })],
+        }),
+        makeSession('verify', {
+          prs: [makePr(3, { headRefName: 'verified', role: 'verify' })],
+        }),
+        makeSession('child', { prs: [makePr(4, { baseRefName: 'verified' })] }),
+        makeSession('same', { workspaceCwd: '/ws-b' }),
+        makeSession('same', { dependsOnSessionIds: ['base'] }),
+        makeSession('fix', {
+          prs: [makePr(5, { baseRefName: 'feature', role: 'fix' })],
+        }),
+      ],
+      undefined,
+    );
+    expect(cards).toHaveLength(7);
+    expect(
+      cards
+        .filter((card) => card.stack)
+        .map((card) => card.sessionId)
+        .sort(),
+    ).toEqual(['base', 'fix']);
+  });
+
   it('attaches stack order and membership derived from stacked PR bases', () => {
     const cards = deriveSessionCards(
       [
