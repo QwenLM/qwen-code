@@ -29,8 +29,8 @@ public final class WorkspaceGitMutations {
      * Only input goes on the wire; bind root and cancellation out of band. Never retry.
      * inspect and run return the inner {operation, data} envelope without protocolVersion or outer worker keys;
      * inspect turns a worker workspace_git_unsupported error into ManagedAgentException(409, "workspace_git_unsupported").
-     * begin opens a fresh thread-bound witness and returns its own execution ID without isolation.
-     * Never rebuild a witness from the journal. cancel is called on the same thread before any dispatch on a
+     * begin opens a fresh thread-bound witness and returns its own execution ID without isolation; if begin
+     * itself throws after creating a witness, it must clean that witness up before throwing. Never rebuild one from the journal. cancel is called on the same thread before any dispatch on a
      * pre-dispatch rejection and must make any later dispatch impossible (for example Attempt.cancel()).
      * end closes the original attempt on the same thread after every begin, even on failure; it must not throw.
      * inspect and prepare are read-only and synchronous (no surviving writers). prepare reserves a fresh
@@ -168,7 +168,9 @@ public final class WorkspaceGitMutations {
                     });
             return dispatch(claim.get(), target, wire, start, fenceId);
         } finally {
-            runner.end(start);
+            if (start != null) {
+                runner.end(start);
+            }
         }
     }
 
