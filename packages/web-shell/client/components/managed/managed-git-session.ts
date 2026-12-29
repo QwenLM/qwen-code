@@ -114,6 +114,7 @@ export function useManagedGitCatalogSync(
     signal: AbortSignal,
   ) => Promise<ManagedAgentSessionSummary>,
   onRecordPage: (row: ManagedAgentSessionSummary) => void,
+  fetchTimeoutMs = 30_000,
 ) {
   const latest = useRef({
     lifecycleSummaries,
@@ -151,12 +152,22 @@ export function useManagedGitCatalogSync(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
       const startedAt = Date.now();
+      const attempt = new AbortController();
+      const onAbort = () => attempt.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      const timeout = setTimeout(() => attempt.abort(), fetchTimeoutMs);
       try {
-        const row = await latest.current.onFetchSession(sessionId, signal);
+        const row = await latest.current.onFetchSession(
+          sessionId,
+          attempt.signal,
+        );
         if (cancelled || signal.aborted) return;
         latest.current.onRecordPage(row);
       } catch {
         if (cancelled || signal.aborted) return;
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', onAbort);
       }
       if (cancelled) return;
       const delay = Math.max(0, 2_000 - (Date.now() - startedAt));
@@ -170,5 +181,5 @@ export function useManagedGitCatalogSync(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [sessionId, hasConflict]);
+  }, [sessionId, hasConflict, fetchTimeoutMs]);
 }

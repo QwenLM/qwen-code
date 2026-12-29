@@ -36,6 +36,7 @@ const mkRow = (branch?: string) =>
 function setupHost(
   initialDetail: ManagedAgentSessionSummary,
   initialListed: ManagedAgentSessionSummary | undefined,
+  fetchTimeoutMs = 30_000,
 ) {
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -58,6 +59,7 @@ function setupHost(
       listed ? new Map([['s1', listed]]) : new Map(),
       (id, signal) => onFetch(id, signal),
       (row) => recordPage(row),
+      fetchTimeoutMs,
     );
     return null;
   }
@@ -233,6 +235,54 @@ it('aborts in-flight targeted fetch on unmount and discards late results', async
   } finally {
     act(() => root.unmount());
     host.remove();
+    vi.useRealTimers();
+  }
+});
+
+it('self-aborts a permanently hung session fetch via timeout and retries after cooldown', async () => {
+  vi.useFakeTimers();
+  const h = setupHost(mkRow('other-branch'), mkRow('main'), 100);
+  const signals: AbortSignal[] = [];
+  let attempts = 0;
+  h.bind(
+    (_id, signal) =>
+      new Promise<ManagedAgentSessionSummary>((resolve, reject) => {
+        attempts += 1;
+        signals.push(signal);
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+        if (attempts >= 2) resolve(mkRow('other-branch'));
+      }),
+    (row) => h.setListed(row),
+  );
+  try {
+    h.render(mkRow('other-branch'));
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+      await Promise.resolve();
+    });
+    expect(attempts).toBe(1);
+    expect(signals[0].aborted).toBe(false);
+
+    // Advance past 100ms timeout: first hung fetch must be aborted and second attempt scheduled after cooldown
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(signals[0].aborted).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(attempts).toBe(2);
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+      await Promise.resolve();
+    });
+    expect(attempts).toBe(2);
+  } finally {
+    h.cleanup();
     vi.useRealTimers();
   }
 });
