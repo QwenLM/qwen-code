@@ -90,6 +90,7 @@ export interface ManagedExtensionRuntimeDependencies {
   readonly bindContext?: (
     sessionId: string,
     contextBinding: unknown,
+    options?: { readonly allowCreateDirectory?: boolean },
   ) => Promise<void>;
   readonly admitted: (sessionId: string) => Promise<boolean>;
   readonly idle: (sessionId: string) => boolean;
@@ -431,27 +432,50 @@ export class ManagedExtensionRuntime {
           JSON.stringify(existing.base) !== JSON.stringify(publicBase)
         )
           throw new Error('Extension operation identity conflicts.');
-        for (const pkg of existing.packages) {
-          await this.cache.restoreMaterialized(
-            pkg.pin.packageDigest,
-            pkg.assetRoot,
-          );
-          const contributions = await this.dependencies.compile(
-            pkg.assetRoot,
-            pkg.pin,
-            base.settings?.[pkg.pin.extensionId] ?? {},
-            sessionId,
-            base.packageManifests?.[pkg.pin.extensionId],
-            publicBase.externalPackageChildMcpServers,
-          );
-          validateExtensionToolProfile(
-            this.admissionContributions(contributions, publicBase),
-            base.toolProfile,
-          );
-          if (
-            JSON.stringify(contributions) !== JSON.stringify(pkg.contributions)
-          )
-            throw new Error('Prepared extension package drifted.');
+        let nextExisting = 0;
+        const replayWorkers = Math.min(
+          PREPARE_CONCURRENCY,
+          Math.max(1, existing.packages.length),
+        );
+        const replayResults = await Promise.allSettled(
+          Array.from({ length: replayWorkers }, async () => {
+            while (true) {
+              const index = nextExisting++;
+              if (index >= existing.packages.length) return;
+              const pkg = existing.packages[index]!;
+              await this.cache.restoreMaterialized(
+                pkg.pin.packageDigest,
+                pkg.assetRoot,
+              );
+              const contributions = await this.dependencies.compile(
+                pkg.assetRoot,
+                pkg.pin,
+                base.settings?.[pkg.pin.extensionId] ?? {},
+                sessionId,
+                base.packageManifests?.[pkg.pin.extensionId],
+                publicBase.externalPackageChildMcpServers,
+              );
+              validateExtensionToolProfile(
+                this.admissionContributions(contributions, publicBase),
+                base.toolProfile,
+              );
+              if (
+                JSON.stringify(contributions) !==
+                JSON.stringify(pkg.contributions)
+              )
+                throw new Error('Prepared extension package drifted.');
+            }
+          }),
+        );
+        const replayFailure = replayResults.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        );
+        if (replayFailure) {
+          if (existing.packages.length > 0) {
+            this.dependencies.onSuperseded?.(sessionId, [], []);
+          }
+          throw replayFailure.reason;
         }
         const catalogs = this.dependencies.stage
           ? await this.dependencies.stage(
@@ -504,8 +528,10 @@ export class ManagedExtensionRuntime {
                 assetRoot,
               );
             } else {
-              assetRoot = await this.cache.materialize(pin.packageDigest);
-              newlyMaterialized.push(assetRoot);
+              assetRoot = await this.cache.acquireSnapshot(pin.packageDigest);
+              if (!this.cache.isAnySharedSnapshot(assetRoot)) {
+                newlyMaterialized.push(assetRoot);
+              }
             }
             const contributions = await this.dependencies.compile(
               assetRoot,
@@ -542,7 +568,11 @@ export class ManagedExtensionRuntime {
           ]);
         }
         const removedOps = stagedOp ? [command.operationId] : [];
-        if (removedOps.length > 0 || removedRoots.length > 0) {
+        if (
+          removedOps.length > 0 ||
+          removedRoots.length > 0 ||
+          command.extensions.length > 0
+        ) {
           this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
         }
       };
@@ -835,6 +865,7 @@ export class ManagedExtensionRuntime {
     const removedRoots: string[] = [];
     for (const assetRoot of candidateRoots) {
       if (referenced.has(assetRoot)) continue;
+      if (this.cache.isAnySharedSnapshot(assetRoot)) continue;
       removedRoots.push(assetRoot);
       this.cache.evictMaterialized(assetRoot);
       await Promise.all([
@@ -892,9 +923,10 @@ export class ManagedExtensionRuntime {
     sessionId: string,
     runtimeSessionId: string | undefined,
     contextBinding: unknown,
+    options?: { readonly allowCreateDirectory?: boolean },
   ): Promise<void> {
     if (this.dependencies.bindContext)
-      await this.dependencies.bindContext(sessionId, contextBinding);
+      await this.dependencies.bindContext(sessionId, contextBinding, options);
     if (runtimeSessionId === undefined) return;
     const existing = this.ownerSessions.get(runtimeSessionId);
     if (existing && existing !== sessionId)
@@ -1119,8 +1151,7 @@ export class ManagedExtensionRuntime {
       for (const pkg of value.packages) {
         if (
           typeof pkg.assetRoot !== 'string' ||
-          path.dirname(pkg.assetRoot) !== this.cache.directory ||
-          !path.basename(pkg.assetRoot).startsWith(`${pkg.pin.packageDigest}-`)
+          !this.cache.isMaterializedPath(pkg.pin.packageDigest, pkg.assetRoot)
         )
           throw new Error('Invalid prepared extension asset root.');
       }
@@ -1299,12 +1330,19 @@ export function registerManagedExtensionRuntimeRoutes(
         )
           throw new Error('Extension Session scope conflicts.');
         const sessionId = sessionKey['sessionId'];
+        const operation = body['operation'] as Record<string, unknown>;
+        const allowCreateDirectory =
+          operation !== null &&
+          typeof operation === 'object' &&
+          !Array.isArray(operation) &&
+          (operation['kind'] === 'prepare' ||
+            operation['kind'] === 'extension-prepare');
         await runtime.bindSession(
           sessionId,
           runtimeSessionId,
           body['contextBinding'],
+          allowCreateDirectory ? { allowCreateDirectory: true } : undefined,
         );
-        const operation = body['operation'] as Record<string, unknown>;
         let result: unknown;
         if (
           operation['kind'] === 'prepare' ||
