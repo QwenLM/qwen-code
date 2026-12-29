@@ -10,8 +10,8 @@
 
 - `WebShellSidebar` 在桌面展开和收起时都复用 `SidebarRail` 的纵向 Activity、设置、横向三点「更多」。版本留在更多。移动抽屉、显式宿主底栏内容、权限门控和会话行不变。
 - 默认桌面网格中列表跨两行。`WebShellSidebar.module.css` 在 `SidebarHealthStrips` 无内容时不预留底部空间。仅有数据且开启 `ui.sidebar.showResourceStrip` 时常驻一行 28–32 px 的正常读数。不增加配置或轮询。
-- 有数据且宿主允许 `daemonStatus` 入口时，`DaemonResourcePills` 始终支持悬停或聚焦看摘要、激活看详情。资源压力仅由 Activity 黄点或红点表示。默认「更多」正常时无绿点，仅当 `connection.status === 'disconnected'` 时显示红点。保留独立告警、溢出导航及短窗口键盘访问。
-- 固定读数仅保留在会话栏底部单行。收起的首页预览浮层有意不再重复显示固定读数；告警仍会显示，Activity 也仍提供摘要与详情。读数行复用 `data-web-shell-unified-footer` 以沿用紧凑 pill 与关怀模式规则；它不是宿主底栏 API。
+- 有数据且宿主允许 `daemonStatus` 入口时，桌面图标栏的 `DaemonResourcePills` 无需开启固定读数也支持悬停或聚焦看摘要、激活看详情。默认紧凑桌面图标栏中，栏内状态点仅在 Activity 上用黄点或红点表示资源压力；固定读数 pill 仍保留自身的告警配色。显式宿主底栏与移动布局沿用原有状态指示与告警。默认「更多」正常时无绿点，仅当 `connection.status === 'disconnected'` 时显示红点。保留独立告警、溢出导航及短窗口键盘访问。
+- 默认紧凑桌面布局中，固定读数仅保留在会话栏底部单行；显式宿主底栏内容和移动抽屉沿用原有水线位置。收起的首页预览浮层有意不再重复显示固定读数；告警仍会显示，Activity 也仍提供摘要与详情。读数行复用 `data-web-shell-unified-footer` 以沿用紧凑 pill 与关怀模式规则；它不是宿主底栏 API。
 
 ## 验收
 

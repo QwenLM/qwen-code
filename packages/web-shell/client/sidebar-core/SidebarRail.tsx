@@ -654,11 +654,9 @@ export function SidebarRail({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onFocusOutside={(event) => {
           // Radix sees Tab between virtual anchors as leaving the previous hint.
-          if (
-            (event.target instanceof Node &&
-              primaryRef.current?.parentElement?.contains(event.target)) ||
-            event.detail.originalEvent.composedPath()[0] === navigationHint
-          ) {
+          const path = event.detail.originalEvent.composedPath();
+          const rail = primaryRef.current?.parentElement;
+          if ((rail && path.includes(rail)) || path[0] === navigationHint) {
             event.preventDefault();
           }
         }}

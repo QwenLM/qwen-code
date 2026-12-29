@@ -120,24 +120,24 @@
   :global([data-web-shell-unified-footer])
   .groupSidebar {
   gap: 4px;
-  padding-inline: 0;
+  padding-inline: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar::-webkit-scrollbar {
+  display: none;
 }
 
 :global([data-web-shell-home-column])
   :global([data-web-shell-unified-footer])
   .groupSidebar
   .pill {
-  flex-basis: auto;
+  flex: 0 0 auto;
   padding-inline: 2px;
   font-size: var(--web-shell-text-2xs, 0.6875rem);
-}
-
-:global([data-web-shell-home-column])
-  :global([data-web-shell-unified-footer])
-  .groupSidebar
-  .pillLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 @media (pointer: coarse) {

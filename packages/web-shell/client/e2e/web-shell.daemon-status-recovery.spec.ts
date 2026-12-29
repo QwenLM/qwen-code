@@ -242,7 +242,7 @@ test('the hovered rail summary follows pressure changes without moving the point
   }
 });
 
-test('all three Japanese readings fit the narrow expanded dock', async ({
+test('all three Japanese readings fit the narrow expanded sidebar', async ({
   page,
   baseURL,
 }) => {
@@ -281,10 +281,78 @@ test('all three Japanese readings fit the narrow expanded dock', async ({
   );
   await page.goto('/?language=ja');
   const dock = page.locator('[data-web-shell-unified-footer]');
+  const group = dock.locator('[data-daemon-resource-pills]');
   const pills = dock.locator('[data-daemon-resource-pill]');
   await expect(dock).toHaveCSS('width', '219px');
   await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
   await page.evaluate(() => document.fonts.ready);
+  expect(await group.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  expect(
+    await pills.evaluateAll((buttons) =>
+      buttons.every(
+        (button) =>
+          button.scrollWidth <= button.clientWidth &&
+          Array.from(
+            button.querySelectorAll('span:not([aria-hidden="true"])'),
+          ).every((span) => span.scrollWidth <= span.clientWidth),
+      ),
+    ),
+  ).toBe(true);
+});
+
+test('three Japanese readings stay untruncated at extra-large care text', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+  const report = baseReport();
+  const gib = 1024 ** 3;
+  Object.assign(report.runtime, {
+    hostMemory: {
+      enabled: true,
+      level: 'ok',
+      scope: 'host',
+      source: 'meminfo',
+      usedBytes: 32 * gib,
+      availableBytes: 32 * gib,
+      totalBytes: 64 * gib,
+      usedRatio: 0.5,
+      sampledAtMs: 1000,
+    },
+    diskSpace: {
+      enabled: true,
+      level: 'ok',
+      sampledAtMs: 1000,
+      mounts: [],
+      headroom: {
+        minFreeBytes: 250 * gib,
+        minFreeTotalBytes: 1000 * gib,
+        minFreeRatio: 0.25,
+      },
+    },
+  });
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem('qwen-code-web-shell-sidebar-width', '276');
+    localStorage.setItem('qwen-code-web-shell-font-scale', 'xxlarge');
+    localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+  });
+  await page.goto('/?language=ja');
+  const group = page.locator(
+    '[data-web-shell-unified-footer] [data-daemon-resource-pills]',
+  );
+  const pills = page.locator(
+    '[data-web-shell-unified-footer] [data-daemon-resource-pill]',
+  );
+  await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
+  await page.evaluate(() => document.fonts.ready);
+  expect(await group.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
   expect(
     await pills.evaluateAll((buttons) =>
       buttons.every(

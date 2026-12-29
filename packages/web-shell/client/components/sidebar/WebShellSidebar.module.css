@@ -4904,7 +4904,11 @@ button.livePendingSession:hover {
   }
 }
 
-.sidebar.railLayout:not(.mobileOpen, :has(> [data-web-shell-unified-footer]))
+.sidebar.railLayout:not(
+    .mobileOpen,
+    .homePopover,
+    :has(> [data-web-shell-unified-footer])
+  )
   > .homeColumn {
   grid-area: 1 / 2 / -1 / 3;
   padding-bottom: 0;
@@ -4916,7 +4920,6 @@ button.livePendingSession:hover {
   flex-direction: column;
   gap: 4px;
   margin-inline: -12px;
-  padding-inline: 4px;
 }
 
 .railLayout .homeColumn:has(> .selectionActions) {

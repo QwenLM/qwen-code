@@ -1011,3 +1011,20 @@ describe('background status tag stylesheet contract', () => {
     );
   });
 });
+
+describe('desktop session readings layout contract', () => {
+  it('keeps collapsed home-preview padding while the home column spans rows', () => {
+    let spanning = '';
+    postcss.parse(sidebarCss).walkRules((rule) => {
+      rule.walkDecls('grid-area', (decl) => {
+        if (decl.value === '1 / 2 / -1 / 3') {
+          spanning = rule.selector.replace(/\s+/g, ' ');
+        }
+      });
+    });
+    expect(spanning).toContain('.homePopover');
+    expect(declsOf('.railLayout.homePopover .homeColumn').get('padding')).toBe(
+      '12px',
+    );
+  });
+});
