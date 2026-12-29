@@ -90,6 +90,7 @@ export const inboxAgentModelPoolSchema = z
     name: id,
     purpose: id,
     costTier: z.enum(INBOX_AGENT_MODEL_POOL_COST_TIERS),
+    allowFallback: z.boolean().optional(),
     members: z.array(inboxAgentModelPoolMemberSchema).min(1),
   })
   .refine((pool) => pool.members.some((member) => member.enabled))

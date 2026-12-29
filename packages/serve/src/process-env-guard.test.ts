@@ -226,6 +226,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-git/clone/worker.ts',
+    {
+      reason:
+        'The one-shot Clone worker receives the reserved checkout directory device and inode from its supervisor at launch, reads each once to bind the socket protocol, and spawns git with an explicitly rebuilt environment that never inherits them.',
+      accesses: { 'key:QWEN_CLONE_DEVICE': 1, 'key:QWEN_CLONE_INODE': 1 },
+    },
+  ],
+  [
     'packages/serve/src/workspace-git-read.ts',
     {
       reason:

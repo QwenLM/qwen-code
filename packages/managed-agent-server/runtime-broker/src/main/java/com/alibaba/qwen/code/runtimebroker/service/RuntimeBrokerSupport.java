@@ -227,6 +227,19 @@ final class RuntimeBrokerSupport {
         return new RuntimeBrokerException(409, code, message, false, cause);
     }
 
+    /** Whether the binding is the Runtime, in the named generation if any, that this Harness Session may use. */
+    static boolean ownsRuntime(RuntimeBindingRecord binding, Long generation, String harnessId) {
+        return binding != null && (generation == null || binding.getGeneration() == generation)
+                && (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        || harnessId.equals(binding.getRequest().getIsolationKey())
+                                && "session".equals(binding.getRequest().getScope().getIsolationClass()));
+    }
+
+    /** Whether the binding is the Runtime, in the named generation if any, that holds the extensions of this Harness Session. */
+    static boolean ownsExtensionRuntime(RuntimeBindingRecord binding, Long generation, RuntimeScope scope, String harnessId) {
+        return ownsRuntime(binding, generation, harnessId) && binding.getRequest().getScope().equals(scope);
+    }
+
     static RuntimeBrokerException unavailable(String code,
             String message) {
         return new RuntimeBrokerException(503, code, message, true);

@@ -169,6 +169,10 @@ export class ModRuntime {
   private tools = false;
   /** Why each Mod that did not load was left out, by plugin id. */
   failed: ReadonlyMap<string, string> = new Map();
+  private readonly skippedByPlugin = new Map<string, readonly string[]>();
+  /** The patterns of each Mod's hooks that never run, by plugin id. */
+  readonly skipped: ReadonlyMap<string, readonly string[]> =
+    this.skippedByPlugin;
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -280,10 +284,16 @@ export class ModRuntime {
             ? undefined
             : reply.operation;
         root.refresh();
+      } else if (reply.type === 'skipped') {
+        this.skippedByPlugin.set(reply.pluginId, reply.patterns);
       } else if (reply.type === 'log') {
         if (this.failure) return;
         try {
-          this.log({ text: reply.text, to: reply.to }, reply.plugin);
+          const { text, to, hookFailed } = reply;
+          this.log(
+            { text, to, ...(hookFailed && { hookFailed }) },
+            reply.plugin,
+          );
         } catch (error) {
           this.fail(error instanceof Error ? error : new Error(String(error)));
           void this.worker.terminate();
@@ -1050,6 +1060,11 @@ export class ModRuntime {
     this.tool?.controller.abort();
     this.root?.storeAbort.abort();
     this.pending?.({ type: 'error', message: this.failure.message });
+  }
+
+  /** Why the worker stopped for good, once it has. */
+  get stopped(): string | undefined {
+    return this.failure?.message;
   }
 
   private async request(

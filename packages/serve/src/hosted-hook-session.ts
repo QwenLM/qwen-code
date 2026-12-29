@@ -68,6 +68,7 @@ import {
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
   isBrokerOutage,
+  isRuntimeTerminated,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -269,13 +270,15 @@ const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
  * recomputed on every load of that configRevision, so a terminal release
  * tombstones the id a later load must re-acquire (R13-1). One builder for every
  * producer, so the predicate below cannot silently stop recognising an owner
- * the Harness still constructs.
+ * the Harness still constructs. The Broker ties an owner to one Runtime, so a
+ * bundle that `movedTo` another one names a new owner.
  */
 export function hostedConfigScopedOwnerId(
   sessionKey: ManagedSessionKey,
   configRevision: number,
+  movedTo?: string,
 ): string {
-  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision])}`;
+  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision, ...(movedTo === undefined ? [] : [movedTo])])}`;
 }
 
 /**
@@ -1074,13 +1077,16 @@ export class HostedHookSession {
       if (record.run.state === 'recovery_blocked') return true;
       if (record.resultRef || record.run.execution === 'not_started_proven')
         return false;
-      if (record.hookId === '__plan__') return true;
-      const marker = this.session.authority.extensionRecord(
-        'hook_execution',
-        record.occurrenceId,
-      );
-      return !marker || savedExecution(marker.record).resultRef === null;
+      return record.hookId === '__plan__' || !this.occurrenceSettled(record);
     });
+  }
+
+  private occurrenceSettled(record: HookExecution): boolean {
+    const marker = this.session.authority.extensionRecord(
+      'hook_execution',
+      record.occurrenceId,
+    );
+    return !!marker && savedExecution(marker.record).resultRef !== null;
   }
 
   /**
@@ -1252,6 +1258,7 @@ export class HostedHookSession {
     pin: ManagedHookCatalogPin,
     expectedRevision: number,
     signal?: AbortSignal,
+    preloadedCatalog?: ManagedHookCatalog,
   ): Promise<void> {
     signal?.throwIfAborted();
     const records =
@@ -1288,34 +1295,68 @@ export class HostedHookSession {
       })
     )
       throw new Error('Hook catalog revision must advance within its catalog.');
-    await waitForTurn(this.acquire(), signal);
-    const response = await waitForTurn(
-      this.broker.hookControl({
-        kind: 'hook-catalog',
-        sessionKey: this.key,
-        operationId,
-        pin,
-      }),
-      signal,
-    );
-    const catalog = response.catalog;
+    let catalog: ManagedHookCatalog | undefined;
+    if (preloadedCatalog !== undefined) {
+      if (
+        !preloadedCatalog ||
+        typeof preloadedCatalog !== 'object' ||
+        Array.isArray(preloadedCatalog) ||
+        !Array.isArray(preloadedCatalog.hooks) ||
+        preloadedCatalog.hooks.some(
+          (hook) =>
+            !hook ||
+            typeof hook !== 'object' ||
+            Array.isArray(hook) ||
+            typeof hook.hookId !== 'string' ||
+            typeof hook.eventName !== 'string' ||
+            !hook.config ||
+            typeof hook.config !== 'object' ||
+            Array.isArray(hook.config),
+        )
+      )
+        throw new Error('Hook catalog unavailable.');
+      catalog = preloadedCatalog;
+    } else {
+      await waitForTurn(this.acquire(), signal);
+      const response = await waitForTurn(
+        this.broker.hookControl({
+          kind: 'hook-catalog',
+          sessionKey: this.key,
+          operationId,
+          pin,
+        }),
+        signal,
+      );
+      if (response.state !== 'settled')
+        throw new Error('Hook catalog unavailable.');
+      catalog = response.catalog;
+    }
+    let catalogPin: ManagedHookCatalogPin;
+    try {
+      catalogPin = parseHostedHookPin({
+        catalogId: catalog?.catalogId,
+        catalogRevision: catalog?.catalogRevision,
+        definitionDigest: catalog?.definitionDigest,
+      });
+    } catch {
+      throw new Error('Hook catalog unavailable.');
+    }
     if (
-      response.state !== 'settled' ||
       !catalog ||
       catalog.hooks.some(
         (hook) => hook.async && hook.config.type === HookType.Prompt,
       ) ||
-      !isDeepStrictEqual(
-        parseHostedHookPin({
-          catalogId: catalog.catalogId,
-          catalogRevision: catalog.catalogRevision,
-          definitionDigest: catalog.definitionDigest,
-        }),
-        pin,
-      )
+      !isDeepStrictEqual(catalogPin, pin)
     )
       throw new Error('Hook catalog unavailable.');
     this.admitCatalog(catalog);
+    if (
+      preloadedCatalog !== undefined &&
+      expectedRevision > 0 &&
+      !this.lifecycleV2()
+    ) {
+      await waitForTurn(this.releaseEarlierOwners(false), signal);
+    }
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -2369,8 +2410,13 @@ export class HostedHookSession {
         return await broker.hookControl(operation, budgetMs, retrySignal);
       }
     } catch (cause) {
+      const operationId = record.hookExecutionId;
+      if (isRuntimeTerminated(cause))
+        return cancel || this.occurrenceSettled(record)
+          ? { operationId, state: 'settled', result: cancelledResult() }
+          : { operationId, state: 'outcome_unknown' };
       return {
-        operationId: record.hookExecutionId,
+        operationId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
         unanswered: isBrokerOutage(cause),

@@ -93,7 +93,7 @@ public class ManagedSessionModelConfigs {
     }
 
     static void validateInitialSelection(List<WebShellModelOption> catalog, boolean workspaceFilesEnabled,
-            String agentId, SessionModelConfig modelConfig, String modelId, String reasoningEffort,
+            SessionModelConfig modelConfig, String modelId, String reasoningEffort,
             boolean reasoningEffortSupported) {
         if (modelConfig != null && (modelId != null || reasoningEffort != null)) {
             throw new ManagedAgentException(400, "invalid_model_config",
@@ -109,15 +109,15 @@ public class ManagedSessionModelConfigs {
         if (modelId == null) {
             return;
         }
-        if (!"qwen-code".equals(agentId) || !workspaceFilesEnabled) {
+        if (!workspaceFilesEnabled) {
             throw new ManagedAgentException(400, "unsupported_model",
-                    "The model is not published for this Agent.");
+                    "Model selection requires Workspace files.");
         }
         WebShellModelOption option = catalog.stream()
                 .filter(candidate -> candidate.modelId().equals(modelId))
                 .findFirst()
                 .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
-                        "The model is not published for this Agent."));
+                        "The model is not published for this caller."));
         if (reasoningEffort != null) {
             if (!reasoningEffortSupported) {
                 throw new ManagedAgentException(409, "unsupported_feature",
