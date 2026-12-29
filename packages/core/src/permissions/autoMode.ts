@@ -17,7 +17,8 @@ import path from 'node:path';
 import type { Content } from '@google/genai';
 import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
-import { ApprovalMode, type Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import {
   getAllMemoryFilenames,

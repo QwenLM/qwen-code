@@ -7,7 +7,7 @@
 import type { Content, Part } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
 import { getSummaryTurns } from './chat-summary-state.js';
-import { isTurnResultRecordPayload } from './chatRecordingService.js';
+import { isTurnResultRecordPayload } from './chat-record-validators.js';
 import type {
   BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,

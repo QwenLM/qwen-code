@@ -27,6 +27,7 @@ import {
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { findGitRootWithin } from '../../managed-workspace-github-repo.js';
+import { fitsMetadata } from '../metadata.js';
 
 const pathSchema = z
   .string()
@@ -114,6 +115,7 @@ export type Context = {
   root: string;
   signal: AbortSignal;
   gitExecutable?: string;
+  metadataEntries?: ReadonlySet<string>;
 };
 type FileRow = {
   path: string;
@@ -178,7 +180,7 @@ type Plan =
     }
   | { operation: 'actual'; data: { v: 1; actual: Snapshot } };
 async function worker(
-  { root, signal, gitExecutable = '/usr/bin/git' }: Context,
+  { root, signal, gitExecutable = '/usr/bin/git', metadataEntries }: Context,
   input: Input,
   privateDir: string,
   planning?: z.infer<typeof phase>,
@@ -681,6 +683,21 @@ async function worker(
           (input.operation === 'stage' ? row.unstaged : row.staged),
       );
     }
+  }
+  if (metadataEntries && input.operation === 'commit') {
+    // Only ancestors of staged paths can introduce new trees, plus the root.
+    const trees = new Set(['']);
+    for (const { staged, path } of files) {
+      if (!staged) continue;
+      for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+        trees.add(path.slice(0, i));
+    }
+    if (!fitsMetadata(metadataEntries, trees.size + 1, branch))
+      throw new IndexError(503);
+  }
+  if (metadataEntries && input.operation === 'stage') {
+    const blobs = input.files.filter(({ path }) => snapshots.has(path));
+    if (!fitsMetadata(metadataEntries, blobs.length)) throw new IndexError(503);
   }
   if (planning === 'prepare') {
     const before = snapshot(head, initial.digest);
