@@ -32,6 +32,51 @@ describe('createExtensionGitClient', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  // Keep this as the first real-client test in the file: simple-git
+  // deduplicates SIMPLE_GIT_UNLISTED_CONFIG warnings per key in a
+  // module-scoped Set (not reset by vi.resetModules() for externalized
+  // dependencies), so running another pinned-networkConfig test first would
+  // mask regressions in the networkConfig allowConfig derivation.
+  it('does not emit SIMPLE_GIT_UNLISTED_CONFIG for pinned networkConfig or allowlisted argv config', async () => {
+    const emitWarningSpy = vi
+      .spyOn(process, 'emitWarning')
+      .mockImplementation(() => {});
+    try {
+      const git = createExtensionGitClient(realSimpleGit, {
+        baseDir: tempDir,
+        networkPolicy: 'public',
+        networkConfig: [
+          'http.curloptResolve=git.example.com:443:8.8.8.8',
+          'http.followRedirects=false',
+          'http.proxy=',
+          'protocol.allow=never',
+          'protocol.https.allow=always',
+        ],
+        allowConfig: ['core.symlinks'],
+      });
+
+      await expect(
+        git.raw(['-c', 'core.symlinks=true', '--version']),
+      ).resolves.toBeDefined();
+
+      const unlistedWarnings = emitWarningSpy.mock.calls.filter((call) => {
+        const args = call as readonly unknown[];
+        const optionsOrCode = args[1];
+        const codeArg = args[2];
+        const code =
+          typeof optionsOrCode === 'object' && optionsOrCode !== null
+            ? (optionsOrCode as { code?: string }).code
+            : typeof codeArg === 'string'
+              ? codeArg
+              : undefined;
+        return code === 'SIMPLE_GIT_UNLISTED_CONFIG';
+      });
+      expect(unlistedWarnings).toEqual([]);
+    } finally {
+      emitWarningSpy.mockRestore();
+    }
+  });
+
   it('runs authenticated Git commands with pinned network config', async () => {
     let spawned = false;
     const git = createExtensionGitClient(realSimpleGit, {
@@ -368,45 +413,5 @@ describe('createExtensionGitClient', () => {
       'protocol.https.allow',
       'core.symlinks',
     ]);
-  });
-
-  it('does not emit SIMPLE_GIT_UNLISTED_CONFIG for pinned networkConfig or allowlisted argv config', async () => {
-    const emitWarningSpy = vi
-      .spyOn(process, 'emitWarning')
-      .mockImplementation(() => {});
-    try {
-      const git = createExtensionGitClient(realSimpleGit, {
-        baseDir: tempDir,
-        networkPolicy: 'public',
-        networkConfig: [
-          'http.curloptResolve=git.example.com:443:8.8.8.8',
-          'http.followRedirects=false',
-          'http.proxy=',
-          'protocol.allow=never',
-          'protocol.https.allow=always',
-        ],
-        allowConfig: ['core.symlinks'],
-      });
-
-      await expect(
-        git.raw(['-c', 'core.symlinks=true', '--version']),
-      ).resolves.toBeDefined();
-
-      const unlistedWarnings = emitWarningSpy.mock.calls.filter((call) => {
-        const args = call as readonly unknown[];
-        const optionsOrCode = args[1];
-        const codeArg = args[2];
-        const code =
-          typeof optionsOrCode === 'object' && optionsOrCode !== null
-            ? (optionsOrCode as { code?: string }).code
-            : typeof codeArg === 'string'
-              ? codeArg
-              : undefined;
-        return code === 'SIMPLE_GIT_UNLISTED_CONFIG';
-      });
-      expect(unlistedWarnings).toEqual([]);
-    } finally {
-      emitWarningSpy.mockRestore();
-    }
   });
 });
