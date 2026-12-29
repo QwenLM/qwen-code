@@ -41,6 +41,7 @@ import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_JA } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_JA } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_JA } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_JA } from './care-mode/care-mode-messages.js';
@@ -808,7 +809,6 @@ ${v.url}`
   'gitWorktrees.unavailable': 'このワークスペースではGitを利用できません',
   'gitWorktrees.empty': 'ワークツリーなし',
   'gitWorktrees.noMatches': '一致するワークツリーがありません',
-  'gitWorktrees.filter': 'パスまたはブランチでフィルター',
   'gitWorktrees.newSession': '新しいワークツリーセッション…',
   'gitWorktrees.main': 'メイン',
   'gitWorktrees.current': 'このワークスペース',
@@ -4956,10 +4956,23 @@ ${v.url}`
   'contextUsage.compressUnavailable':
     'コンテキスト圧縮の権限を持つ、接続済みでアイドル状態のセッションが必要です。',
   'contextCompression.result': (v) =>
-    `コンテキストを圧縮しました ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
   'contextCompression.instructionsTruncated': (v) =>
     `圧縮の指示が次の長さに切り詰められました ${v?.max ?? ''} 文字。`,
   'contextCompression.noop': '圧縮は不要です。',
+  'timelineDivider.model': (v) => `モデル · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `モデル · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `モデルを切り替え中 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `モデルを切り替え中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `思考強度を変更中 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `思考強度を変更中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '再試行',
   'contextUsage.loadError': 'コンテキスト使用量の読み込みに失敗しました。',
   'contextUsage.previousReading':
@@ -6496,6 +6509,7 @@ ${v?.facts ?? ''}`,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
   ...DAEMON_CLEANUP_MESSAGES_JA,
+  ...DAEMON_LOGS_MESSAGES_JA,
   ...FONT_SCALE_MESSAGES_JA,
   ...WORKSPACE_HOOKS_MESSAGES_JA,
   ...CARE_MODE_MESSAGES_JA,

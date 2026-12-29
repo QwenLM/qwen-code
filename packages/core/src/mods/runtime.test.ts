@@ -132,6 +132,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
       ]);
       expect(logs).toContainEqual({
         to: 'debug',
+        hookFailed: true,
         text: expect.stringContaining('pinned event fields'),
       });
       expect(logs).toContainEqual({
@@ -167,6 +168,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
     });
     expect(logs).toContainEqual({
       to: 'debug',
+      hookFailed: true,
       text: expect.stringContaining('pinned event fields'),
     });
   });
@@ -401,32 +403,61 @@ describe('ModRuntime with the real QuickJS worker', () => {
     expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
   });
 
-  it('fails initialization for skipped hooks when the plugin opts in', async () => {
-    await expect(
-      ModRuntime.createGroup(
-        [
-          {
-            id: 'strict',
-            name: 'strict',
-            options: {},
-            unsupportedEvents: 'reject',
-            source: {
-              root: '/fixture',
-              entry: '/fixture/mod.js',
-              source: `export function register(on) {
+  it('names the skipped hooks whose event it does not know', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.calls', () => ({ deny: 'never' }));
+      on('ui.key', ($, e, next) => next(e));
+      on('ui.scroll', ($, e, next) => next(e));
+      on('session.start', async ($, e, next) => {
+        await $.command.register({name:'hello',description:'Hello'});
+        return next(e);
+      });
+      on('command.run', {command:'hello'}, () => ({text:'still works'}));
+    }`);
+    expect(logs).toEqual([
+      {
+        to: 'transcript',
+        text: 'Hooks for unsupported events will not run: tool.calls (unknown name), ui.key (unknown name), ui.scroll',
+      },
+    ]);
+    expect([...runtime.skipped.values()]).toEqual([
+      ['tool.calls (unknown name)', 'ui.key (unknown name)', 'ui.scroll'],
+    ]);
+    expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
+  });
+
+  it('leaves out a plugin with skipped hooks when it opts in', async () => {
+    const runtime = await ModRuntime.createGroup(
+      [
+        {
+          id: 'strict',
+          name: 'strict',
+          options: {},
+          unsupportedEvents: 'reject',
+          source: {
+            root: '/fixture',
+            entry: '/fixture/mod.js',
+            source: `export function register(on) {
                 on('turn.step', ($, e, next) => next(e));
+                on('ui.key', ($, e, next) => next(e));
                 on('prompt.submit', ($, e, next) => next(e));
                 on('session.start', ($, e, next) => next(e));
               }`,
-            },
           },
+        },
+      ],
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+    );
+    runtimes.push(runtime);
+    expect(runtime.failed).toEqual(
+      new Map([
+        [
+          'strict',
+          'Error: Mod events not supported: prompt.submit, turn.step, ui.key (unknown name)',
         ],
-        '/workspace',
-        (log) => logs.push(log),
-        signal(),
-      ),
-    ).rejects.toThrow(
-      'Mod strict: Mod events not supported: prompt.submit, turn.step',
+      ]),
     );
     expect(logs).toEqual([]);
   });
