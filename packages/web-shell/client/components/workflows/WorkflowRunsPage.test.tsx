@@ -582,12 +582,7 @@ describe('WorkflowRunsPage', () => {
       container.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent?.includes('Saved'));
     expect(savedTab?.getAttribute('aria-selected')).toBe('true');
-    // The rendered copy is 'The saved workflow could not be started.' —
-    // toContain is case-sensitive, and the capitalised form this used to
-    // check appears nowhere, so it passed even with the banner up.
-    expect(container.textContent).not.toContain(
-      'The saved workflow could not be started',
-    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('asks for a session instead of reporting a load failure on the welcome page', async () => {

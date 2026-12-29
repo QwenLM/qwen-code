@@ -2440,8 +2440,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workflowRuns.run': 'Run',
   'workflowRuns.starting': 'Starting…',
   'workflowRuns.runNamed': (v) => `Run ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed':
-    'The saved workflow could not be started. Refresh and try again.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          'No start was confirmed. Refresh the saved list, check workspace trust and look for an existing run.',
+        'workflowRuns.startInvalid':
+          'The workflow failed validation. Check its definition and inputs.',
+        'workflowRuns.startBusy':
+          'The session or service is busy. Wait for the current work to finish, then refresh.',
+        'workflowRuns.startAccess':
+          'Access denied. Check your sign-in and workspace permissions.',
+        'workflowRuns.startSession':
+          'The session is unavailable. Reconnect or open a session in this project.',
+        'workflowRuns.startTimeout':
+          'The start request timed out. The workflow may have started. Refresh and check Running and History before starting again.',
+        'workflowRuns.startUnknown':
+          'We could not confirm the start. Check your connection, then refresh and check Running and History before starting again.',
+      }),
   'scheduledTasks.reference.extension': 'Extensions',
   'scheduledTasks.reference.skill': 'Skills',
   'scheduledTasks.reference.mcp': 'MCP',

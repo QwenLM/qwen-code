@@ -1843,7 +1843,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workflowRuns.starting': 'جارٍ البدء…',
   'workflowRuns.runNamed': (v) => `تشغيل ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    'تعذر بدء سير العمل المحفوظ. حدّث وحاول مرة أخرى.',
+    'لم يتأكد بدء التشغيل. حدّث قائمة العناصر المحفوظة وتحقق من الثقة بمساحة العمل ومن وجود تشغيل سابق.',
+  'workflowRuns.startInvalid': 'فشل التحقق من سير العمل. راجع تعريفه ومدخلاته.',
+  'workflowRuns.startBusy':
+    'الجلسة أو الخدمة مشغولة. انتظر انتهاء العمل الحالي ثم حدّث القائمة.',
+  'workflowRuns.startAccess':
+    'رُفض الوصول. تحقق من تسجيل الدخول وأذونات مساحة العمل.',
+  'workflowRuns.startSession':
+    'الجلسة غير متاحة. أعد الاتصال أو افتح جلسة في هذا المشروع.',
+  'workflowRuns.startTimeout':
+    'انتهت مهلة الطلب. ربما بدأ سير العمل. حدّث البيانات وتحقق من «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnknown':
+    'تعذر تأكيد بدء التشغيل. تحقق من الاتصال ثم حدّث البيانات وراجع «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
   'scheduledTasks.reference.extension': 'الامتدادات',
   'scheduledTasks.reference.skill': 'المهارات',
   'scheduledTasks.reference.mcp': 'MCP',

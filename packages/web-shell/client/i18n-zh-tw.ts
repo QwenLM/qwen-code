@@ -2206,7 +2206,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workflowRuns.run': '執行',
   'workflowRuns.starting': '正在啟動…',
   'workflowRuns.runNamed': (v) => `執行 ${v?.name ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能啟動，請重新整理後重試。',
+  'workflowRuns.startFailed':
+    '未確認啟動。請重新整理已儲存清單，檢查工作區信任狀態，並確認是否已有執行記錄。',
+  'workflowRuns.startInvalid': '工作流驗證失敗。請檢查工作流定義和輸入參數。',
+  'workflowRuns.startBusy':
+    '工作階段或服務忙碌中。請等待目前工作結束後重新整理。',
+  'workflowRuns.startAccess': '存取遭拒。請檢查登入狀態和工作區權限。',
+  'workflowRuns.startSession':
+    '工作階段無法使用。請重新連線或在此專案中開啟工作階段。',
+  'workflowRuns.startTimeout':
+    '啟動要求逾時，工作流可能已啟動。請先重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnknown':
+    '無法確認是否已啟動。請檢查連線，重新整理並查看「執行中」和「歷史」，避免重複啟動。',
   'scheduledTasks.reference.extension': '擴充',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',

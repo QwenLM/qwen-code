@@ -2398,7 +2398,22 @@ export const ZH: Messages = {
   'workflowRuns.run': '运行',
   'workflowRuns.starting': '正在启动…',
   'workflowRuns.runNamed': (v) => `运行 ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能启动，请刷新后重试。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          '未确认启动。请刷新已保存列表，检查工作区信任状态，并确认是否已有运行记录。',
+        'workflowRuns.startInvalid':
+          '工作流校验失败。请检查工作流定义和输入参数。',
+        'workflowRuns.startBusy': '会话或服务正忙。请等待当前任务结束后刷新。',
+        'workflowRuns.startAccess': '访问被拒绝。请检查登录状态和工作区权限。',
+        'workflowRuns.startSession':
+          '会话不可用。请重新连接或在此项目中打开会话。',
+        'workflowRuns.startTimeout':
+          '启动请求超时，工作流可能已启动。请先刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnknown':
+          '无法确认是否已启动。请检查连接，刷新并核对「运行中」和「历史」，避免重复启动。',
+      }),
   'scheduledTasks.reference.extension': '扩展',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',

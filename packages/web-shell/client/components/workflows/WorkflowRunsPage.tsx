@@ -27,6 +27,11 @@ import { TasksStatusMessage } from '../messages/TasksStatusMessage';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import {
+  classifyWorkflowStartError,
+  WorkflowStartAlert,
+  type WorkflowStartError,
+} from './WorkflowStartAlert';
 import styles from './WorkflowRunsPage.module.css';
 
 type WorkflowTab = 'saved' | 'active' | 'history';
@@ -68,7 +73,8 @@ export function WorkflowRunsPage({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [startingName, setStartingName] = useState<string | null>(null);
-  const [startError, setStartError] = useState(false);
+  const [startError, setStartError] = useState<WorkflowStartError | null>(null);
+  const startGenerationRef = useRef(0);
   const [selectedWorkflow, setSelectedWorkflow] =
     useState<SavedWorkflow | null>(null);
   const [detailState, setDetailState] =
@@ -134,8 +140,9 @@ export function WorkflowRunsPage({
   }, [reload]);
 
   useEffect(() => {
+    startGenerationRef.current += 1;
     setStartingName(null);
-    setStartError(false);
+    setStartError(null);
     setSelectedWorkflow(null);
     setDetailState(null);
     setShowSource(false);
@@ -259,21 +266,25 @@ export function WorkflowRunsPage({
   const runSavedWorkflow = useCallback(
     async (workflow: SavedWorkflow) => {
       const sessionId = activeSessionIdRef.current;
+      const generation = ++startGenerationRef.current;
+      const isCurrent = () =>
+        activeSessionIdRef.current === sessionId &&
+        startGenerationRef.current === generation;
       setStartingName(workflow.name);
-      setStartError(false);
+      setStartError(null);
       try {
         const result = await actions.runSavedWorkflow(workflow.name);
-        if (activeSessionIdRef.current !== sessionId) return;
+        if (!isCurrent()) return;
         if (!result.started) {
-          setStartError(true);
+          setStartError('startFailed');
           return;
         }
         handleWorkflowRunStarted();
         await reload();
-      } catch {
-        if (activeSessionIdRef.current === sessionId) setStartError(true);
+      } catch (error: unknown) {
+        if (isCurrent()) setStartError(classifyWorkflowStartError(error));
       } finally {
-        if (activeSessionIdRef.current === sessionId) setStartingName(null);
+        if (isCurrent()) setStartingName(null);
       }
     },
     [actions, handleWorkflowRunStarted, reload],
@@ -337,10 +348,8 @@ export function WorkflowRunsPage({
           snapshot && (
             <>
               <TabsContent value="saved" className={styles.content}>
-                {startError && (
-                  <div className={styles.error} role="alert">
-                    {t('workflowRuns.startFailed')}
-                  </div>
+                {startError && snapshot.sessionId === connection.sessionId && (
+                  <WorkflowStartAlert error={startError} />
                 )}
                 {savedWorkflows.length === 0 ? (
                   <div className={styles.savedEmpty}>
