@@ -49,6 +49,20 @@ describe('PR dependency sidecar', () => {
     await setSessionPrDependency(path, delivery.url, null);
     expect(await readSessionPrs(path)).toEqual([delivery, sibling]);
   });
+  it('omits explicit dependencies from non-delivery projections', () => {
+    const bound = { ...delivery, dependsOnPrs: [upstream] };
+    expect(toSessionPrInfo(bound).dependsOnPrs).toEqual([upstream]);
+    for (const patch of [
+      { source: 'review' as const },
+      { role: 'review' as const },
+      { role: 'verify' as const },
+    ]) {
+      expect(
+        toSessionPrInfo({ ...bound, ...patch }).dependsOnPrs,
+      ).toBeUndefined();
+    }
+  });
+
   it('keeps the edge across refresh of the same binding only', async () => {
     await setSessionPrDependency(path, delivery.url, upstream.url);
     expect(
@@ -87,6 +101,8 @@ describe('PR dependency sidecar', () => {
       delivery.url,
       delivery.url.replace('/o/', '/O/'),
       'https://user@github.com/o/r/pull/4',
+      'https://GITHUB.COM/o/r/pull/4',
+      'https://github.com:443/o/r/pull/4',
       upstream.url + '?token=x',
       upstream.url + '/files',
       '3',
