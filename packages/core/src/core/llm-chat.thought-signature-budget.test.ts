@@ -411,6 +411,67 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(result).toBe(expected);
   });
 
+  it('keeps provider output above the text floor and adds wire-sent signature replay', () => {
+    const signature = 'gAAAAAB' + 's'.repeat(40_000);
+    const parts = [
+      {
+        text: 'x'.repeat(8_000),
+        thought: true as const,
+        thoughtSignature: signature,
+      },
+    ];
+    const recoveryUserContent = userText('continue');
+    const imageTokenEstimate = 1_200;
+    const result = computeRecoveryPromptEstimate({
+      recoveryUserContent,
+      lastResponseReportedUsage: true,
+      lastPromptTokenCount: 20_000,
+      lastOutputTokenCount: 5_000,
+      imageTokenEstimate,
+      authType: AuthType.USE_ANTHROPIC,
+      lastResponseOutputParts: parts,
+      getRecoveryContents: () => [],
+    });
+    const expected = estimatePromptTokens(
+      [],
+      recoveryUserContent,
+      20_000,
+      5_000 + Math.ceil(signature.length / 4),
+      imageTokenEstimate,
+      true,
+      AuthType.USE_ANTHROPIC,
+    );
+    expect(result).toBe(expected);
+  });
+
+  it('prices a textless wire-sent signature when the output count is placeholder 1', () => {
+    const signature = 'gAAAAAB' + 's'.repeat(40_000);
+    const recoveryUserContent = userText('continue');
+    const imageTokenEstimate = 1_200;
+    const result = computeRecoveryPromptEstimate({
+      recoveryUserContent,
+      lastResponseReportedUsage: true,
+      lastPromptTokenCount: 20_000,
+      lastOutputTokenCount: 1,
+      imageTokenEstimate,
+      authType: AuthType.USE_ANTHROPIC,
+      lastResponseOutputParts: [
+        { text: '', thought: true, thoughtSignature: signature },
+      ],
+      getRecoveryContents: () => [],
+    });
+    const expected = estimatePromptTokens(
+      [],
+      recoveryUserContent,
+      20_000,
+      1 + Math.ceil(signature.length / 4),
+      imageTokenEstimate,
+      true,
+      AuthType.USE_ANTHROPIC,
+    );
+    expect(result).toBe(expected);
+  });
+
   it('does not let a placeholder output_tokens=1 drop truncated visible output from the recovery prompt estimate', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;
@@ -712,7 +773,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(capturedMaxOutputs[2]!).toBeLessThan(40_000);
   });
 
-  it('does not count a wire-forwarded signature in the recovery output floor', async () => {
+  it('does not treat a wire-forwarded signature as output but prices its replay', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;
     const signature = 'gAAAAAB' + 's'.repeat(40_000);
@@ -766,7 +827,62 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     }
 
     expect(capturedMaxOutputs).toHaveLength(2);
-    expect(capturedMaxOutputs[1]!).toBeGreaterThan(30_000);
+    // Prompt 20_000 + output 2_000 + signature replay ~10_002 + recovery
+    // leaves roughly a 23K cap (not ~33K that ignores the replay, and not 1).
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(18_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(30_000);
+  });
+
+  it('prices a textless wire-sent signature when output usage is placeholder 1', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const signature = 'gAAAAAB' + 's'.repeat(40_000);
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk(
+              [{ text: 'hi', thought: true, thoughtSignature: signature }],
+              'MAX_TOKENS',
+              {
+                promptTokenCount: 20_000,
+                candidatesTokenCount: 1,
+                totalTokenCount: 20_001,
+              },
+            ),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 30_100,
+            candidatesTokenCount: 5,
+            totalTokenCount: 30_105,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([userText('earlier turn'), modelText('earlier reply')]);
+    chat.setLastPromptTokenCount(20_000);
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'continue' },
+      'textless-signature-placeholder-recovery',
+    )) {
+      // drain events
+    }
+
+    expect(capturedMaxOutputs).toHaveLength(2);
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(20_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(30_000);
   });
 
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {

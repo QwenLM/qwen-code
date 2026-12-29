@@ -199,6 +199,7 @@ export function hasReportedPromptUsage(
 interface LastAssistantOutputEstimate {
   lowerBound: number;
   conservative: number;
+  sentSignatureTokens: number;
 }
 
 function estimateResponseOutputTokens(
@@ -218,6 +219,16 @@ function estimateResponseOutputTokens(
     return rest;
   });
   let tokens = 0;
+  let sentSignatureTokens = 0;
+  for (const part of parts) {
+    if (
+      typeof part.thoughtSignature === 'string' &&
+      part.thoughtSignature.length > 0 &&
+      isThoughtSignatureSentOnWire(part, authType, baseUrl)
+    ) {
+      sentSignatureTokens += estimateContextTextTokens(part.thoughtSignature);
+    }
+  }
   for (const part of conservativeParts) {
     if (!part.inlineData && !part.fileData && typeof part.text === 'string') {
       tokens += estimateContextTextTokens(part.text);
@@ -248,6 +259,7 @@ function estimateResponseOutputTokens(
   return {
     lowerBound,
     conservative: Math.max(Math.ceil(tokens), lowerBound),
+    sentSignatureTokens,
   };
 }
 
@@ -325,6 +337,18 @@ export function computeRecoveryPromptEstimate(options: {
         recoveryUserContent,
         lastPromptTokenCount,
         lastAssistantOutput.conservative,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
+      );
+    }
+    if (lastAssistantOutput.sentSignatureTokens > 0) {
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
+        lastOutputTokenCount + lastAssistantOutput.sentSignatureTokens,
         imageTokenEstimate,
         true,
         authType,
