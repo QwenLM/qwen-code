@@ -475,7 +475,10 @@ describe('ManagedLocalOpsCard', () => {
   it('keeps polling for standalone runners when the ops status route returns 404', async () => {
     vi.useFakeTimers();
     let available = false;
+    let opsAvailable = false;
     const request = vi.fn(async (path: string) => {
+      if (opsAvailable && path === '/managed/local/ops/status')
+        return Response.json(makeStatus());
       if (path === '/v1/personal-workers/nodes') {
         return Response.json({
           nodes: available
@@ -510,6 +513,28 @@ describe('ManagedLocalOpsCard', () => {
       (button) => button.textContent === 'Drain runner',
     );
     expect(drain?.disabled).toBe(false);
+    const pause = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-pause-toggle]',
+    );
+    expect(pause).not.toBeNull();
+    await act(async () => pause!.click());
+    request.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(request).not.toHaveBeenCalled();
+    opsAvailable = true;
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-managed-local-ops-refresh]')!
+        .click(),
+    );
+    expect(container.querySelector('[data-managed-local-ops]')).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-managed-local-pause-toggle]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 
   it('renders localized Simplified Chinese copy cleanly', async () => {
