@@ -179,17 +179,21 @@ export interface ChannelWorkerSupervisor {
 export interface ChannelWorkerChild {
   pid?: number;
   killed?: boolean;
+  readonly connected?: boolean;
   stdout?: WorkerLogStream;
   stderr?: WorkerLogStream;
   send?(message: unknown, callback?: (err: Error | null) => void): boolean;
   kill(signal?: NodeJS.Signals | number): boolean;
   on(event: 'message', listener: (message: unknown) => void): this;
+  on(event: 'error', listener: (err: Error) => void): this;
+  removeListener(event: 'error', listener: (err: Error) => void): this;
   removeListener(event: 'message', listener: (message: unknown) => void): this;
   removeListener(
     event: 'exit',
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): this;
   once(event: 'message', listener: (message: unknown) => void): this;
+  once(event: 'close', listener: () => void): this;
   once(
     event: 'exit',
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
@@ -1159,12 +1163,15 @@ export function createChannelWorkerSupervisor(
     const registeredChannelLoopMcpSessions = new Set<string>();
     const activeChannelLoopMcpControls = new Set<string>();
     const sendToStartedChild: ChannelLoopMcpIpcSend = (message, callback) => {
-      if (child !== startedChild || !startedChild.send) {
+      if (
+        child !== startedChild ||
+        startedChild.connected === false ||
+        !startedChild.send
+      ) {
         throw new Error('Channel worker IPC is unavailable.');
       }
-      return callback
-        ? startedChild.send.call(startedChild, message, callback)
-        : startedChild.send.call(startedChild, message);
+      // Without a callback, Node emits async write failures on the child.
+      return startedChild.send(message, callback ?? (() => {}));
     };
     const sendChannelLoopMcpMessage = (
       sessionId: string,
@@ -1580,8 +1587,10 @@ export function createChannelWorkerSupervisor(
           failBeforeReady(startupError(snapshot.error ?? message));
         }
       }
+      let errorHandled = false;
       function settleError(err: Error) {
-        if (child !== startedChild || exitObserved) return;
+        if (child !== startedChild || exitObserved || errorHandled) return;
+        errorHandled = true;
         if (settled && ready) {
           snapshot = {
             ...snapshot,
@@ -1619,7 +1628,11 @@ export function createChannelWorkerSupervisor(
       startupTimer.unref();
       startedChild.on('message', handleMessage);
       startedChild.once('exit', settleExit);
-      startedChild.once('error', settleError);
+      startedChild.on('error', settleError);
+      // IPC errors can arrive after exit while the child's streams drain.
+      startedChild.once('close', () => {
+        startedChild.removeListener('error', settleError);
+      });
     });
   };
 

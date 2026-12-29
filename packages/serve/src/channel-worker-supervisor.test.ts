@@ -214,7 +214,7 @@ describe('createChannelWorkerSupervisor', () => {
       }),
     );
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[0]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'register-before-ready',
         ok: true,
@@ -226,6 +226,35 @@ describe('createChannelWorkerSupervisor', () => {
       channels: ['telegram'],
     });
     await started;
+    await supervisor.stop();
+  });
+
+  it('handles IPC failures until the worker exits without killing it twice', async () => {
+    const child = new FakeChild(false);
+    const supervisor = createChannelWorkerSupervisor({
+      cliEntryPath: '/repo/dist/index.js',
+      daemonUrl: 'http://127.0.0.1:4170',
+      workspace: '/workspace',
+      selection: { mode: 'all' },
+      spawnWorker: () => child,
+    });
+    const started = supervisor.start();
+    child.emit('message', { type: 'ready', channels: ['telegram'] });
+    await started;
+    const unregister = { type: 'channel_loop_mcp_unregister', sessionId: 's' };
+    child.emit('message', { ...unregister, id: 'a' });
+    await new Promise((resolve) => setImmediate(resolve));
+    child.send.mock.calls[0]![1]!(new Error('write EPIPE'));
+    child.emit('message', { ...unregister, id: 'b' });
+    Object.assign(child, { connected: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.send).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit('error', new Error('write EPIPE'));
+    expect(child.kill).toHaveBeenCalledOnce();
+    child.emit('error', new Error('write EPIPE'));
+    expect(child.kill).toHaveBeenCalledOnce();
+    child.emit('exit', null, 'SIGTERM');
     await supervisor.stop();
   });
 
@@ -272,7 +301,7 @@ describe('createChannelWorkerSupervisor', () => {
       sendMessage: expect.any(Function),
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[0]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'register-1',
         ok: true,
