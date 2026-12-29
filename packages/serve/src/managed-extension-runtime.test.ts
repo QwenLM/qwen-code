@@ -15,6 +15,7 @@ import express from 'express';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MANAGED_EXTENSION_RUNTIME_ROUTE,
   ManagedExtensionRuntime,
   registerManagedExtensionRuntimeRoutes,
   type ManagedExtensionRuntimeDependencies,
@@ -829,7 +830,7 @@ describe('content-only component degradation', () => {
     expect(warmed[0]!.directory).toContain(archive.digest);
   });
 
-  it('reclaims disk clones and persisted receipts when releaseSession runs after admission closes', async () => {
+  it('preserves shared workspace snapshots while reclaiming persisted receipts when releaseSession runs after admission closes', async () => {
     let admitted = true;
     const superseded: Array<{
       sessionId: string;
@@ -856,7 +857,11 @@ describe('content-only component degradation', () => {
         },
       ],
     };
-    await runtime.prepare('sess-rel', op1);
+    const prepared = await runtime.prepare('sess-rel', op1);
+    const snapshotRoot = prepared.packages[0]!.assetRoot;
+    expect(runtime.cache.isSharedSnapshot(archive.digest, snapshotRoot)).toBe(
+      true,
+    );
     await runtime.activate('sess-rel', op1.operationId);
 
     // Simulate WorkspaceActivations marking session inactive BEFORE invoking onRelease.
@@ -866,13 +871,122 @@ describe('content-only component degradation', () => {
     expect(superseded).toHaveLength(1);
     expect(superseded[0]!.sessionId).toBe('sess-rel');
     expect(superseded[0]!.ops).toContain(op1.operationId);
-    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
-    for (const root of superseded[0]!.roots) {
-      await expect(fs.access(root)).rejects.toThrow();
-    }
+    expect(superseded[0]!.roots).toEqual([]);
+    await expect(
+      runtime.cache.verifyMaterialized(archive.digest, snapshotRoot),
+    ).resolves.toBeUndefined();
     const sessionsDir = path.join(deps.directory, 'sessions');
     const remaining = await fs.readdir(sessionsDir).catch(() => []);
     expect(remaining).toEqual([]);
+  });
+
+  it('shares immutable workspace snapshots across sessions without per-session clones and preserves settings isolation', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('shared-snap');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const pin = {
+      extensionId: 'shared-snap',
+      packageRevision: 1,
+      packageDigest: archive.digest,
+    };
+    const opA = { ...command(), extensions: [pin] };
+    const opB = { ...command(), extensions: [pin] };
+    const preparedA = await runtime.prepare('sess-a', opA, {
+      baseMcpServers: [],
+      baseHookCatalog: null,
+      settings: { 'shared-snap': { SECRET: 'secret-a' } },
+    });
+    const preparedB = await runtime.prepare('sess-b', opB, {
+      baseMcpServers: [],
+      baseHookCatalog: null,
+      settings: { 'shared-snap': { SECRET: 'secret-b' } },
+    });
+    expect(preparedA.packages[0]!.assetRoot).toBe(
+      runtime.cache.snapshotPath(archive.digest),
+    );
+    expect(preparedB.packages[0]!.assetRoot).toBe(
+      preparedA.packages[0]!.assetRoot,
+    );
+    const cacheEntries = await fs.readdir(runtime.cache.directory);
+    expect(
+      cacheEntries.filter((entry) => entry.startsWith(`${archive.digest}-`)),
+    ).toEqual([]);
+
+    await runtime.activate('sess-a', opA.operationId);
+    await runtime.activate('sess-b', opB.operationId);
+    expect(
+      (await runtime.getToolContext('sess-a', 1, pin)).environment,
+    ).toMatchObject({
+      SECRET: 'secret-a',
+      QWEN_EXTENSION_ROOT: runtime.cache.snapshotPath(archive.digest),
+    });
+    expect(
+      (await runtime.getToolContext('sess-b', 1, pin)).environment,
+    ).toMatchObject({
+      SECRET: 'secret-b',
+      QWEN_EXTENSION_ROOT: runtime.cache.snapshotPath(archive.digest),
+    });
+
+    await runtime.releaseSession('sess-a');
+    expect(
+      await runtime.readAsset('sess-b', 1, 'shared-snap', 'asset.txt'),
+    ).toEqual({
+      path: 'asset.txt',
+      content: 'shared-snap',
+    });
+  });
+
+  it('reclaims legacy per-session clone directories on releaseSession when restored from a pre-upgrade receipt', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('legacy-clone');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const legacyClone = await runtime.cache.materialize(archive.digest);
+    const pin = {
+      extensionId: 'legacy-clone',
+      packageRevision: 1,
+      packageDigest: archive.digest,
+    };
+    const op = { ...command(), extensions: [pin] };
+    const sessionsDir = path.join(deps.directory, 'sessions');
+    await fs.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    const stateFile = path.join(
+      sessionsDir,
+      `${createHash('sha256').update('sess-legacy').digest('hex')}.json`,
+    );
+    const preparedFile = `${stateFile}.${createHash('sha256').update(op.operationId).digest('hex')}.prepared`;
+    await fs.writeFile(
+      preparedFile,
+      JSON.stringify({
+        ownerJournalId: 'in-memory',
+        command: op,
+        packages: [
+          {
+            pin,
+            assetRoot: legacyClone,
+            contributions: {
+              skills: [],
+              commands: [],
+              agents: [],
+              context: [],
+              mcpServers: {},
+              hooks: {},
+              settings: [],
+            },
+          },
+        ],
+        base: { baseMcpServers: [], baseHookCatalog: null },
+        mcpServers: [],
+        hookCatalog: null,
+      }),
+    );
+
+    const replayed = await runtime.prepare('sess-legacy', op);
+    expect(replayed.packages[0]!.assetRoot).toBe(legacyClone);
+    await runtime.activate('sess-legacy', op.operationId);
+    await runtime.releaseSession('sess-legacy');
+    await expect(fs.access(legacyClone)).rejects.toThrow();
   });
 
   it('repairs drifted materialized template directories during restoreMaterialized', async () => {
@@ -902,7 +1016,7 @@ describe('content-only component degradation', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('cleans up materialized roots and notifies onSuperseded when prepare stage throws', async () => {
+  it('notifies onSuperseded and preserves shared snapshots when prepare stage throws', async () => {
     const superseded: Array<{
       ops: readonly string[];
       roots: readonly string[];
@@ -934,10 +1048,13 @@ describe('content-only component degradation', () => {
     );
     expect(superseded).toHaveLength(1);
     expect(superseded[0]!.ops).toEqual([op.operationId]);
-    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
-    for (const root of superseded[0]!.roots) {
-      await expect(fs.access(root)).rejects.toThrow();
-    }
+    expect(superseded[0]!.roots).toEqual([]);
+    await expect(
+      runtime.cache.verifyMaterialized(
+        archive.digest,
+        runtime.cache.snapshotPath(archive.digest),
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it('schedules background prematerialization and warmCompile after upload, deduplicates, and drains on close', async () => {
@@ -1156,5 +1273,87 @@ describe('content-only component degradation', () => {
     expect(peak).toBe(4);
     expect(warmed).toHaveLength(6);
     await runtime.closeSkillSnapshots();
+  });
+
+  it('passes allowCreateDirectory to bindContext only on prepare operations', async () => {
+    const bindCalls: Array<{
+      sessionId: string;
+      allowCreateDirectory?: boolean;
+    }> = [];
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      bindContext: async (sessionId, _contextBinding, options) => {
+        bindCalls.push({
+          sessionId,
+          allowCreateDirectory: options?.allowCreateDirectory,
+        });
+      },
+    });
+    const app = express();
+    registerManagedExtensionRuntimeRoutes(
+      app,
+      {
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        token: 'secret-token',
+        leaseId: 'lease-1',
+        epoch: 1,
+      },
+      runtime,
+    );
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    const postControl = (operation: Record<string, unknown>) =>
+      fetch(`http://127.0.0.1:${port}${MANAGED_EXTENSION_RUNTIME_ROUTE.path}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer secret-token',
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+          'x-qwen-managed-lease-id': 'lease-1',
+          'x-qwen-managed-lease-epoch': '1',
+        },
+        body: JSON.stringify({
+          protocolVersion: 1,
+          sessionKey: {
+            tenantId: 'tenant-1',
+            workspaceId: 'workspace-1',
+            sessionId: 'sess-bind',
+          },
+          contextBinding: { cwdRelative: 'sessions/new' },
+          operation,
+        }),
+      });
+    try {
+      const statusRes = await postControl({ kind: 'extension-status' });
+      expect(statusRes.status).toBe(200);
+      const op = command();
+      const prepareRes = await postControl({
+        kind: 'extension-prepare',
+        operationId: op.operationId,
+        command: op,
+        expectedRevision: 0,
+        extensions: [],
+        baseMcpServers: [],
+        baseHookCatalog: null,
+      });
+      expect(prepareRes.status).toBe(200);
+      const activateRes = await postControl({
+        kind: 'extension-activate',
+        operationId: op.operationId,
+      });
+      expect(activateRes.status).toBe(200);
+      expect(bindCalls).toEqual([
+        { sessionId: 'sess-bind', allowCreateDirectory: undefined },
+        { sessionId: 'sess-bind', allowCreateDirectory: true },
+        { sessionId: 'sess-bind', allowCreateDirectory: undefined },
+      ]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
