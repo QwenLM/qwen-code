@@ -24,22 +24,31 @@ public final class WorkspaceGitMutations {
     public record Completion(boolean rejected, Map<String, Object> reply) { }
 
     /**
-     * Trusted LOCAL adapter. Require workspaceGitIndex:1 or workspaceGitRefs:1 on the selected worker,
-     * including reads. Only input goes on the wire; bind root and cancellation out of band. Never retry.
+     * Trusted LOCAL adapter. Require matching worker capabilities on the selected worker, including reads:
+     * workspaceGitIndex:1 and workspaceGitPlan (index), workspaceGitRefs:1 and workspaceGitRefsPlan (refs).
+     * Only input goes on the wire; bind root and cancellation out of band. Never retry.
+     * inspect and run return the inner {operation, data} envelope without protocolVersion or outer worker keys;
+     * inspect turns a worker workspace_git_unsupported error into ManagedAgentException(409, "workspace_git_unsupported").
      * begin opens a fresh thread-bound witness and returns its own execution ID without isolation.
-     * Never rebuild a witness from the journal. end closes the original attempt even if the claim fails.
+     * Never rebuild a witness from the journal. cancel is called on the same thread before any dispatch on a
+     * pre-dispatch rejection and must make any later dispatch impossible (for example Attempt.cancel()).
+     * end closes the original attempt on the same thread after every begin, even on failure; it must not throw.
      * inspect and prepare are read-only and synchronous (no surviving writers). prepare reserves a fresh
      * empty isolation domain and predicts exact W3 snapshots: head OID and SHA-256 symbolicRef/index/files/refs/config.
      * Refuse if prediction is impossible. No process may start in that domain until run.
-     * run revalidates version conditions at the write and returns the raw envelope or (true, empty map)
-     * for an explicit refusal. Throw on timeout, lost reply or uncertainty. proof supplies W3 evidence
-     * authenticated independently by the journal verifier: notDispatched for null isolationId, otherwise
-     * exited for the complete, sealed process tree. Observe actual state independently only after verification.
+     * For commit, fix one commitTime per executionId and reuse it for prepare (gitPlan top-level commitTime),
+     * run (input.commitTime) and actual so predicted and observed commit OIDs agree.
+     * run revalidates version conditions at the write and returns the {operation, data} envelope or (true, empty map)
+     * for an explicit refusal. Throw on timeout, lost reply or uncertainty. proof only reads current witness state
+     * to build W3 evidence authenticated independently by the journal verifier: notDispatched for a cancelled
+     * attempt with null isolationId, otherwise exited for the complete, sealed process tree. Never cancel inside
+     * proof. Observe actual state independently only after verification.
      */
     public interface Runner {
         Host host();
         Map<String, Object> inspect(Target target, Map<String, Object> input);
         Execution begin(String operationId, long generation, Host host, Target target);
+        void cancel(Execution claim);
         void end(Execution claim);
         Plan prepare(Execution claim, Path root, Map<String, Object> input);
         Completion run(Execution execution, Path root, Map<String, Object> input);
@@ -208,6 +217,7 @@ public final class WorkspaceGitMutations {
     private Entry reject(Entry current, Execution start, Target target, String fenceId) {
         Map<String, Object> proof;
         try {
+            runner.cancel(start);
             proof = verified(current, start, "notDispatched");
         } catch (RuntimeException uncertain) {
             journal.move(current, "blocked", Map.of(), NO_EFFECT);
