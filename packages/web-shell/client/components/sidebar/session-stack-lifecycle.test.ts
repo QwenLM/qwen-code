@@ -481,7 +481,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     expect(prompt).toContain(UPSTREAM_SHA);
   });
 
-  it('builds a stale prompt that rebases onto the upstream branch', () => {
+  it('builds a stale prompt that verifies the fetched tip before rebasing', () => {
     const { sessions, target } = stack({
       worktree: {
         slug: 'down',
@@ -493,7 +493,8 @@ describe('buildStackSyncFollowUpPrompt', () => {
     });
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain(`origin/feat/up`);
+    expect(prompt).toContain('git fetch origin feat/up');
+    expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
     expect(prompt).toContain(OTHER_SHA);
     expect(prompt).not.toContain('retarget');
@@ -615,7 +616,8 @@ describe('buildStackSyncFollowUpPrompt', () => {
     target.prs = [pr(12, { baseRefName: 'release/v1.2+hotfix' })];
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain('origin/release/v1.2+hotfix');
+    expect(prompt).toContain('git fetch origin release/v1.2+hotfix');
+    expect(prompt).toContain('FETCH_HEAD');
   });
 
   it('is deterministic across calls', () => {

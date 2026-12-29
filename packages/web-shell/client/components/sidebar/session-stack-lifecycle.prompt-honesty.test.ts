@@ -166,7 +166,7 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
     expect(step(prompt)).toBe(
-      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${UPSTREAM_SHA}^{commit} and git rev-parse --verify refs/remotes/origin/feat/up^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${UPSTREAM_SHA} to include it.`,
+      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${UPSTREAM_SHA}^{commit} and git rev-parse --verify FETCH_HEAD^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${UPSTREAM_SHA} to include it.`,
     );
     expect(prompt).toContain(
       'If either fails or their commit ids differ, stop and report.',
@@ -204,9 +204,8 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.state).toBe('upstream-updated-stale');
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
-    expect(prompt).toContain(
-      'git rev-parse --verify refs/remotes/origin/feat/up^{commit}',
-    );
+    expect(prompt).toContain('git rev-parse --verify FETCH_HEAD^{commit}');
+    expect(prompt).not.toContain('refs/remotes/origin/origin');
     expect(prompt).not.toContain('origin/origin');
   });
 

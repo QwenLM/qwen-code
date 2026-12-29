@@ -170,10 +170,10 @@ PR number, the branch, and the commit ids. It then gives five ordered steps:
    one). Stop and report if fetch fails.
 3. For a merged upstream, rebase onto the merged base and retarget the PR. For
    a stale upstream, first check that the clone is not shallow. When the prompt
-   names a branch, verify the fetched tip and the observed upstream commit
-   resolve to the same commit id (stop on failure or mismatch); then check that
-   the upstream commit is not already an ancestor of `HEAD`; only exit 1
-   permits a rebase onto that verified commit.
+   names a branch, verify `FETCH_HEAD` and the observed upstream commit resolve
+   to the same commit id (stop on failure or mismatch); then check that the
+   upstream commit is not already an ancestor of `HEAD`; only exit 1 permits a
+   rebase onto that verified commit.
 4. Run the targeted checks for the changed files.
 5. Report. No force-push without explicit human approval. No skipped conflict
    checks. Stop and list conflicting files on a conflict.

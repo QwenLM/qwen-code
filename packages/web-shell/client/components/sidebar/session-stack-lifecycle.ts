@@ -520,18 +520,28 @@ export function collectStackDownstream(
     const next = resolveStackUpstream(sessions, current);
     if (next) {
       excluded.add(next.sessionId);
-      if (!visited.has(next)) queue.push(next);
+      for (const entry of sameWorkspaceById.get(next.sessionId) ?? [next]) {
+        if (!visited.has(entry)) queue.push(entry);
+      }
     }
   }
-  const anchorUpstreams = new Set(
-    deriveSessionStacks(sessions).get(anchor.sessionId)?.upstreamSessionIds ??
-      [],
-  );
+  const stacks = deriveSessionStacks(sessions);
+  const stackUpstreams = new Set<string>([anchor.sessionId]);
+  const stackQueue = [anchor.sessionId];
+  while (stackQueue.length > 0) {
+    const id = stackQueue.pop()!;
+    for (const upstreamId of stacks.get(id)?.upstreamSessionIds ?? []) {
+      if (!stackUpstreams.has(upstreamId)) {
+        stackUpstreams.add(upstreamId);
+        stackQueue.push(upstreamId);
+      }
+    }
+  }
 
   const items: StackDownstream[] = [];
   for (const target of sessions) {
     if (excluded.has(target.sessionId)) continue;
-    if (anchorUpstreams.has(target.sessionId)) continue;
+    if (stackUpstreams.has(target.sessionId)) continue;
     if (target.workspaceCwd !== anchor.workspaceCwd) continue;
     const lifecycle = deriveStackLifecycle(sessions, target);
     if (!lifecycle || lifecycle.upstream.sessionId !== anchor.sessionId) {
@@ -657,7 +667,7 @@ export function buildStackSyncFollowUpPrompt(
       `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
     );
     step = upstreamRef
-      ? `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${headSha}^{commit} and git rev-parse --verify refs/remotes/origin/${upstreamRef}^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${headSha} to include it.`
+      ? `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${headSha}^{commit} and git rev-parse --verify FETCH_HEAD^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${headSha} to include it.`
       : `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${headSha}.`;
   }
   lines.push(

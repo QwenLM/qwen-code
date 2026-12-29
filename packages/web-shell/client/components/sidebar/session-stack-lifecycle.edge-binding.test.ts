@@ -338,6 +338,37 @@ describe('explicit session dependency', () => {
     expect(collectStackDownstream([a, u1, u2], a)).toEqual([]);
   });
 
+  it('excludes transitive upstreams across mixed evidence', () => {
+    const a = session('a', {
+      worktree: {
+        slug: 'a',
+        path: '/wt/a',
+        branch: 'feat/a-work',
+        baseBranch: 'feat/u2',
+      },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/a',
+          baseRefName: 'feat/u1',
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const u1 = session('u1', {
+      worktree: { slug: 'u1', path: '/wt/u1', branch: 'feat/u1' },
+      prs: [pr(12, { headRefName: 'feat/u1', baseRefName: 'main' })],
+    });
+    const u2 = session('u2', {
+      worktree: { slug: 'u2', path: '/wt/u2', branch: 'feat/u2' },
+      dependsOnSessionIds: ['y'],
+    });
+    const y = session('y', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, u1, u2, y], a)).toEqual([]);
+  });
+
   it('normalizes whitespace around PR base refs across both derivations', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },

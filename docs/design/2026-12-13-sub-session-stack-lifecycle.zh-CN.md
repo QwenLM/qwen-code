@@ -142,8 +142,8 @@ Prompt 在所有界面语言下都是英文。命令、ref 与停止条件必须
 2. 跑 `git fetch origin`（stale prompt 给出安全分支名时带上该分支）。fetch 失败
    即停下并汇报。
 3. 上游已合入时，rebase 到已合入的基线并 retarget PR；上游处于 stale 状态时，
-   先确认不是浅克隆；prompt 给出分支时，核对 fetch 后的分支 tip 与观测到的上游
-   提交解析为同一 commit id（失败或不一致即停止），再确认上游提交还不是 `HEAD`
+   先确认不是浅克隆；prompt 给出分支时，核对 `FETCH_HEAD` 与观测到的上游提交
+   解析为同一 commit id（失败或不一致即停止），再确认上游提交还不是 `HEAD`
    的祖先，只有退出码 1 才允许 rebase 到该已验证提交。
 4. 对改动文件跑定向验证。
 5. 汇报结果。未经人明确批准不得 force-push，不得跳过冲突检查；
