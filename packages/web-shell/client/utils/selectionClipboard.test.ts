@@ -902,6 +902,43 @@ describe('reply selection range at row edges', () => {
     expect(getReplySelectionRange(body)).toBeNull();
   });
 
+  it('rejects a clamp when the selected span crosses a readable live status inside the chrome', () => {
+    // The read-aloud error span renders inside the marked footer with
+    // role="status": it is content the user selected, not chrome, so the
+    // clamp must not end at the body edge and silently drop it.
+    const { body, line, footer } = agentRowFixture(false);
+    const error = document.createElement('span');
+    error.setAttribute('role', 'status');
+    error.textContent = 'Read aloud failed';
+    footer.append(error);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(error.firstChild! as Text, 4);
+    window.getSelection()!.addRange(range);
+    expect(getReplySelectionRange(body)).toBeNull();
+  });
+
+  it('still clamps a footer selection that ends before the live status', () => {
+    // The same footer with a selection that never reaches the live status
+    // clamps as before: only a selection through the status rejects.
+    const { body, line, footer, button } = agentRowFixture(false);
+    const error = document.createElement('span');
+    error.setAttribute('role', 'status');
+    error.textContent = 'Read aloud failed';
+    footer.append(error);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(button, 0);
+    window.getSelection()!.addRange(range);
+    const result = getReplySelectionRange(body);
+    expect(result).not.toBeNull();
+    expect(
+      result!.compareBoundaryPoints(Range.END_TO_END, fullBodyRange(body)),
+    ).toBe(0);
+  });
+
   it('rejects a leading boundary in an unmarked author span of the same row', () => {
     const { row, body, line } = rowFixture(false);
     const author = document.createElement('span');

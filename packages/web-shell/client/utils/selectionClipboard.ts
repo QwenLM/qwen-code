@@ -77,7 +77,10 @@ function otherMessageBody(node: Node): HTMLElement | null {
 // after the body, and resolve either to declared row chrome or to the
 // content-free position a triple-click parks a trailing edge at (offset 0
 // of the following block). Anything copyable in between — steps/details
-// text — rejects the clamp; a chrome-only gap does not.
+// text — rejects the clamp; a chrome-only gap does not. A readable live
+// status inside the chrome (the read-aloud error span, role="status") is
+// content the user selected, not chrome, so a selection through it rejects
+// the clamp as well.
 function trailingBoundaryClampsToBodyEdge(
   body: HTMLElement,
   range: Range,
@@ -103,6 +106,11 @@ function trailingBoundaryClampsToBodyEdge(
     element instanceof Element &&
     BLOCKS.test(element.tagName);
   if (!chrome && !contentFreeBlockStart) return false;
+  if (chrome) {
+    for (const live of chrome.querySelectorAll('[role="status"]')) {
+      if (range.intersectsNode(live)) return false;
+    }
+  }
   const gap = body.ownerDocument.createRange();
   gap.setStartAfter(body);
   if (chrome) gap.setEndBefore(chrome);
