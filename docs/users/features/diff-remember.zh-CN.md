@@ -18,7 +18,7 @@ Diff Remember 会在模型读取或编辑过的文件于磁盘上发生变化时
 
 也可以在 `/settings` 中打开 **Enable Diff Remember**。修改设置后需要重启 Qwen Code。
 
-该功能使用会话文件读取缓存，因此在 `fileReadCacheDisabled` 生效时（例如托管会话）不会启用。
+该功能使用会话文件读取缓存，因此在 `fileReadCacheDisabled` 生效时（例如托管会话）或工具通过执行环境运行时（例如容器子智能体 `QWEN_AGENT_EXECUTION_BACKEND` / `executionBackend: container` 或 SSH 工作区）不会启用。
 
 ## 行为
 
@@ -59,5 +59,6 @@ Note: /path/to/data.json changed on disk since you last read it. That's usually 
 
 - 不会跟踪 `grep` 结果以及任意的 shell 读写（`cat`、重定向、脚本）；通过 shell 工具执行的 `sed` 编辑会被跟踪。
 - 状态跟随会话文件读取缓存，在切换会话或工作目录时清空。
+- 通过执行环境（容器子智能体或 SSH 工作区）执行的工具调用不会被跟踪；在这些会话中 `diffRemember.enabled` 会报告为未启用。
 - 如果同时安装 `qwen-diff-reminder` 扩展，两套机制可能都会发送提醒；请只启用一个（设置 `diffRemember.enabled: false`，或禁用/移除扩展）。
 - 该功能与上下文压缩（compaction）后的自动重读提醒相互独立。

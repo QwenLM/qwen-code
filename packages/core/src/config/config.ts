@@ -1292,7 +1292,6 @@ export interface ConfigParameters {
    * from prior tool results. Defaults to false (cache active).
    */
   fileReadCacheDisabled?: boolean;
-  /** Opt-in file change reminders; see docs/users/features/diff-remember.md. */
   diffRememberEnabled?: boolean;
   fileFiltering?: {
     respectGitIgnore?: boolean;
@@ -3361,9 +3360,7 @@ export class Config {
       params.sessionExecutionEngine === 'managed' ||
       (params.fileReadCacheDisabled ?? false);
     this.diffRememberEnabled = params.diffRememberEnabled ?? false;
-    if (this.diffRememberEnabled && !this.fileReadCacheDisabled) {
-      this.getDiffRememberService();
-    }
+    if (this.getDiffRememberEnabled()) this.getDiffRememberService();
     this.outputLanguageFilePath = params.outputLanguageFilePath;
 
     this.fileFiltering = {
@@ -4101,9 +4098,7 @@ export class Config {
     ripgrepAvailability?: Promise<boolean>,
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
-    if (this.getDiffRememberEnabled()) {
-      this.getDiffRememberService();
-    }
+    if (this.getDiffRememberEnabled()) this.getDiffRememberService();
     await this.proxyDispatcherReady;
     if (options?.deferBackgroundScans) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
@@ -13625,7 +13620,11 @@ export class Config {
   }
 
   getDiffRememberEnabled(): boolean {
-    return this.diffRememberEnabled && !this.fileReadCacheDisabled;
+    return (
+      this.diffRememberEnabled &&
+      !this.fileReadCacheDisabled &&
+      !this.getExecutionEnvironment()
+    );
   }
 
   /** Bounded text snapshots; lazily installed per Config for child isolation. */

@@ -18,7 +18,7 @@ Add `diffRemember.enabled: true` to your user settings (`~/.qwen/settings.json`)
 
 You can also toggle **Enable Diff Remember** in `/settings`. Restart Qwen Code after changing the setting.
 
-The feature uses the session file-read cache, so it is inactive when `fileReadCacheDisabled` is active (for example, in managed sessions).
+The feature uses the session file-read cache, so it is inactive when `fileReadCacheDisabled` is active (for example, in managed sessions) or when tools run through an execution environment, such as container subagents (`QWEN_AGENT_EXECUTION_BACKEND` / `executionBackend: container`) or SSH workspaces.
 
 ## Behavior
 
@@ -59,5 +59,6 @@ Delivering the reminder updates the snapshot, so the next turn does not repeat i
 
 - `grep` results and arbitrary shell reads or writes (`cat`, redirections, scripts) are not tracked; `sed` edits made through the shell tool are tracked.
 - State follows the session file-read cache and is cleared when the session or working directory changes.
+- Tool calls executed through an execution environment (container subagents or SSH workspaces) are not tracked; `diffRemember.enabled` reports inactive in those sessions.
 - If you also install the `qwen-diff-reminder` extension, both features can emit reminders. Keep only one enabled (`diffRemember.enabled: false`, or disable/remove the extension).
 - This is separate from the automatic re-read reminder after context compaction.

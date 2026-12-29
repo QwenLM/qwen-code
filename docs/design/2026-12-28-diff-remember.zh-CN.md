@@ -25,6 +25,7 @@
 - 不处理上下文压缩后的自动重读提醒（issue #13273）。
 - 不跟踪任意的 shell 读写（`cat`、重定向）以及 `grep` 片段。
 - 不跨进程或跨会话持久化快照。
+- 不跨执行环境（容器子智能体、SSH 工作区）桥接 diff-remember 快照。
 
 ## 架构
 
@@ -36,7 +37,7 @@
 - `setObserver(observer)` 接收已接受的 `recordRead`、`recordWrite`、`invalidate`、`invalidateByPath`、`clear`、`dropEntries` 及淘汰通知。暂存操作只在 `FileReadCacheStage.commit()` 时通知，`discard()` 不通知。
 - `recordRead` / `recordWrite` 接受可选的 `snapshotContent` 或 `captureSnapshotFromDisk` 提示。现有工具调用点传入提示；`grepReadTracking` 不传入，因此 grep 不进入快照。
 
-不引入并行的路径/指纹跟踪器。当 `fileReadCacheDisabled` 为 true 时不存在缓存条目，Diff Remember 也不生效。
+不引入并行的路径/指纹跟踪器。当 `fileReadCacheDisabled` 为 true 时不存在缓存条目，Diff Remember 也不生效。当执行环境处于活动状态时（容器子智能体或 SSH 工作区）同样不生效，因为这些工具在父进程 `FileReadCache` 之外执行；v1 不跨该边界桥接快照。
 
 ### 有界文本快照
 
@@ -83,7 +84,7 @@
 - `at-path-mentions.test.ts` 与 CLI `atCommandProcessor.test.ts`：共享的 `@path` 解析规则。
 - `client.diff-remember.test.ts` 与 `client.diff-remember.flow.test.ts`：尾部历史追加顺序、先写历史后 commit、无提醒路径、历史写入失败时不 commit，以及完整 `sendMessageStream` 中 UserQuery 注入与 Cron/并发副查询排除。
 - `read-file.test.ts`、`write-file.test.ts`、`edit.test.ts` 中的工具测试：完整读取/写入/编辑向 observer 传递快照。
-- `config.test.ts` 与 `diff-remember-settings.test.ts`：opt-in 默认值、缓存禁用行为、新会话时清理快照。
+- `config.test.ts` 与 `diff-remember-settings.test.ts`：opt-in 默认值、缓存禁用与执行环境行为、新会话时清理快照。
 - E2E 场景：`.qwen/e2e-tests/2026-12-28-diff-remember.md`（本地计划：开启设置、编辑被跟踪文件、验证提醒与 stale 读取缓存行为）。
 
 ## 风险

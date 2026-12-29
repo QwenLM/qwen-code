@@ -25,6 +25,7 @@ After a user edits a file outside Qwen Code, the model keeps using the content f
 - Auto re-read reminders after context compaction (issue #13273).
 - Tracking arbitrary shell reads or writes (`cat`, redirections), or `grep` snippets.
 - Persisting snapshots across processes or sessions.
+- Bridging diff-remember snapshots across execution environments (container subagents, SSH workspaces).
 
 ## Architecture
 
@@ -36,7 +37,7 @@ After a user edits a file outside Qwen Code, the model keeps using the content f
 - `setObserver(observer)` receives accepted `recordRead`, `recordWrite`, `invalidate`, `invalidateByPath`, `clear`, `dropEntries`, and eviction notifications. Staged operations notify only on `FileReadCacheStage.commit()`, not `discard()`.
 - `recordRead` / `recordWrite` accept optional `snapshotContent` or `captureSnapshotFromDisk` hints. Existing tool call sites pass them; `grepReadTracking` does not, so grep stays excluded.
 
-No parallel path/fingerprint tracker is introduced. When `fileReadCacheDisabled` is true no entries exist and Diff Remember is inactive.
+No parallel path/fingerprint tracker is introduced. When `fileReadCacheDisabled` is true no entries exist and Diff Remember is inactive. It is also inactive when an execution environment is active (container subagents or SSH workspaces), because those tools execute outside the parent `FileReadCache`; snapshots are not bridged across that boundary in v1.
 
 ### Bounded text snapshots
 
@@ -83,7 +84,7 @@ A top-level `diffRemember.enabled` setting (boolean, default `false`, requires r
 - `at-path-mentions.test.ts` and the CLI `atCommandProcessor.test.ts`: shared `@path` parser rules.
 - `client.diff-remember.test.ts` and `client.diff-remember.flow.test.ts`: tail history append ordering, commit-after-history, no reminder path, no commit on history failure, and full `sendMessageStream` UserQuery injection with Cron/side-query exclusion.
 - Tool tests in `read-file.test.ts`, `write-file.test.ts`, and `edit.test.ts`: full-read/write/edit snapshot handoff to the observer.
-- `config.test.ts` and `diff-remember-settings.test.ts`: opt-in default, cache-disabled behavior, snapshot cleanup on new session.
+- `config.test.ts` and `diff-remember-settings.test.ts`: opt-in default, cache-disabled and execution-environment behavior, snapshot cleanup on new session.
 - E2E scenarios: `.qwen/e2e-tests/2026-12-28-diff-remember.md` (local plan; enable the setting, edit a tracked file, verify reminder and stale read-cache behavior).
 
 ## Risks

@@ -2901,7 +2901,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: false,
         description:
-          'Opt in to injecting a compact tail <system-reminder> with changed lines into the next model call when a tracked file changes on disk. Uses FileReadCache for tracking and a bounded text snapshot for diffs. Disabled by default while the feature is validated.',
+          'Opt in to injecting a compact tail <system-reminder> with changed lines into the next model call when a tracked file changes on disk. Uses FileReadCache for tracking and a bounded text snapshot for diffs. Inactive while the session file-read cache is disabled or an execution environment is active. Disabled by default while the feature is validated.',
         showInDialog: true,
       },
     },

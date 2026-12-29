@@ -2156,7 +2156,7 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "description": "Opt in to injecting a compact tail <system-reminder> with changed lines into the next model call when a tracked file changes on disk. Uses FileReadCache for tracking and a bounded text snapshot for diffs. Disabled by default while the feature is validated.",
+          "description": "Opt in to injecting a compact tail <system-reminder> with changed lines into the next model call when a tracked file changes on disk. Uses FileReadCache for tracking and a bounded text snapshot for diffs. Inactive while the session file-read cache is disabled or an execution environment is active. Disabled by default while the feature is validated.",
           "type": "boolean",
           "default": false
         }
