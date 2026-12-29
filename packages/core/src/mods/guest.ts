@@ -146,9 +146,12 @@ export const MOD_GUEST_FACTORY = String.raw`
     if (!registering) throw new Error('on() is only available during register()');
     if (typeof matcher === 'function' && handler === undefined) { handler = matcher; matcher = undefined; }
     const name = typeof event === 'string' ? event.replace(/^!/, '') : '';
-    // A known event Qwen does not run yet registers without ever matching.
+    const [, namespace, rest] = /^([a-z]+)\.(\w+|\*)$/.exec(name) ?? [];
+    // An event Qwen does not run, or does not know in a namespace it knows,
+    // registers without ever matching. A negated unknown name would instead
+    // hear every event, the misspelled one included.
     if (typeof event !== 'string' || event === '!*' || event.startsWith('!!') ||
-        !known.has(name) && name !== '*' && !(/^[a-z]+\.\*$/.test(name) && knownNamespaces.has(name.slice(0, -2)))) {
+        !known.has(name) && name !== '*' && !(knownNamespaces.has(namespace) && (rest === '*' || event === name))) {
       throw new Error('Mod event not supported: ' + event);
     }
     if (typeof handler !== 'function') throw new Error('Mod hook must be a function');

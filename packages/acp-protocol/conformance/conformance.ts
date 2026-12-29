@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ import {
 } from './daemon.js';
 import {
   callTool,
+  reply,
   startFakeModel,
   type FakeModel,
   type Step,
@@ -39,6 +41,17 @@ interface CaseContext {
   child: ChildUnderTest;
   /** A model answer that does this with the child's own tool. */
   act<A extends keyof Actions>(action: A, input: Actions[A]): Step;
+  /** Has the model take these steps in a turn of its own, and then end it. */
+  take(
+    sessionId: string,
+    steps: Step | Step[],
+    /** The prompt, without the marker of the steps. */
+    text?: string,
+  ): Promise<{
+    promptId: string;
+    /** What the model was sent last, the results of its tools included. */
+    told: string;
+  }>;
 }
 
 type Case = (context: CaseContext) => Promise<void>;
@@ -95,6 +108,13 @@ const run = (body: Case) =>
   body({
     daemon: daemon!,
     model: model!,
+    async take(sessionId, steps, text = 'Do it') {
+      const promptId = randomUUID();
+      const marker = model!.script(...[steps].flat(), reply('done'));
+      await daemon!.prompt(sessionId, `${text} ${marker}`, promptId);
+      const told = JSON.stringify(model!.requests(marker).at(-1)?.messages);
+      return { promptId, told };
+    },
     home: sandbox!.home,
     project: sandbox!.project,
     runtimeDir: sandbox!.runtimeDir,

@@ -10,8 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
 import {
   CI_META_READ_EXACT,
+  CI_META_READ_MARKDOWN,
   CI_META_READ_PREFIXES,
   CI_PROFILES,
+  GITHUB_CI_ONLY_FILES,
+  TEST_READ_MARKDOWN,
   classifyChangedFiles,
   isInertMarkdownFile,
   isJavaOnlyFile,
@@ -78,20 +81,32 @@ function isDirectCoreSourceChange({ status, filename }) {
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
 // Note: packages/core is deliberately NOT listed here — the sole core test that
-// reads packages/web-shell is targeted via EXTRA_TARGETED_TESTS below so
+// reads packages/web-shell is targeted via CROSS_WORKSPACE_SCAN_TESTS below so
 // upstream packages (acp-bridge, acp-protocol, sdk-typescript, channels/*) do
 // not transitively trigger the full Core suite.
 const EXTRA_REVERSE_EDGES = {
   'packages/web-shell': ['packages/cli', 'packages/serve'],
 };
 
-// Audited cross-package single-file unit tests executed when a workspace is in
-// the affected closure and the test's own workspace is not already running full.
-const EXTRA_TARGETED_TESTS = {
-  'packages/web-shell': [
-    'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
-  ],
-};
+// Audited cross-package filesystem scanners, run as targeted single-file tests
+// when a workspace they scan is in the affected closure and their own workspace
+// is not already running full. The file selector force-runs a scanner only
+// inside a workspace CI already scoped, but a serve-only closure never scopes
+// packages/core and a cli-only one never scopes packages/serve, so these need
+// the extra-test channel. `workspaces: null` walks every workspace.
+const CROSS_WORKSPACE_SCAN_TESTS = [
+  {
+    spec: 'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    workspaces: null,
+  },
+  {
+    // It also walks core and serve sources, but a closure holding either
+    // already scopes packages/serve. acp-bridge stays listed so the guard
+    // outlives serve's dependency on it.
+    spec: 'packages/serve:src/daemon-housekeeping.degradation.test.ts',
+    workspaces: ['packages/cli', 'packages/acp-bridge'],
+  },
+];
 
 // Non-`src/` test, E2E, and conformance directories owned by specific
 // workspaces.
@@ -104,6 +119,61 @@ const EXTRA_WORKSPACE_SOURCE_PREFIXES = {
     'integrations/external-context-mem0/test/',
   ],
 };
+
+// Exact product Vitest files that read each TEST_READ_MARKDOWN file from disk.
+// Guarded by a repo-wide fs-read drift test in pr-test-scope.test.mjs so any
+// new product test reading one of these Markdown files fails CI until mapped.
+export const TEST_READ_MARKDOWN_TARGETED_TESTS = {
+  '.github/pull_request_template.md': [
+    'packages/core:src/utils/github-pr-template.test.ts',
+  ],
+  'AGENTS.md': ['packages/cli:src/commands/review/load-rules.test.ts'],
+  'CLAUDE.md': [],
+  'docs/users/configuration/settings.md': [
+    'packages/cli:src/config/settings-docs-sync.test.ts',
+  ],
+  'integrations/generated-ui/README.md': [
+    'integrations/generated-ui:src/check.test.ts',
+    'integrations/generated-ui:src/contracts.test.ts',
+  ],
+  'integrations/generated-ui/skills/generated-ui/SKILL.md': [
+    'integrations/generated-ui:src/check.test.ts',
+    'integrations/generated-ui:src/contracts.test.ts',
+    'integrations/generated-ui:src/mcp.integration.test.ts',
+  ],
+  'integrations/test-failure-explorer/skills/test-failure-explorer/SKILL.md': [
+    'integrations/test-failure-explorer:src/mcp.integration.test.ts',
+  ],
+  'packages/managed-agent-server/AGENTS.md': [
+    'packages/cli:src/commands/review/load-rules.test.ts',
+  ],
+  'packages/web-shell/AGENTS.md': [
+    'packages/cli:src/commands/review/load-rules.test.ts',
+  ],
+};
+
+// Root Markdown files that are read by product Vitest suites (mapped above)
+// but NOT read from disk by any .github/scripts helper or scripts/tests suite.
+// Verified by the repo-wide fs-read drift guard in pr-test-scope.test.mjs.
+export const NO_CI_META_TEST_MARKDOWN = new Set(['AGENTS.md', 'CLAUDE.md']);
+
+function isScopedMarkdownPath(path) {
+  if (Object.hasOwn(TEST_READ_MARKDOWN_TARGETED_TESTS, path)) return true;
+  if (CI_META_READ_MARKDOWN.has(path)) return true;
+  return GITHUB_CI_ONLY_FILES.has(path) && /\.md$/i.test(path);
+}
+
+function collectScopedMarkdownExtraTests(paths) {
+  const extras = new Set();
+  for (const path of paths) {
+    if (Object.hasOwn(TEST_READ_MARKDOWN_TARGETED_TESTS, path)) {
+      for (const spec of TEST_READ_MARKDOWN_TARGETED_TESTS[path]) {
+        extras.add(spec);
+      }
+    }
+  }
+  return [...extras].sort();
+}
 
 const WEB_SHELL_E2E_CONFIG_FILES = new Set([
   'packages/web-shell/playwright.config.ts',
@@ -149,6 +219,7 @@ function isInertDocsEntry(entry) {
 function isNonTsIgnoredEntry(entry) {
   if (!isValidEntry(entry)) return false;
   const paths = entryPaths(entry);
+  if (paths.some((path) => TEST_READ_MARKDOWN.has(path))) return false;
   return paths.every(isJavaOnlyFile) || paths.every(isSatelliteOnlyFile);
 }
 
@@ -176,6 +247,7 @@ function isManifestPath(path) {
 }
 
 function needsCiMetaTestsForPath(path) {
+  if (NO_CI_META_TEST_MARKDOWN.has(path)) return false;
   if (!isProductTreePath(path)) return true;
   if (isManifestPath(path)) return true;
   if (CI_META_READ_EXACT.has(path)) return true;
@@ -251,16 +323,13 @@ function findOwningWorkspace(path, dirsBySpecificity) {
 function collectExtraTests(closure, affectedTestable, extraCandidates = []) {
   const runningFull = new Set(affectedTestable);
   const extras = new Set();
-  for (const dir of closure) {
-    for (const spec of EXTRA_TARGETED_TESTS[dir] ?? []) {
-      const ws = spec.slice(0, spec.indexOf(':'));
-      if (!runningFull.has(ws)) extras.add(spec);
-    }
+  const add = (spec) => {
+    if (!runningFull.has(spec.slice(0, spec.indexOf(':')))) extras.add(spec);
+  };
+  for (const { spec, workspaces } of CROSS_WORKSPACE_SCAN_TESTS) {
+    if (!workspaces || workspaces.some((dir) => closure.has(dir))) add(spec);
   }
-  for (const spec of extraCandidates) {
-    const ws = spec.slice(0, spec.indexOf(':'));
-    if (!runningFull.has(ws)) extras.add(spec);
-  }
+  for (const spec of extraCandidates) add(spec);
   return [...extras].sort();
 }
 
@@ -297,12 +366,28 @@ export function classifyPrTestScope(files, root) {
   }
 
   const allCodePaths = codeFiles.flatMap(entryPaths);
+  const runCiMetaTests = allCodePaths.some(needsCiMetaTestsForPath);
+
+  // Dedicated lightweight scope: PRs touching only audited test-read /
+  // CI-meta / helper-read Markdown (e.g. AGENTS.md + CONTRIBUTING.md,
+  // settings.md, pull_request_template.md) skip all 35 workspace unit suites
+  // and no-AK integration, running only the exact mapped product Vitest files
+  // via extra_tests (plus CI-meta tests when needed).
+  if (allCodePaths.every(isScopedMarkdownPath)) {
+    return {
+      run_ci_meta_tests: runCiMetaTests,
+      affected_workspaces: [],
+      extra_tests: collectScopedMarkdownExtraTests(allCodePaths),
+      skip_unit_tests: true,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    };
+  }
+
   // Some scripts/tests suites need dist, but none exercise the no-AK runtime.
   if (allCodePaths.every(isCiTestOrMetadata)) {
     return { ...failClosed, skip_no_ak_integration: true };
   }
-
-  const runCiMetaTests = allCodePaths.some(needsCiMetaTestsForPath);
 
   // Pure Java and satellite-tree files are tested by their dedicated workflows
   // and scripts/tests (kept active via run_ci_meta_tests), so ignore them when
@@ -321,6 +406,19 @@ export function classifyPrTestScope(files, root) {
   }
 
   const tsCodePaths = tsCodeFiles.flatMap(entryPaths);
+
+  // Also handle Java/satellite PRs mixed only with scoped Markdown (e.g.
+  // packages/managed-agent-server/AGENTS.md + a Java file).
+  if (tsCodePaths.every(isScopedMarkdownPath)) {
+    return {
+      run_ci_meta_tests: runCiMetaTests,
+      affected_workspaces: [],
+      extra_tests: collectScopedMarkdownExtraTests(tsCodePaths),
+      skip_unit_tests: true,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    };
+  }
 
   // Dedicated lightweight scope: web-shell Playwright E2E / config-only PRs
   // keep test_build + web_shell_e2e_smoke and skip unit suites + no-AK
@@ -359,14 +457,21 @@ export function classifyPrTestScope(files, root) {
   const { dirsBySpecificity, manifestsByDir, reverseDeps } =
     loadWorkspaceGraph(root);
 
-  // Separate web-shell E2E paths mixed with other workspace changes so adding a
-  // Playwright spec beside a serve/cli fix does not blow up workspace scoping.
-  const e2eExtraCandidates = [];
+  // Separate web-shell E2E and scoped Markdown paths mixed with other
+  // workspace changes so adding a Playwright spec or AGENTS.md/CONTRIBUTING.md
+  // edit beside a serve/cli fix does not blow up workspace scoping.
+  const extraCandidates = [];
   const workspacePaths = [];
   for (const path of tsCodePaths) {
     if (isWebShellE2ePath(path)) {
       if (WEB_SHELL_E2E_UNIT_TESTED_FILES.has(path)) {
-        e2eExtraCandidates.push(WEB_SHELL_MOCK_DAEMON_TEST);
+        extraCandidates.push(WEB_SHELL_MOCK_DAEMON_TEST);
+      }
+      continue;
+    }
+    if (isScopedMarkdownPath(path)) {
+      for (const spec of collectScopedMarkdownExtraTests([path])) {
+        extraCandidates.push(spec);
       }
       continue;
     }
@@ -439,10 +544,20 @@ export function classifyPrTestScope(files, root) {
 
   // Core has consumers outside the manifest closure. Let the file selector
   // inspect every testable workspace, so a missing selection also runs them all.
+  // Scoped Markdown and web-shell E2E paths are already handled outside the
+  // workspace scope (mapped extra_tests, Playwright lane), so they must not
+  // veto Core's direct-source eligibility: one AGENTS.md edit beside a Core fix
+  // used to fail this check and hand back the full suites it just scoped.
+  const coreScopeEntries = codeFiles.filter(
+    (entry) =>
+      !entryPaths(entry).some(
+        (path) => isScopedMarkdownPath(path) || isWebShellE2ePath(path),
+      ),
+  );
   const reachesCore = closure.has('packages/core');
   if (
     reachesCore &&
-    (!codeFiles.every(isDirectCoreSourceChange) ||
+    (!coreScopeEntries.every(isDirectCoreSourceChange) ||
       !manifestsByDir.get('packages/core')?.scripts?.['test:ci'])
   ) {
     return { ...failClosed, run_ci_meta_tests: runCiMetaTests };
@@ -470,8 +585,17 @@ export function classifyPrTestScope(files, root) {
   const extraTests = collectExtraTests(
     closure,
     affectedTestable,
-    e2eExtraCandidates,
+    extraCandidates,
   );
+  // The file selector can narrow an affected workspace to `selected` tests, so
+  // a mapped Markdown reader must stay in extra_tests even when its workspace
+  // is in the closure; `collectExtraTests` only treats the closure as full.
+  for (const path of tsCodePaths.filter(isScopedMarkdownPath)) {
+    for (const spec of TEST_READ_MARKDOWN_TARGETED_TESTS[path] ?? []) {
+      if (!extraTests.includes(spec)) extraTests.push(spec);
+    }
+  }
+  extraTests.sort();
 
   return {
     run_ci_meta_tests: runCiMetaTests,
