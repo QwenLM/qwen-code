@@ -465,6 +465,31 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(first).toEqual(firstSnapshot);
     expect(second).toEqual(secondSnapshot);
 
+    const third = deepFreeze(
+      makeDeltaEvent({
+        id: 3,
+        sessionId: 's1',
+        promptId: 'p1',
+        originatorClientId: 'c1',
+        text: 'baz',
+        serverTimestamp: 300,
+        extraEnvelopeMeta: { traceId: 'tr-1' },
+        extraContent: { annotations: [{ audience: ['user'] }] },
+      }),
+    );
+    const thirdSnapshot = structuredClone(third);
+
+    const foldedThree = mergeCoalescedDeltaEvents(merged, third);
+    expect(foldedThree.id).toBe(3);
+    expect(foldedThree._meta).toEqual({
+      traceId: 'tr-1',
+      serverTimestamp: 300,
+      firstEventId: 1,
+      coalescedCount: 3,
+    });
+    expect(extractText(foldedThree)).toBe('foobarbaz');
+    expect(third).toEqual(thirdSnapshot);
+
     const emitted: BridgeEvent[] = [];
     const coalescer = createSseDeltaCoalescer({
       windowMs: 12,

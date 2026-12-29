@@ -778,7 +778,7 @@ public final class DaemonSessionClient implements AutoCloseable {
                         if (eventId != null && eventId <= cursor) {
                             continue;
                         }
-                        if (eventId != null && eventId != cursor + 1) {
+                        if (eventId != null && !isContiguousEventId(event, cursor)) {
                             throw new DaemonProtocolException("SSE event ID gap: expected "
                                     + (cursor + 1) + " but received " + eventId);
                         }
@@ -1084,6 +1084,33 @@ public final class DaemonSessionClient implements AutoCloseable {
                 JsonSupport.optionalString(envelope, "promptId"),
                 JsonSupport.optionalString(envelope, "originatorClientId"),
                 metadata == null ? Collections.emptyMap() : metadata);
+    }
+
+    static boolean isContiguousEventId(DaemonEvent event, long cursor) {
+        Long eventId = event.getId();
+        if (eventId == null) {
+            return true;
+        }
+        if (eventId == cursor + 1) {
+            return true;
+        }
+        if (eventId <= cursor) {
+            return false;
+        }
+        Map<String, Object> metadata = event.getMetadata();
+        if (metadata == null || metadata.isEmpty()) {
+            return false;
+        }
+        Long firstEventId = JsonSupport.optionalPositiveLong(metadata,
+                "firstEventId", "SSE _meta");
+        Long coalescedCount = JsonSupport.optionalPositiveLong(metadata,
+                "coalescedCount", "SSE _meta");
+        if (firstEventId == null || coalescedCount == null) {
+            return false;
+        }
+        return firstEventId == cursor + 1
+                && coalescedCount >= 2
+                && eventId - firstEventId == coalescedCount - 1;
     }
 
     static void validateSseHeaders(HttpHeaders headers) {

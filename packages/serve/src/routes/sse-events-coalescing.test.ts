@@ -240,7 +240,11 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
       await pump.catch(() => {});
     });
 
-    const subscribe = async (subscriptionId: string, sessionId: string) => {
+    const subscribe = async (
+      subscriptionId: string,
+      sessionId: string,
+      opts?: { lastEventId?: number },
+    ) => {
       const res = await fetch(
         `${baseUrl}/events/multiplex/${streamId}/subscriptions`,
         {
@@ -253,6 +257,9 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
             subscriptionId,
             sessionId,
             workspace: '/work/primary',
+            ...(opts?.lastEventId !== undefined
+              ? { lastEventId: opts.lastEventId }
+              : {}),
           }),
         },
       );
@@ -621,6 +628,88 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
     expect((bEvents[bEvents.length - 1]!['event'] as { id?: number }).id).toBe(
       30,
     );
+
+    const sumCoalescedCounts = (frames: Array<Record<string, unknown>>) =>
+      frames.reduce((sum, frame) => {
+        const meta = (
+          frame['event'] as {
+            _meta?: { firstEventId?: number; coalescedCount?: number };
+            id?: number;
+          }
+        )._meta;
+        if (meta?.coalescedCount !== undefined) {
+          const id = (frame['event'] as { id?: number }).id!;
+          expect(meta.coalescedCount).toBeGreaterThanOrEqual(2);
+          expect(meta.firstEventId).toBe(id - meta.coalescedCount + 1);
+          return sum + meta.coalescedCount;
+        }
+        return sum + 1;
+      }, 0);
+
+    expect(
+      bEvents.some(
+        (f) =>
+          (f['event'] as { _meta?: { coalescedCount?: number } })._meta
+            ?.coalescedCount !== undefined,
+      ),
+    ).toBe(true);
+    expect(sumCoalescedCounts(aEvents)).toBe(60);
+    expect(sumCoalescedCounts(bEvents)).toBe(30);
+  });
+
+  it('preserves _meta.firstEventId/coalescedCount and reconciles replay_complete.replayedCount on /events/multiplex replay', async () => {
+    const bus = new EventBus(128, 16);
+    const { baseUrl } = await startRouteServer({
+      sessions: new Map([['sess-mux-replay', bus]]),
+      sseCoalesceWindowMs: 15,
+    });
+
+    for (const chunk of ['one-', 'two-', 'three-', 'four-', 'five']) {
+      publishTextDelta(bus, 'sess-mux-replay', 'p-replay', chunk);
+    }
+
+    const mux = await openMuxStream(baseUrl);
+    await mux.subscribe('sub-replay', 'sess-mux-replay', { lastEventId: 1 });
+    bus.close();
+
+    await vi.waitFor(() => {
+      expect(
+        mux.received.some((f) => f['type'] === 'mux_subscription_closed'),
+      ).toBe(true);
+    });
+
+    const muxEvents = mux.received.filter(
+      (f) => f['type'] === 'mux_event' && f['subscriptionId'] === 'sub-replay',
+    );
+    const replayComplete = muxEvents.find(
+      (f) => (f['event'] as { type?: string }).type === 'replay_complete',
+    );
+    expect(replayComplete).toBeDefined();
+    const replayedCount = (
+      replayComplete!['event'] as { data?: { replayedCount?: number } }
+    ).data?.replayedCount;
+    expect(replayedCount).toBe(4);
+
+    const deltaEvents = muxEvents.filter(
+      (f) => (f['event'] as { type?: string }).type === 'session_update',
+    );
+    expect(deltaEvents).toHaveLength(1);
+    const coalesced = deltaEvents[0]!['event'] as {
+      id?: number;
+      _meta?: { firstEventId?: number; coalescedCount?: number };
+    };
+    expect(coalesced.id).toBe(5);
+    expect(coalesced._meta?.firstEventId).toBe(2);
+    expect(coalesced._meta?.coalescedCount).toBe(4);
+    expect(extractText(coalesced)).toBe('two-three-four-five');
+
+    const accountedReplayedEvents = deltaEvents.reduce((sum, f) => {
+      const count =
+        (f['event'] as { _meta?: { coalescedCount?: number } })._meta
+          ?.coalescedCount ?? 1;
+      return sum + count;
+    }, 0);
+    expect(accountedReplayedEvents).toBe(replayedCount);
   });
 
   it('drops pending deltas on multiplex DELETE and suppresses queued ghost frames under shared drain backpressure', async () => {

@@ -100,6 +100,12 @@ function readFiniteNumber(value: unknown): number | undefined {
     : undefined;
 }
 
+function readPositiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
+}
+
 function parseCoalescableDelta(
   event: BridgeEvent,
 ): ParsedDeltaEvent | undefined {
@@ -169,7 +175,11 @@ function equalRecordsExcluding(
   return true;
 }
 
-const EXCLUDE_SERVER_TIMESTAMP = new Set(['serverTimestamp']);
+const EXCLUDE_COALESCER_ENVELOPE_META = new Set([
+  'serverTimestamp',
+  'firstEventId',
+  'coalescedCount',
+]);
 const EXCLUDE_UPDATE = new Set(['update']);
 const EXCLUDE_CONTENT = new Set(['content']);
 const EXCLUDE_TEXT = new Set(['text']);
@@ -198,7 +208,11 @@ function equalEnvelopeMeta(
   if (left === undefined && right === undefined) return true;
   const leftObj = left ?? {};
   const rightObj = right ?? {};
-  return equalRecordsExcluding(leftObj, rightObj, EXCLUDE_SERVER_TIMESTAMP);
+  return equalRecordsExcluding(
+    leftObj,
+    rightObj,
+    EXCLUDE_COALESCER_ENVELOPE_META,
+  );
 }
 
 /**
@@ -220,15 +234,16 @@ export function canCoalesceDeltaEvents(
   if (prev.originatorClientId !== next.originatorClientId) return false;
 
   if ((prev.id === undefined) !== (next.id === undefined)) return false;
-  // Require strictly contiguous IDs (`next.id === prev.id + 1`) so coalescing
-  // never folds across a real upstream gap and `_meta.firstEventId..id` stays
-  // an exact contiguous range of source events.
-  if (
-    prev.id !== undefined &&
-    next.id !== undefined &&
-    next.id !== prev.id + 1
-  ) {
-    return false;
+  // Require strictly contiguous IDs (`nextFirstId === prev.id + 1`) so
+  // coalescing never folds across a real upstream gap and `_meta.firstEventId..id`
+  // stays an exact contiguous range of source events (including when folding
+  // already-coalesced frames via `mergeCoalescedDeltaEvents`).
+  if (prev.id !== undefined && next.id !== undefined) {
+    const nextFirstId =
+      readPositiveInteger(next._meta?.['firstEventId']) ?? next.id;
+    if (nextFirstId !== prev.id + 1) {
+      return false;
+    }
   }
 
   if (
@@ -381,6 +396,12 @@ export function mergeCoalescedDeltaEvents(
     readFiniteNumber(prev._meta?.['serverTimestamp']),
     next._meta,
   );
+  const firstEventId =
+    prev.id !== undefined
+      ? (readPositiveInteger(prev._meta?.['firstEventId']) ?? prev.id)
+      : undefined;
+  const prevCount = readPositiveInteger(prev._meta?.['coalescedCount']) ?? 1;
+  const nextCount = readPositiveInteger(next._meta?.['coalescedCount']) ?? 1;
 
   return buildMergedDeltaEvent(
     prev,
@@ -388,8 +409,8 @@ export function mergeCoalescedDeltaEvents(
     maxId,
     latestServerTimestamp,
     prevParsed.text + nextParsed.text,
-    prev.id,
-    2,
+    firstEventId,
+    prevCount + nextCount,
   );
 }
 

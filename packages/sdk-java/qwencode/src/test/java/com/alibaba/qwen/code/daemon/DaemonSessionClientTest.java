@@ -716,6 +716,44 @@ class DaemonSessionClientTest {
     }
 
     @Test
+    void acceptsCoalescedDeltaWithValidProvenanceAndAdvancesCursor() {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":0}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        coalescedTextEvent(2, 1, 2, "hello world")
+                                + terminalEvent(3)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            assertEquals("hello world", session.promptText("go"));
+        }
+    }
+
+    @Test
+    void failsClosedWhenCoalescedDeltaProvenanceIsInconsistent() {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":0}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        coalescedTextEvent(4, 1, 2, "bad-range")
+                                + terminalEvent(5)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            PromptOutcomeIndeterminateException failure = assertThrows(
+                    PromptOutcomeIndeterminateException.class,
+                    () -> session.promptText("go"));
+            assertInstanceOf(DaemonProtocolException.class,
+                    failure.getCause().getCause());
+        }
+    }
+
+    @Test
     void malformedTextChunkCannotBecomeTruncatedSuccess() {
         server.createContext("/session/session-1/prompt", exchange ->
                 sendJson(exchange, 202,
@@ -3114,6 +3152,18 @@ class DaemonSessionClientTest {
         return "id: " + id + "\nevent: session_update\ndata: {\"id\":" + id
                 + ",\"v\":1,\"type\":\"session_update\","
                 + "\"promptId\":\"prompt-1\",\"data\":{\"sessionId\":"
+                + "\"session-1\",\"update\":{\"sessionUpdate\":"
+                + "\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+                + "\"text\":\"" + text + "\"}}}}\n\n";
+    }
+
+    private static String coalescedTextEvent(long id, long firstEventId,
+            long coalescedCount, String text) {
+        return "id: " + id + "\nevent: session_update\ndata: {\"id\":" + id
+                + ",\"v\":1,\"type\":\"session_update\","
+                + "\"promptId\":\"prompt-1\",\"_meta\":{\"firstEventId\":"
+                + firstEventId + ",\"coalescedCount\":" + coalescedCount
+                + "},\"data\":{\"sessionId\":"
                 + "\"session-1\",\"update\":{\"sessionUpdate\":"
                 + "\"agent_message_chunk\",\"content\":{\"type\":\"text\","
                 + "\"text\":\"" + text + "\"}}}}\n\n";
