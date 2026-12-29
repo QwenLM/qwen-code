@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { utimes } from 'node:fs/promises';
+import { stat, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -77,15 +77,24 @@ describe('Code Mode text pages', () => {
   }
 
   it.each([24990, 25000])(
-    'keeps the complete truncation marker after %i characters',
+    'keeps the ten-character minimum preview only for direct reads after %i characters',
     async (length) => {
-      const source = 'x'.repeat(length) + '\n' + 'y'.repeat(20);
+      const prefix = 'x'.repeat(length) + '\n';
+      const source = prefix + 'y'.repeat(20);
       root = await createTmpDir({ 'data.txt': source });
-      const result = await processSingleFileContent(
-        join(root, 'data.txt'),
-        makeFakeConfig({ targetDir: root, cwd: root }),
+      const path = join(root, 'data.txt');
+      const config = makeFakeConfig({ targetDir: root, cwd: root });
+      const direct = await processSingleFileContent(path, config);
+      expect(direct.llmContent).toBe(
+        prefix + 'y'.repeat(10) + '... [truncated]',
       );
-      expect(result.llmContent).toMatch(/\.\.\. \[truncated\]$/);
+      const page = await runWithCodeModeFields(() =>
+        processSingleFileContent(path, config, {
+          codeModeTextBudget: CODE_MODE_MAX_OUTPUT_CHARS - 512,
+        }),
+      );
+      expect(page.llmContent).toBe(prefix + '... [truncated]');
+      expect(page.codeModeData).toEqual({ fields: { rawText: source } });
     },
   );
 
@@ -413,11 +422,21 @@ describe('Code Mode text pages', () => {
     expect(result).not.toHaveProperty('lastLineIncomplete');
   });
 
+  it('omits both raw fields when the first line exceeds the raw page budget', async () => {
+    const page = await reader('x'.repeat(CODE_MODE_MAX_OUTPUT_CHARS));
+    const result = await page(0);
+    expect(result.output).toContain('... [truncated]');
+    expect(result).not.toHaveProperty('rawText');
+    expect(result).not.toHaveProperty('lastLineIncomplete');
+    expect(result).not.toHaveProperty('nextOffset');
+  });
+
   it('falls back to an ordinary read when JSON escaping exceeds the raw budget', async () => {
     const source = '\u0001'.repeat(17_000) + '\ntail-line\nmore\n';
     const page = await reader(source);
     const result = await page(0);
     expect(result).not.toHaveProperty('rawText');
+    expect(result).not.toHaveProperty('lastLineIncomplete');
     expect(result.output).toContain('tail-line\nmore');
     expect(result.truncated).toBe(false);
   });
@@ -434,15 +453,38 @@ describe('Code Mode text pages', () => {
     expect(JSON.parse(rawText as string)).toEqual(JSON.parse(source));
   });
 
+  it('bypasses and evicts the cached direct read for a signature-only nested read', async () => {
+    const source = 'hello\nworld';
+    root = await createTmpDir({ 'data.txt': source });
+    const path = join(root, 'data.txt');
+    const config = makeFakeConfig({ targetDir: root, cwd: root });
+    const tool = new ReadFileTool(config);
+    const read = () =>
+      tool.build({ file_path: path }).execute(new AbortController().signal);
+    const stats = await stat(path);
+    const cached = () => config.getFileReadCache().check(stats);
+
+    expect((await read()).llmContent).toBe(source);
+    expect(cached()).toMatchObject({
+      state: 'fresh',
+      entry: { readResidentInHistory: true, lastReadCacheable: true },
+    });
+    expect(await runWithCodeModeFields(read)).toMatchObject({
+      llmContent: source,
+      codeModeData: { fields: { rawText: source } },
+    });
+    expect(cached()).toMatchObject({
+      state: 'fresh',
+      entry: { readResidentInHistory: false },
+    });
+    expect((await read()).llmContent).toBe(source);
+  });
+
   it('preserves raw pages for repeated signature-only nested reads', async () => {
     const page = await reader('[\n  1,\n  2\n]\n', undefined, true);
     const first = await page(0, 1);
-    const second = await page(0, 1);
-    const firstRawText = 'rawText' in first ? first.rawText : undefined;
-    const firstNextOffset =
-      'nextOffset' in first ? first.nextOffset : undefined;
-    expect(second).toHaveProperty('rawText', firstRawText);
-    expect(second).toHaveProperty('nextOffset', firstNextOffset);
-    expect(second.output).not.toContain('Wasted call');
+    expect(first).toMatchObject({ rawText: '[', nextOffset: 1 });
+    expect(first.output).not.toContain('Wasted call');
+    expect(await page(0, 1)).toEqual(first);
   });
 });

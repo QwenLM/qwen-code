@@ -506,20 +506,50 @@ describe('CodeModeOnly exposure', () => {
     ).toContain('fresh isolated');
   });
 
+  const rawSignature = 'rawText?: string; truncated?: boolean';
+
   it('omits the paging example when a different tool binds as tools.read_file', () => {
     const other = Object.assign(new MockTool({ name: 'read-file' }), {
-      codeModeOutputSchema: { type: 'string' },
+      codeModeResultSignature: rawSignature,
     });
     const bindings = planCodeModeBindings(
       [other, new MockTool({ name: 'read_file' })],
       () => false,
     );
     const description = buildExecDescription(bindings, true);
-    expect(description).toMatch(
-      /tools\.read_file\(args:.*structuredContent\?: string/,
-    );
+    expect(description).toMatch(/tools\.read_file\(args:.*rawText\?: string/);
     expect(description).not.toContain('file.rawText');
   });
+
+  it('omits the paging example when the reader has a different JavaScript name', () => {
+    const bindings = plan('read_file');
+    bindings.bindings[0].codeModeResultSignature = rawSignature;
+    bindings.bindings[0].jsName = 'other_reader';
+    expect(buildExecDescription(bindings, true)).not.toContain('file.rawText');
+  });
+
+  it.each([
+    {
+      override: { codeModeOutputSchema: { type: 'string' } },
+      field: 'structuredContent?: string',
+    },
+    {
+      override: { codeModeResultKind: 'paths' as const },
+      field: 'paths: string[]',
+    },
+  ])(
+    'omits the paging example when $field overrides the raw signature',
+    ({ override, field }) => {
+      const tool = Object.assign(new MockTool({ name: 'read_file' }), {
+        codeModeResultSignature: rawSignature,
+        ...override,
+      });
+      const bindings = planCodeModeBindings([tool], () => false);
+      const description = buildExecDescription(bindings, true);
+      expect(description).toContain(field);
+      expect(description).not.toContain('file.rawText');
+    },
+  );
 
   it.each([undefined, 'startLine?: number', 'rawTextLength?: number'])(
     'omits the paging example without a rawText field (%s)',
