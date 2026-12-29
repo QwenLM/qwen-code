@@ -336,6 +336,33 @@ describe('evaluatePermissionFlow', () => {
     expect(result.requiresUserInteraction).toBe(false);
   });
 
+  it('reads a workspace on a network path without forcing interaction', async () => {
+    const workspace = '/net/host/share/repo';
+    const config = mockConfig({
+      getApprovalMode: () => ApprovalMode.AUTO,
+      getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+      getWorkspaceContext: vi.fn().mockReturnValue({
+        isPathWithinWorkspace: (p: string) => p.startsWith(`${workspace}/`),
+      }),
+    });
+    const read = (filePath: string) =>
+      evaluatePermissionFlow(
+        config,
+        mockInvocation({
+          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+        }),
+        ToolNames.READ_FILE,
+        { file_path: filePath },
+      );
+    const inside = await read(`${workspace}/src/a.ts`);
+    expect(inside.finalPermission).toBe('allow');
+    expect(inside.requiresUserInteraction).toBe(false);
+    // The same share outside the workspace still needs a human.
+    const outside = await read('/net/host/other/secret.txt');
+    expect(outside.finalPermission).toBe('ask');
+    expect(outside.requiresUserInteraction).toBe(true);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'does not treat POSIX double-slash local paths as network reads',
     async () => {

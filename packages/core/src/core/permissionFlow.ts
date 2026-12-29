@@ -297,7 +297,13 @@ export async function evaluatePermissionFlow(
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
-      readPaths.some((readPath) => isNetworkReadPath(readPath)));
+      readPaths.some(
+        (readPath) =>
+          isNetworkReadPath(readPath) &&
+          // A checkout on a share or an automount is the user's own workspace:
+          // only a network read outside it forces a confirmation.
+          !config.getWorkspaceContext?.().isPathWithinWorkspace(readPath),
+      ));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'
       ? 'ask'

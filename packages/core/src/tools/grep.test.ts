@@ -658,6 +658,18 @@ describe('GrepTool', () => {
       expectDashGuard('grep'),
     );
 
+    // A git pathspec picks its own root, so a filter that climbs out of the
+    // approved search directory must never reach git grep.
+    it('keeps a root-escaping pathspec away from git grep', async () => {
+      await grepTool
+        .build({ path: 'sub', pattern: 'world', glob: '../fileA.txt' })
+        .execute(abortSignal);
+
+      for (const args of argsFor('git').filter((a) => a[4] === 'grep')) {
+        expect(args).not.toContain('../fileA.txt');
+      }
+    });
+
     // Guards against over-correcting: the surrounding argv has to keep its
     // shape. These assertions hold both before and after the fix.
     it('leaves the rest of the argument list unchanged', async () => {

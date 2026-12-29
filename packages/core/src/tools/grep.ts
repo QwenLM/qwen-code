@@ -905,7 +905,9 @@ class GrepToolInvocation extends BaseToolInvocation<
           // directory approved for this call, as the native search does.
           const target = await fsPromises.realpath(fileAbsolutePath);
           if (!isSubpath(searchRoot, target)) continue;
-          const content = await fsPromises.readFile(fileAbsolutePath, 'utf8');
+          // Read the path the containment check judged; only the reported name
+          // stays lexical.
+          const content = await fsPromises.readFile(target, 'utf8');
           const lines = content.split(/\r?\n/);
           lines.forEach((line, index) => {
             if (regex.test(line)) {

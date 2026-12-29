@@ -37,7 +37,10 @@ import {
   type GlobPath,
 } from './glob-search.js';
 import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
-import { searchGlobDirectoryNative } from './glob-native.js';
+import {
+  searchGlobDirectoryNative,
+  globPatternLeavesRoot,
+} from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -155,29 +158,22 @@ class GlobToolInvocation extends BaseToolInvocation<
    * searches require user confirmation.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    // Patterns with parent traversal, absolute roots, or home prefixes can
-    // reach outside the workspace even when `path` is omitted or in-workspace.
-    const pattern = this.params.pattern;
-    if (
-      /(?:^|[/\\,{])(?:\.\.|\\\.\\\.|\[\.\]\[?\.\])(?:[/\\,}]|$)/.test(
-        pattern,
-      ) ||
-      path.isAbsolute(pattern) ||
-      pattern.startsWith('~')
-    ) {
+    const searchDir = resolvePath(
+      this.config.getTargetDir(),
+      this.params.path ?? '.',
+    );
+    // A pattern can reach past the search root even when `path` is omitted or
+    // inside the workspace, so it decides before the root does.
+    if (globPatternLeavesRoot(this.params.pattern, searchDir)) {
       return 'ask';
     }
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }
     const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
-    );
     if (
-      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
-      isSubpath(getMemoryBaseDir(), resolvedPath)
+      workspaceContext.isPathWithinWorkspace(searchDir) ||
+      isSubpath(getMemoryBaseDir(), searchDir)
     ) {
       return 'allow';
     }

@@ -118,8 +118,8 @@ only. Editing the report or running a command there still needs approval.
   `~/.ssh`, `~/.aws`, `~/.qwen` outside Qwen's managed read roots (including
   `settings.json`), shell history files, the home directory itself, filesystem
   roots, and `/proc` still require confirmation. Checks include symlink
-  targets. Network paths such as `/net` and UNC shares prompt in every
-  non-YOLO mode even with an allow rule.
+  targets. Network paths such as `/net` and UNC shares outside the working
+  directories prompt in every non-YOLO mode even with an allow rule.
 
 To block external reads in every mode, including YOLO, set this in
 `~/.qwen/settings.json` and restart the session:

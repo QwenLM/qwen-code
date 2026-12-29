@@ -65,9 +65,14 @@ export function buildPermissionCheckContext(
   const search = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
   let filePath: string | undefined;
   if (!mcpIdentity && (search || toolName === ToolNames.LS)) {
-    const root = toolParams['path'];
-    if (typeof root === 'string' && root) {
-      filePath = search ? resolvePath(targetDir, root) : root;
+    const root =
+      typeof toolParams['path'] === 'string' ? toolParams['path'] : '';
+    if (search) {
+      // A search with no path runs against the workspace root, and rules
+      // scoped to that root must still match the call.
+      filePath = resolvePath(targetDir, root || '.');
+    } else if (root) {
+      filePath = root;
     }
   } else if (typeof toolParams['file_path'] === 'string') {
     filePath = toolParams['file_path'];

@@ -581,6 +581,30 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('asks for a glob pattern that reaches past its search root', async () => {
+    const externalRoot = onFile(ToolNames.GLOB, '/other/output');
+    for (const pattern of [
+      '../.ssh/*',
+      '{,}../*.txt',
+      '[.][.]/web/secret.txt',
+    ]) {
+      expect(await evaluate(externalRoot, { toolParams: { pattern } })).toEqual(
+        { via: 'fallback', reason: 'external_read' },
+      );
+    }
+    // The same root keeps an ordinary search on the fast path, and so does an
+    // absolute pattern that stays inside the workspace.
+    expect(
+      await evaluate(externalRoot, { toolParams: { pattern: '*' } }),
+    ).toEqual({ via: 'fast-path:non-shell' });
+    expect(
+      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
+        toolParams: { pattern: `${PROJECT}/src/**/*.ts` },
+      }),
+    ).toEqual({ via: 'fast-path:non-shell' });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
   it.skipIf(process.platform === 'win32')(
     'asks for a credential through a symlink',
     async () => {

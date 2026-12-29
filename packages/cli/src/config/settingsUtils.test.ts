@@ -817,11 +817,12 @@ describe('setNestedProperty prototype-pollution guards', () => {
 });
 
 describe('WORKSPACE_TIGHTEN_ONLY_SETTINGS', () => {
-  it('lists the name-only lock and the cross-session keys, and the restricted list does not', () => {
+  it('lists the read block, the name-only lock and the cross-session keys, and the restricted list does not', () => {
     const keys = WORKSPACE_TIGHTEN_ONLY_SETTINGS.map(
       ({ section, key }) => `${section}.${key}`,
     );
     expect(keys).toEqual([
+      'permissions.blockReadsOutsideWorkingDirectories',
       'tools.workflowNameOnly',
       'agents.crossSessionMessaging',
       'agents.crossSessionInbound',

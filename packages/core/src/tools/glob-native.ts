@@ -158,6 +158,19 @@ export function prepareNativeGlobPattern(
   };
 }
 
+/**
+ * True when a pattern can match outside `root`. The native parse is the
+ * authority, so every `.`/`..` spelling Minimatch itself refuses — in any
+ * brace alternative — counts as escaping. An absolute pattern the parse
+ * refuses is still contained when it names a path under `root`.
+ */
+export function globPatternLeavesRoot(pattern: string, root: string): boolean {
+  if (prepareNativeGlobPattern(pattern) !== null) {
+    return false;
+  }
+  return !(path.isAbsolute(pattern) && isPathWithinRoot(pattern, root));
+}
+
 function hasSymlinkAncestorBetween(
   baseDir: string,
   targetPath: string,

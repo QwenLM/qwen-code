@@ -27,6 +27,7 @@ import type { PermissionDeniedReason } from '../hooks/types.js';
 export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
+import { globPatternLeavesRoot } from '../tools/glob-native.js';
 import type {
   AnyToolInvocation,
   AutoModeFallbackConfirmation,
@@ -831,6 +832,17 @@ export async function evaluateAutoMode(
       ) {
         return { via: 'fallback', reason: 'external_read' };
       }
+    }
+    // The fast path below only sees the search root, but a glob pattern can
+    // reach past it, so an escaping pattern needs review like an external read.
+    const globPattern = input.toolParams['pattern'];
+    if (
+      input.ctx.toolName === ToolNames.GLOB &&
+      readFilePath &&
+      typeof globPattern === 'string' &&
+      globPatternLeavesRoot(globPattern, readFilePath)
+    ) {
+      return { via: 'fallback', reason: 'external_read' };
     }
     if (
       !input.forceReview &&

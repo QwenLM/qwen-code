@@ -1111,7 +1111,8 @@ describe('GlobTool', () => {
       '../.ssh/*',
       '{**/*.ts,../web/*}',
       '[.][.]/web/secret.txt',
-      '~/secret/*',
+      '{,}../*.txt',
+      '{.,.}./*.txt',
     ])(
       'should return ask for escaping pattern without path: %s',
       async (pattern) => {
@@ -1121,6 +1122,13 @@ describe('GlobTool', () => {
         expect(permission).toBe('ask');
       },
     );
+
+    it('should return allow for an absolute pattern inside the workspace', async () => {
+      const permission = await globTool
+        .build({ pattern: path.join(tempRootDir, 'src/**/*.ts') })
+        .getDefaultPermission();
+      expect(permission).toBe('allow');
+    });
   });
 });
 

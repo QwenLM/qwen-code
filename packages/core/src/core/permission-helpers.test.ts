@@ -29,6 +29,17 @@ describe('buildPermissionCheckContext', () => {
     },
   );
 
+  it.each(['grep_search', 'glob'])(
+    'names the workspace root for an empty %s path',
+    (tool) => {
+      for (const params of [{ path: '' }, {}]) {
+        expect(
+          buildPermissionCheckContext(tool, params, '/repo').filePath,
+        ).toBe('/repo');
+      }
+    },
+  );
+
   it('uses an absolute directory as the permission cwd', () => {
     expect(
       buildPermissionCheckContext(
