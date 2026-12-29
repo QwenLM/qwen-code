@@ -1013,7 +1013,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins. This merged tree, also carrying the PR's settings
 // parity keys in the eager EN/ZH-CN catalogs, measures 2,194,777 injected JS
-// bytes on Node 26.12.1 (component CSS 2,075,959, third-party inputs unchanged,
+// bytes on Node 26.12.1 (component CSS 2,076,042, third-party inputs unchanged,
 // forbidden-input guard passing). Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_777;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
