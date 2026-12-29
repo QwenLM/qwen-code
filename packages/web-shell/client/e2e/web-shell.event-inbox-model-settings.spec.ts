@@ -164,7 +164,7 @@ for (const viewport of [
     await setupInbox(page, testInfo, viewport);
     await openModelSettings(page);
     const scroll = page.getByTestId('inbox-scheduler-settings-panel');
-    const actions = page.getByTestId('inbox-scheduler-settings-actions');
+    const actions = scroll.locator('[data-inbox-settings-actions]');
     await expect(actions).toBeVisible();
 
     await page.getByLabel('Mode', { exact: true }).focus();
@@ -175,7 +175,7 @@ for (const viewport of [
         const active = document.activeElement as HTMLElement | null;
         if (!active) return null;
         const actionsElement = document.querySelector(
-          '[data-testid="inbox-scheduler-settings-actions"]',
+          '[data-inbox-settings-actions]',
         );
         const panel = document.querySelector(
           '[data-testid="inbox-scheduler-settings-panel"]',
@@ -296,18 +296,26 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
     failCasesAfterSave: true,
   });
   await openModelSettings(page);
-  await page
-    .getByRole('button', { name: 'Save settings', exact: true })
-    .click();
+  const scroll = page.getByTestId('inbox-scheduler-settings-panel');
+  const refresh = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/daemon/inbox/agent/cases' &&
+      response.status() === 503,
+  );
+  const save = scroll.getByRole('button', {
+    name: 'Save settings',
+    exact: true,
+  });
+  await save.click();
+  await refresh;
+  await expect(save).toBeEnabled();
   await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
-  await expect(
-    page.getByTestId('inbox-scheduler-settings-panel'),
-  ).toBeVisible();
+  await expect(scroll).toBeFocused();
+  expect(await scroll.evaluate((element) => element.scrollTop)).toBe(0);
   await expect(page.getByText('Request failed', { exact: false })).toHaveCount(
     0,
   );
   expect(patchCount()).toBe(1);
-  const scroll = page.getByTestId('inbox-scheduler-settings-panel');
   await scroll.evaluate((element) => {
     element.scrollTop = 40;
   });

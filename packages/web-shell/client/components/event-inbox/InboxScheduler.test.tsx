@@ -212,7 +212,8 @@ describe('InboxScheduler', () => {
 
   it('keeps the saved notice when a post-save settings refresh fails', async () => {
     const { client, updateInboxAgentSettings, listInboxCases } = makeClient([]);
-    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    const refresh = deferred<never>();
+    listInboxCases.mockReturnValueOnce(refresh.promise);
     updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
     render(
       <I18nProvider language="en">
@@ -233,12 +234,10 @@ describe('InboxScheduler', () => {
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
     );
     await waitFor(() => expect(listInboxCases).toHaveBeenCalledTimes(1));
-    await waitFor(() => {
-      const fieldset = screen
-        .getByTestId('inbox-scheduler-settings-panel')
-        .querySelector('fieldset');
-      expect((fieldset as HTMLFieldSetElement).disabled).toBe(false);
-    });
+    const panel = screen.getByTestId('inbox-scheduler-settings-panel');
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    await act(async () => refresh.reject(new Error('offline')));
+    expect(panel.querySelector('fieldset')?.disabled).toBe(false);
     expect(screen.getByText('Settings saved')).toBeTruthy();
     expect(
       screen.queryByText('Request failed. Refresh to check the current state.'),

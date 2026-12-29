@@ -511,19 +511,14 @@ export function InboxScheduler({
       ) === 'busy',
   );
 
-  useEffect(() => {
-    if (
-      entry === 'settings' &&
-      tab === 'settings' &&
-      notice === 'saved' &&
-      !busy &&
-      view &&
-      (document.activeElement === document.body ||
-        document.activeElement === null)
-    ) {
-      settingsPanel.current?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    const panel = settingsPanel.current;
+    if (!panel || !open || entry !== 'settings' || notice !== 'saved') return;
+    const doc = panel.ownerDocument;
+    if (!doc.activeElement || doc.activeElement === doc.body) {
+      panel.focus({ preventScroll: true });
     }
-  }, [entry, tab, notice, busy, view]);
+  }, [entry, open, notice, view?.revision]);
 
   useEffect(() => {
     onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
@@ -757,18 +752,13 @@ export function InboxScheduler({
         );
         if (signal.aborted) return;
         setPendingDraftPolicy(undefined);
-        if (entry === 'settings') {
-          setNotice('saved');
-          try {
-            await load(signal, filter, item, false, saved);
-          } catch {
-            if (!signal.aborted) setNotice('saved');
-          }
-          return;
-        }
-        setTab('cases');
+        if (entry !== 'settings') setTab('cases');
         setNotice('saved');
-        await load(signal, filter, item, false, saved);
+        try {
+          await load(signal, filter, item, false, saved);
+        } catch (error) {
+          if (entry !== 'settings' || tab !== 'settings') throw error;
+        }
       },
       { refreshDecisions: true },
     );
@@ -1322,10 +1312,10 @@ export function InboxScheduler({
                 className="min-h-0 flex-1 space-y-2 overflow-y-auto focus:outline-none"
                 data-testid="inbox-scheduler-settings-panel"
                 onFocus={(event) => {
-                  if (!(event.target instanceof HTMLElement)) return;
                   const viewport = event.currentTarget;
-                  const actions = viewport.querySelector<HTMLElement>(
-                    '[data-testid="inbox-scheduler-settings-actions"]',
+                  if (event.target === viewport) return;
+                  const actions = viewport.querySelector(
+                    '[data-inbox-settings-actions]',
                   );
                   if (!actions || actions.contains(event.target)) return;
                   const rect = event.target.getBoundingClientRect();
