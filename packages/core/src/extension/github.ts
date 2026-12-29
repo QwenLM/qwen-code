@@ -135,6 +135,9 @@ export function isSupportedArchiveUrl(source: string): boolean {
 
 export class GitHubWebUrlError extends Error {}
 
+const GITHUB_HOSTNAMES = new Set(['github.com', 'www.github.com']);
+const GITHUB_REPOSITORY_ROOT_PATH = /^\/[^/]+\/[^/]+\/?$/;
+
 export function assertGitHubCloneSourceIsRepositoryRoot(source: string): void {
   let parsedUrl: URL;
   try {
@@ -143,13 +146,17 @@ export function assertGitHubCloneSourceIsRepositoryRoot(source: string): void {
     return;
   }
 
+  const hostname = parsedUrl.hostname.toLowerCase().replace(/\.$/, '');
   if (
     (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
-    parsedUrl.hostname !== 'github.com' ||
-    !/^\/[^/]+\/[^/]+\/(tree|blob|commit|pull|pulls)(\/|$)/.test(
-      parsedUrl.pathname,
-    )
+    !GITHUB_HOSTNAMES.has(hostname)
   ) {
+    return;
+  }
+
+  // Fail closed: only `/owner/repo[.git][/]` is a repository root that
+  // `git clone` can serve; every other path on a GitHub host is a web view.
+  if (GITHUB_REPOSITORY_ROOT_PATH.test(parsedUrl.pathname)) {
     return;
   }
 

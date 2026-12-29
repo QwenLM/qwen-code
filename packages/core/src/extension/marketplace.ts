@@ -444,7 +444,6 @@ export async function parseInstallSource(
 ): Promise<ExtensionInstallMetadata> {
   // Step 1: Parse source into repo and optional pluginName
   const { repo, pluginName } = parseSourceAndPluginName(source);
-  assertGitHubCloneSourceIsRepositoryRoot(repo);
   const localRepo =
     options.cwd === undefined ? repo : path.resolve(options.cwd, repo);
 
@@ -501,6 +500,7 @@ export async function parseInstallSource(
           `in .zip or .tar.gz and install from that local path.`,
       );
     }
+    assertGitHubCloneSourceIsRepositoryRoot(repo);
     installMetadata = {
       source: repoSource,
       type: 'git',

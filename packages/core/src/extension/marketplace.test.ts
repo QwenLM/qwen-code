@@ -169,6 +169,7 @@ describe('parseInstallSource', () => {
       }));
 
     it('rejects GitHub folder URLs with actionable guidance', async () => {
+      statMissing();
       await expect(
         parseInstallSource(
           'https://github.com/owner/repo/tree/main/plugins/my-plugin',
@@ -179,6 +180,7 @@ describe('parseInstallSource', () => {
     });
 
     it('rejects http://github.com web folder URLs with GitHubWebUrlError', async () => {
+      statMissing();
       await expect(
         parseInstallSource('http://github.com/owner/repo/tree/main/path'),
       ).rejects.toBeInstanceOf(GitHubWebUrlError);
@@ -198,12 +200,40 @@ describe('parseInstallSource', () => {
       );
     });
 
-    it.each(['blob', 'commit', 'pull', 'pulls'])(
-      'rejects GitHub /%s/ web URLs as direct clone sources',
-      async (view) => {
-        await expect(
-          parseInstallSource(`https://github.com/owner/repo/${view}/main/path`),
-        ).rejects.toBeInstanceOf(GitHubWebUrlError);
+    it.each([
+      'https://github.com/owner/repo/blob/main/path',
+      'https://github.com/owner/repo/commit/main/path',
+      'https://github.com/owner/repo/pull/main/path',
+      'https://github.com/owner/repo/pulls/main/path',
+      'https://github.com/owner/repo/commits/main',
+      'https://github.com/owner/repo/issues/1',
+      'https://github.com/owner/repo/releases/tag/v1.0.0',
+      'https://github.com/owner/repo/blame/main/README.md',
+      'https://www.github.com/owner/repo/tree/main/x',
+    ])(
+      'rejects GitHub non-root web URLs as direct clone sources (%s)',
+      async (url) => {
+        statMissing();
+        await expect(parseInstallSource(url)).rejects.toBeInstanceOf(
+          GitHubWebUrlError,
+        );
+      },
+    );
+
+    it('should parse a GitHub repository-root .git URL as a git source', () =>
+      expectParsed('https://github.com/owner/repo.git', {
+        source: 'https://github.com/owner/repo.git',
+        type: 'git',
+      }));
+
+    it.each([
+      'https://github.com/owner/repo/archive/refs/heads/main.zip',
+      'https://github.com/owner/repo/releases/download/v1.0.0/plugin.zip',
+      'https://github.com/owner/repo/blob/main/ext.zip?raw=true',
+    ])(
+      'keeps GitHub archive-shaped URLs as archive-url installs (%s)',
+      async (url) => {
+        await expectParsed(url, { source: url, type: 'archive-url' });
       },
     );
 
