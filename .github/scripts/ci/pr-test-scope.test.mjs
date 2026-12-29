@@ -449,8 +449,9 @@ describe('classifyPrTestScope', () => {
     ]);
 
     // Mapped test-read Markdown (settings.md) stays scoped instead of blowing
-    // up to all workspaces: packages/cli is already in the closure, so
-    // settings-docs-sync.test.ts is covered without duplicating extra_tests.
+    // up to all workspaces. packages/cli is in the closure, but the file
+    // selector may run only selected tests for it, so the mapped
+    // settings-docs-sync.test.ts must still be listed in extra_tests.
     const cliWithSettingsDoc = classifyPrTestScope(
       [
         mod('packages/cli/src/ui/App.tsx'),
@@ -465,6 +466,7 @@ describe('classifyPrTestScope', () => {
       'packages/vscode-ide-companion',
     ]);
     assert.deepEqual(cliWithSettingsDoc.extra_tests, [
+      'packages/cli:src/config/settings-docs-sync.test.ts',
       'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
       'packages/serve:src/daemon-housekeeping.degradation.test.ts',
     ]);
@@ -592,9 +594,9 @@ describe('classifyPrTestScope', () => {
 
     // A scoped Markdown edit beside a direct Core source change keeps Core's
     // file-selection scope. The Markdown path is handled outside the workspace
-    // scope, so it must not fail the Core direct-source check; since Core opens
-    // every testable workspace, the mapped load-rules.test.ts is subsumed by
-    // the full `packages/cli` suite rather than listed as an extra test.
+    // scope, so it must not fail the Core direct-source check, and its mapped
+    // load-rules.test.ts stays in extra_tests because the selector may narrow
+    // packages/cli to selected tests.
     assert.deepEqual(
       classifyPrTestScope(
         [mod('packages/core/src/leaf.ts'), mod('AGENTS.md')],
@@ -603,7 +605,7 @@ describe('classifyPrTestScope', () => {
       {
         run_ci_meta_tests: false,
         affected_workspaces: Object.keys(DEFAULT_FIXTURE_WORKSPACES).sort(),
-        extra_tests: [],
+        extra_tests: ['packages/cli:src/commands/review/load-rules.test.ts'],
         skip_unit_tests: false,
         skip_no_ak_integration: false,
         unit_test_only: false,

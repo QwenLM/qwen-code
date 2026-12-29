@@ -587,6 +587,15 @@ export function classifyPrTestScope(files, root) {
     affectedTestable,
     extraCandidates,
   );
+  // The file selector can narrow an affected workspace to `selected` tests, so
+  // a mapped Markdown reader must stay in extra_tests even when its workspace
+  // is in the closure; `collectExtraTests` only treats the closure as full.
+  for (const path of tsCodePaths.filter(isScopedMarkdownPath)) {
+    for (const spec of TEST_READ_MARKDOWN_TARGETED_TESTS[path] ?? []) {
+      if (!extraTests.includes(spec)) extraTests.push(spec);
+    }
+  }
+  extraTests.sort();
 
   return {
     run_ci_meta_tests: runCiMetaTests,

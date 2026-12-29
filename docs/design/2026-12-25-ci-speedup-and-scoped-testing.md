@@ -109,6 +109,9 @@ PR changes a single package or a few unit tests:
     `scripts/tests`). A scoped Markdown or web-shell E2E path beside a direct
     `packages/core/src` change no longer fails Core's direct-source check, so
     that pair keeps file selection instead of falling back to every suite.
+    Mapped scoped-Markdown tests stay in `extra_tests` even when their
+    workspace is already in the affected closure, because the file selector
+    can narrow that workspace to `selected` tests rather than its full suite.
     `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.
