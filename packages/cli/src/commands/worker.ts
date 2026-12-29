@@ -43,7 +43,10 @@ import {
   uninstallPersonalWorkerService,
   type InstallPersonalWorkerServiceResult,
 } from '../worker/personal-worker-service.js';
-import { assertRunnerDisconnected } from '../worker/runner-service.js';
+import {
+  assertRunnerDisconnected,
+  checkRunnerPairing,
+} from '../worker/runner-service.js';
 import { commandMetadata } from './command-metadata.js';
 import { runnerCommand } from './worker-runner.js';
 
@@ -629,6 +632,7 @@ export const workerCommand: CommandModule = {
                 const result = await addPersonalWorkerRoots(dirs, {
                   configPath: argv.config,
                   allowUnsafeRoot: argv.allowUnsafeRoot,
+                  beforeAdd: checkRunnerPairing,
                 });
                 if (result.added.length > 0) {
                   process.stdout.write(

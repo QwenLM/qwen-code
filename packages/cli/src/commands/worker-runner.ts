@@ -11,16 +11,17 @@ import type { Argv, CommandModule } from 'yargs';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
-  isPathWithinRoots,
   loadPersonalWorkerConfig,
   isLoopbackHost,
   resolvePersonalWorkerConfigPath,
-  resolvePhysicalConfigPath,
   withPersonalWorkerLock,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
 import { resolveWorkerLauncher } from '../worker/personal-worker-service.js';
-import { manageRunnerService } from '../worker/runner-service.js';
+import {
+  assertRunnerPaths,
+  manageRunnerService,
+} from '../worker/runner-service.js';
 
 const pairingRequired =
   'Pair a dedicated runner with qwen worker connect --no-shell first.';
@@ -131,23 +132,7 @@ async function prepare(options: Options) {
     pathToFileURL(path.join(runtime, 'fleet.mjs')).href
   );
   createManager(config);
-  const privatePaths = [
-    configPath,
-    managerPath,
-    config['stateDir'] as string,
-    config['logDir'] as string,
-    (config['dockerSocket'] as string | undefined) ?? '/var/run/docker.sock',
-  ];
-  const roots = worker.allowedRoots.map(resolvePhysicalConfigPath);
-  if (
-    privatePaths.some((p) =>
-      isPathWithinRoots(resolvePhysicalConfigPath(p), roots),
-    )
-  ) {
-    throw new Error(
-      'Keep runner configuration, state, logs and the Docker socket outside worker roots.',
-    );
-  }
+  assertRunnerPaths(configPath, managerPath, config, worker.allowedRoots);
   return { args, runFleet, config, worker };
 }
 

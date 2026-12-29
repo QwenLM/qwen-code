@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  defaultPersonalWorkerConfigPath,
+  isPathWithinRoots,
   resolvePhysicalConfigPath,
   withPersonalWorkerLock,
 } from './personal-worker-policy.js';
@@ -142,7 +142,7 @@ function loginHome() {
 
 function refuseAmbiguousConfig(): never {
   throw new Error(
-    `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
+    `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before changing the pairing.`,
   );
 }
 
@@ -197,16 +197,13 @@ function systemdArguments(command: string): string[] {
   return args;
 }
 
-function runnerConfigPaths(
-  command: string,
-  definition: string,
-  managed: boolean,
-): string[] {
+function runnerArguments(command: string, managed: boolean) {
   const args = systemdArguments(command);
   if (!managed) {
     // Only a direct invocation has runner arguments we can interpret.
     // Arbitrary wrappers can select a pairing without naming it here.
-    if (!args.length || /^\/(?:usr\/)?bin\/true$/.test(args[0])) return [];
+    if (!args.length || /^\/(?:usr\/)?bin\/true$/.test(args[0]))
+      return undefined;
     let index = 0;
     if (path.basename(args[0]) === 'env') {
       index++;
@@ -220,63 +217,69 @@ function runnerConfigPaths(
     if (
       args[index] !== 'worker' ||
       args[index + 1] !== 'runner' ||
-      args[index + 2] !== 'start' ||
-      args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg))
+      args[index + 2] !== 'start'
     )
       refuseAmbiguousConfig();
   }
-  // The disconnecting shell can override HOME independently of systemd.
-  // CLI-generated absolute paths never need this lookup.
-  const serviceHome = () => {
-    const home = loginHome();
-    if (
-      !home ||
-      home !== os.homedir() ||
-      /^\s*(?:EnvironmentFile\s*=|(?:Pass)?Environment\s*=.*\bHOME\b)/m.test(
-        definition,
-      )
-    )
-      refuseAmbiguousConfig();
-    return home;
-  };
-  const paths: string[] = [];
-  for (const [index, arg] of args.entries()) {
-    const value =
-      arg === '--config' ? args[index + 1] : /^--config=(.*)$/.exec(arg)?.[1];
-    if (!value?.trim()) continue;
-    // Only resolve known literals. The service's environment and working
-    // directory can differ from the disconnecting shell's.
-    const config = value
-      .trim()
-      .replace(/%%|\$\$|%h|\$\{HOME\}|%[a-zA-Z]|\$(?=[{a-zA-Z_])/g, (token) => {
-        if (token === '%%' || token === '$$') return token[0];
-        if (token === '%h' || token === '${HOME}') return serviceHome();
-        return refuseAmbiguousConfig();
-      });
-    if (path.isAbsolute(config)) {
-      paths.push(config);
-    } else {
-      if (/^\s*WorkingDirectory\s*=/m.test(definition)) refuseAmbiguousConfig();
-      paths.push(`${serviceHome()}/${config}`);
-    }
-  }
-  // An edited unit may omit --config. The user manager defaults to the
-  // user's home and does not inherit overrides from the disconnecting shell.
-  if (!paths.length) {
-    if (
-      args.some((arg) => /^(?:HOME|QWEN_PERSONAL_WORKER_CONFIG)=/.test(arg)) ||
-      /^\s*(?:Pass)?Environment\s*=.*\bQWEN_PERSONAL_WORKER_CONFIG\b/m.test(
-        definition,
-      )
-    )
-      refuseAmbiguousConfig();
-    paths.push(defaultPersonalWorkerConfigPath(serviceHome(), {}));
-  }
-  return paths;
+  // Only literal arguments can identify a pairing without evaluating the
+  // manager's environment. Doubled percent and dollar signs are literals.
+  return args.map((arg) =>
+    arg.replace(/%%|\$\$|[%$]/g, (token) => {
+      if (token.length === 1) refuseAmbiguousConfig();
+      return token[0];
+    }),
+  );
 }
 
-export async function assertRunnerDisconnected(
+function absoluteOption(args: string[], name: string) {
+  const values = args.flatMap((arg, i) =>
+    arg === name
+      ? [args[i + 1]]
+      : arg.startsWith(name + '=')
+        ? [arg.slice(name.length + 1)]
+        : [],
+  );
+  const value = values[0]?.trim();
+  if (values.length !== 1 || !value || !path.isAbsolute(value))
+    refuseAmbiguousConfig();
+  return value;
+}
+
+export function assertRunnerPaths(
   configPath: string,
+  managerPath: string,
+  config: Record<string, unknown>,
+  roots: readonly string[],
+) {
+  const privatePaths = [
+    configPath,
+    managerPath,
+    config?.['stateDir'],
+    config?.['logDir'],
+    config?.['dockerSocket'] ?? '/var/run/docker.sock',
+  ];
+  const canonicalRoots = roots.map(resolvePhysicalConfigPath);
+  if (
+    privatePaths.some(
+      (p) =>
+        typeof p !== 'string' ||
+        !path.isAbsolute(p) ||
+        isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots),
+    )
+  ) {
+    throw new Error(
+      'Keep runner configuration, state, logs and the Docker socket outside worker roots.',
+    );
+  }
+}
+
+export function assertRunnerDisconnected(configPath: string) {
+  return checkRunnerPairing(configPath);
+}
+
+export async function checkRunnerPairing(
+  configPath: string,
+  addedRoots?: readonly string[],
 ): Promise<void> {
   if (process.platform !== 'linux') return;
   const files = new Set([unitPath()]);
@@ -287,7 +290,7 @@ export async function assertRunnerDisconnected(
   }
   const inspected = new Set<string>();
   for (const file of files) {
-    if (await inspectUnit(file, configPath)) inspected.add(file);
+    if (await inspectUnit(file, configPath, addedRoots)) inspected.add(file);
   }
   const manager = await serviceState().catch(() => undefined);
   if (
@@ -300,11 +303,15 @@ export async function assertRunnerDisconnected(
 
 function refuseDropIn(): never {
   throw new Error(
-    `A systemd drop-in can override the pairing used by ${unit}. Stop the service and remove its overrides before disconnecting.`,
+    `A systemd drop-in can override the pairing used by ${unit}. Stop the service and remove its overrides before changing the pairing.`,
   );
 }
 
-async function inspectUnit(file: string, configPath: string) {
+async function inspectUnit(
+  file: string,
+  configPath: string,
+  addedRoots?: readonly string[],
+) {
   const text = await readOwned(file, 'inspect').catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
@@ -325,16 +332,29 @@ async function inspectUnit(file: string, configPath: string) {
         line,
       )?.[1];
     if (!command) continue;
-    for (const absolute of runnerConfigPaths(command, definition, managed)) {
-      if (
-        absolute === configPath ||
-        resolvePhysicalConfigPath(absolute) === configPath
-      ) {
-        throw new Error(
-          'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
-        );
-      }
+    const args = runnerArguments(command, managed);
+    if (!args) continue;
+    const absolute = absoluteOption(args, '--config');
+    if (
+      absolute !== configPath &&
+      resolvePhysicalConfigPath(absolute) !== configPath
+    )
+      continue;
+    if (!addedRoots) {
+      throw new Error(
+        'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
+      );
     }
+    const managerPath = absoluteOption(args, '--manager-config');
+    let config: Record<string, unknown>;
+    try {
+      config = JSON.parse(await readOwned(managerPath, 'inspect'));
+    } catch {
+      throw new Error(
+        'Cannot read the installed runner manager configuration. Check it before adding worker roots.',
+      );
+    }
+    assertRunnerPaths(configPath, managerPath, config, addedRoots);
   }
 
   // A drop-in can replace ExecStart entirely. Check the on-disk unit even
@@ -366,8 +386,23 @@ export async function manageRunnerService(
       return undefined;
     }))
   ) {
+    const manager = await serviceState().catch(() => undefined);
+    if (manager?.['LoadState'] === 'loaded') {
+      throw new Error(
+        `systemd loaded ${manager['FragmentPath']} but ${file} is missing. Check HOME and XDG_CONFIG_HOME.`,
+      );
+    }
     if (action === 'resume') throw new Error(`Enable ${unit} first.`);
     return `${unit}: not installed`;
+  }
+
+  // A drain holds the writer lock until all jobs finish. Revalidate the
+  // snapshot after querying systemd so status remains available throughout.
+  if (action === 'status') {
+    const text = await readOwned(file);
+    const status = await state(file);
+    if ((await readOwned(file)) !== text) throw new Error(`${file} changed`);
+    return `${unit}: ${status['ActiveState']}, ${status['UnitFileState']}`;
   }
 
   return withPersonalWorkerLock(file, 'service', async (signal) => {
@@ -411,8 +446,6 @@ export async function manageRunnerService(
 
     const text = await readOwned(file);
     const status = await state(file);
-    if (action === 'status')
-      return `${unit}: ${status['ActiveState']}, ${status['UnitFileState']}`;
     signal.throwIfAborted();
     if ((await readOwned(file)) !== text) throw new Error(`${file} changed`);
     if (action === 'resume') {

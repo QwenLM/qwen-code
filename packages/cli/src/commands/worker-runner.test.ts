@@ -19,7 +19,8 @@ const runFleet = vi.hoisted(() => vi.fn());
 vi.mock('../../../../scripts/ci/ephemeral-runner/fleet.mjs', () => ({
   runFleet,
 }));
-vi.mock('../worker/runner-service.js', () => ({
+vi.mock('../worker/runner-service.js', async (original) => ({
+  ...(await original<typeof import('../worker/runner-service.js')>()),
   manageRunnerService: service,
 }));
 

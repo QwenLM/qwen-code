@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withPersonalWorkerLock } from './personal-worker-policy.js';
 import {
   assertRunnerDisconnected,
   manageRunnerService,
@@ -101,7 +102,8 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it('installs an isolated, escaped service and manages persistent drain/resume', async () => {
     expect(await manageRunnerService('status')).toContain('not installed');
-    expect(run).not.toHaveBeenCalled();
+    expect(run.mock.calls.map((call) => call[2])).toEqual(['show']);
+    run.mockClear();
     await manageRunnerService('enable', args);
     const text = await fs.readFile(file, 'utf8');
     expect(text).toContain(
@@ -312,7 +314,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     '--config %h/.qwen/personal-worker.json',
     '--config ${HOME}/.qwen/personal-worker.json',
     '--config .qwen/personal-worker.json',
-  ])('recognizes the user service pairing with %j', async (option) => {
+  ])('refuses to infer a service pairing from %j', async (option) => {
     vi.spyOn(os, 'userInfo').mockReturnValue({
       ...os.userInfo(),
       homedir: root,
@@ -328,9 +330,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       'ExecStart=/bin/qwen worker runner start --manager-config /tmp/runner.json';
     await fs.writeFile(file, `[Service]\n${command} ${option}\n`);
     await expect(assertRunnerDisconnected(config)).rejects.toThrow(
-      'runner disable',
+      /cannot determine/i,
     );
-    await assertRunnerDisconnected('/tmp/shell-only.json');
+    await expect(
+      assertRunnerDisconnected('/tmp/shell-only.json'),
+    ).rejects.toThrow(/cannot determine/i);
     // A redirected HOME changes the client, not the user manager.
     vi.stubEnv('HOME', path.join(root, 'other-shell'));
     await expect(assertRunnerDisconnected(config)).rejects.toThrow(
@@ -345,7 +349,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
-  it('explains a missing login home only when the pairing depends on it', async () => {
+  it('does not need a login home for an explicit configuration directory', async () => {
     await manageRunnerService('enable', args);
     const userInfo = vi.spyOn(os, 'userInfo').mockImplementation(() => {
       throw new Error('uv_os_get_passwd returned ENOENT');
@@ -359,7 +363,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
       /cannot determine the pairing.*stop and remove/i,
     );
-    expect(userInfo).toHaveBeenCalled();
+    expect(userInfo).not.toHaveBeenCalled();
   });
 
   it('inspects a readable unit owned by a different user without managing it', async () => {
@@ -414,11 +418,42 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
       /cannot determine/i,
     );
+    for (const action of ['status', 'drain', 'disable', 'resume'] as const) {
+      await expect(manageRunnerService(action)).rejects.toThrow(file);
+    }
+    await expect(fs.stat(file)).resolves.toBeDefined();
+  });
+
+  it('can report status while a drain holds the service lock', async () => {
+    await manageRunnerService('enable', args);
+    activeState = 'deactivating';
+    await withPersonalWorkerLock(file, 'service', async () => {
+      await expect(manageRunnerService('status')).resolves.toContain(
+        'deactivating',
+      );
+    });
+  }, 15000);
+
+  it('does not report stale status if the unit disappears during show', async () => {
+    await manageRunnerService('enable', args);
+    const systemctl = run.getMockImplementation()!;
+    run.mockImplementation(async (...command) => {
+      const output = await systemctl(...command);
+      if (command[2] === 'show') await fs.unlink(file);
+      return output;
+    });
+    await expect(manageRunnerService('status')).rejects.toThrow();
   });
 
   it.each([
     ['Environment=PAIR=/tmp/second.json', '--config $PAIR'],
     ['Environment="FLAGS=--config /tmp/second.json"', '$FLAGS'],
+    ['Environment=EXTRA=--config=/tmp/second.json', '${EXTRA}'],
+    ['Environment=OPTION=config', '--${OPTION}=/tmp/second.json'],
+    [
+      'Environment=EXTRA=--config=/tmp/second.json',
+      '--config /tmp/other.json ${EXTRA}',
+    ],
     ['EnvironmentFile=/tmp/runner.env', '--config=${PAIR}'],
     ['WorkingDirectory=/tmp', '--config second.json'],
     ['Environment=QWEN_PERSONAL_WORKER_CONFIG=/tmp/second.json', ''],

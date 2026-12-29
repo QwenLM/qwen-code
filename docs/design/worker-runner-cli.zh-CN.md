@@ -14,7 +14,7 @@
 
 ## 操作顺序
 
-从[管理器模板](../../scripts/ci/ephemeral-runner/config.example.json)开始，替换示例仓库、池、标签、镜像摘要、状态和日志路径。使用专用主机及受限 GitHub Runner 组；标签本身不能限制谁可提交作业。两份 JSON 和管理器目录都放在所有工作区之外。为服务账户配置 `gh` 认证，不能只依赖交互式终端。先停止已有的独立管理器。
+从[管理器模板](../../scripts/ci/ephemeral-runner/config.example.json)开始，替换示例仓库、`runnerGroupId`、池、标签、镜像摘要、状态和日志路径。使用专用主机及受限 GitHub Runner 组，标签本身不能限制谁可提交作业。两份 JSON 和管理器目录都放在所有工作区之外。为服务账户配置 `gh` 认证。先停止已有的独立管理器。主机重启后如需无人值守启动，请确认服务账户的 systemd 用户管理器可在没有交互式登录时运行，例如启用 lingering。
 
 ```sh
 qwen worker runner enable --manager-config /etc/qwen-ephemeral-runner/config.json --slots 2 --labels self-hosted,Linux,qwen-managed
@@ -26,7 +26,9 @@ qwen worker runner disable
 
 本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
 
-如果 systemd 覆盖文件修改了 Runner 服务，或 CLI 无法从服务文件确定配对路径，`worker disconnect` 也可能阻止断开其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。
+添加工作区根目录时，CLI 会再次检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。排空期间仍可查询状态。
+
+CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker disconnect` 和 `worker roots add` 也被禁止操作其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。
 
 ## 验收与限制
 

@@ -14,7 +14,7 @@
 
 ## Operating sequence
 
-Start from the [manager template](../../scripts/ci/ephemeral-runner/config.example.json) and replace the example repository, pool, labels, image digest, state and log paths. Use a dedicated host and a restricted GitHub runner group; labels alone do not restrict who can submit jobs. Keep both JSON files and all manager directories outside every workspace. Authenticate `gh` for the service account, not just the interactive shell. Stop any existing standalone manager first.
+Start from the [manager template](../../scripts/ci/ephemeral-runner/config.example.json) and replace the example repository, `runnerGroupId`, pool, labels, image digest, state and log paths. Use a dedicated host and a restricted GitHub runner group. Labels alone do not restrict who can submit jobs. Keep both JSON files and all manager directories outside every workspace. Authenticate `gh` for the service account. Stop any existing standalone manager first. For unattended startup after reboot, check that the service user's systemd manager runs without an interactive login, for example via lingering.
 
 ```sh
 qwen worker runner enable --manager-config /etc/qwen-ephemeral-runner/config.json --slots 2 --labels self-hosted,Linux,qwen-managed
@@ -26,7 +26,9 @@ qwen worker runner disable
 
 After enabling locally, approve the reported configuration in Local service status. A previous Gateway grant can resume immediately. To retire a machine, first drain in Web Shell, confirm cleanup, then disable the local unit before disconnecting. Stop foreground managers yourself. For diagnostics use `journalctl --user -u qwen-worker-runner.service`.
 
-If a systemd drop-in overrides the runner service or the CLI cannot determine its pairing from the unit, `worker disconnect` can also block other pairings. Stop the runner and remove the override or the manually edited unit before retrying.
+When adding workspace roots, the CLI checks the installed runner's private paths again. Keep the same `HOME` and `XDG_CONFIG_HOME` for service commands. If systemd loads another unit, the CLI reports its location. Status remains available during a drain.
+
+The CLI requires an explicit absolute pairing path. Dynamic arguments, an implicit pairing, opaque wrappers or systemd overrides can block `worker disconnect` and `worker roots add` even for other pairings. Stop the runner and remove the override or the manually edited unit before retrying.
 
 ## Acceptance and limits
 

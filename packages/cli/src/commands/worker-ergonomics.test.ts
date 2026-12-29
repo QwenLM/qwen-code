@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import lockfile from 'proper-lockfile';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import {
   loadPersonalWorkerConfig,
@@ -62,7 +62,13 @@ import { connectPersonalWorker, workerCommand } from './worker.js';
 
 const tempDirs: string[] = [];
 
+beforeEach(() => {
+  // Service fixtures must not query the host's systemd user manager.
+  vi.stubEnv('PATH', '');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   process.exitCode = undefined;
   vi.restoreAllMocks();
   for (const mock of Object.values(serviceMocks)) {
@@ -138,6 +144,49 @@ async function seedConfig(dir: string, roots: string[]): Promise<string> {
 }
 
 describe('worker roots subcommands', () => {
+  it.runIf(process.platform === 'linux')(
+    'protects installed runner paths before widening worker roots',
+    async () => {
+      const base = await makeTempDir('qwen-worker-roots-runner-');
+      const configPath = await seedConfig(base, []);
+      const stateDir = path.join(base, 'state');
+      const logDir = path.join(base, 'logs');
+      const repo = path.join(base, 'repo');
+      const manager = path.join(base, 'manager.json');
+      for (const dir of [stateDir, logDir, repo]) await fs.mkdir(dir);
+      const socketDir = path.join(base, 'socket');
+      await fs.mkdir(socketDir);
+      await fs.writeFile(
+        manager,
+        JSON.stringify({
+          stateDir,
+          logDir,
+          dockerSocket: path.join(socketDir, 'docker.sock'),
+        }),
+      );
+      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
+        ...serviceMocks.getPersonalWorkerServiceTarget(),
+        servicePath: path.join(base, 'qwen-personal-worker.service'),
+      });
+      await fs.writeFile(
+        path.join(base, 'qwen-worker-runner.service'),
+        `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}" --manager-config "${manager}"\n`,
+      );
+      const add = (dir: string) =>
+        runWorkerCli(['roots', 'add', dir, '--config', configPath]);
+      for (const dir of [stateDir, logDir, socketDir]) {
+        await expect(add(dir)).rejects.toThrow(/outside worker roots/);
+      }
+      expect(
+        (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
+      ).toEqual([]);
+      await add(repo);
+      expect(
+        (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
+      ).toEqual([repo]);
+    },
+  );
+
   it('lists, adds, and removes roots with clear reminders and never prints deviceToken', async () => {
     const base = await makeTempDir('qwen-worker-roots-cli-');
     const rootA = path.join(base, 'repo-a');

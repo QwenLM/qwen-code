@@ -717,6 +717,7 @@ export async function addPersonalWorkerRoots(
   options?: {
     configPath?: string;
     allowUnsafeRoot?: boolean;
+    beforeAdd?: (configPath: string, roots: readonly string[]) => Promise<void>;
   },
 ): Promise<AddPersonalWorkerRootsResult> {
   const rawConfigPath = resolveRawConfigPath(options?.configPath);
@@ -752,6 +753,7 @@ export async function addPersonalWorkerRoots(
         ? [...loaded.allowedRoots, ...added]
         : loaded.allowedRoots;
     if (added.length > 0) {
+      await options?.beforeAdd?.(configPath, added);
       await writeWorkerConfig({ ...loaded, allowedRoots }, configPath, signal);
     }
     return {
