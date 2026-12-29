@@ -48,7 +48,7 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle {
         try {
             page = journal.pending(32);
         } catch (RuntimeException unavailable) {
-            LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone queue unavailable.");
+            LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone queue unavailable.", unavailable);
             return;
         }
         for (var job : page) {
@@ -60,7 +60,7 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle {
                     channel.execute(service, journal, job.tenant(), job.actor(), job.operationId());
                 }
             } catch (RuntimeException unavailable) {
-                LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone claim or execution interrupted.");
+                LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone claim or execution interrupted.", unavailable);
             }
         }
     }

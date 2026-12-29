@@ -201,7 +201,7 @@ function commit() {
   );
 }
 
-function rawTree(mode: string, path: string, oid: string) {
+function rawCommit(entries: Buffer, message: string) {
   const tree = execFileSync(
     '/usr/bin/git',
     [
@@ -214,13 +214,7 @@ function rawTree(mode: string, path: string, oid: string) {
       'tree',
       '--stdin',
     ],
-    {
-      cwd: dir,
-      input: Buffer.concat([
-        Buffer.from(`${mode} ${path}\0`),
-        Buffer.from(oid, 'hex'),
-      ]),
-    },
+    { cwd: dir, input: entries },
   )
     .toString()
     .trim();
@@ -236,13 +230,20 @@ function rawTree(mode: string, path: string, oid: string) {
       'commit-tree',
       tree,
       '-m',
-      'raw',
+      message,
     ],
     { cwd: dir },
   )
     .toString()
     .trim();
   git('-C', 'source', 'update-ref', 'refs/heads/develop', commit);
+}
+
+function rawTree(mode: string, path: string, oid: string) {
+  rawCommit(
+    Buffer.concat([Buffer.from(`${mode} ${path}\0`), Buffer.from(oid, 'hex')]),
+    'raw',
+  );
 }
 
 afterEach(async () => {
@@ -473,7 +474,7 @@ itPosix('rejects a default branch that is not a valid local name', async () => {
   git('-C', 'source', 'symbolic-ref', 'HEAD', 'refs/heads/-bad');
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
   expect(progress).toHaveBeenLastCalledWith(10);
-  await expect(requests).toHaveBeenCalledTimes(1);
+  expect(requests).toHaveBeenCalledTimes(1);
 });
 
 itPosix('rejects listings above the output cap before checkout', async () => {
@@ -490,41 +491,7 @@ itPosix('rejects listings above the output cap before checkout', async () => {
       blob,
     );
   }
-  const tree = execFileSync(
-    '/usr/bin/git',
-    [
-      '-C',
-      'source',
-      'hash-object',
-      '-w',
-      '--literally',
-      '-t',
-      'tree',
-      '--stdin',
-    ],
-    { cwd: dir, input: Buffer.concat(parts) },
-  )
-    .toString()
-    .trim();
-  const commit = execFileSync(
-    '/usr/bin/git',
-    [
-      '-C',
-      'source',
-      '-c',
-      'user.name=Test',
-      '-c',
-      'user.email=test@example.invalid',
-      'commit-tree',
-      tree,
-      '-m',
-      'huge',
-    ],
-    { cwd: dir },
-  )
-    .toString()
-    .trim();
-  git('-C', 'source', 'update-ref', 'refs/heads/develop', commit);
+  rawCommit(Buffer.concat(parts), 'huge');
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
   expect(progress).toHaveBeenLastCalledWith(75);
   expect(await readdir(root)).toEqual(['.git']);

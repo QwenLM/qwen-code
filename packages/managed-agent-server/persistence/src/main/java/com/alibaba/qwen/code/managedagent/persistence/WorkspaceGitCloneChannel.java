@@ -106,7 +106,7 @@ public final class WorkspaceGitCloneChannel {
                                     "operation", "cloneStart", "data", Map.of("v", 1, "head", head)))))));
                     return head;
                 } catch (IOException error) {
-                    throw new IllegalStateException("Clone transport unavailable.");
+                    throw new IllegalStateException("Clone transport unavailable.", error);
                 }
             });
         } finally {

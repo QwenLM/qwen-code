@@ -257,9 +257,9 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
                 return result;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                throw unavailable();
+                throw unavailable(interrupted);
             } catch (IOException | ExecutionException failure) {
-                throw unavailable();
+                throw unavailable(failure);
             } finally {
                 if (!sealed && process != null) {
                     stop(process, enrolled);
@@ -404,5 +404,9 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
 
     private static IllegalStateException unavailable() {
         return new IllegalStateException("Local Clone supervision unavailable.");
+    }
+
+    private static IllegalStateException unavailable(Throwable cause) {
+        return new IllegalStateException("Local Clone supervision unavailable.", cause);
     }
 }

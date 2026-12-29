@@ -219,7 +219,9 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     progress(100);
     signal.throwIfAborted();
     return { operation: 'cloneStart', data: { v: 1, head } };
-  } catch {
-    throw new Error(ctx.signal.aborted ? 'Clone cancelled' : 'Clone failed');
+  } catch (error) {
+    throw new Error(ctx.signal.aborted ? 'Clone cancelled' : 'Clone failed', {
+      cause: error,
+    });
   }
 }
