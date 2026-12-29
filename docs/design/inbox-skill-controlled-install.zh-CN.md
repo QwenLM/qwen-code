@@ -19,6 +19,7 @@
 `packages/serve/src/inbox/skill-draft-service.ts` 是可安装 `SKILL.md` 内容的唯一权威来源。安装接口绝不接收客户端传入的 Markdown 内容或目标路径，仅接收 `{ workspaceId, experienceId, confirmed: true, expectedFingerprint? }`。
 
 - 确定性受管目录名：`inbox-<event-slug>-<sha256(experienceId)[0..11]>`，严格校验匹配 `/^inbox-[a-z0-9]+(?:-[a-z0-9]+)*-[a-f0-9]{12}$/`（长度 `<= 64`）。原始 `experienceId` 绝不直接拼接进文件系统路径。
+- 首次安装确定目录名。即使事件类型发生变化，预览和更新也复用同一工作区、同一经验下最新的有效清单所指向的目录。已有的其他重复安装仍可逐个查看和回滚。
 - YAML frontmatter 仅包含从 `eventKinds`/`prSignals` 推导的 `name` 与 `description`，绝不生成 `allowedTools`、`hooks`、`mcp`、`model`、`paths` 等权限或钩子字段，也绝不把自由文本插值进 frontmatter。
 - 敏感内容拦截采用 fail-closed，对原始文本及去除格式控制字符/归一化后的文本同时扫描（防止零宽字符拆分绕过）：
   - `title` 或 `guidance` 命中任意 `evidenceEpisodeIds` 子串 → 拦截（`evidence_id`）。
@@ -38,7 +39,8 @@
 - **安全卸载与回滚**：
   - 绝不使用递归删除（`rm -rf`）。仅按序逐个 `unlinkSync` 经核验的普通文件 `SKILL.md`，再 `unlinkSync` `.inbox-managed.json`，最后用 `rmdirSync` 删除空目录。先删 `SKILL.md` 再删清单，确保任一步异常也不会产生丢失受管标记的半残目录。
   - 若目标目录缺少合法受管清单（`not_inbox_managed`），或包含除 `SKILL.md` 与 `.inbox-managed.json` 之外的额外文件/子目录/symlink（`unexpected_files` / `symlink_rejected`），即使传入 `force: true` 也一律 `409` fail-closed 拒绝，防止丢失用户数据。
-  - 若 `SKILL.md` 被外部修改或删除（`driftStatus` 为 `modified` 或 `missing_skill`），未显式传入 `force: true` 时返回 `409`（`skill_drifted`）拒绝误删；若传入 `expectedContentSha256`，必须与清单指纹匹配。
+  - 文件被外部修改或删除后，必须显式确认强制回滚。普通卸载遇到漂移时返回 `409 skill_drifted`。若传入 `expectedContentSha256`，必须与清单摘要匹配。
+  - 强制回滚必须同时传入 `expectedContentSha256` 和 `expectedActualSha256`。后者记录审阅时磁盘上的文件摘要，文件缺失时为 `null`。若文件内容或存在状态发生变化，服务端在删除前返回 `409 skill_drifted`。超过 32 KiB 的文件没有可校验的摘要，需手动处理。
   - 关闭学习会阻止新安装（`409` `learning_disabled`），但对已授权本地工作区仍保留查询与显式卸载能力，方便用户回滚此前安装的受管 skill；撤销工作区授权后返回 `403`，既不泄露状态也不静默删除文件。
   - 安装或卸载完成后，若运行时支持则触发工作区 skills 缓存失效与运行时协调器刷新。
 
@@ -50,18 +52,19 @@
   - `items`：当前授权工作区已安装的受管 Inbox skills，含 `driftStatus`（`clean` | `modified` | `missing_skill` | `extra_files`）与 `sourceStatus`（`in_sync` | `outdated` | `blocked` | `inactive` | `orphaned`）。
   - `drafts`：当前工作区所有 `active` 经验的服务端权威校验与指纹摘要（被拦截条目省略 `fingerprint` 与 `content`）。
 - `POST /daemon/inbox/agent/learning/skills/install`（`{ workspaceId, experienceId, confirmed: true, expectedFingerprint? }`）→ `200 { installed: true, skill }`
-- `POST /daemon/inbox/agent/learning/skills/uninstall`（`{ workspaceId, slug, confirmed: true, expectedContentSha256?, force? }`）→ `200 { uninstalled: true, slug, workspaceId }`
+- `POST /daemon/inbox/agent/learning/skills/uninstall` 接收 `{ workspaceId, slug, confirmed: true, expectedContentSha256? }` 或 `{ workspaceId, slug, confirmed: true, force: true, expectedContentSha256, expectedActualSha256 }`，返回 `200 { uninstalled: true, slug, workspaceId }`。
 
 ### 4. SDK 与 Web Shell
 
 - SDK（`packages/sdk-typescript/src/daemon/inbox-learning-skills.ts`、`inbox-learning.ts`、`inbox-learning-requests.ts`、`index.ts`）：在 `DaemonInboxLearningClient` 上新增 `listInboxSkills`、`installInboxSkill`、`uninstallInboxSkill` 与严格请求/响应校验器。
 - Web Shell（新建独立组件 `InboxSkillInstallControl.tsx`，在 `InboxLearningPanel.tsx` 极小挂载）：
-  - 完整保留原有只读预览与下载按钮不受影响；旧 daemon 返回 `404` 时静默降级。
+  - 预览、下载和安装确认共用同一份服务端草稿。进入确认时展开预览，提交时携带对应指纹。刷新后之前的确认失效。旧版 daemon 返回 `404` 时保留本地只读预览和下载。
   - 提供安装、更新重装、安全卸载及外部漂移强制卸载的二次确认交互，具备键盘焦点恢复、`role="status"`/`role="alert"` 语义播报、窄屏防溢出换行与 6 语言完整文案（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）。
   - 当源经验已停用/删除或学习已关闭但工作区仍存在已安装的受管 skill 时，在经验区独立展示并允许一键回滚。
 
 ## 验收标准
 
+- 指纹冲突后重试会显示更新后的内容。修改首个事件类型并更新后只保留一份安装。强制回滚前若原本缺失的文件被恢复或文件再次被编辑，新内容会保留。
 - Serve 单元与 HTTP 路由测试覆盖服务端权威渲染、敏感凭证/证据 ID/零宽字符拦截、客户端篡改字段拒绝、逐级 symlink 逃逸拒绝、非受管目录碰撞拒绝、漂移防误删、额外文件拒绝、SSH/未信任/内部/未授权工作区 `403`、关闭学习安装 `409` 与卸载 `200`，以及 `no-store` + `strictGate` + 主凭证校验。
 - SDK 测试覆盖全部请求/响应严格校验与 `DaemonClient.inboxLearning` 接线。
 - Web Shell 测试覆盖安装/更新/卸载二次确认流、漂移警告与强制卸载保护、额外文件阻断、`404` 降级、焦点恢复与 6 语言 i18n 一致性。

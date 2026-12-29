@@ -19,6 +19,7 @@ Out of scope: silent or automatic installation, installing into SSH or internal/
 `packages/serve/src/inbox/skill-draft-service.ts` is the sole authority for installable `SKILL.md` content. The install API never accepts caller-supplied Markdown or paths — only `{ workspaceId, experienceId, confirmed: true, expectedFingerprint? }`.
 
 - Deterministic managed slug: `inbox-<event-slug>-<sha256(experienceId)[0..11]>`, validated against `/^inbox-[a-z0-9]+(?:-[a-z0-9]+)*-[a-f0-9]{12}$/` (length `<= 64`). Raw experience IDs never enter filesystem paths.
+- The first install fixes the directory name. Preview and update reuse the newest verified manifest for the same workspace and experience, even if the event kinds change. Older duplicate installations remain visible for individual rollback.
 - Frontmatter contains only `name` and `description` derived from `eventKinds`/`prSignals`. It never emits `allowedTools`, `hooks`, `mcp`, `model`, or `paths`, and never interpolates free-form text into YAML frontmatter.
 - Sensitive blocking is fail-closed across both raw text and format-stripped/normalized text (preventing zero-width bypasses):
   - Any `evidenceEpisodeIds` substring in `title` or `guidance` → blocked (`evidence_id`).
@@ -38,7 +39,8 @@ Out of scope: silent or automatic installation, installing into SSH or internal/
 - **Safe uninstall / rollback**:
   - Never uses recursive directory removal (`rm -rf`). Unlinks only verified regular `SKILL.md` first, then `.inbox-managed.json`, then removes the empty directory with `rmdirSync`. Deleting `SKILL.md` before the manifest guarantees a partial failure never orphans an unrecognizable directory.
   - If `<managed-slug>` is missing a valid manifest (`not_inbox_managed`) or contains extra files/subdirectories/symlinks (`unexpected_files` / `symlink_rejected`), uninstall always fails closed with `409` even when `force: true`.
-  - If `SKILL.md` was externally modified or removed (`driftStatus` is `modified` or `missing_skill`), uninstall fails closed with `409` (`skill_drifted`) unless the operator explicitly confirms `force: true`. If `expectedContentSha256` is provided, it must match the manifest digest.
+  - External edits or removal require explicit force confirmation. A normal uninstall returns `409 skill_drifted` on drift. If supplied, `expectedContentSha256` must match the manifest.
+  - Force rollback requires both `expectedContentSha256` and `expectedActualSha256`. The latter records the reviewed on-disk digest, or `null` for a missing file. A changed file or a change in existence returns `409 skill_drifted` before deletion. Files over 32 KiB have no verified digest and require manual handling.
   - Disabling learning blocks new installs (`409` `learning_disabled`) but keeps listing and explicit uninstall available for authorized local workspaces so operators can roll back previously installed managed skills. Revoking workspace authorization returns `403` and does not silently delete user files.
   - After install/uninstall, workspace skill status caches are invalidated and runtime coordinator skill reconciliation is triggered when supported.
 
@@ -50,18 +52,19 @@ All routes are **process-global control-plane routes** mounted under `/daemon/in
   - `items`: installed managed skills in the workspace with `driftStatus` (`clean` | `modified` | `missing_skill` | `extra_files`) and `sourceStatus` (`in_sync` | `outdated` | `blocked` | `inactive` | `orphaned`).
   - `drafts`: server-rendered eligibility/fingerprint summaries for active experiences (blocked entries omit `fingerprint` and `content`).
 - `POST /daemon/inbox/agent/learning/skills/install` (`{ workspaceId, experienceId, confirmed: true, expectedFingerprint? }`) → `200 { installed: true, skill }`
-- `POST /daemon/inbox/agent/learning/skills/uninstall` (`{ workspaceId, slug, confirmed: true, expectedContentSha256?, force? }`) → `200 { uninstalled: true, slug, workspaceId }`
+- `POST /daemon/inbox/agent/learning/skills/uninstall` accepts `{ workspaceId, slug, confirmed: true, expectedContentSha256? }` or `{ workspaceId, slug, confirmed: true, force: true, expectedContentSha256, expectedActualSha256 }` and returns `200 { uninstalled: true, slug, workspaceId }`.
 
 ### 4. SDK and Web Shell
 
 - SDK (`packages/sdk-typescript/src/daemon/inbox-learning-skills.ts`, `inbox-learning.ts`, `inbox-learning-requests.ts`, `index.ts`): adds `listInboxSkills`, `installInboxSkill`, and `uninstallInboxSkill` on `DaemonInboxLearningClient` with strict request and response validation.
 - Web Shell (`InboxSkillInstallControl.tsx`, mounted minimally in `InboxLearningPanel.tsx`):
-  - Preserves existing read-only preview/download untouched; degrades silently when older daemons return `404`.
+  - Preview, download and confirmation use the same server draft. Confirmation expands the preview and submits its fingerprint. A refresh invalidates pending confirmations. Older daemons returning `404` retain the local read-only preview and download.
   - Adds two-step confirmation for install, reinstall update, safe uninstall, and explicit force uninstall on modified drift, with keyboard focus restoration, `role="status"`/`role="alert"` announcements, overflow-safe wrapping, and 6-locale translations (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`).
   - Surfaces previously installed managed skills whose source experience is inactive/deleted or when learning is disabled so operators can still roll them back cleanly.
 
 ## Acceptance criteria
 
+- A retry after a fingerprint conflict shows the revised text. Changing the first event kind and updating leaves one installation. Restoring a missing file or editing it again before force rollback preserves the new content.
 - Serve unit & HTTP tests cover server-authoritative rendering, sensitive/evidence/zero-width blocking, client payload tampering rejection, symlink escape refusal at every path segment, unmanaged collision refusal, drift-protected uninstall, extra-file refusal, SSH/untrusted/internal/unauthorized workspace `403`, learning-disabled install `409` vs uninstall `200`, and `no-store` + `strictGate` + primary token enforcement.
 - SDK tests verify request/response validators and `DaemonClient.inboxLearning` wiring.
 - Web Shell tests verify install/reinstall/uninstall two-step flows, drift warning and force-uninstall guard, extra-files block, 404 graceful degradation, focus restoration, and 6-locale i18n parity.

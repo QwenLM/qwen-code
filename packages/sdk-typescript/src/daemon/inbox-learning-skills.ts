@@ -46,13 +46,23 @@ export interface DaemonInboxSkillInstallRequest {
   expectedFingerprint?: string;
 }
 
-export interface DaemonInboxSkillUninstallRequest {
+export type DaemonInboxSkillUninstallRequest = {
   workspaceId: string;
   slug: string;
   confirmed: true;
-  expectedContentSha256?: string;
-  force?: boolean;
-}
+} & (
+  | {
+      force?: false;
+      expectedContentSha256?: string;
+      expectedActualSha256?: never;
+    }
+  | {
+      force: true;
+      expectedContentSha256: string;
+      /** null confirms that SKILL.md was missing at review time. */
+      expectedActualSha256: string | null;
+    }
+);
 
 export interface DaemonInboxSkillDraftSummary {
   experienceId: string;
@@ -155,6 +165,9 @@ function createSkillValidators() {
     slug: managedSlug,
     confirmed: confirmedTrue,
     expectedContentSha256: optional(hex64),
+    expectedActualSha256: optional(
+      (v): v is string | null => v === null || hex64(v),
+    ),
     force: optional(flag),
   });
 
@@ -261,7 +274,12 @@ function createSkillValidators() {
       'Invalid Inbox skill install request',
     ),
     parseUninstallRequest: parse(
-      uninstallRequestShape,
+      (v): v is DaemonInboxSkillUninstallRequest =>
+        uninstallRequestShape(v) &&
+        (v.force
+          ? v.expectedContentSha256 !== undefined &&
+            v.expectedActualSha256 !== undefined
+          : v.expectedActualSha256 === undefined),
       'Invalid Inbox skill uninstall request',
     ),
     listResponse(expectedWorkspaceId: string) {

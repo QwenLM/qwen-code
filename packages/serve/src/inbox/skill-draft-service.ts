@@ -254,9 +254,16 @@ const uninstallRequestSchema = z
     slug: slugSchema,
     confirmed: z.literal(true),
     expectedContentSha256: sha256Schema.optional(),
+    expectedActualSha256: sha256Schema.nullable().optional(),
     force: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((request) =>
+    request.force
+      ? request.expectedContentSha256 !== undefined &&
+        request.expectedActualSha256 !== undefined
+      : request.expectedActualSha256 === undefined,
+  );
 
 const managedManifestSchema = z
   .object({
@@ -280,6 +287,10 @@ function relativeSkillPath(slug: string): string {
   return `.qwen/skills/${slug}/${INBOX_MANAGED_SKILL_FILE}`;
 }
 
+function managedSkillSuffix(experienceId: string): string {
+  return `-${sha256Hex(experienceId).slice(0, 12)}`;
+}
+
 export function deriveManagedInboxSkillSlug(
   entry: Pick<InboxExperienceEntry, 'id' | 'eventKinds'>,
 ): string {
@@ -291,8 +302,7 @@ export function deriveManagedInboxSkillSlug(
       .replace(/^-+|-+$/g, '')
       .slice(0, 24)
       .replace(/-+$/g, '') || 'guidance';
-  const idHash = sha256Hex(entry.id).slice(0, 12);
-  const slug = `inbox-${eventSlug}-${idHash}`;
+  const slug = `inbox-${eventSlug}${managedSkillSuffix(entry.id)}`;
   if (
     !MANAGED_SKILL_SLUG_RE.test(slug) ||
     slug.length > MAX_MANAGED_SKILL_SLUG_LENGTH
@@ -360,8 +370,8 @@ const ENUM_TOKEN_RE = /^[a-z0-9_]+$/i;
 
 export function renderInboxSkillDraft(
   entry: InboxExperienceEntry,
+  slug = deriveManagedInboxSkillSlug(entry),
 ): InboxSkillDraftSummary {
-  const slug = deriveManagedInboxSkillSlug(entry);
   const relativePath = relativeSkillPath(slug);
 
   if (
@@ -660,7 +670,8 @@ function readManagedManifest(
     if (
       !parsed.success ||
       parsed.data.workspaceId !== workspaceId ||
-      parsed.data.slug !== slug
+      parsed.data.slug !== slug ||
+      !slug.endsWith(managedSkillSuffix(parsed.data.experienceId))
     ) {
       return { valid: false, reason: 'invalid' };
     }
@@ -906,6 +917,50 @@ function unlinkRegularFileNoFollow(filePath: string): void {
   unlinkSync(filePath);
 }
 
+function listManagedDirs(
+  skillsReal: string | undefined,
+  workspaceId: string,
+  experienceId?: string,
+): InspectedManagedDir[] {
+  if (!skillsReal) return [];
+  const suffix = experienceId && managedSkillSuffix(experienceId);
+  const dirs: InspectedManagedDir[] = [];
+  let inspected = 0;
+  for (const entry of readdirSync(skillsReal, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      !MANAGED_SKILL_SLUG_RE.test(entry.name) ||
+      (suffix && !entry.name.endsWith(suffix))
+    ) {
+      continue;
+    }
+    if (++inspected > MAX_SKILLS_ROOT_ENTRIES) break;
+    try {
+      const dir = inspectManagedSkillDir(skillsReal, workspaceId, entry.name);
+      if (
+        dir?.managed &&
+        (!experienceId || dir.manifest.experienceId === experienceId)
+      ) {
+        dirs.push(dir);
+      }
+    } catch (error) {
+      if (
+        error instanceof InboxSkillDraftError &&
+        (error.code === 'symlink_rejected' ||
+          error.code === 'invalid_skill_directory')
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return dirs.sort(
+    (a, b) =>
+      b.manifest.installedAt - a.manifest.installedAt ||
+      a.manifest.slug.localeCompare(b.manifest.slug),
+  );
+}
+
 function buildRecord(
   inspected: InspectedManagedDir,
   experiencesById: ReadonlyMap<string, InboxExperienceEntry>,
@@ -985,55 +1040,24 @@ export function createInboxSkillDraftService<
       const experiencesById = new Map(experiences.map((e) => [e.id, e]));
       const drafts: InboxSkillDraftSummary[] = [];
       const draftsById = new Map<string, InboxSkillDraftSummary>();
+      const workspaceReal = resolveWorkspaceRoot(runtime.workspaceCwd);
+      const dirs = listManagedDirs(
+        resolveSkillsDirReadOnly(workspaceReal),
+        workspaceId,
+      );
 
       for (const entry of experiences) {
         if (entry.status !== 'active') continue;
-        const summary = renderInboxSkillDraft(entry);
+        const current = dirs.find(
+          (dir) => dir.manifest.experienceId === entry.id,
+        );
+        const summary = renderInboxSkillDraft(entry, current?.manifest.slug);
         drafts.push(summary);
         draftsById.set(entry.id, summary);
       }
 
-      const workspaceReal = resolveWorkspaceRoot(runtime.workspaceCwd);
-      const skillsReal = resolveSkillsDirReadOnly(workspaceReal);
-      const items: InboxManagedSkillRecord[] = [];
-
-      if (skillsReal) {
-        const dirEntries = readdirSync(skillsReal, { withFileTypes: true });
-        for (const entry of dirEntries.slice(0, MAX_SKILLS_ROOT_ENTRIES)) {
-          if (!MANAGED_SKILL_SLUG_RE.test(entry.name)) continue;
-          const childPath = path.join(skillsReal, entry.name);
-          let stat;
-          try {
-            stat = lstatSync(childPath);
-          } catch (error) {
-            if (isErrnoCode(error, 'ENOENT')) continue;
-            throw error;
-          }
-          if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-          let inspected;
-          try {
-            inspected = inspectManagedSkillDir(
-              skillsReal,
-              workspaceId,
-              entry.name,
-            );
-          } catch (error) {
-            if (
-              error instanceof InboxSkillDraftError &&
-              (error.code === 'symlink_rejected' ||
-                error.code === 'invalid_skill_directory')
-            ) {
-              continue;
-            }
-            throw error;
-          }
-          if (!inspected || !inspected.managed) continue;
-          items.push(buildRecord(inspected, experiencesById, draftsById));
-        }
-      }
-
-      items.sort(
-        (a, b) => b.installedAt - a.installedAt || a.slug.localeCompare(b.slug),
+      const items = dirs.map((dir) =>
+        buildRecord(dir, experiencesById, draftsById),
       );
 
       return { workspaceId, learningEnabled, items, drafts };
@@ -1075,7 +1099,13 @@ export function createInboxSkillDraftService<
         );
       }
 
-      const draft = renderInboxSkillDraft(entry);
+      const workspaceReal = resolveWorkspaceRoot(runtime.workspaceCwd);
+      const [current] = listManagedDirs(
+        resolveSkillsDirReadOnly(workspaceReal),
+        workspaceId,
+        entry.id,
+      );
+      const draft = renderInboxSkillDraft(entry, current?.manifest.slug);
       if (!draft.eligible || !draft.content || !draft.fingerprint) {
         throw new InboxSkillDraftError(
           400,
@@ -1095,7 +1125,6 @@ export function createInboxSkillDraftService<
         );
       }
 
-      const workspaceReal = resolveWorkspaceRoot(runtime.workspaceCwd);
       const skillsReal = ensureSkillsDirWritable(workspaceReal);
       const existing = inspectManagedSkillDir(
         skillsReal,
@@ -1245,6 +1274,7 @@ export function createInboxSkillDraftService<
         workspaceId,
         slug,
         expectedContentSha256,
+        expectedActualSha256,
         force = false,
       } = parsed.data;
       const runtime = requireAuthorizedWorkspace(workspaceId);
@@ -1298,6 +1328,17 @@ export function createInboxSkillDraftService<
           409,
           'unexpected_files',
           'Managed skill directory contains extra unmanaged files; remove them manually to prevent data loss',
+        );
+      }
+      if (
+        force &&
+        (inspected.skillExists ? inspected.actualSha256 : null) !==
+          expectedActualSha256
+      ) {
+        throw new InboxSkillDraftError(
+          409,
+          'skill_drifted',
+          'SKILL.md changed since review. Refresh before confirming rollback.',
         );
       }
       if (inspected.driftStatus !== 'clean' && !force) {

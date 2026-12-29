@@ -689,6 +689,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'تم تعديل SKILL.md أو حذفه خارج Inbox. أكّد التراجع الإجباري فقط إذا أردت تجاهل تلك التعديلات.',
       'SKILL.md が外部で変更または削除されました。変更を破棄してよい場合のみ強制ロールバックを確定してください。',
     ],
+    skillUnverifiedWarning: [
+      'SKILL.md is too large to verify. Review the file manually before removing it.',
+      'SKILL.md 过大，无法校验。请手动检查文件后再移除。',
+      'SKILL.md 過大，無法驗證。請手動檢查檔案後再移除。',
+      'SKILL.md слишком велик для проверки. Перед удалением проверьте файл вручную.',
+      'ملف SKILL.md كبير جدًا للتحقق منه. راجعه يدويًا قبل حذفه.',
+      'SKILL.md が大きすぎて検証できません。削除する前に手動で確認してください。',
+    ],
     skillExtraFilesWarning: [
       'Extra unmanaged files or links exist in this skill folder. Remove them manually to prevent data loss.',
       '该技能目录中存在额外的非受管文件或符号链接。为防数据丢失，请手动处理。',

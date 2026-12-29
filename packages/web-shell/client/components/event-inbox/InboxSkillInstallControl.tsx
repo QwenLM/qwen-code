@@ -10,10 +10,12 @@ import type {
   DaemonInboxLearningClient,
   DaemonInboxManagedSkillRecord,
   DaemonInboxSkillsListResponse,
+  DaemonInboxSkillUninstallRequest,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { errorStatus } from './inbox-error-status';
 
 const rowClass = 'flex min-w-0 flex-wrap items-center gap-2';
 const pathClass =
@@ -24,17 +26,9 @@ type SkillNotice = { kind: 'status' | 'alert'; text: string };
 export interface ManagedSkillsState {
   unsupported: boolean;
   byWorkspace: Record<string, DaemonInboxSkillsListResponse>;
-  refresh: (workspaceId?: string) => void;
+  refresh: () => void;
   applyInstalled: (skill: DaemonInboxManagedSkillRecord) => void;
   applyUninstalled: (workspaceId: string, slug: string) => void;
-}
-
-function getHttpStatus(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null || !('status' in error)) {
-    return undefined;
-  }
-  const status = (error as { status?: unknown }).status;
-  return typeof status === 'number' ? status : undefined;
 }
 
 function getErrorCode(error: unknown): string | undefined {
@@ -149,7 +143,7 @@ export function useInboxManagedSkills(
           sawSupported = true;
           next[result.value.workspaceId] = result.value;
         } else {
-          const status = getHttpStatus(result.reason);
+          const status = errorStatus(result.reason);
           if (status === 404) saw404 = true;
           else if (status !== undefined) sawSupported = true;
         }
@@ -171,6 +165,53 @@ export function useInboxManagedSkills(
   };
 }
 
+export function InboxSkillDraftPreview({
+  content,
+  label,
+  reviewing,
+}: {
+  content: string;
+  label: (key: string) => string;
+  reviewing?: boolean;
+}) {
+  return (
+    <details open={reviewing}>
+      <summary className="cursor-pointer">{label('skillDraft')}</summary>
+      <pre className="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {content}
+      </pre>
+      <a
+        className="underline"
+        download="SKILL.md"
+        href={`data:text/markdown;charset=utf-8,${encodeURIComponent(content)}`}
+      >
+        {label('downloadSkill')}
+      </a>
+    </details>
+  );
+}
+
+function canForceRollback(item: DaemonInboxManagedSkillRecord) {
+  return (
+    item.driftStatus === 'missing_skill' ||
+    (item.driftStatus === 'modified' && item.actualSha256 !== undefined)
+  );
+}
+
+function rollbackRequest(
+  item: DaemonInboxManagedSkillRecord,
+): DaemonInboxSkillUninstallRequest {
+  const base = {
+    workspaceId: item.workspaceId,
+    slug: item.slug,
+    confirmed: true as const,
+    expectedContentSha256: item.contentSha256,
+  };
+  return canForceRollback(item)
+    ? { ...base, force: true, expectedActualSha256: item.actualSha256 ?? null }
+    : base;
+}
+
 type ConfirmAction =
   | 'install'
   | 'reinstall'
@@ -182,11 +223,13 @@ export function InboxSkillInstallControl({
   learning,
   entry,
   state,
+  onDraftConflict,
   disabled = false,
 }: {
   learning: DaemonInboxLearningClient;
   entry: DaemonInboxExperienceEntry;
   state: ManagedSkillsState;
+  onDraftConflict: (signal: AbortSignal) => Promise<void>;
   disabled?: boolean;
 }) {
   const { t } = useI18n();
@@ -194,7 +237,11 @@ export function InboxSkillInstallControl({
     (key: string) => t(`eventInbox.learning.${key}`),
     [t],
   );
-  const [confirming, setConfirming] = useState<ConfirmAction>(null);
+  const [confirmation, setConfirmation] = useState<{
+    action: ConfirmAction;
+    entry: DaemonInboxExperienceEntry;
+    data: DaemonInboxSkillsListResponse;
+  } | null>(null);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<SkillNotice | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
@@ -205,10 +252,6 @@ export function InboxSkillInstallControl({
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  useEffect(() => {
-    setConfirming(null);
-  }, [entry.id, entry.updatedAt]);
-
   const workspaceData = state.byWorkspace[entry.workspaceId];
   const draft = workspaceData?.drafts.find(
     (item) => item.experienceId === entry.id,
@@ -216,6 +259,17 @@ export function InboxSkillInstallControl({
   const installed = workspaceData?.items.find(
     (item) => item.experienceId === entry.id,
   );
+
+  const confirming =
+    confirmation?.entry === entry && confirmation.data === workspaceData
+      ? confirmation.action
+      : null;
+  const setConfirming = (action: ConfirmAction) => {
+    if (action) setNotice(null);
+    setConfirmation(
+      action && workspaceData ? { action, entry, data: workspaceData } : null,
+    );
+  };
 
   useEffect(() => {
     const target = pendingFocus.current;
@@ -249,14 +303,13 @@ export function InboxSkillInstallControl({
     setNotice(null);
     try {
       if (action === 'install' || action === 'reinstall') {
+        if (!draft?.fingerprint) return;
         const result = await learning.installInboxSkill(
           {
             workspaceId: entry.workspaceId,
             experienceId: entry.id,
             confirmed: true,
-            ...(draft?.fingerprint
-              ? { expectedFingerprint: draft.fingerprint }
-              : {}),
+            expectedFingerprint: draft.fingerprint,
           },
           controller.signal,
         );
@@ -266,13 +319,7 @@ export function InboxSkillInstallControl({
         setNotice({ kind: 'status', text: label('skillInstalledNotice') });
       } else if (installed) {
         await learning.uninstallInboxSkill(
-          {
-            workspaceId: installed.workspaceId,
-            slug: installed.slug,
-            confirmed: true,
-            expectedContentSha256: installed.contentSha256,
-            ...(action === 'force_uninstall' ? { force: true } : {}),
-          },
+          rollbackRequest(installed),
           controller.signal,
         );
         if (controller.signal.aborted) return;
@@ -281,13 +328,20 @@ export function InboxSkillInstallControl({
         setNotice({ kind: 'status', text: label('skillUninstalledNotice') });
       }
       pendingFocus.current = focusTarget;
-      state.refresh(entry.workspaceId);
+      state.refresh();
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (
+        (action === 'install' || action === 'reinstall') &&
+        getErrorCode(error) === 'fingerprint_mismatch'
+      ) {
+        await onDraftConflict(controller.signal);
+        if (controller.signal.aborted) return;
+      }
       setConfirming(null);
       setNotice({ kind: 'alert', text: mapSkillErrorMessage(error, label) });
       pendingFocus.current = focusTarget;
-      state.refresh(entry.workspaceId);
+      state.refresh();
     } finally {
       if (!controller.signal.aborted) setWorking(false);
     }
@@ -298,6 +352,13 @@ export function InboxSkillInstallControl({
       className="min-w-0 space-y-1.5 rounded-md border border-border/60 bg-muted/30 p-2"
       data-testid={`inbox-skill-install-${entry.id}`}
     >
+      {draft?.content && (
+        <InboxSkillDraftPreview
+          content={draft.content}
+          label={label}
+          reviewing={confirming === 'install' || confirming === 'reinstall'}
+        />
+      )}
       {installed ? (
         <>
           <div className={rowClass}>
@@ -324,7 +385,11 @@ export function InboxSkillInstallControl({
           {(installed.driftStatus === 'modified' ||
             installed.driftStatus === 'missing_skill') && (
             <p role="status" className="text-[11px] text-destructive">
-              {label('skillDriftWarning')}
+              {label(
+                canForceRollback(installed)
+                  ? 'skillDriftWarning'
+                  : 'skillUnverifiedWarning',
+              )}
             </p>
           )}
 
@@ -432,8 +497,7 @@ export function InboxSkillInstallControl({
                     )}
                 </>
               )}
-              {(installed.driftStatus === 'modified' ||
-                installed.driftStatus === 'missing_skill') && (
+              {canForceRollback(installed) && (
                 <Button
                   ref={primaryTriggerRef}
                   type="button"
@@ -452,11 +516,7 @@ export function InboxSkillInstallControl({
             </div>
           )}
         </>
-      ) : draft && !draft.eligible ? (
-        <p role="status" className="text-[11px] text-muted-foreground">
-          {label('skillServerBlocked')}
-        </p>
-      ) : draft && workspaceData.learningEnabled ? (
+      ) : draft?.eligible && workspaceData.learningEnabled ? (
         confirming === 'install' ? (
           <div className="space-y-1.5 rounded bg-background/80 p-2">
             <p className="text-[11px] text-muted-foreground">
@@ -510,6 +570,11 @@ export function InboxSkillInstallControl({
         )
       ) : null}
 
+      {draft && !draft.eligible && (
+        <p role="status" className="text-[11px] text-muted-foreground">
+          {label('skillServerBlocked')}
+        </p>
+      )}
       {notice && (
         <p
           role={notice.kind}
@@ -542,11 +607,9 @@ export function InboxManagedSkillsSection({
     (key: string) => t(`eventInbox.learning.${key}`),
     [t],
   );
-  const [confirmSlug, setConfirmSlug] = useState<{
-    key: string;
-    force: boolean;
-  } | null>(null);
-  const [workingKey, setWorkingKey] = useState<string | null>(null);
+  const [confirmItem, setConfirmItem] =
+    useState<DaemonInboxManagedSkillRecord | null>(null);
+  const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<SkillNotice | null>(null);
   const sectionRef = useRef<HTMLDivElement | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
@@ -559,13 +622,16 @@ export function InboxManagedSkillsSection({
   const remaining = useMemo(() => {
     const list: DaemonInboxManagedSkillRecord[] = [];
     for (const data of Object.values(state.byWorkspace)) {
+      const shown = new Set<string>();
       for (const item of data.items) {
         if (
           data.learningEnabled &&
+          !shown.has(item.experienceId) &&
           renderedActiveExperienceKeys.has(
             `${item.workspaceId}:${item.experienceId}`,
           )
         ) {
+          shown.add(item.experienceId);
           continue;
         }
         list.push(item);
@@ -575,7 +641,7 @@ export function InboxManagedSkillsSection({
   }, [state.byWorkspace, renderedActiveExperienceKeys]);
 
   useEffect(() => {
-    if (confirmSlug && confirmRef.current) {
+    if (confirmItem && confirmRef.current) {
       confirmRef.current.focus();
       return;
     }
@@ -585,45 +651,36 @@ export function InboxManagedSkillsSection({
       else sectionRef.current?.focus();
       pendingFocusKey.current = null;
     }
-  }, [confirmSlug, remaining.length]);
+  }, [confirmItem, remaining.length]);
 
   if (state.unsupported || (remaining.length === 0 && !notice)) return null;
 
-  async function uninstallItem(
-    item: DaemonInboxManagedSkillRecord,
-    force: boolean,
-  ) {
+  async function uninstallItem(item: DaemonInboxManagedSkillRecord) {
     const key = `${item.workspaceId}:${item.slug}`;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    setWorkingKey(key);
+    setWorking(true);
     setNotice(null);
     try {
       await learning.uninstallInboxSkill(
-        {
-          workspaceId: item.workspaceId,
-          slug: item.slug,
-          confirmed: true,
-          expectedContentSha256: item.contentSha256,
-          ...(force ? { force: true } : {}),
-        },
+        rollbackRequest(item),
         controller.signal,
       );
       if (controller.signal.aborted) return;
       state.applyUninstalled(item.workspaceId, item.slug);
       pendingFocusKey.current = key;
-      setConfirmSlug(null);
+      setConfirmItem(null);
       setNotice({ kind: 'status', text: label('skillUninstalledNotice') });
-      state.refresh(item.workspaceId);
+      state.refresh();
     } catch (error) {
       if (controller.signal.aborted) return;
       pendingFocusKey.current = key;
-      setConfirmSlug(null);
+      setConfirmItem(null);
       setNotice({ kind: 'alert', text: mapSkillErrorMessage(error, label) });
-      state.refresh(item.workspaceId);
+      state.refresh();
     } finally {
-      if (!controller.signal.aborted) setWorkingKey(null);
+      if (!controller.signal.aborted) setWorking(false);
     }
   }
 
@@ -649,9 +706,10 @@ export function InboxManagedSkillsSection({
       )}
       {remaining.map((item) => {
         const key = `${item.workspaceId}:${item.slug}`;
-        const isConfirming = confirmSlug?.key === key;
-        const isBusy = disabled || workingKey === key;
-        const canForce =
+        const isConfirming = confirmItem === item;
+        const isBusy = disabled || working;
+        const canForce = canForceRollback(item);
+        const drifted =
           item.driftStatus === 'modified' ||
           item.driftStatus === 'missing_skill';
         return (
@@ -671,7 +729,7 @@ export function InboxManagedSkillsSection({
               {item.sourceStatus === 'orphaned' && (
                 <Badge variant="outline">{label('skillSourceOrphaned')}</Badge>
               )}
-              {canForce && (
+              {drifted && (
                 <Badge variant="destructive">{label('skillDrifted')}</Badge>
               )}
               {item.driftStatus === 'extra_files' && (
@@ -685,9 +743,11 @@ export function InboxManagedSkillsSection({
                 {label('skillExtraFilesWarning')}
               </p>
             )}
-            {canForce && (
+            {drifted && (
               <p role="status" className="text-[11px] text-destructive">
-                {label('skillDriftWarning')}
+                {label(
+                  canForce ? 'skillDriftWarning' : 'skillUnverifiedWarning',
+                )}
               </p>
             )}
 
@@ -700,14 +760,14 @@ export function InboxManagedSkillsSection({
                   variant="destructive"
                   disabled={isBusy}
                   aria-label={`${label(
-                    confirmSlug.force
+                    canForce
                       ? 'confirmForceUninstallSkill'
                       : 'confirmUninstallSkill',
                   )}: ${item.slug}`}
-                  onClick={() => void uninstallItem(item, confirmSlug.force)}
+                  onClick={() => void uninstallItem(item)}
                 >
                   {label(
-                    confirmSlug.force
+                    canForce
                       ? 'confirmForceUninstallSkill'
                       : 'confirmUninstallSkill',
                   )}
@@ -720,7 +780,7 @@ export function InboxManagedSkillsSection({
                   aria-label={`${label('cancelEdit')}: ${item.slug}`}
                   onClick={() => {
                     pendingFocusKey.current = key;
-                    setConfirmSlug(null);
+                    setConfirmItem(null);
                   }}
                 >
                   {label('cancelEdit')}
@@ -737,7 +797,7 @@ export function InboxManagedSkillsSection({
                 variant="outline"
                 disabled={isBusy}
                 aria-label={`${label('uninstallSkill')}: ${item.slug}`}
-                onClick={() => setConfirmSlug({ key, force: false })}
+                onClick={() => setConfirmItem(item)}
               >
                 {label('uninstallSkill')}
               </Button>
@@ -752,7 +812,7 @@ export function InboxManagedSkillsSection({
                 variant="destructive"
                 disabled={isBusy}
                 aria-label={`${label('forceUninstallSkill')}: ${item.slug}`}
-                onClick={() => setConfirmSlug({ key, force: true })}
+                onClick={() => setConfirmItem(item)}
               >
                 {label('forceUninstallSkill')}
               </Button>

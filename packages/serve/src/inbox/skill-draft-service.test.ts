@@ -27,6 +27,7 @@ import {
   INBOX_MANAGED_MANIFEST_FILE,
   INBOX_MANAGED_SKILL_FILE,
   InboxSkillDraftError,
+  MAX_MANAGED_SKILL_BYTES,
   renderInboxSkillDraft,
 } from './skill-draft-service.js';
 
@@ -358,6 +359,45 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
     expect(notified).toEqual(['ws-alpha', 'ws-alpha', 'ws-alpha']);
   });
 
+  it('updates one installation in place after changing the first event kind', () => {
+    const { service, addExperience } = setup();
+    const entry = addExperience();
+    const request = {
+      workspaceId: entry.workspaceId,
+      experienceId: entry.id,
+      confirmed: true,
+    };
+    const first = service.install(request).skill;
+    const edited = addExperience({
+      id: entry.id,
+      eventKinds: ['turn_completed', 'pr_attention'],
+    });
+    const next = service.list(entry.workspaceId);
+    expect(next.items[0]?.sourceStatus).toBe('outdated');
+    expect(next.drafts[0]?.slug).toBe(first.slug);
+    const updated = service.install({
+      ...request,
+      expectedFingerprint: next.drafts[0]!.fingerprint,
+    }).skill;
+    expect(updated.relativePath).toBe(first.relativePath);
+    expect(readFileSync(join(wsDir, first.relativePath), 'utf8')).toContain(
+      'turn_completed, pr_attention',
+    );
+    expect(service.list(entry.workspaceId).items).toEqual([updated]);
+    expect(
+      existsSync(
+        join(wsDir, '.qwen', 'skills', deriveManagedInboxSkillSlug(edited)),
+      ),
+    ).toBe(false);
+    service.uninstall({
+      workspaceId: entry.workspaceId,
+      slug: updated.slug,
+      confirmed: true,
+    });
+    expect(service.list(entry.workspaceId).items).toEqual([]);
+    expect(existsSync(join(wsDir, first.relativePath))).toBe(false);
+  });
+
   it('rejects client-tampered fields, missing confirmation, blocked drafts, and inactive experiences', () => {
     const { service, addExperience, setLearningEnabled } = setup();
     const active = addExperience();
@@ -453,6 +493,8 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
         workspaceId: 'ws-alpha',
         slug,
         confirmed: true,
+        expectedContentSha256: 'a'.repeat(64),
+        expectedActualSha256: null,
         force: true,
       }),
     ).toThrowError(
@@ -525,6 +567,8 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
         workspaceId: 'ws-alpha',
         slug: skill.slug,
         confirmed: true,
+        expectedContentSha256: skill.contentSha256,
+        expectedActualSha256: driftedList.items[0]!.actualSha256,
         force: true,
       }),
     ).toThrowError(
@@ -539,6 +583,8 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
         workspaceId: 'ws-alpha',
         slug: skill.slug,
         confirmed: true,
+        expectedContentSha256: skill.contentSha256,
+        expectedActualSha256: driftedList.items[0]!.actualSha256,
         force: true,
       }),
     ).toEqual({
@@ -547,6 +593,51 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
       workspaceId: 'ws-alpha',
     });
     expect(existsSync(skillDir)).toBe(false);
+  });
+
+  it('only discards the exact disk state reviewed for force rollback', () => {
+    const { service, addExperience } = setup();
+    const entry = addExperience();
+    const { workspaceId } = entry;
+    const { skill } = service.install({
+      workspaceId,
+      experienceId: entry.id,
+      confirmed: true,
+    });
+    const file = join(wsDir, skill.relativePath);
+    const request = {
+      workspaceId,
+      slug: skill.slug,
+      expectedContentSha256: skill.contentSha256,
+      confirmed: true,
+      force: true,
+    };
+    rmSync(file);
+    expect(service.list(workspaceId).items[0]?.driftStatus).toBe(
+      'missing_skill',
+    );
+    writeFileSync(file, 'restored');
+    const restored = service.list(workspaceId).items[0]!;
+    expect(restored.actualSha256).toBeDefined();
+    writeFileSync(file, 'another edit');
+    expect(() => service.uninstall(request)).toThrowError(
+      expect.objectContaining({ status: 400 }),
+    );
+    for (const expectedActualSha256 of [null, restored.actualSha256]) {
+      expect(() =>
+        service.uninstall({ ...request, expectedActualSha256 }),
+      ).toThrowError(expect.objectContaining({ status: 409 }));
+      expect(readFileSync(file, 'utf8')).toBe('another edit');
+    }
+    writeFileSync(file, 'x'.repeat(MAX_MANAGED_SKILL_BYTES + 1));
+    expect(() =>
+      service.uninstall({ ...request, expectedActualSha256: null }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(existsSync(file)).toBe(true);
+    rmSync(file);
+    expect(
+      service.uninstall({ ...request, expectedActualSha256: null }).uninstalled,
+    ).toBe(true);
   });
 
   it('rejects symlink escapes at .qwen, .qwen/skills, slug directory, and leaf files', () => {
@@ -603,6 +694,8 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
         workspaceId: 'ws-alpha',
         slug,
         confirmed: true,
+        expectedContentSha256: 'a'.repeat(64),
+        expectedActualSha256: null,
         force: true,
       }),
     ).toThrowError(
@@ -611,7 +704,7 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
     rmSync(join(wsDir, '.qwen', 'skills', slug));
 
     // 4. Installed skill whose SKILL.md is swapped for a symlink is rejected on uninstall & reinstall.
-    service.install({
+    const { skill } = service.install({
       workspaceId: 'ws-alpha',
       experienceId: entry.id,
       confirmed: true,
@@ -631,6 +724,8 @@ describe('createInboxSkillDraftService lifecycle & security', () => {
         workspaceId: 'ws-alpha',
         slug,
         confirmed: true,
+        expectedContentSha256: skill.contentSha256,
+        expectedActualSha256: null,
         force: true,
       }),
     ).toThrowError(

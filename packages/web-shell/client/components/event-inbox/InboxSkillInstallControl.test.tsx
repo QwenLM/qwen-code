@@ -13,6 +13,7 @@ import type {
   DaemonInboxSkillsListResponse,
 } from '@qwen-code/sdk/daemon';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -96,11 +97,13 @@ function Harness({
   learning,
   entry = sampleEntry,
   workspaceIds = ['alpha'],
+  onDraftConflict = vi.fn(),
   renderedActiveKeys = new Set<string>([`${entry.workspaceId}:${entry.id}`]),
 }: {
   learning: DaemonInboxLearningClient;
   entry?: DaemonInboxExperienceEntry;
   workspaceIds?: string[];
+  onDraftConflict?: (signal: AbortSignal) => Promise<void>;
   renderedActiveKeys?: ReadonlySet<string>;
 }) {
   const state = useInboxManagedSkills(learning, workspaceIds, 0, 'sig');
@@ -110,6 +113,7 @@ function Harness({
         learning={learning}
         entry={entry}
         state={state}
+        onDraftConflict={onDraftConflict}
       />
       <InboxManagedSkillsSection
         learning={learning}
@@ -233,6 +237,78 @@ describe('InboxSkillInstallControl', () => {
     });
   });
 
+  it('shows the fresh server content and submits its fingerprint after a conflict', async () => {
+    let draft = sampleDraft;
+    const refreshExperiences = vi.fn().mockResolvedValue(undefined);
+    const learning = createLearningMock({
+      listInboxSkills: vi.fn(async () => ({
+        workspaceId: 'alpha',
+        learningEnabled: true,
+        items: [],
+        drafts: [draft],
+      })),
+      installInboxSkill: vi
+        .fn()
+        .mockRejectedValueOnce({
+          status: 409,
+          body: { code: 'fingerprint_mismatch' },
+        })
+        .mockResolvedValue({
+          installed: true,
+          skill: {
+            ...sampleInstalled,
+            contentSha256: fp2,
+            actualSha256: fp2,
+            latestFingerprint: fp2,
+          },
+        }),
+    });
+    const { container } = render(
+      <Harness learning={learning} onDraftConflict={refreshExperiences} />,
+    );
+    const start = async () =>
+      fireEvent.click(
+        await screen.findByRole('button', { name: /^Install to workspace/ }),
+      );
+    const confirm = async () => {
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: /^Confirm install/ }),
+        );
+      });
+    };
+    await start();
+    expect(container.querySelector('details')?.open).toBe(true);
+    expect(container.querySelector('pre')?.textContent).toBe(
+      sampleDraft.content,
+    );
+    draft = {
+      ...sampleDraft,
+      fingerprint: fp2,
+      content: sampleDraft.content + 'Revised guidance',
+    };
+    await confirm();
+    await screen.findByText(/Skill draft changed since preview/);
+    expect(refreshExperiences).toHaveBeenCalledOnce();
+    await waitFor(() =>
+      expect(container.querySelector('pre')?.textContent).toBe(draft.content),
+    );
+    await start();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe(draft.content);
+    const download = screen.getByRole('link', { name: /Download draft/ });
+    expect(
+      decodeURIComponent(download.getAttribute('href')!.split(',')[1]!),
+    ).toBe(draft.content);
+    await confirm();
+    expect(
+      vi
+        .mocked(learning.installInboxSkill)
+        .mock.calls.map(([req]) => req.expectedFingerprint),
+    ).toEqual([fp1, fp2]);
+    await screen.findByText('Skill installed to workspace.');
+  });
+
   it('supports updating an outdated installed skill with two-step confirmation', async () => {
     const learning = createLearningMock({
       listInboxSkills: vi.fn().mockResolvedValue({
@@ -320,11 +396,91 @@ describe('InboxSkillInstallControl', () => {
           slug,
           confirmed: true,
           expectedContentSha256: fp1,
+          expectedActualSha256: fp2,
           force: true,
         },
         expect.any(AbortSignal),
       );
     });
+  });
+
+  it('invalidates pending confirmation when a refresh replaces the reviewed file', async () => {
+    const learning = createLearningMock();
+    const renderControl = (actualSha256?: string) => (
+      <I18nProvider language="en">
+        <InboxSkillInstallControl
+          entry={sampleEntry}
+          learning={learning}
+          onDraftConflict={vi.fn()}
+          state={{
+            unsupported: false,
+            refresh: vi.fn(),
+            applyInstalled: vi.fn(),
+            applyUninstalled: vi.fn(),
+            byWorkspace: {
+              alpha: {
+                workspaceId: 'alpha',
+                learningEnabled: true,
+                items: [
+                  { ...sampleInstalled, driftStatus: 'modified', actualSha256 },
+                ],
+                drafts: [sampleDraft],
+              },
+            },
+          }}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderControl(fp2));
+    fireEvent.click(screen.getByRole('button', { name: /^Force rollback/ }));
+    expect(screen.getByRole('button', { name: /^Confirm force/ })).toBeTruthy();
+    rerender(renderControl('c'.repeat(64)));
+    expect(screen.queryByRole('button', { name: /^Confirm force/ })).toBeNull();
+    rerender(renderControl());
+    expect(
+      screen.queryByRole('button', { name: /^Force rollback/ }),
+    ).toBeNull();
+    expect(screen.getByText(/too large to verify/)).toBeTruthy();
+    expect(learning.uninstallInboxSkill).not.toHaveBeenCalled();
+  });
+
+  it('keeps an older installation of the same experience visible for separate rollback', async () => {
+    const older = {
+      ...sampleInstalled,
+      slug: 'inbox-turn-completed-0123456789ab',
+      relativePath: '.qwen/skills/inbox-turn-completed-0123456789ab/SKILL.md',
+      driftStatus: 'missing_skill',
+      actualSha256: undefined,
+    };
+    const learning = createLearningMock({
+      listInboxSkills: vi.fn().mockResolvedValue({
+        workspaceId: 'alpha',
+        learningEnabled: true,
+        items: [sampleInstalled, older],
+        drafts: [sampleDraft],
+      }),
+    });
+    render(<Harness learning={learning} />);
+    const section = within(
+      await screen.findByTestId('inbox-managed-skills-section'),
+    );
+    expect(section.queryByText(sampleInstalled.relativePath)).toBeNull();
+    fireEvent.click(section.getByRole('button', { name: /^Force rollback/ }));
+    fireEvent.click(
+      section.getByRole('button', { name: /^Confirm force rollback/ }),
+    );
+    expect(learning.uninstallInboxSkill).toHaveBeenCalledWith(
+      {
+        workspaceId: 'alpha',
+        slug: older.slug,
+        confirmed: true,
+        force: true,
+        expectedContentSha256: fp1,
+        expectedActualSha256: null,
+      },
+      expect.any(AbortSignal),
+    );
+    await section.findByText('Managed skill uninstalled and rolled back.');
   });
 
   it('blocks uninstall controls when extra unmanaged files exist and hides install on server-blocked drafts', async () => {

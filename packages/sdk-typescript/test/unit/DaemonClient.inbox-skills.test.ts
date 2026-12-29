@@ -161,6 +161,28 @@ describe('DaemonClient.inboxLearning controlled skill endpoints', () => {
     ]);
   });
 
+  it.each([null, fp2])(
+    'sends the reviewed disk state %s on force rollback',
+    async (expectedActualSha256) => {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse({ uninstalled: true, slug, workspaceId: 'ws-a' }),
+      );
+      const { learning } = makeClient(fetchMock);
+      const request = {
+        workspaceId: 'ws-a',
+        slug,
+        confirmed: true,
+        force: true,
+        expectedContentSha256: fp1,
+        expectedActualSha256,
+      } as const;
+      await learning.uninstallInboxSkill(request);
+      expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual(
+        request,
+      );
+    },
+  );
+
   it('rejects invalid requests before sending any HTTP traffic', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     const { learning } = makeClient(fetchMock);
@@ -210,6 +232,21 @@ describe('DaemonClient.inboxLearning controlled skill endpoints', () => {
       }),
     ).rejects.toThrow(/Invalid Inbox skill uninstall request/);
 
+    for (const fields of [
+      { force: true, expectedContentSha256: fp1 },
+      { force: true, expectedActualSha256: null },
+      { force: true, expectedContentSha256: fp1, expectedActualSha256: 'bad' },
+      { force: false, expectedActualSha256: null },
+    ]) {
+      await expect(
+        learning.uninstallInboxSkill({
+          workspaceId: 'ws-a',
+          slug,
+          confirmed: true,
+          ...fields,
+        } as DaemonInboxSkillUninstallRequest),
+      ).rejects.toThrow(/Invalid Inbox skill uninstall request/);
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

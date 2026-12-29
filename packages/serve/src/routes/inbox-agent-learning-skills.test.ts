@@ -259,6 +259,7 @@ describe('createDaemonInboxLearning skills routes integration', () => {
         slug,
         confirmed: true,
         expectedContentSha256: installRes.skill.contentSha256,
+        expectedActualSha256: drifted.items[0].actualSha256,
         force: true,
       })
       .expect(200, { uninstalled: true, slug, workspaceId: 'ws-a' })
