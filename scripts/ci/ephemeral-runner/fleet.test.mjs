@@ -423,6 +423,25 @@ for (const [reason, reply] of [
   });
 }
 
+test('structured rejection codes appear in the report failure log', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (message) => errors.push(message));
+  const f = fixture();
+  await f.run(
+    [
+      true,
+      () => Response.json({ error: 'invalid_runner_report' }, { status: 400 }),
+      true,
+    ],
+    async () => {
+      if (f.requests.length === 3) f.managers[0]();
+    },
+  );
+  assert.ok(
+    errors.some((line) => line.includes('HTTP 400 invalid_runner_report')),
+  );
+});
+
 test('a stalled report cannot extend the running manager lease', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();

@@ -323,7 +323,7 @@ function ManagedLocalOpsCardBody({
       request={requester}
       fleetOnly
       refreshKey={fleetRefreshKey}
-      pollingPaused={paused}
+      pollingPaused={!unavailable && paused}
     />
   ) : null;
   if (unavailable) return fleet;

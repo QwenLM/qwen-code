@@ -774,42 +774,44 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           {refreshError}
         </p>
       )}
-      {hosts.length > 0 && <FleetResources hosts={hosts} summary />}
+      {hosts.length > 1 && <FleetResources hosts={hosts} summary />}
     </>
   );
   if (fleetOnly) {
     if (!hosts.length && !error && !loadError && !refreshError) return null;
     return (
-      <Card ref={ref} size="sm">
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle>GitHub Actions</CardTitle>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loading}
-            onClick={refresh}
-          >
-            {loading ? copy.refreshing : copy.refresh}
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {(error || loadError) && (
-            <p role="alert" className={ALERT_CLASS}>
-              {error ?? loadError}
-            </p>
-          )}
-          {summary}
-          {hosts.map((node) => (
-            <div key={node.nodeId}>
-              <p className="text-sm break-all">
-                {node.displayName} · {node.nodeId}
+      <div ref={ref} data-remote-compute-nodes="true">
+        <Card size="sm">
+          <CardHeader className="flex items-center justify-between">
+            <CardTitle>GitHub Actions</CardTitle>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={refresh}
+            >
+              {loading ? copy.refreshing : copy.refresh}
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(error || loadError) && (
+              <p role="alert" className={ALERT_CLASS}>
+                {error ?? loadError}
               </p>
-              {renderFleet(node)}
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+            )}
+            {summary}
+            {hosts.map((node) => (
+              <div key={node.nodeId}>
+                <p className="text-sm break-all">
+                  {node.displayName} · {node.nodeId}
+                </p>
+                {renderFleet(node)}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 

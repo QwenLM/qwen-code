@@ -140,6 +140,7 @@ export async function runFleet(
       let reportBy = Infinity;
       let enabled = false;
       let status;
+      let failureDetail = '';
       try {
         const [{ bavail, bsize, blocks }, memory] = await Promise.all([
           statfs(stateDir),
@@ -229,7 +230,14 @@ export async function runFleet(
         });
         if (!response.ok) {
           status = response.status;
-          void response.body?.cancel().catch(() => {});
+          const text = await response.text().catch(() => '');
+          try {
+            const code = JSON.parse(text)?.error;
+            if (typeof code === 'string' && /^[\w.-]{1,64}$/.test(code))
+              failureDetail = ` ${code}`;
+          } catch {
+            // Keep the HTTP status when the error body is not JSON.
+          }
           throw new Error();
         }
         const reply = await response.json();
@@ -238,7 +246,7 @@ export async function runFleet(
       } catch {
         if (!signal.aborted) {
           const reason = status
-            ? `HTTP ${status}`
+            ? `HTTP ${status}${failureDetail}`
             : deadline.aborted
               ? 'timeout'
               : 'transport or invalid response';

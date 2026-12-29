@@ -6,6 +6,7 @@
  */
 
 import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
@@ -466,11 +467,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           </I18nProvider>,
         );
       });
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'unsupported';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       expect(screen.getByRole('alert').textContent).toContain(
         'Failed to load remote compute nodes',
       );
@@ -478,17 +479,36 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       mode = 'malformed';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(3);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'ok';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(4);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
     } finally {
       cleanup();
       hidden.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('renders one-host metrics once and forwards ref to a real element', async () => {
+    const ref = createRef<HTMLDivElement>();
+    render(
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard
+          ref={ref}
+          request={async () =>
+            jsonResponse({ nodes: [fleetHost('a', 30_000)] })
+          }
+          fleetOnly
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', { name: 'Refresh nodes' });
+    expect(screen.getAllByText(/CPU usage:/)).toHaveLength(1);
+    expect(ref.current).toBeInstanceOf(HTMLDivElement);
+    expect(ref.current?.getAttribute('data-remote-compute-nodes')).toBe('true');
   });
 
   it('anchors a node action report to its own response time without extending siblings', async () => {

@@ -215,8 +215,13 @@ for (const mode of ['soft', 'hard', null, 'unreadable'])
     assert.equal((await manager.storageReport()).peakBytes, undefined);
   });
 
-for (const excess of [{ bytes: 1048577 }, { inodes: 101 }])
-  test(`soft budget drains and stays blocked ${JSON.stringify(excess)}`, async (t) => {
+for (const excess of [
+  { bytes: 1048576 },
+  { bytes: 1048577 },
+  { inodes: 100 },
+  { inodes: 101 },
+])
+  test(`soft budget at or above drains and stays blocked ${JSON.stringify(excess)}`, async (t) => {
     const f = await fixture(t, 'soft');
     Object.assign(f.probe, excess, { exit: Promise.withResolvers() });
     const manager = createManager(f.config, {
@@ -649,6 +654,32 @@ test('expired advisory readings stay unknown without latching', async (t) => {
   await cycle;
 });
 
+test('expired hard-mode inode readings latch sampling', async (t) => {
+  const f = await fixture(t, null);
+  f.config.storage = { mode: 'hard', bytes: 1048576, inodes: 100 };
+  let now = 1000;
+  const ready = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => now,
+    async sleep() {
+      ready.resolve();
+      await f.probe.exit.promise;
+    },
+  });
+  const cycle = manager.cycle(1);
+  await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await manager.storageReport()).risk, 'none');
+  now += 15001;
+  const report = await manager.storageReport();
+  assert.equal(report.risk, 'sampling');
+  assert.equal(f.deps.storage.blocked, 'sampling');
+  f.probe.exit.resolve('0');
+  await cycle;
+});
+
 for (const withInodes of [false, true])
   test(`missing GraphDriver still reads bytes; inode budget is required=${withInodes}`, async (t) => {
     const f = await fixture(t, null);
@@ -687,7 +718,7 @@ for (const withInodes of [false, true])
       assert.equal(f.deps.storage.blocked, 'sampling');
       assert.equal(manager.slotUsage().draining, 1);
     } else {
-      assert.notEqual(report.risk, 'sampling');
+      assert.equal(report.risk, 'unknown');
       assert.equal(f.deps.storage.blocked, undefined);
       assert.equal(manager.slotUsage().draining, 0);
     }

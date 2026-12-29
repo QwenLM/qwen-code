@@ -935,4 +935,53 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
     expect(container.textContent).toContain('Steady');
   });
+
+  it('keeps standalone fleet polling after the ops status becomes unavailable', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let statusCalls = 0;
+    let nodeCalls = 0;
+    const request = vi.fn(async (path: string) =>
+      path === '/managed/local/ops/status'
+        ? ++statusCalls > 1
+          ? new Response(null, { status: 404 })
+          : new Response(JSON.stringify(makeStatus()), { status: 200 })
+        : path === '/v1/personal-workers/nodes'
+          ? (nodeCalls++,
+            new Response(
+              JSON.stringify({
+                nodes: [{ nodeId: 'a', fleet: { enabled: true } }],
+              }),
+              { status: 200 },
+            ))
+          : new Response(null, { status: 404 }),
+    );
+    const click = (selector: string) =>
+      container.querySelector<HTMLButtonElement>(selector)!.click();
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => click('[data-managed-local-pause-toggle="true"]'));
+      await act(async () => click('[data-managed-local-ops-refresh="true"]'));
+      expect(
+        container.querySelector('[data-managed-local-ops="true"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-remote-compute-nodes="true"]'),
+      ).not.toBeNull();
+      const callsAfterUnavailable = nodeCalls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(nodeCalls).toBeGreaterThan(callsAfterUnavailable);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

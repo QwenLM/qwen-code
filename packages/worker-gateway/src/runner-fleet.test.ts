@@ -67,6 +67,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
+    for (const raw of ['{', 'x'.repeat(8193)]) {
+      const response = await fetch(
+        gateway.publicUrl + '/v1/worker/v1/runner-report',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: raw,
+        },
+      );
+      expect(response.status).toBe(401);
+      expect(
+        ((await response.json()) as { error: { code: string } }).error.code,
+      ).toBe('worker_token_invalid');
+    }
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -231,6 +245,18 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
+    const invalidState = await update({ enabled: 'false' });
+    expect(invalidState.status).toBe(400);
+    expect((invalidState.json as { error: { code: string } }).error.code).toBe(
+      'invalid_runner_state',
+    );
+    expect(
+      await (
+        await fetch(gateway.publicUrl + '/v1/personal-workers/workspaces', {
+          headers: owner,
+        })
+      ).json(),
+    ).toEqual({ workspaces: [] });
     expect(
       (await update(enable, actorHeaders('tenant', 'bob', 'management')))
         .status,
@@ -307,15 +333,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toEqual({ enabled: false });
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
-    expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+    const poolConflict = await postJson(
+      b.url() + '/runner',
+      { enabled: true, revision: (await b.read()).fleet?.revision },
+      owner,
+    );
+    expect(poolConflict.status).toBe(409);
+    expect((poolConflict.json as { error: { code: string } }).error.code).toBe(
+      'runner_pool_unavailable',
+    );
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);
@@ -342,7 +368,11 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await a.report({ ...body, resources: { ...body.resources, slots: 3 } }))
         .json,
     ).toEqual({ enabled: false });
-    expect((await update({ enabled: true, revision })).status).toBe(409);
+    const stale = await update({ enabled: true, revision });
+    expect(stale.status).toBe(409);
+    expect((stale.json as { error: { code: string } }).error.code).toBe(
+      'runner_changed',
+    );
     const fresh = { enabled: true, revision: (await a.read()).fleet?.revision };
     expect((await update(fresh)).status).toBe(200);
     now += 30_001;

@@ -1758,10 +1758,11 @@ export function createManager(config, dependencies = {}) {
                   throw new Error(
                     'runner identity or online status unconfirmed',
                   );
-              } catch {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
-                );
+              } catch (error) {
+                if (!error?.retryAt)
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
+                  );
               }
             }
             if (
