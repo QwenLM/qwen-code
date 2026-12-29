@@ -7,16 +7,23 @@
 /**
  * Verifies the OpenTUI asset relocation gate that restores tree-sitter
  * syntax highlighting in bundled builds: the package name / asset-key
- * derivation and the all-or-nothing `OTUI_ASSET_ROOT` activation.
+ * derivation and the all-or-nothing `OTUI_ASSET_ROOT` selection.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   OPENTUI_ASSETS_DIRNAME,
-  configureOpenTuiAssetRoot,
+  resolveOpenTuiAssetRoot,
   openTuiNativeAssetPackageName,
   requiredOpenTuiAssetKeys,
 } from './opentui-assets.js';
@@ -86,7 +93,7 @@ describe('requiredOpenTuiAssetKeys', () => {
   });
 });
 
-describe('configureOpenTuiAssetRoot', () => {
+describe('resolveOpenTuiAssetRoot', () => {
   let tempDir: string;
 
   beforeEach(() => {
@@ -107,12 +114,61 @@ describe('configureOpenTuiAssetRoot', () => {
     }
   }
 
-  it('sets OTUI_ASSET_ROOT when the relocated tree is complete', () => {
+  function seedNativePackage(version = '1.0.0'): string {
+    const name = '@qwen-code/native-darwin-arm64';
+    writeFileSync(
+      join(tempDir, 'package.json'),
+      JSON.stringify({ optionalDependencies: { [name]: '1.0.0' } }),
+    );
+    const dir = join(tempDir, 'node_modules', name);
+    seedCompleteTree(dir, 'darwin');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version }));
+    return realpathSync(join(dir, OPENTUI_ASSETS_DIRNAME));
+  }
+
+  it('uses a complete pinned native package when the local tree is incomplete', () => {
+    const assets = seedNativePackage();
+    seedCompleteTree(tempDir, 'linux');
+    const env: NodeJS.ProcessEnv = {};
+    expect(resolveOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64')).toBe(
+      assets,
+    );
+    expect(env['OTUI_ASSET_ROOT']).toBeUndefined();
+  });
+
+  it('does not combine incomplete roots or accept a mismatched native version', () => {
+    const assets = seedNativePackage('1.1.0');
+    expect(
+      resolveOpenTuiAssetRoot(tempDir, {}, 'darwin', 'arm64'),
+    ).toBeUndefined();
+    seedNativePackage();
+    seedCompleteTree(tempDir, 'linux');
+    rmSync(join(assets, '@opentui/core/parser.worker.js'));
+    expect(
+      resolveOpenTuiAssetRoot(tempDir, {}, 'darwin', 'arm64'),
+    ).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects native assets pointing outside the package',
+    () => {
+      const assets = seedNativePackage();
+      const file = join(assets, '@opentui/core-darwin-arm64/libopentui.dylib');
+      rmSync(file);
+      symlinkSync(join(tempDir, 'package.json'), file);
+      expect(
+        resolveOpenTuiAssetRoot(tempDir, {}, 'darwin', 'arm64'),
+      ).toBeUndefined();
+    },
+  );
+
+  it('prefers a complete bundle-local tree over the native package', () => {
+    seedNativePackage();
     seedCompleteTree(tempDir, 'darwin');
     const env: NodeJS.ProcessEnv = {};
-    const root = configureOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
+    const root = resolveOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
     expect(root).toBe(join(tempDir, OPENTUI_ASSETS_DIRNAME));
-    expect(env['OTUI_ASSET_ROOT']).toBe(join(tempDir, OPENTUI_ASSETS_DIRNAME));
+    expect(env['OTUI_ASSET_ROOT']).toBeUndefined();
   });
 
   it('leaves the environment alone when any asset is missing', () => {
@@ -128,7 +184,7 @@ describe('configureOpenTuiAssetRoot', () => {
       ),
     );
     const env: NodeJS.ProcessEnv = {};
-    const root = configureOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
+    const root = resolveOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
     expect(root).toBeUndefined();
     expect(env['OTUI_ASSET_ROOT']).toBeUndefined();
   });
@@ -136,7 +192,7 @@ describe('configureOpenTuiAssetRoot', () => {
   it('leaves the environment alone when the asset dir does not exist', () => {
     const env: NodeJS.ProcessEnv = {};
     expect(
-      configureOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64'),
+      resolveOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64'),
     ).toBeUndefined();
     expect(env['OTUI_ASSET_ROOT']).toBeUndefined();
   });
@@ -144,7 +200,7 @@ describe('configureOpenTuiAssetRoot', () => {
   it('keeps a pre-existing OTUI_ASSET_ROOT untouched', () => {
     seedCompleteTree(tempDir, 'darwin');
     const env: NodeJS.ProcessEnv = { OTUI_ASSET_ROOT: '/custom/root' };
-    const root = configureOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
+    const root = resolveOpenTuiAssetRoot(tempDir, env, 'darwin', 'arm64');
     expect(root).toBe('/custom/root');
     expect(env['OTUI_ASSET_ROOT']).toBe('/custom/root');
   });
@@ -153,7 +209,7 @@ describe('configureOpenTuiAssetRoot', () => {
     seedCompleteTree(tempDir, 'darwin');
     const env: NodeJS.ProcessEnv = {};
     expect(
-      configureOpenTuiAssetRoot(tempDir, env, 'sunos', 'sparc'),
+      resolveOpenTuiAssetRoot(tempDir, env, 'sunos', 'sparc'),
     ).toBeUndefined();
     expect(env['OTUI_ASSET_ROOT']).toBeUndefined();
   });
