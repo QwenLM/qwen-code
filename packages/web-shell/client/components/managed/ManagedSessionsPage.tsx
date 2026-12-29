@@ -4642,6 +4642,7 @@ function ManagedSessionsContent({
                         key={sessionId}
                         snapshot={userMessages.snapshot}
                         command={userMessages.command}
+                        active={active}
                       />
                     )}
                     {interactive && compression.blocked && (

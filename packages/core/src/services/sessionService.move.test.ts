@@ -197,6 +197,56 @@ describe('SessionService.moveSessionToProject', () => {
     );
   });
 
+  it.each(['new', 'existing'])(
+    'stops at the first existing directory on namespaced paths (%s target)',
+    async (kind) => {
+      const sourcePath = writeTranscript();
+      const chatsDir = target.getChatsDirForArchiveState('active');
+      if (kind === 'existing') mkdirSync(chatsDir, { recursive: true });
+      // Windows mkdir returns a `\\?\` path. Elsewhere a second leading slash
+      // stands in for that prefix, since the path still names the same file.
+      if (process.platform !== 'win32') {
+        const mkdir = fs.mkdirSync;
+        vi.spyOn(path, 'toNamespacedPath').mockImplementation((file) =>
+          file.startsWith('//') ? file : `/${file}`,
+        );
+        vi.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
+          const created = mkdir(directory, options);
+          return created && path.toNamespacedPath(created);
+        });
+      }
+      const open = vi.spyOn(fs.promises, 'open');
+
+      await source.moveSessionToProject(SESSION_ID, target);
+
+      const opened = open.mock.calls.map(([file]) => file);
+      const lastSynced =
+        kind === 'new' ? path.resolve(chatsDir, '../..') : chatsDir;
+      expect(opened).toContain(chatsDir);
+      expect(opened).toContain(lastSynced);
+      expect(opened).not.toContain(path.dirname(lastSynced));
+      expect(existsSync(sourcePath)).toBe(false);
+      expect(await listedIds(target)).toEqual([SESSION_ID]);
+    },
+  );
+
+  it('stops at the filesystem root when mkdir reports an unrelated directory', async () => {
+    const sourcePath = writeTranscript();
+    const mkdir = fs.mkdirSync;
+    vi.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
+      mkdir(directory, options);
+      return '//?/another/spelling';
+    });
+    const open = vi.spyOn(fs.promises, 'open');
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const opened = open.mock.calls.map(([file]) => file);
+    expect(opened).toContain(path.parse(targetRoot).root);
+    expect(existsSync(sourcePath)).toBe(false);
+    expect(await listedIds(target)).toEqual([SESSION_ID]);
+  });
+
   it('reports surviving targets when both the move and its rollback fail', async () => {
     const original = writeTranscript();
     const published = target.getSessionTranscriptPath(SESSION_ID);
