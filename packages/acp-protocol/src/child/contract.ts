@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ArtifactsNotifications,
+  ArtifactsRequests,
+} from './families/artifacts.js';
 import type { ContextStatusRequests } from './families/context-status.js';
 import type {
   GenerationNotifications,
@@ -27,6 +31,12 @@ import type {
   ModeModelNotifications,
   ModeModelRequests,
 } from './families/mode-model.js';
+import type { SessionRecordsRequests } from './families/session-records.js';
+import type { SkillsRequests } from './families/skills.js';
+import type {
+  SourcesNotifications,
+  SourcesRequests,
+} from './families/sources.js';
 import type { TasksRequests, TasksRequestsToDaemon } from './families/tasks.js';
 import type {
   TurnControlNotifications,
@@ -50,7 +60,11 @@ export interface DaemonToChildRequests
     McpRequests,
     GenerationRequests,
     TasksRequests,
-    GoalRequests {}
+    GoalRequests,
+    SourcesRequests,
+    ArtifactsRequests,
+    SessionRecordsRequests,
+    SkillsRequests {}
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
     McpRequestsToDaemon,
@@ -62,7 +76,9 @@ export interface ChildToDaemonNotifications
     HistoryNotifications,
     McpNotifications,
     GenerationNotifications,
-    GoalNotifications {}
+    GoalNotifications,
+    SourcesNotifications,
+    ArtifactsNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

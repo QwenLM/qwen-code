@@ -15,6 +15,7 @@ import {
   ndJsonStream,
   RequestError,
   type InitializeRequest,
+  type LoadSessionResponse,
   type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
@@ -104,12 +105,17 @@ export async function startDaemon(
     hookOutput,
     JSON.stringify({ terminalSequence: TERMINAL_SEQUENCE }),
   );
+  const toolHookOutput = path.join(sandbox.home, 'tool-hook.json');
+  const afterTools = (output: Params): Promise<void> =>
+    writeFile(toolHookOutput, JSON.stringify(output));
+  await afterTools({});
   const { command, args, env } = await child.launch({
     home: sandbox.home,
     cwd: sandbox.project,
     modelBaseUrl: services.modelBaseUrl,
     videoBaseUrl: services.videoBaseUrl,
     promptHook: `cat '${hookOutput}'`,
+    toolHook: `cat '${toolHookOutput}'`,
     env: {
       ...sandbox.env,
       NODE_EXTRA_CA_CERTS: services.videoCaFile,
@@ -303,12 +309,13 @@ export async function startDaemon(
   const openSession = (
     requestedId: string = randomUUID(),
     cwd: string = sandbox.project,
+    meta: Params = {},
   ): Promise<NewSessionResponse> =>
     settled(
       connection.newSession({
         cwd,
         mcpServers: [],
-        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId, ...meta },
       }),
     );
 
@@ -334,6 +341,7 @@ export async function startDaemon(
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
       notImplemented.clear();
+      await afterTools({});
     },
 
     openSession,
@@ -342,19 +350,24 @@ export async function startDaemon(
      * Opens a session, under this id as the daemon can ask for one, in the
      * workspace or in this directory.
      */
-    newSession: async (requestedId?: string, cwd?: string): Promise<string> =>
-      (await openSession(requestedId, cwd)).sessionId,
+    newSession: async (
+      requestedId?: string,
+      cwd?: string,
+      meta?: Params,
+    ): Promise<string> => (await openSession(requestedId, cwd, meta)).sessionId,
 
     /** The child sends the history as updates. */
-    async loadSession(sessionId: string): Promise<void> {
-      await settled(
+    loadSession: (sessionId: string): Promise<LoadSessionResponse> =>
+      settled(
         connection.loadSession({
           sessionId,
           cwd: sandbox.project,
           mcpServers: [],
         }),
-      );
-    },
+      ),
+
+    /** What the hook after a tool call prints for the rest of the case. */
+    afterTools,
 
     async setMode(sessionId: string, modeId: string): Promise<void> {
       await settled(connection.setSessionMode({ sessionId, modeId }));

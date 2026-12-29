@@ -33,6 +33,8 @@ export interface Actions {
   scheduleTask: { cron: string; prompt: string };
   /** Answers a request for a title, in a child that has a tool for that. */
   giveTitle: { title: string };
+  /** Adds the link to the references of the session. */
+  addSource: { title: string; url: string };
 }
 
 export interface ToolCall {
@@ -72,6 +74,8 @@ export interface ChildUnderTest {
      * `{"terminalSequence": "…"}`.
      */
     promptHook: string;
+    /** One for a hook that runs after each tool call that worked. */
+    toolHook: string;
     env: Record<string, string>;
   }): Launch | Promise<Launch>;
   /** The child's tool call for each action; leave out what it has no tool for. */

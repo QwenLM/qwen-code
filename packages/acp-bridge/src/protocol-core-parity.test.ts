@@ -4,14 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type * as artifacts from '@qwen-code/acp-protocol/child/families/artifacts.js';
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
 import type * as goal from '@qwen-code/acp-protocol/child/families/goal.js';
 import type * as history from '@qwen-code/acp-protocol/child/families/history.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type * as modeModel from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type * as sessionRecords from '@qwen-code/acp-protocol/child/families/session-records.js';
+import type * as sources from '@qwen-code/acp-protocol/child/families/sources.js';
 import type * as tasks from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type {
+  SessionExternalRecordRequest,
+  SessionExternalRecordResponse,
+} from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/config.js';
 import type { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
@@ -27,6 +34,17 @@ import type {
   TurnResultErrorPayload,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import type {
+  SessionArtifactEventRecordPayload,
+  SessionArtifactSnapshotRecordPayload,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import type {
+  SessionSourceError,
+  SessionSourceInput,
+  SessionSourceRemoveResult,
+  SessionSourcesResult,
+  SessionSourceUpsertResult,
+} from '@qwen-code/qwen-code-core/services/session-sources.js';
 import type { SessionTranscriptTurnIndexPage } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type {
   VideoArtifact,
@@ -40,7 +58,10 @@ import type {
   McpBudgetEvent,
   RemoveRuntimeMcpServerResult,
 } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
-import type { McpAppToolResult } from '@qwen-code/qwen-code-core/tools/tools.js';
+import type {
+  McpAppToolResult,
+  ToolArtifact,
+} from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { BackgroundNotificationTurn } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type {
   DeleteMessageGroupsRequest,
@@ -97,6 +118,18 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<typeof GOAL_PAUSE_REASON_MAX_CHARACTERS>().toEqualTypeOf<
     typeof goal.GOAL_PAUSE_REASON_MAX_CHARACTERS
   >();
+  expectTypeOf<SessionSourceInput>().toEqualTypeOf<sources.SessionSourceInput>();
+  expectTypeOf<SessionSourcesResult>().toEqualTypeOf<sources.SessionSourcesResult>();
+  expectTypeOf<SessionSourceUpsertResult>().toEqualTypeOf<sources.SessionSourceUpsertResult>();
+  expectTypeOf<SessionSourceRemoveResult>().toEqualTypeOf<sources.SessionSourceRemoveResult>();
+  expectTypeOf<SessionSourceError['code']>().toEqualTypeOf<
+    sources.SessionSourceFailure['sourceError']['code']
+  >();
+  expectTypeOf<SessionArtifactEventRecordPayload>().toEqualTypeOf<artifacts.SessionArtifactEventRecordPayload>();
+  expectTypeOf<SessionArtifactSnapshotRecordPayload>().toEqualTypeOf<artifacts.SessionArtifactSnapshotRecordPayload>();
+  expectTypeOf<ToolArtifact>().toEqualTypeOf<artifacts.ToolArtifact>();
+  expectTypeOf<SessionExternalRecordRequest>().toEqualTypeOf<sessionRecords.SessionExternalRecordRequest>();
+  expectTypeOf<SessionExternalRecordResponse>().toEqualTypeOf<sessionRecords.SessionExternalRecordResponse>();
 
   // The comparison notices a field that one of the two lacks.
   expectTypeOf<
