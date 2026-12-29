@@ -192,7 +192,10 @@ describe('hookIfMatches', () => {
     );
   });
 
-  it('is evaluated on every tool event', async () => {
+  it.each([
+    'npm \\\n  test -- "$TEST_FILE"',
+    'npm \\\n  test -- "$TEST_FILE" # run the selected fixture',
+  ])('is evaluated on every tool event for %j', async (command) => {
     for (const eventName of [
       HookEventName.PreToolUse,
       HookEventName.PostToolUse,
@@ -204,7 +207,7 @@ describe('hookIfMatches', () => {
         await runs(
           'Bash(npm test)',
           'run_shell_command',
-          { command: 'npm \\\n  test -- "$TEST_FILE"' },
+          { command },
           eventName,
         ),
       ).toBe(true);

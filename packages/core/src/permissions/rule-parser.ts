@@ -1256,14 +1256,14 @@ const BASH_PARAMETER_PART =
   /\$(?:[\w*@#?$!-]|\{(?:[a-zA-Z_]\w*|\d+|[*@#?$!-])\})/.source;
 const BASH_DOUBLE_QUOTED_CHARACTER = /\\[^\r]|[^"\\$`\r]/.source;
 
-// Match simple Bash words, including parameter references. Keep the original
-// spelling when a command contains comments, substitutions, or redirections.
+// Match simple Bash words, including parameter references, and a trailing
+// comment. Keep the original spelling for substitutions and redirections.
 const CONTINUED_BASH_RULE_PART = new RegExp(
   [
     /\\[^\r]|'[^'\r]*'/.source,
     `"(?:${BASH_DOUBLE_QUOTED_CHARACTER}|${BASH_PARAMETER_PART})*"`,
     BASH_PARAMETER_PART,
-    /[ \t]+|[^\s\\'"$`#<>&|;(){}]+/.source,
+    /[ \t]+|#[^\r\n]*|[^\s\\'"$`#<>&|;(){}]+/.source,
   ].join('|'),
   'gy',
 );
@@ -1283,6 +1283,8 @@ export function normalizeBashRuleContinuedCommand(command: string): string {
       if (normalized) separator = ' ';
       continue;
     }
+    // A hash inside a word is literal.
+    if (part.startsWith('#') && !separator) return command;
     const word = part.startsWith('"')
       ? part.replace(/\\[^\r]/g, (escape) => (escape === '\\\n' ? '' : escape))
       : part;

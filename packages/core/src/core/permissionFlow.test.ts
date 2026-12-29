@@ -981,6 +981,9 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
           })
         ).finalPermission;
       expect(await decide(command)).toBe('allow');
+      expect(await decide(command + ' # run the selected fixture')).toBe(
+        'allow',
+      );
       expect(await decide(command + ' | tail -5')).toBe('ask');
     });
 
@@ -990,6 +993,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       'npm \\\n\ttest | tail -5',
       'npm \\\n  test -- "local fixture"',
       'npm \\\n  test -- "$TEST_FILE"',
+      'npm \\\n  test -- "$TEST_FILE" # run the selected fixture',
       'npm \\\n  test -- "${TEST_FILE}" | tail -5',
     ])(
       'matches an allow rule across a Bash continuation: %j',
@@ -1024,13 +1028,24 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       async (decision) => {
         const restricted = rule('npm test');
         const pm = new PermissionManager({
-          getPermissionsAllow: () => [rule('npm *')],
+          getPermissionsAllow: () => [rule('npm *'), rule('node --version')],
           getPermissionsAsk: () => (decision === 'ask' ? [restricted] : []),
           getPermissionsDeny: () => (decision === 'deny' ? [restricted] : []),
         });
         pm.initialize();
-        const ctx = { toolName, command: 'npm \\\n  test -- "$TEST_FILE"' };
+        const ctx = {
+          toolName,
+          command: 'npm \\\n  test -- "$TEST_FILE" # run the selected fixture',
+        };
         expect(await pm.evaluate(ctx)).toBe(decision);
+        const preceding = 'node \\\n  --version # print the Node version';
+        expect(await pm.evaluate({ ...ctx, command: preceding })).toBe('allow');
+        expect(
+          await pm.evaluate({
+            ...ctx,
+            command: preceding + '\n' + ctx.command,
+          }),
+        ).toBe(decision);
         if (decision === 'ask') {
           expect(pm.hasMatchingAskRule(ctx)).toBe(true);
         } else {

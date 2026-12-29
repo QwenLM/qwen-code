@@ -533,6 +533,26 @@ describe('createCronGateRunner', () => {
       expect((await run(makeConfig(), true)).kind).toBe('output');
     });
 
+    it('honors a saved rule for a continued Bash gate with a comment', async () => {
+      vi.stubEnv('MSYSTEM', 'MINGW64');
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => ['Monitor(npm test)'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+      });
+      pm.initialize();
+      const config = Object.assign(makeConfig(), {
+        getPermissionManager: () => pm,
+      });
+      const gate = 'npm \\\n  test -- "$TEST_FILE" # run the selected fixture';
+      const result = await createCronGateRunner(config)(gate, {
+        signal: signal(),
+        approvedInProcess: false,
+      });
+      expect(result.kind).toBe('output');
+      expect(mockRuntimeShell.mock.calls[0]?.[1]).toBe(gate);
+    });
+
     it('consults the permission manager as a monitor call', async () => {
       const evaluate = vi.fn(async () => 'allow');
       expect((await run(makeConfig({ evaluate }))).kind).toBe('output');

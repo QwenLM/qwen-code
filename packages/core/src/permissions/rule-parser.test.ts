@@ -65,6 +65,7 @@ describe('normalizeBashRuleContinuedCommand', () => {
     '"$?"',
     '"$$"',
     "'fixture\\\nname'",
+    '"$TEST_FILE" # run the selected fixture',
   ])('keeps the spelling of the argument %j', (argument) => {
     expect(normalizeBashRuleContinuedCommand(continued + argument)).toBe(
       'npm test -- ' + argument,
@@ -75,10 +76,17 @@ describe('normalizeBashRuleContinuedCommand', () => {
     '"$(printf fixture)"',
     '"${TEST_FILE:-fixture}"',
     '"fixture" > output.txt',
-    '"fixture" # comment',
+    '"fixture"#literal',
+    '"fixture" # comment\nprintf ready',
   ])('keeps the original command for non-simple syntax %j', (argument) => {
     const command = continued + argument;
     expect(normalizeBashRuleContinuedCommand(command)).toBe(command);
+  });
+
+  it('preserves the comment when the continuation joins it to the command', () => {
+    expect(
+      normalizeBashRuleContinuedCommand('npm test \\\n# run the fixture'),
+    ).toBe('npm test # run the fixture');
   });
 });
 

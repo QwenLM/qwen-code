@@ -263,6 +263,7 @@ describe('ShellProcessor', () => {
     .each([
       'npm \\\n  test',
       'npm \\\n  test -- "$TEST_FILE"',
+      'npm \\\n  test -- "$TEST_FILE" # run the selected fixture',
       'npm \\\n  test -- "${TEST_FILE}" | head -n 1',
     ])(
     'runs the original Bash continuation when an explicit rule matches %j',
@@ -274,10 +275,21 @@ describe('ShellProcessor', () => {
       });
       manager.initialize();
       (mockConfig.getPermissionManager as Mock).mockReturnValue(manager);
+      const { checkCommandPermissions } = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >('@qwen-code/qwen-code-core/utils/shell-utils.js');
+      mockCheckCommandPermissions.mockImplementationOnce(
+        checkCommandPermissions,
+      );
       await new ShellProcessor('test-command').process(
         createPromptPipelineContent('!{' + command + '}'),
         context,
       );
+      expect(
+        await mockCheckCommandPermissions.mock.results[0]?.value,
+      ).toMatchObject({
+        allAllowed: true,
+      });
       expect(mockShellExecute).toHaveBeenCalledWith(
         command,
         '/test/dir',
