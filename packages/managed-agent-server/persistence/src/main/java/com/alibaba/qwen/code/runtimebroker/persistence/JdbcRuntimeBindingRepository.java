@@ -1066,15 +1066,8 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
-        return JdbcRepositorySupport.transaction(dataSource, connection -> {
-            byte[] physical = RuntimeAdmissionFences.controlStorage(connection, binding);
-            RuntimeBindingRecord current = selectById(connection, binding.getBindingId(), LockMode.SHARE, 10);
-            if (!binding.sameIdentity(current) || !current.hasSameLease(binding.getLease())
-                    || current.getState() != RuntimeBindingRecord.State.READY && current.getState() != RuntimeBindingRecord.State.DRAINING) {
-                throw admissionClosed();
-            }
-            return RuntimeAdmissionFences.reserveControl(connection, dataSource, current, physical);
-        });
+        return JdbcRepositorySupport.transaction(dataSource,
+                connection -> RuntimeAdmissionFences.reserveControl(connection, dataSource, this, binding));
     }
 
     @Override

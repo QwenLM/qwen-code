@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -159,7 +160,7 @@ public final class RuntimeAdmissionFences {
         }
     }
 
-    static byte[] controlStorage(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+    private static byte[] controlStorage(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
         if (request.getStorageId() == null) {
             return requireBindingStorage(connection, binding.getBindingId());
@@ -172,8 +173,14 @@ public final class RuntimeAdmissionFences {
                 request.getScope().getTenantId(), request.getStorageId());
     }
 
-    static Runnable reserveControl(Connection connection, DataSource source, RuntimeBindingRecord binding, byte[] physical)
-            throws SQLException {
+    static Runnable reserveControl(Connection connection, DataSource source, JdbcRuntimeBindingRepository bindings,
+            RuntimeBindingRecord expected) throws SQLException {
+        byte[] physical = controlStorage(connection, expected);
+        RuntimeBindingRecord binding = bindings.selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
+        if (!expected.sameIdentity(binding) || !binding.hasSameLease(expected.getLease())
+                || binding.getState() != RuntimeBindingRecord.State.READY && binding.getState() != RuntimeBindingRecord.State.DRAINING) {
+            throw admissionClosed();
+        }
         if (physical == null) {
             return () -> {};
         }
