@@ -1519,6 +1519,21 @@ function SessionOverviewPanelInner({
     [closeSideSession, onOpenSession],
   );
 
+  const openParentSubSession = useCallback(
+    (card: SessionCard) => {
+      if (card.worktree?.worktreeRemoved === undefined) {
+        openSessionFullScreen(card);
+        return;
+      }
+      if (!restoreWorktreeEnabled || card.worktree.canRestore !== true) {
+        setActionError(t('sessionsOverview.restoreWorktreeUnavailable'));
+        return;
+      }
+      restoreWorktree(card);
+    },
+    [openSessionFullScreen, restoreWorktree, restoreWorktreeEnabled, t],
+  );
+
   const openSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
@@ -3151,7 +3166,7 @@ function SessionOverviewPanelInner({
       catalogError={error?.message}
       canCancelCard={canCancelCard}
       isCurrentCard={isCurrentCard}
-      onOpenLocalSession={parentScope ? openSessionFullScreen : openSession}
+      onOpenLocalSession={parentScope ? openParentSubSession : openSession}
       onOpenInPanel={onOpenSessionInPanel}
       onRefreshCatalog={() => reloadData()}
       onRefreshWorkspace={(cwd) =>
@@ -3170,6 +3185,11 @@ function SessionOverviewPanelInner({
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
         />
+        {actionError && (
+          <div className={styles.notice} role="alert">
+            {actionError}
+          </div>
+        )}
         <div className="min-h-0 overflow-auto">{subSessionsOverview}</div>
       </>
     );

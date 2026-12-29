@@ -60,9 +60,15 @@ export function ParentSubSessionOverview({
   workspaceCwd,
   onOpenSession,
   onOpenSessionInPanel,
+  onReturnFocus,
 }: NonNullable<ReturnType<typeof useParentSubSessionOverview>['dialog']> &
   Pick<NonNullable<PanelProps['parentScope']>, 'tasks' | 'refresh'> &
-  Pick<PanelProps, 'workspaceCwd' | 'onOpenSession' | 'onOpenSessionInPanel'>) {
+  Pick<
+    PanelProps,
+    'workspaceCwd' | 'onOpenSession' | 'onOpenSessionInPanel'
+  > & {
+    onReturnFocus?: () => void;
+  }) {
   const { t } = useI18n();
   return (
     <Dialog open onOpenChange={close}>
@@ -72,8 +78,12 @@ export function ParentSubSessionOverview({
         className="flex flex-col overflow-hidden sm:max-w-5xl"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (parent.owner.isCurrent())
+          if (!parent.owner.isCurrent()) return;
+          if (parent.trigger.isConnected) {
             parent.trigger.focus({ preventScroll: true });
+            return;
+          }
+          onReturnFocus?.();
         }}
       >
         <div className="flex items-center gap-3">

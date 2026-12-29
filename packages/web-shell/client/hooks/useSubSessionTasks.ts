@@ -130,9 +130,15 @@ function useSubSessionTasks(
         : tasks,
     [lockedWorkspaceCwd, tasks],
   );
+  const hasTaskSnapshot =
+    enabled &&
+    successfulRequest !== undefined &&
+    successfulRequest.owner === owner &&
+    successfulRequest.sessionId === sessionId;
   return {
     tasks: visible,
     currentTasks: successfulRequest === request ? visible : undefined,
+    hasTaskSnapshot,
   };
 }
 
@@ -204,7 +210,7 @@ export function useEnvironmentSubSessions(deps: {
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
-  const { tasks, currentTasks } = useSubSessionTasks(
+  const { tasks, currentTasks, hasTaskSnapshot } = useSubSessionTasks(
     connection.sessionId,
     tasksSupported &&
       connection.status === 'connected' &&
@@ -359,6 +365,7 @@ export function useEnvironmentSubSessions(deps: {
     () => ({
       tasks,
       currentTasks,
+      hasTaskSnapshot,
       props: {
         subSessions: tasks,
         subSessionWorkspaceCwd: workspaceCwd,
@@ -381,6 +388,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,

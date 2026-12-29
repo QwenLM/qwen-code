@@ -27097,7 +27097,9 @@ export function App({
       environmentPanelReachable && environmentPanelItems.includes('subSessions')
         ? subSessions.fleet.onOpenPanel
         : undefined,
-    onOpenOverview: subSessions.currentTasks && parentOverview.open,
+    onOpenOverview: subSessions.hasTaskSnapshot
+      ? parentOverview.open
+      : undefined,
   };
   useEffect(() => {
     if (
@@ -32028,6 +32030,7 @@ export function App({
                             workspaceCwd={lockedWorkspaceCwd}
                             onOpenSession={handleOpenSessionFromOverview}
                             onOpenSessionInPanel={openSubSessionInPanel}
+                            onReturnFocus={handleReturnToEditor}
                           />
                         )}
                         {prBar}

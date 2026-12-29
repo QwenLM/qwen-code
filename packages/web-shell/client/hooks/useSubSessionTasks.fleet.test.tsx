@@ -159,8 +159,10 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       .mockRejectedValueOnce(new Error('offline'));
     await act(async () => root!.render(<Probe />));
     expect(ref.current?.currentTasks).toEqual([localTask]);
+    expect(ref.current?.hasTaskSnapshot).toBe(true);
     await act(async () => root!.render(<Probe refreshKey={1} />));
     expect(ref.current?.currentTasks).toBeUndefined();
+    expect(ref.current?.hasTaskSnapshot).toBe(true);
     expect(ref.current?.tasks).toEqual([localTask]);
     expect(harness.getTasksMock).toHaveBeenCalledTimes(2);
   });
