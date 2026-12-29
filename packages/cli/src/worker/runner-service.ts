@@ -184,6 +184,13 @@ function runnerConfigPaths(command: string, definition: string): string[] {
       `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
     );
   };
+  // A shell command string is not the runner's argv. Never evaluate it
+  // or infer the pairing from the shell's positional arguments.
+  if (
+    args.some((arg) => /(?:^|\/)(?:ba|da|z|k|fi)?sh$/.test(arg)) &&
+    args.some((arg) => /^-[a-zA-Z]*c/.test(arg))
+  )
+    refuseAmbiguousConfig();
   // The disconnecting shell can override HOME independently of systemd.
   // CLI-generated absolute paths never need this lookup.
   const serviceHome = () => {
@@ -229,6 +236,7 @@ function runnerConfigPaths(command: string, definition: string): string[] {
   ) {
     if (
       args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg)) ||
+      args.some((arg) => /^(?:HOME|QWEN_PERSONAL_WORKER_CONFIG)=/.test(arg)) ||
       /^\s*(?:Pass)?Environment\s*=.*\bQWEN_PERSONAL_WORKER_CONFIG\b/m.test(
         definition,
       )

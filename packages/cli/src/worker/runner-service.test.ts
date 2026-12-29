@@ -382,6 +382,31 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     },
   );
 
+  it.each([
+    '/bin/sh -c "exec /bin/qwen worker runner start --config /tmp/worker.json"',
+    '/usr/bin/env bash -lc "qwen worker runner start --config /tmp/worker.json"',
+    '/usr/bin/env QWEN_PERSONAL_WORKER_CONFIG=/tmp/worker.json /bin/qwen worker runner start',
+  ])('protects the pairing behind the command wrapper %s', async (command) => {
+    vi.stubEnv('HOME', os.userInfo().homedir);
+    await manageRunnerService('enable', args);
+    await fs.writeFile(file, `[Service]\nExecStart=${command}\n`);
+    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
+      /cannot determine/i,
+    );
+  });
+
+  it('gives an explicit runner config precedence over an env assignment', async () => {
+    await manageRunnerService('enable', args);
+    await fs.writeFile(
+      file,
+      '[Service]\nExecStart=/usr/bin/env QWEN_PERSONAL_WORKER_CONFIG=/tmp/other.json /bin/qwen worker runner start --config /tmp/worker.json\n',
+    );
+    await assertRunnerDisconnected('/tmp/other.json');
+    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
+      'runner disable',
+    );
+  });
+
   it('recognizes a symlink to the same pairing in an edited unit', async () => {
     await manageRunnerService('enable', args);
     const config = path.join(root, 'worker.json');
