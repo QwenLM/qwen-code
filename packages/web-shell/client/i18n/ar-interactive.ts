@@ -4838,6 +4838,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.section.access.description':
     'هيّئ وصول الرسائل المباشرة والمجموعات على حدة.',
   'channels.editor.draftPreview': 'معاينة المسودة',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'يتعارض مع المهام المسماة',
   'channels.editor.section.advanced': 'إعدادات متقدمة',
   'channels.editor.section.advanced.description':
     'ضبط نادر التغيير لسلوك الاتصال والتوجيه والجلسات.',

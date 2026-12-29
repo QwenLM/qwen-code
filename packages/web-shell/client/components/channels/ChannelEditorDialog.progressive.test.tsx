@@ -55,6 +55,30 @@ const instance = {
   startsWithServe: false,
   runtime: { state: 'stopped' as const },
 };
+const githubBoundDescriptor: DaemonChannelTypeDescriptor = {
+  type: 'github',
+  displayName: 'GitHub',
+  manageable: true,
+  fields: [
+    {
+      key: 'useLocalGh',
+      label: 'Use Local GitHub CLI Authentication',
+      kind: 'boolean',
+    },
+    {
+      key: 'deliverToBoundSessions',
+      label: 'Deliver To PR-Bound Sessions',
+      kind: 'boolean',
+      default: 'false',
+    },
+    {
+      key: 'boundSessionActions',
+      label: 'Bound Session Actions',
+      kind: 'record',
+      options: [{ value: 'fix:comment', label: 'fix:comment' }],
+    },
+  ],
+};
 let root: Root;
 async function render(props: Partial<ChannelEditorDialogProps> = {}) {
   root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -176,15 +200,44 @@ it('previews only translated draft choices as they change, never custom labels, 
   expect(preview()).not.toMatch(/Allowlist|By user|sentinel|private-|Custom/);
 });
 
-it('omits unsupported scope and private access on repositories', async () => {
+it('omits private access on repositories while keeping group and scope previews', async () => {
   await render({
-    descriptor: { ...descriptor, type: 'github' },
+    descriptor: {
+      ...descriptor,
+      type: 'github',
+      fields: [
+        ...descriptor.fields,
+        {
+          key: 'privatePolicy',
+          kind: 'enum',
+          label: 'Private policy',
+          required: true,
+          options: [{ value: 'allowlist', label: 'Allowlist' }],
+        },
+        {
+          key: 'groupPolicy',
+          kind: 'enum',
+          label: 'Group policy',
+          required: true,
+          options: [{ value: 'open', label: 'Open' }],
+        },
+      ],
+    },
     instance: {
       ...instance,
-      config: { ...instance.config, type: 'github', sessionScope: 'opaque' },
+      config: {
+        ...instance.config,
+        type: 'github',
+        privatePolicy: 'allowlist',
+        groupPolicy: 'open',
+        sessionScope: 'user',
+      },
     },
   });
-  expect(document.querySelector('output')).toBeNull();
+  const preview = document.querySelector('output')?.textContent ?? '';
+  expect(preview).toContain('Group policy: Open');
+  expect(preview).toContain('Conversation isolation: By user');
+  expect(preview).not.toContain('Direct message policy: Allowlist');
 });
 
 it.each(['weixin', 'wecom-callback'] as const)(
@@ -224,7 +277,7 @@ it.each(['weixin', 'wecom-callback'] as const)(
   },
 );
 
-it('shows the chosen isolation when named tasks conflict with a shared scope', async () => {
+it('marks a non-user draft isolation as conflicting with named tasks', async () => {
   await render({
     descriptor: {
       ...descriptor,
@@ -246,14 +299,19 @@ it('shows the chosen isolation when named tasks conflict with a shared scope', a
       },
     },
   });
-  expect(document.querySelector('output')?.textContent).toContain(
-    'Conversation isolation: Share all',
+  const preview = () => document.querySelector('output')?.textContent ?? '';
+  expect(preview()).toContain(
+    'Conversation isolation: Share all (conflicts with Named tasks)',
   );
+  await act(async () => field('sessionScope-user').click());
+  expect(preview()).toContain('Conversation isolation: By user');
+  expect(preview()).not.toContain('conflicts with Named tasks');
 });
 
 it('ships the new draft and action-template copy in every locale', () => {
   const keys = [
     'channels.editor.draftPreview',
+    'channels.editor.draftPreview.incompatibleWithNamedTasks',
     'channels.editor.validation.requiresBoundDeliveryForActions',
   ] as const;
   for (const key of keys) {
@@ -270,32 +328,7 @@ it('ships the new draft and action-template copy in every locale', () => {
 });
 
 it('blocks saving retained bound templates after delivery is disabled and restores focus to the switch', async () => {
-  const save = await render({
-    descriptor: {
-      type: 'github',
-      displayName: 'GitHub',
-      manageable: true,
-      fields: [
-        {
-          key: 'useLocalGh',
-          label: 'Use Local GitHub CLI Authentication',
-          kind: 'boolean',
-        },
-        {
-          key: 'deliverToBoundSessions',
-          label: 'Deliver To PR-Bound Sessions',
-          kind: 'boolean',
-          default: 'false',
-        },
-        {
-          key: 'boundSessionActions',
-          label: 'Bound Session Actions',
-          kind: 'record',
-          options: [{ value: 'fix:comment', label: 'fix:comment' }],
-        },
-      ],
-    },
-  });
+  const save = await render({ descriptor: githubBoundDescriptor });
   await fill('name', 'bot');
   const panel = button('PR-bound sessions');
   await act(async () => panel.click());
@@ -337,6 +370,39 @@ it('blocks saving retained bound templates after delivery is disabled and restor
       }),
     }),
   );
+});
+
+it('clears the template dependency error when the last template is removed', async () => {
+  const save = await render({
+    descriptor: githubBoundDescriptor,
+    instance: {
+      name: 'github-bot',
+      config: {
+        type: 'github',
+        useLocalGh: true,
+        deliverToBoundSessions: false,
+        boundSessionActions: { 'fix:comment': 'Address the comments' },
+      },
+      secrets: {},
+      startsWithServe: false,
+      runtime: { state: 'stopped' },
+    },
+  });
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain(
+    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
+  );
+  const remove = Array.from(document.querySelectorAll('button')).find(
+    (item) => item.getAttribute('aria-label') === 'Remove fix:comment',
+  );
+  expect(remove).toBeDefined();
+  await act(async () => remove!.click());
+  expect(document.body.textContent).not.toContain(
+    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
+  );
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 it.each([1, 9])(

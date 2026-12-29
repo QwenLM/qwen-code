@@ -57,7 +57,15 @@ export function ChannelDraftPreview({
     )
       continue;
     const label = `channels.editor.field.shared.${key}`;
-    parts.push(`${t(label)}: ${t(`${label}.option.${value}`)}`);
+    const conflictsWithNamedTasks =
+      scope && draft.values['multiSession'] === true && value !== 'user';
+    parts.push(
+      `${t(label)}: ${t(`${label}.option.${value}`)}${
+        conflictsWithNamedTasks
+          ? ` (${t('channels.editor.draftPreview.incompatibleWithNamedTasks')})`
+          : ''
+      }`,
+    );
   }
   return parts.length ? (
     <output className="mt-2 text-xs text-muted-foreground wrap-anywhere">

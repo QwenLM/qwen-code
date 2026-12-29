@@ -1176,7 +1176,11 @@ export function ChannelEditorDialog({
       // key, and the save serializer (parseRouteRecord) filters empty values
       // regardless, so no empty entry can reach the channel validators.
       const writeRecord = (next: Record<string, string>) => {
-        update(JSON.stringify(next));
+        const serialized = JSON.stringify(next);
+        update(serialized);
+        if (field.key === 'boundSessionActions') {
+          refreshErrors({ ...draft.values, [field.key]: serialized });
+        }
       };
       const setEntry = (key: string, val: string) => {
         writeRecord({ ...record, [key]: val });

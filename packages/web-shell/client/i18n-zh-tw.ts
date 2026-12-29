@@ -5904,6 +5904,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.section.access.description':
     '分別設定誰可以私聊，以及哪些群聊可以使用此頻道。',
   'channels.editor.draftPreview': '草稿預覽',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks': '與命名任務衝突',
   'channels.editor.section.advanced': '高階設定',
   'channels.editor.section.advanced.description':
     '連線、路由與會話行為的少改調優項。',
