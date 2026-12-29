@@ -11,10 +11,13 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import {
+  CLIENT_METHODS,
   ClientSideConnection,
   ndJsonStream,
   RequestError,
+  type AnyMessage,
   type InitializeRequest,
+  type LoadSessionResponse,
   type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
@@ -42,6 +45,10 @@ type Params = Record<string, unknown>;
 type Answer = (params: Params) => Params | Promise<Params>;
 
 const DEFAULT_WAIT_MS = 10_000;
+
+const STANDARD_METHODS: ReadonlySet<string> = new Set(
+  Object.values(CLIENT_METHODS),
+);
 
 /** What the hook on the user's prompts prints for the terminal: a title. */
 export const TERMINAL_SEQUENCE = '\u001b]0;conformance\u0007';
@@ -104,12 +111,17 @@ export async function startDaemon(
     hookOutput,
     JSON.stringify({ terminalSequence: TERMINAL_SEQUENCE }),
   );
+  const toolHookOutput = path.join(sandbox.home, 'tool-hook.json');
+  const afterTools = (output: Params): Promise<void> =>
+    writeFile(toolHookOutput, JSON.stringify(output));
+  await afterTools({});
   const { command, args, env } = await child.launch({
     home: sandbox.home,
     cwd: sandbox.project,
     modelBaseUrl: services.modelBaseUrl,
     videoBaseUrl: services.videoBaseUrl,
     promptHook: `cat '${hookOutput}'`,
+    toolHook: `cat '${toolHookOutput}'`,
     env: {
       ...sandbox.env,
       NODE_EXTRA_CA_CERTS: services.videoCaFile,
@@ -150,12 +162,33 @@ export async function startDaemon(
   let answers = new Map(DEFAULT_ANSWERS);
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
-  const record = (kind: MessageKind, method: string, params: Params): void => {
-    received.push({ kind, method, params, sequence: nextSequence++ });
+  /** The child's answers to requests, with their positions in its stream. */
+  const answered = new WeakMap<object, number>();
+  /**
+   * Notes a message as it comes in. The connection starts to handle the next
+   * one before it is done with this one, so a handler cannot tell the order.
+   */
+  const note = (message: AnyMessage): void => {
+    if ('method' in message) {
+      const { method } = message;
+      if (STANDARD_METHODS.has(method)) return;
+      received.push({
+        kind: 'id' in message ? 'request' : 'notification',
+        method,
+        params: (message.params ?? {}) as Params,
+        sequence: nextSequence++,
+      });
+    } else if ('result' in message && message.result instanceof Object) {
+      answered.set(message.result, nextSequence++);
+    }
   };
   /** Unsettled prompts that still need cancel/cleanup on reset or stop. */
   const inFlightPrompts = new Map<Promise<PromptResponse>, string>();
 
+  const { writable, readable } = ndJsonStream(
+    Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
+    Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
+  );
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
@@ -172,18 +205,23 @@ export async function startDaemon(
         return {};
       },
       extMethod: async (method, params) => {
-        record('request', method, params);
         const answer = answers.get(method);
         if (!answer) throw RequestError.methodNotFound(method);
         return answer(params);
       },
-      extNotification: async (method, params) =>
-        record('notification', method, params),
+      extNotification: async () => {},
     }),
-    ndJsonStream(
-      Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
-    ),
+    {
+      writable,
+      readable: readable.pipeThrough(
+        new TransformStream<AnyMessage, AnyMessage>({
+          transform(message, controller) {
+            note(message);
+            controller.enqueue(message);
+          },
+        }),
+      ),
+    },
   );
 
   const canSendCancel = (): boolean =>
@@ -302,12 +340,14 @@ export async function startDaemon(
   /** The child's whole answer to a new session. */
   const openSession = (
     requestedId: string = randomUUID(),
+    cwd: string = sandbox.project,
+    meta: Params = {},
   ): Promise<NewSessionResponse> =>
     settled(
       connection.newSession({
-        cwd: sandbox.project,
+        cwd,
         mcpServers: [],
-        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId, ...meta },
       }),
     );
 
@@ -333,24 +373,33 @@ export async function startDaemon(
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
       notImplemented.clear();
+      await afterTools({});
     },
 
     openSession,
 
-    /** Opens a session, under this id as the daemon can ask for one. */
-    newSession: async (requestedId?: string): Promise<string> =>
-      (await openSession(requestedId)).sessionId,
+    /**
+     * Opens a session, under this id as the daemon can ask for one, in the
+     * workspace or in this directory.
+     */
+    newSession: async (
+      requestedId?: string,
+      cwd?: string,
+      meta?: Params,
+    ): Promise<string> => (await openSession(requestedId, cwd, meta)).sessionId,
 
     /** The child sends the history as updates. */
-    async loadSession(sessionId: string): Promise<void> {
-      await settled(
+    loadSession: (sessionId: string): Promise<LoadSessionResponse> =>
+      settled(
         connection.loadSession({
           sessionId,
           cwd: sandbox.project,
           mcpServers: [],
         }),
-      );
-    },
+      ),
+
+    /** What the hook after a tool call prints for the rest of the case. */
+    afterTools,
 
     async setMode(sessionId: string, modeId: string): Promise<void> {
       await settled(connection.setSessionMode({ sessionId, modeId }));
@@ -424,6 +473,13 @@ export async function startDaemon(
         }
         throw error;
       }
+    },
+
+    /** Where this answer to `request` was in the child's stream. */
+    sequenceOf(answer: Params): number {
+      const sequence = answered.get(answer);
+      if (sequence === undefined) throw new Error('not an answer of the child');
+      return sequence;
     },
 
     /** Answers a private request from the child, for the rest of the case. */

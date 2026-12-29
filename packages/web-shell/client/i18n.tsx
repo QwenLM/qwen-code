@@ -38,6 +38,7 @@ import { WORKING_FOLD_MESSAGES_EN } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_EN } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
@@ -748,6 +749,66 @@ const EN: Messages = {
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
   'managed.gitChanges.title': 'Session changes',
+  'managed.gitIndex': 'Stage and commit',
+  'managed.gitRefs': 'Branches and remotes',
+  'managed.gitIndex.commitAria': 'Commit changes',
+  'managed.gitIndex.changes': 'Changes',
+  'managed.gitIndex.updating': 'Updating changes…',
+  'managed.gitIndex.verifyFailed':
+    'Could not verify changes. Refresh to check the current state.',
+  'managed.gitRetry': 'Retry request',
+  'managed.gitIndex.empty': 'No changes.',
+  'managed.gitIndex.stage': 'Stage',
+  'managed.gitIndex.unstage': 'Unstage',
+  'managed.gitIndex.allStaged': 'All staged changes',
+  'managed.gitIndex.previewRequired':
+    'Commit unavailable: complete text preview required.',
+  'managed.gitIndex.authorName': 'Author and committer name',
+  'managed.gitIndex.email': 'Email for this commit',
+  'managed.gitIndex.message': 'Commit message',
+  'managed.gitIndex.confirm':
+    'I confirm all staged changes and this one-time identity.',
+  'managed.gitIndex.commitButton': 'Commit staged changes',
+  'managed.gitRefs.branches': 'Branches',
+  'managed.gitRefs.updating': 'Updating…',
+  'managed.gitRefs.verifyFailed':
+    'Could not verify repository state. Refresh before continuing.',
+  'managed.gitRefs.noAttachedHead':
+    'Branch changes unavailable without an attached HEAD.',
+  'managed.gitRefs.ahead': 'Ahead',
+  'managed.gitRefs.behind': 'Behind',
+  'managed.gitRefs.noUpstream': 'No upstream',
+  'managed.gitRefs.current': 'Current',
+  'managed.gitRefs.inUse': 'In use',
+  'managed.gitRefs.switch': 'Switch',
+  'managed.gitRefs.switchTo': 'Switch to',
+  'managed.gitRefs.createBranch': 'Create branch',
+  'managed.gitRefs.newBranchAria': 'New branch',
+  'managed.gitRefs.branchNamePlaceholder': 'Branch name',
+  'managed.gitRefs.remotes': 'Remotes',
+  'managed.gitRefs.noRemotes': 'No remotes',
+  'managed.gitRefs.removeRemote': 'Remove remote',
+  'managed.gitRefs.urlHidden': 'URL hidden',
+  'managed.gitRefs.remoteName': 'Remote name',
+  'managed.gitRefs.remoteNamePlaceholder': 'New or existing remote name',
+  'managed.gitRefs.githubUrl': 'GitHub URL',
+  'managed.gitRefs.updateRemote': 'Update remote',
+  'managed.gitRefs.addRemote': 'Add remote',
+  'managed.gitCancel': 'Cancel',
+  'managed.gitConfirm': 'Confirm',
+  'managed.gitIndex.nameHelp':
+    '1–128 characters; no edge spaces, dots, quotes, commas, colons, semicolons or backslashes, and no angle brackets or control/bidi characters.',
+  'managed.gitIndex.emailHelp':
+    'Valid email up to 254 characters, without display name or whitespace.',
+  'managed.gitIndex.messageConfirmHelp':
+    'Enter a non-blank message (up to 8192 characters) and select the confirmation box to commit.',
+  'managed.gitRefs.nameUnsupported':
+    'This name is outside the managed Git API grammar and cannot be changed here.',
+  'managed.gitRevoked':
+    'The server rejected permission for one of these write controls. Unpermitted controls are hidden; drafts and retry state are kept.',
+  'managed.gitRecheck': 'Re-check permission',
+  'managed.gitRefs.urlHelp':
+    'Use a GitHub HTTPS URL like https://github.com/owner/repo (no credentials, query or fragment).',
   'managed.gitChanges.download': 'Download patch',
   'managed.gitChanges.preparing': 'Preparing patch…',
   'managed.gitChanges.summary': (v) =>
@@ -823,7 +884,6 @@ const EN: Messages = {
   'gitWorktrees.unavailable': 'Git is not available for this workspace',
   'gitWorktrees.empty': 'No worktrees',
   'gitWorktrees.noMatches': 'No worktrees match',
-  'gitWorktrees.filter': 'Filter by path or branch',
   'gitWorktrees.newSession': 'New worktree session…',
   'gitWorktrees.main': 'main',
   'gitWorktrees.current': 'this workspace',
@@ -5972,6 +6032,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.section.access': 'Access control',
   'channels.editor.section.access.description':
     'Configure direct-message and group access separately.',
+  'channels.editor.draftPreview': 'Draft preview',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'conflicts with Named tasks',
   'channels.editor.section.advanced': 'Advanced settings',
   'channels.editor.section.advanced.description':
     'Rarely changed tuning for connection, routing, and session behavior.',
@@ -6443,6 +6506,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `This channel stores a group entry that is not an object: ${v?.repositories ?? ''}. The daemon refuses every save while it is there, and the form has no row for it. Fix or remove that entry in settings.json, then reload the channel.`,
   'channels.editor.validation.invalidOption':
     "Remove values that aren't in the allowed list.",
+  'channels.editor.validation.requiresUserScope':
+    'Choose "By user" for conversation isolation or turn off "Named tasks".',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" or remove the action templates.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
   'channels.editor.validation.repoFilterRequired':
@@ -6540,6 +6607,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
+  ...DAEMON_LOGS_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
