@@ -285,7 +285,8 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages().withCommitBatches();
+        WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages()
+                .withCommitBatches().withExtendedCommitBatches();
         advertised = resourceObjects != null && resourceObjects.isEnabled()
                 ? advertised.withSessionResourceObjects()
                 : advertised;

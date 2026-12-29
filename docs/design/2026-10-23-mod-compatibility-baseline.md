@@ -31,16 +31,16 @@ Non-goals: events or `$` methods beyond `session.version`; rendering, state, str
 The public API is the Claude Code authoring contract. Qwen Code implements a versioned subset of it:
 
 - Every documented behavior names the Claude Code release it follows. With the changes below, recognized event names come from one release, 2.1.308: its engine events, its `$` API events and its `classic.*` settings hook events, 144 names in total.
-- Deliberate differences stay documented in the user guide: one QuickJS environment per plugin, `tool.check` that only tightens a native decision, a PermissionRequest hook that cannot approve a Mod's own ask, plugin settings that workspace settings cannot change, dependency failures that reject startup, and built-in command conflicts that rename the plugin's command.
+- Deliberate differences stay documented in the user guide: one QuickJS environment per plugin, `tool.check` that only tightens a native decision, a PermissionRequest hook that cannot approve a Mod's own ask, plugin settings that workspace settings cannot change, dependency failures that keep the Mod from loading, and built-in command conflicts that rename the plugin's command.
 - Moving to a new release means extracting that release's plugin API declarations, comparing its events, `$` methods and changed semantics with the current pin, updating the event list and tests, and recording the release in the user guide. Claude Code writes those declarations beside every Mod it loads, as `.claude-plugin/types/claude-code/index.d.ts`; they take precedence over its CHANGELOG, which summarizes them.
 
 ## Proposed changes
 
 ### 1. Skip hooks for events Qwen Code does not run
 
-A registration whose name Claude Code defines, or whose prefix such as `prompt.*` names one of its namespaces, loads even if it matches none of the supported events. It never runs. Duplicate, matcher and capacity rules still apply to it. A name Claude Code does not define, such as `tool.calls`, still rejects initialization.
+A registration whose name Claude Code defines, or whose prefix such as `prompt.*` names one of its namespaces, loads even if it matches none of the supported events. It never runs. Duplicate, matcher and capacity rules still apply to it. A name outside that list in a known namespace, such as `tool.calls`, is skipped the same way: the event list grows between versions, and one new name must not stop a Mod that works otherwise. A name in an unknown namespace, such as `tools.call`, still keeps that Mod from loading. So does a negated unknown name such as `!tool.calls`, which would hear every event, including the one it meant to leave out.
 
-At startup, each plugin reports its skipped patterns once, where transcript logs appear: an informational line in the terminals, stderr in text mode and `system/ui_log` in JSON modes. The line reads `Hooks for unsupported events will not run: prompt.submit, ui.render`.
+At startup, each plugin reports its skipped patterns once, where transcript logs appear: an informational line in the terminals, stderr in text mode and `system/ui_log` in JSON modes. The line reads `Hooks for unsupported events will not run: prompt.submit, ui.render`. A name outside the list is marked, as in `tool.calls (unknown name)`, so that a misspelled one stands out.
 
 A skipped guard does not protect anything, including its `.catch`. A plugin's `unsupportedEvents` setting, read from user or system settings like `toolDialect`, restores the previous refusal with `"reject"`. The default is `"skip"`.
 
@@ -87,7 +87,7 @@ Claude Code's published samples mark the milestones. Token Weather needs session
 
 - Real QuickJS worker tests cover:
   - skipped registrations, including prefixes, negations, matchers and `.catch`;
-  - rejection of misspelled names, unknown namespaces and unknown classic events;
+  - unknown names in known namespaces are skipped and marked; unknown namespaces and negated unknown names are still rejected;
   - the `unsupportedEvents` setting and its precedence;
   - `$.session.version()` through the chain, including another plugin's answer and denial.
 - Scheduler tests cover a Mod ask in default, AUTO_EDIT, AUTO, YOLO and PLAN modes, in a terminal, headless and stream-json. They check the dialog reason, hidden "always allow", sibling approval and denial without an answerer. A Mod's ask that only passes Qwen Code's ask up unchanged keeps the native behavior.

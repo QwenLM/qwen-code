@@ -2192,6 +2192,17 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellWorkspaceGitInspect", 404,
                 post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitMutate", 409,
+                post(WEB_SHELL + "/workspaces/git/mutate").header(TENANT, tenant).principal(actor(tenant)),
+                """
+                {"operation":"createBranch","sessionId":"%s","requestId":"create","name":"topic",
+                 "target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                """.formatted(missingPrSession, "a".repeat(64), "b".repeat(40), "c".repeat(64))))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitClone", 409,
+                post(WEB_SHELL + "/workspaces/git/clone").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}"))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -3871,7 +3882,7 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
-    void gitInspectRequiresOnlySessionAndOperationSpecificFields() {
+    void gitSessionChangesAndPatchRequireOnlySessionAndOperationSpecificFields() {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
         var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
         assertThat(CONTRACT.validate(pointer, request)).isEmpty();
@@ -3885,10 +3896,134 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions() {
+        String inspect = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var preview = objectMapper.createObjectNode().put("operation", "preview").put("sessionId", "s");
+        assertThat(CONTRACT.validate(inspect, preview)).isEmpty();
+        assertThat(CONTRACT.validate(inspect, preview.put("workspaceId", "w").put("cwdRelative", "."))).isNotEmpty();
+        String mutate = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitMutate"));
+        var branch = objectMapper.createObjectNode().put("operation", "createBranch").put("sessionId", "s")
+                .put("requestId", "r").put("name", "topic").put("target", "a".repeat(64)).put("expectedHead", "b".repeat(40));
+        assertThat(CONTRACT.validate(mutate, branch)).isNotEmpty();
+        assertThat(CONTRACT.validate(mutate, branch.put("refsVersion", "c".repeat(64)))).isEmpty();
+        String clone = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitClone"));
+        var job = objectMapper.createObjectNode().put("operation", "cloneStatus").put("jobId", "a".repeat(32));
+        assertThat(CONTRACT.validate(clone, job)).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("operation", "cloneRetry"))).isNotEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("requestId", "r"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("actor", "other"))).isNotEmpty();
+        String prefix = "a".repeat(127);
+        String cwd = (prefix + "/").repeat(7) + prefix + "😀";
+        var pathRequest = objectMapper.createObjectNode().put("operation", "preview")
+                .put("workspaceId", "ws").put("cwdRelative", cwd);
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isEmpty();
+        pathRequest.put("cwdRelative", cwd + "b");
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isNotEmpty();
+
+        for (String badBranch : List.of("a..b", "topic.", "a/.b", "a//b", "foo.lock", "v1.0+build", "HEAD")) {
+            assertThat(CONTRACT.validate(mutate, branch.put("name", badBranch))).as(badBranch).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(mutate, branch.put("name", "topic/sub-1"))).isEmpty();
+        var start = objectMapper.createObjectNode().put("operation", "cloneStart").put("requestId", "r")
+                .put("name", "ok").put("url", "https://github.com/o/r");
+        for (String badUrl : List.of("https://github.com/o/..", "https://github.com/o/.git", "https://github.com/a--b/r")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", badUrl))).as(badUrl).isNotEmpty();
+        }
+        for (String badName : List.of(".wip", "repo.", " foo", "a\u00a0")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", "https://github.com/o/r").put("name", badName))).as(badName).isNotEmpty();
+        }
+    }
+
+    @Test
+    void gitCommandImplementationStatusesMatchDeclaredReadiness() {
+        for (var expected : Map.of("webShellWorkspaceGitInspect", "implemented",
+                "webShellWorkspaceGitMutate", "partial", "webShellWorkspaceGitClone", "partial").entrySet()) {
+            assertThat(CONTRACT.operation(expected.getKey()).node().path("x-qwen-implementation-status").asText())
+                    .as(expected.getKey()).isEqualTo(expected.getValue());
+        }
+    }
+
+    @Test
+    void gitCommandResultSchemasMatchHttpEnvelopes() throws Exception {
+        String suffix = "/content/application~1json/schema";
+        String inspect = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitInspect"), 200) + suffix;
+        String mutate = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitMutate"), 200) + suffix;
+        String clone = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitClone"), 200) + suffix;
+        String hash = "a".repeat(64), head = "b".repeat(40), job = "c".repeat(32);
+        String refs = """
+                {"operation":"refs","data":{"v":1,"target":"%s","head":"%s","refsVersion":"%s",
+                 "branches":[{"name":"main","oid":"%s","current":true,"occupied":false},
+                             {"name":"topic","oid":"%s","current":false,"occupied":true,"upstream":"origin/topic","ahead":0,"behind":3}],
+                 "remotes":[{"name":"company.com"},{"name":"origin","url":"https://github.com/a/b"}]}}
+                """.formatted(hash, head, hash, head, hash);
+        String preview = """
+                {"operation":"preview","data":{"v":1,"target":"%s","head":"%s","previewId":"%s",
+                 "files":[{"path":"src/a.txt","version":"%s","staged":true,"unstaged":false}],
+                 "stagedPatch":"diff --git a/x b/x\\n","identity":{"name":"Jane (Dev)","email":"Jane.Doe+dev@Example.COM"}}}
+                """.formatted(hash, head, hash, hash);
+        String succeeded = """
+                {"operation":"cloneStatus","data":{"v":1,"jobId":"%s","state":"succeeded","percent":100,"workspaceId":"w-1"}}
+                """.formatted(job);
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs))).isEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview))).isEmpty();
+        assertThat(CONTRACT.validate(mutate, objectMapper.readTree(
+                "{\"operation\":\"stage\",\"data\":{\"v\":1,\"head\":\"" + head + "\"}}"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded.replace("succeeded", "failed")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"ahead\":0", "\"ahead\":9007199254740992")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("company.com", "a..b")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview.replace("Jane.Doe+dev@Example.COM", "a b@c")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"name\":\"main\"", "\"name\":\"‮main\"")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("origin/topic", "origin/‮topic")))).isNotEmpty();
+        var refsNode = objectMapper.readTree(refs);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", " ");
+        assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
+        for (String ws : List.of("\u00a0", "\u3000", "\uFEFF")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", ws);
+            assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
+        }
+    }
+
+    @Test
+    void openApiDocumentFitsGitHubInlineContentLimit() throws Exception {
+        try (InputStream input = OpenApiContract.class.getResourceAsStream("/" + OpenApiContract.RESOURCE)) {
+            assertThat(input).isNotNull();
+            assertThat(input.readNBytes(1_048_577)).hasSizeLessThan(1_048_576);
+        }
+    }
+
+    @Test
+    void gitDiscoveryRequiresTheFullSessionWorktreeForInspection() throws Exception {
+        String pointer = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitRead"), 200)
+                + "/content/application~1json/schema";
+        var response = objectMapper.createObjectNode().put("operation", "capabilities");
+        var data = response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("gitInspect", true);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("sessionId", "s").put("worktreeId", "wt").put("worktreeRevision", 2);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("worktreeRevision", 0);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("worktreeRevision", 2);
+        for (String key : List.of("sessionId", "worktreeId", "worktreeRevision", "gitRead", "gitInspect")) {
+            var incomplete = response.deepCopy();
+            ((ObjectNode) incomplete.get("data")).remove(key);
+            assertThat(CONTRACT.validate(pointer, incomplete)).as(key).isNotEmpty();
+        }
+        data.put("gitInspect", false).remove("worktreeRevision");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false).put("worktreeId", "wt");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+    }
+
+    @Test
     void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
         for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
-            for (String op : List.of("status", "diff", "diffFile", "log")) {
+            for (String op : List.of("status", "diff", "diffFile", "log", "capabilities")) {
                 ObjectNode request = objectMapper.valueToTree(locator);
                 request.put("operation", op);
                 if ("diffFile".equals(op)) {

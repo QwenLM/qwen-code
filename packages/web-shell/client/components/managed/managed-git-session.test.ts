@@ -9,6 +9,7 @@ import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
   mergeManagedGitCatalog,
   resolveManagedGitSession,
+  sameRelativeCwd,
 } from './managed-git-session';
 
 it('rejects an unresolved detail even when the listed worktree matches and allows inspect', () => {
@@ -135,4 +136,30 @@ it.each([
     workspace: { ...target.workspace!, ...patch },
   } as ManagedAgentSessionSummary;
   expect(resolveManagedGitSession(variant, listed)).toBeUndefined();
+});
+
+it('compares cwd fields after relative path normalization and rejects invalid paths', () => {
+  const { target, listed } = summaries();
+  const raw = {
+    ...target,
+    workspace: { ...target.workspace!, cwdRelative: './sub//' },
+    worktree: { ...target.worktree!, cwdRelative: './sub' },
+  } as ManagedAgentSessionSummary;
+  const rawListed = {
+    ...listed,
+    workspace: { ...listed.workspace!, cwdRelative: 'sub/.' },
+    worktree: { ...listed.worktree!, cwdRelative: 'sub' },
+  } as ManagedAgentSessionSummary;
+  expect(resolveManagedGitSession(raw, rawListed, true)).toBe(rawListed);
+  const invalid = {
+    ...target,
+    workspace: { ...target.workspace!, cwdRelative: '../outside' },
+  } as ManagedAgentSessionSummary;
+  expect(resolveManagedGitSession(invalid, listed, true)).toBeUndefined();
+});
+
+it('never treats identical invalid cwd strings as equal', () => {
+  expect(sameRelativeCwd('/abs', '/abs')).toBe(false);
+  expect(sameRelativeCwd('../x', '../x')).toBe(false);
+  expect(sameRelativeCwd('./src//.', 'src')).toBe(true);
 });

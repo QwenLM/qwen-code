@@ -5,6 +5,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -53,6 +54,7 @@ export interface DaemonChannelEvent {
 
 export interface DaemonChannelSessionClient {
   readonly sessionId: string;
+  readonly clientId?: string;
   readonly workspaceCwd: string;
   readonly worktree?: { slug: string; path: string; branch: string };
   readonly worktreeState?: 'persisted-v1';
@@ -132,6 +134,11 @@ export interface DaemonChannelBridgeOptions {
   modelServiceId?: string;
   sessionScope?: SessionScope;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ) => Promise<boolean>;
   deleteSessionData?: (sessionId: string) => Promise<void>;
   promptAuthorization?: string;
   /**
@@ -446,6 +453,20 @@ export class DaemonChannelBridge
 
   async start(): Promise<void> {
     this.connected = true;
+  }
+
+  async reportUserMessageAccepted(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
+    const clientId = this.sessions.get(sessionId)?.clientId;
+    return clientId
+      ? ((await this.options.reportUserMessageAccepted?.(
+          sessionId,
+          clientId,
+          attendanceKeys,
+        )) ?? false)
+      : false;
   }
 
   async newSession(
@@ -849,6 +870,9 @@ export class DaemonChannelBridge
             prompt,
             _meta: {
               [CHANNEL_PROMPT_META_KEY]: true,
+              ...(options?.attendance
+                ? { [CHANNEL_ATTENDANCE_META_KEY]: options.attendance }
+                : {}),
               ...(options?.workflowOrigin
                 ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: options.workflowOrigin }
                 : {}),
@@ -1282,6 +1306,8 @@ export class DaemonChannelBridge
               this.emit('backgroundResponse', sessionId, text ?? '', context);
             }
           } else if (meta['source'] === 'vision_bridge_notice' && text) {
+            this.emit('textChunk', sessionId, text);
+          } else if (meta['source'] === 'chat_compression' && text) {
             this.emit('textChunk', sessionId, text);
           }
           break;
