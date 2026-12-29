@@ -18,6 +18,7 @@ import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
 import { A2A_AGENT_CARD_PATH } from '@qwen-code/qwen-code-core/agents/workspace-agents/a2a-path.js';
 import {
+  createDeferredSkillsWatcherArmer,
   createLazyVoiceWsConnectionHandler,
   createLazyWorkspaceSkillsStatusProvider,
   mountHostedHarnessRoutes,
@@ -1278,12 +1279,18 @@ export function createServeApp(
   const trustedSkillsConfigStatus = createLazyWorkspaceSkillsStatusProvider({
     workspaceTrusted: true,
     autoDiscover: true,
+    deferWatchers: opts.standbyOnly === true,
   });
   const untrustedSkillsConfigStatus = createLazyWorkspaceSkillsStatusProvider({
     workspaceTrusted: false,
     includeUntrustedSkills: true,
     autoDiscover: true,
+    deferWatchers: opts.standbyOnly === true,
   });
+  const deferredSkillsWatchers = createDeferredSkillsWatcherArmer(
+    [trustedSkillsConfigStatus, untrustedSkillsConfigStatus],
+    opts.standbyOnly === true,
+  );
   const getSkillsConfigStatus = (workspaceCwd: string, trusted: boolean) => {
     const obsolete = trusted
       ? untrustedSkillsConfigStatus
@@ -3454,7 +3461,12 @@ export function createServeApp(
   const standby = createServerStandbyWiring({
     enabled: opts.standbyOnly === true,
     deps,
+    opts,
     workspaceRegistry,
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    sendBridgeError,
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
     isClosing: () => runtimeStopsClosing,
     daemonLog,
   });
@@ -4485,6 +4497,8 @@ export function createServeApp(
         }
       ).prWatchDrainNow?.(workspaceCwd, sessionId);
     },
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
+    ...standby.sessionRouteOptions,
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
@@ -5499,6 +5513,7 @@ export function createServeApp(
 
   let appDrainComplete = false;
   const disposeSkillsConfigStatus = async () => {
+    deferredSkillsWatchers.cancel();
     await Promise.all([
       trustedSkillsConfigStatus.dispose?.(),
       untrustedSkillsConfigStatus.dispose?.(),

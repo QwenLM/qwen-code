@@ -488,7 +488,7 @@ async function setupHeadGuardedClient(
   const ingestPr = (pr: PrInfo) => {
     inbox.prs('w', 's1', [pr], owner);
     const event = inbox
-      .current(new Set(['w']))
+      .current(new Set(['w']), inbox.highWater)
       .find(
         (e) =>
           e.kind === 'pr_attention' &&

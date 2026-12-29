@@ -165,9 +165,19 @@ describe('managed host build lane', () => {
     expect(stepNamed('Build the managed host entry').run).toBe(
       'npm run build:managed-host --workspace=@qwen-code/web-shell',
     );
-    expect(pkg.scripts['build:managed-host']).toBe(
-      'vite build --config vite.lib.config.ts --mode managed-host',
+    // #22985: this lane invokes npm directly (bypassing pnpm's nodeOptions) on
+    // 8 GiB ephemeral fork containers where V8's default heap is ~2 GiB, right
+    // at the managed-host bundle's peak. Keep an explicit >=4096 MB cap via
+    // cross-env so both CI and local invocations stay off the 2 GiB wall.
+    const managedHostScript = pkg.scripts['build:managed-host'];
+    expect(managedHostScript).toMatch(
+      /^cross-env NODE_OPTIONS="--max-old-space-size=\d+" vite build --config vite\.lib\.config\.ts --mode managed-host$/,
     );
+    const heapCap = Number(
+      managedHostScript.match(/--max-old-space-size=(\d+)/)?.[1],
+    );
+    expect(heapCap).toBeGreaterThanOrEqual(4096);
+    expect(pkg.devDependencies['cross-env']).toBeDefined();
     // `prepare` would rebuild every workspace; the three targeted steps below
     // build only the dists this entry actually resolves through.
     expect(stepNamed('Install dependencies').env.QWEN_SKIP_PREPARE).toBe('1');

@@ -65,17 +65,22 @@ const NO_AK_INTEGRATION_WORKSPACES = new Set([
   'integrations/external-context-mem0',
 ]);
 
-// Workspaces whose changes fan out broadly across the monorepo (including
-// non-manifest consumers); keep full workspace unit tests when touched directly
-// or reached by production changes.
-const FULL_SUITE_TRIGGER_WORKSPACES = new Set(['packages/core']);
+function isDirectCoreSourceChange({ status, filename }) {
+  return (
+    (status === 'added' || status === 'modified') &&
+    /^packages\/core\/src\/.+\.[cm]?[jt]sx?$/.test(filename) &&
+    filename !== 'packages/core/src/index.ts' &&
+    !/\.d\.[cm]?ts$/.test(filename) &&
+    !/\/(?:__mocks__|__fixtures__|fixtures|__snapshots__|e2e)\//.test(filename)
+  );
+}
 
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
 // Note: packages/core is deliberately NOT listed here — the sole core test that
 // reads packages/web-shell is targeted via EXTRA_TARGETED_TESTS below so
 // upstream packages (acp-bridge, acp-protocol, sdk-typescript, channels/*) do
-// not transitively trip FULL_SUITE_TRIGGER_WORKSPACES.
+// not transitively trigger the full Core suite.
 const EXTRA_REVERSE_EDGES = {
   'packages/web-shell': ['packages/cli', 'packages/serve'],
 };
@@ -432,22 +437,19 @@ export function classifyPrTestScope(files, root) {
     }
   }
 
-  // If the closure reaches a foundation workspace like packages/core, keep the
-  // full unit suite (still benefiting from skipping CI meta-tests).
-  for (const fullTrigger of FULL_SUITE_TRIGGER_WORKSPACES) {
-    if (closure.has(fullTrigger)) {
-      return {
-        run_ci_meta_tests: runCiMetaTests,
-        affected_workspaces: [],
-        extra_tests: [],
-        skip_unit_tests: false,
-        skip_no_ak_integration: false,
-        unit_test_only: false,
-      };
-    }
+  // Core has consumers outside the manifest closure. Let the file selector
+  // inspect every testable workspace, so a missing selection also runs them all.
+  const reachesCore = closure.has('packages/core');
+  if (
+    reachesCore &&
+    (!codeFiles.every(isDirectCoreSourceChange) ||
+      !manifestsByDir.get('packages/core')?.scripts?.['test:ci'])
+  ) {
+    return { ...failClosed, run_ci_meta_tests: runCiMetaTests };
   }
 
-  const affectedTestable = [...closure]
+  const candidates = reachesCore ? manifestsByDir.keys() : closure;
+  const affectedTestable = [...candidates]
     .filter((dir) => Boolean(manifestsByDir.get(dir)?.scripts?.['test:ci']))
     .sort();
 

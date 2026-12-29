@@ -62,7 +62,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
 
     private final JdbcManagedWorkspaceRegistry registry;
     final WorkspaceStorageGuard guard;
-    private final SshWorkspaceFiles ssh;
+    final SshWorkspaceFiles ssh;
     final ManagedAgentSettings properties;
     final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -72,8 +72,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private final Semaphore githubReads = new Semaphore(2);
     private final Semaphore previewProbes = new Semaphore(2);
 
-    public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard,
-            SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+    public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard, SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager, @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
         this.registry = registry;
         this.guard = guard;
@@ -89,9 +88,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     public record Entry(String path, String name, String kind) {
     }
 
-    public record QueryResult(String scopeRevision, String directory, List<Entry> entries, boolean truncated,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxUploadBytes, @JsonInclude(JsonInclude.Include.NON_NULL) String nextCursor,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxEditBytes) {
+    public record QueryResult(String scopeRevision, String directory, List<Entry> entries, boolean truncated, @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxUploadBytes, @JsonInclude(JsonInclude.Include.NON_NULL) String nextCursor, @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxEditBytes) {
         public QueryResult(String scopeRevision, String directory, List<Entry> entries, boolean truncated, Integer maxUploadBytes) {
             this(scopeRevision, directory, entries, truncated, maxUploadBytes, null, null);
         }
@@ -162,7 +159,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return value instanceof String token && token.matches("[1-9][0-9]{0,3}\\.[a-f0-9]{64}");
     }
 
-    private static boolean validPath(String path) {
+    static boolean validPath(String path) {
         return path != null && path.length() <= 1024 && !path.contains("\\")
                 && path.codePoints().noneMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
                 && Arrays.stream(path.split("/", -1)).noneMatch(part -> {
@@ -554,6 +551,9 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
 
     public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
         var git = WorkspaceGitProtocol.request(query);
+        if ("capabilities".equals(git.get("operation"))) {
+            return new WorkspaceGitInspector(this).discoverCapabilities(tenant, actor, locator);
+        }
         Scope before = gitScope(tenant, actor, locator);
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
@@ -595,7 +595,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private Scope gitScope(String tenant, String actor, Locator locator) {
+    Scope gitScope(String tenant, String actor, Locator locator) {
         Scope scope;
         try {
             scope = readScope(tenant, actor, locator, true);
@@ -611,7 +611,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return scope;
     }
 
-    private void verifySshGitWorktree(String tenant, String actor, Locator locator, Scope scope) {
+    void verifySshGitWorktree(String tenant, String actor, Locator locator, Scope scope) {
         if (scope.sessionFileScope() == null) {
             return;
         }
@@ -640,7 +640,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 ? WorkspaceGitProtocol.invalidScope() : failure;
     }
 
-    private Map<String, String> fileRootAfter(ContextBinding binding) {
+    Map<String, String> fileRootAfter(ContextBinding binding) {
         try {
             return guard.fileRoot(binding);
         } catch (RuntimeBrokerException failure) {
@@ -860,7 +860,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return new ManagedAgentException(404, "session_not_found", "Session not found.");
     }
 
-    private static ManagedAgentException changed() {
+    static ManagedAgentException changed() {
         return new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace changed; select the file again.");
     }
 

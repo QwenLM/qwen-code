@@ -28,6 +28,12 @@ export interface SessionTitleSidecar {
   updatedAt: string;
 }
 
+/**
+ * Maximum character length for a session custom title.
+ * Shared across CLI, browser, VS Code, and ACP clients.
+ */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+
 export const SESSION_TITLE_SIDECAR_SUFFIX = '.title.json';
 
 /** Matches the cap `PATCH /session/:id/metadata` applies to display names. */
