@@ -107,6 +107,12 @@ describe('exact PR dependencies', () => {
       'parent',
       'child',
     ]);
+    const siblings = [
+      session('child', { prs: [downstream] }),
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+    ];
+    expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
   });
   it('counts duplicate bindings from the same owner once', () => {
     const stacks = deriveSessionStacks([

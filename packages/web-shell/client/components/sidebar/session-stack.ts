@@ -454,7 +454,11 @@ export function sortSessionStackSiblings(
   siblings: readonly DaemonSessionSummary[],
   stacks: ReadonlyMap<string, SessionStackInfo>,
 ): readonly DaemonSessionSummary[] {
-  const present = new Set(siblings.map((s) => s.sessionId));
+  const present = new Set<string>();
+  for (const sibling of siblings) {
+    if (present.has(sibling.sessionId)) return siblings;
+    present.add(sibling.sessionId);
+  }
   const upstreamOf = new Map<string, readonly string[]>();
   const downstreamOf = new Map<string, string[]>();
   const slots: number[] = [];

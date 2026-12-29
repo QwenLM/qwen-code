@@ -124,7 +124,7 @@ function prRepository(url: string): string | undefined {
     const path = parsed.pathname.replace(/\/+$/, '');
     const match = PR_PATH_PATTERN.exec(path);
     if (!match) return undefined;
-    return `${parsed.origin}/${match[1]}/${match[2]}`.toLowerCase();
+    return `${parsed.host}/${match[1]}/${match[2]}`.toLowerCase();
   } catch {
     return undefined;
   }
