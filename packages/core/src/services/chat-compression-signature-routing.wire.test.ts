@@ -9,6 +9,7 @@ import type { Content } from '@google/genai';
 import { AuthType, type ContentGenerator } from '../core/contentGenerator.js';
 import { CompressionStatus } from '../core/turn.js';
 import { LlmChat } from '../core/llm-chat.js';
+import { ModelsConfig } from '../models/modelsConfig.js';
 import {
   DEFAULT_IMAGE_TOKEN_ESTIMATE,
   estimatePartChars,
@@ -46,6 +47,7 @@ describe('cold compression signature routing (wire-aware)', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -598,6 +600,66 @@ describe('cold compression signature routing (wire-aware)', () => {
       hasThoughtSignature(sent[0]!.contents, plaintextPart.thoughtSignature),
     ).toBe(true);
   });
+
+  it.each([
+    { implicitFirst: false, pinned: false },
+    { implicitFirst: true, pinned: false },
+    { implicitFirst: true, pinned: true },
+  ])(
+    'uses the registry-selected Responses endpoint for the window guard (implicitFirst=$implicitFirst, pinned=$pinned)',
+    async ({ implicitFirst, pinned }) => {
+      vi.stubEnv(
+        'DASHSCOPE_PROXY_BASE_URL',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      );
+      const implicit = {
+        id: 'compact',
+        generationConfig: { contextWindowSize: WINDOW },
+      };
+      const explicit = { ...implicit, baseUrl: 'https://api.openai.com/v1' };
+      const models = new ModelsConfig({
+        modelProvidersConfig: {
+          [AuthType.USE_OPENAI_RESPONSES]: implicitFirst
+            ? [implicit, explicit]
+            : [explicit, implicit],
+        },
+      });
+      const config = fakeConfig({
+        model: 'claude-sonnet-4-6',
+        authType: AuthType.USE_ANTHROPIC,
+        contextWindowSize: 200_000,
+      });
+      const selector = pinned
+        ? `openai-responses:compact\0${explicit.baseUrl}`
+        : 'openai-responses:compact';
+      config.getCompactionModel = () => selector;
+      config.getAllConfiguredModels =
+        models.getAllConfiguredModels.bind(models);
+      config.getResolvedModelConfig = models.getResolvedModel.bind(models);
+      const sent = mockSideQuery(config);
+      const history = [
+        userText('original request'),
+        content(
+          'model',
+          {
+            text: 'think'.repeat(60_000),
+            thought: true,
+            thoughtSignature: JSON.stringify({ id: 'rs_1', plaintext: true }),
+          },
+          { text: 'visible answer '.repeat(300) },
+        ),
+        userText('follow up'),
+        modelText('visible final answer'),
+      ];
+
+      const result = await compress(config, history);
+
+      expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(sent.map((request) => request.model)).toEqual([
+        pinned ? selector : config.getModel(),
+      ]);
+    },
+  );
 
   it('keeps a plaintext Responses reasoning signature on a DashScope main route', async () => {
     const dashBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';

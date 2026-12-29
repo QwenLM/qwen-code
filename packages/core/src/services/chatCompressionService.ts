@@ -1054,10 +1054,10 @@ export class ChatCompressionService {
           ? config.getAllConfiguredModels([resolved.authType])
           : config.getAllConfiguredModels();
         const sameId = models.filter((m) => m.id === resolved.modelId);
+        // With no pin, ModelRegistry.getModel prefers the plain id entry.
         const entry =
-          (compactionEndpoint
-            ? sameId.find((m) => m.registryBaseUrl === compactionEndpoint)
-            : undefined) ?? sameId[0];
+          sameId.find((m) => m.registryBaseUrl === compactionEndpoint) ??
+          sameId[0];
         const window = entry?.contextWindowSize;
         const candidateAuthType =
           resolved.authType ?? contentGeneratorConfig.authType;
