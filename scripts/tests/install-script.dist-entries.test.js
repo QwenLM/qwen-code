@@ -183,7 +183,13 @@ describe('standalone packaging dist entries', () => {
         .map((line) => line.replace(/\\/g, '/'))
         .filter(Boolean);
 
+      // Positive sentinels: an over-broad DIST_SANDBOX_IMAGE_ONLY_ENTRIES entry
+      // must not silently drop the other runtime assets out of lib/.
       expect(archiveEntries).toContain('qwen-code/lib/cli.js');
+      expect(archiveEntries).toContain(
+        'qwen-code/lib/managed-workspace-github-identity.mjs',
+      );
+      expect(archiveEntries).toContain('qwen-code/lib/sandboxFileWorker.js');
       expect(archiveEntries).not.toContain('qwen-code/lib/clone.mjs');
     },
   );
