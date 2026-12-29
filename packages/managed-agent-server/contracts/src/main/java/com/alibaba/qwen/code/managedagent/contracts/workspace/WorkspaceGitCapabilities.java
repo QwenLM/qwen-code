@@ -27,7 +27,7 @@ public interface WorkspaceGitCapabilities {
         }
         var clean = tree.withGitOperations(List.of());
         var binding = session.workspace();
-        if (capabilities == null || actor == null || session.deletedAt() != null || binding == null
+        if (capabilities == null || actor == null || session.deletedAt() != null || !"ACTIVE".equals(session.status()) || binding == null
                 || !"ready".equals(tree.state()) || !session.sessionId().equals(tree.sessionId())
                 || !session.tenantId().equals(binding.getTenantId()) || !binding.getWorkspaceId().equals(tree.workspaceId())
                 || !binding.getCwdRelative().equals(tree.cwdRelative())) {

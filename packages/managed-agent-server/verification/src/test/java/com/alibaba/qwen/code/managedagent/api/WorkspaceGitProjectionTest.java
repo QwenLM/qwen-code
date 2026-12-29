@@ -83,6 +83,7 @@ class WorkspaceGitProjectionTest {
         when(session.tenantId()).thenReturn("tenant");
         when(session.sessionId()).thenReturn("session");
         when(session.deletedAt()).thenReturn(null);
+        when(session.status()).thenReturn("ACTIVE");
         when(session.workspace()).thenReturn(new ContextBinding("tenant", "ws", 1, "storage", "src", "config", 1));
         var tree = new Descriptor("id", "session", "ws", "ready", "main", "a".repeat(40), "src", "op", 1, null);
         when(capabilities.session("tenant", "actor", tree)).thenReturn(null);
@@ -102,12 +103,17 @@ class WorkspaceGitProjectionTest {
         when(session.tenantId()).thenReturn("tenant");
         when(session.sessionId()).thenReturn("session");
         when(session.deletedAt()).thenReturn(null);
+        when(session.status()).thenReturn("ACTIVE");
         when(session.workspace()).thenReturn(new ContextBinding("tenant", "ws", 1, "storage", "src", "config", 1));
         var tree = new Descriptor("id", "session", "ws", "ready", "main", "a".repeat(40), "src", "op", 1, null);
         var stale = tree.withGitOperations(List.of("commit"));
         assertThat(json.valueToTree(WorkspaceGitCapabilities.project(null, "actor", session, stale)).has("gitOperations")).isFalse();
         when(capabilities.session("tenant", "actor", tree)).thenReturn(List.of("refs"));
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).containsExactly("refs");
+        when(session.status()).thenReturn("CLOSED", "ARCHIVED", "DELETING");
+        assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).isEmpty();
+        assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).isEmpty();
+        assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).isEmpty();
         when(session.workspace()).thenReturn(new ContextBinding("tenant", "ws", 1, "storage", ".", "config", 1));
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale)).isEqualTo(tree);
     }
