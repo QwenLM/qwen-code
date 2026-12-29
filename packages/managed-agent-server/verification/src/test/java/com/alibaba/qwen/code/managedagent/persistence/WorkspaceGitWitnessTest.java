@@ -1,14 +1,19 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.FutureTask;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -107,6 +112,12 @@ class WorkspaceGitWitnessTest {
         var notDispatched = Map.<String, Object>of("operationId", "op", "generation", 1, "executionId", "exec",
                 "hostId", "host", "bootId", "boot", "kind", "notDispatched");
         assertThat(witness.verify(entry(false), notDispatched)).isTrue();
+        var cancelledExtraKey = new HashMap<>(notDispatched);
+        cancelledExtraKey.put("extra", "x");
+        assertThat(witness.verify(entry(false), cancelledExtraKey)).isFalse();
+        var cancelledWrongKind = new HashMap<>(notDispatched);
+        cancelledWrongKind.put("kind", "exited");
+        assertThat(witness.verify(entry(false), cancelledWrongKind)).isFalse();
         cancelled.end();
 
         var attempt = witness.begin("op", 1, "exec", "host", "boot");
@@ -118,15 +129,65 @@ class WorkspaceGitWitnessTest {
         assertThatThrownBy(crossThreadCancel::get).hasCauseInstanceOf(ManagedAgentException.class);
         assertThat(attempt.reserve(ROOT)).isEqualTo("unit");
         assertThatThrownBy(() -> attempt.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
-
-        var extraKey = new HashMap<>(notDispatched);
-        extraKey.put("extra", "x");
-        assertThat(witness.verify(entry(false), extraKey)).isFalse();
-        var wrongKind = new HashMap<>(notDispatched);
-        wrongKind.put("kind", "exited");
-        assertThat(witness.verify(entry(false), wrongKind)).isFalse();
         assertThat(witness.verify(entry(true), notDispatched)).isFalse();
         attempt.end();
+    }
+
+    @Test
+    void aSecondThreadCannotRebindAndSettleTheSameExecutionIdentity() throws Exception {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:witness-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        var journal = new WorkspaceGitJournal(new ManagedSchemaJdbcTemplate(source),
+                new DataSourceTransactionManager(source), witness::verify);
+
+        String digest = "a".repeat(64);
+        var physical = LocalStorageOwners.physicalKey(new Identity("/root", digest, "123", "45", "2026-10-15T00:00:00Z"));
+        var common = LocalStorageOwners.physicalKey(new Identity("/root/.git", digest, "123", "46", "2026-10-15T00:00:00Z"));
+        var intent = new HashMap<String, Object>(Map.of("locator", Map.of("sessionId", "session"),
+                "physicalId", physical, "commonId", common, "worktreeId", physical,
+                "expectedHead", "b".repeat(40), "previewId", digest,
+                "files", List.of(Map.of("path", "a.txt", "version", digest))));
+        Entry pending = journal.admit("tenant", "actor", "req-" + UUID.randomUUID(), "stage",
+                digest, digest, intent, () -> {});
+        Entry running = journal.move(pending, "running",
+                Map.of("executionId", "exec", "hostId", "host", "bootId", "boot"), () -> {});
+
+        var attemptA = witness.begin(running.operationId(), running.generation(), "exec", "host", "boot");
+        String isolationId = attemptA.reserve(ROOT);
+        assertThat(isolationId).isEqualTo("unit");
+
+        var notDispatched = Map.<String, Object>of("operationId", running.operationId(),
+                "generation", (int) running.generation(), "executionId", "exec",
+                "hostId", "host", "bootId", "boot", "kind", "notDispatched");
+        var foreignBegin = new FutureTask<>(() -> {
+            var attemptB = witness.begin(running.operationId(), running.generation(), "exec", "host", "boot");
+            attemptB.cancel();
+            return witness.verify(running, notDispatched);
+        });
+        Thread threadB = Thread.ofVirtual().name("git-witness-rebind").start(foreignBegin);
+        assertThatThrownBy(foreignBegin::get).hasCauseInstanceOf(ManagedAgentException.class);
+        threadB.join();
+
+        var foreignMove = new FutureTask<>(() ->
+                journal.move(running, "failed", Map.of("proof", notDispatched), () -> {}));
+        Thread moveThread = Thread.ofVirtual().name("git-witness-foreign-move").start(foreignMove);
+        assertThatThrownBy(foreignMove::get).hasCauseInstanceOf(ManagedAgentException.class);
+        moveThread.join();
+        assertThat(journal.get("tenant", "actor", running.operationId()).state()).isEqualTo("running");
+
+        Entry isolated = journal.move(running, "running", Map.of("isolationId", isolationId), () -> {});
+        assertThat(isolated.state()).isEqualTo("running");
+        assertThat(((Map<?, ?>) isolated.data().get("evidence")).get("isolationId")).isEqualTo("unit");
+        attemptA.end();
+
+        var retryAfterEnd = new FutureTask<>(() -> {
+            var next = witness.begin("next-op", 1, "exec", "host", "boot");
+            next.end();
+            return true;
+        });
+        Thread.ofVirtual().name("git-witness-retry-after-end").start(retryAfterEnd);
+        assertThat(retryAfterEnd.get()).isTrue();
     }
 
     @Test

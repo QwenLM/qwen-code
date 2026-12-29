@@ -6,10 +6,14 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
+/** Thread-bound witness that also forbids rebinding one executionId to a second live Attempt. */
 public final class WorkspaceGitWitness {
     private final LocalGitSupervisor supervisor;
     private final ThreadLocal<Attempt> active = new ThreadLocal<>();
+    private final Set<String> claimedExecutions = ConcurrentHashMap.newKeySet();
 
     public WorkspaceGitWitness(LocalGitSupervisor supervisor) {
         this.supervisor = supervisor;
@@ -33,7 +37,8 @@ public final class WorkspaceGitWitness {
 
     Attempt begin(String operationId, long generation, String executionId, String host, String boot) {
         if (active.get() != null || !hostId().equals(host) || !bootId().equals(boot)
-                || operationId == null || executionId == null || generation <= 0 || generation > Integer.MAX_VALUE) {
+                || operationId == null || executionId == null || generation <= 0 || generation > Integer.MAX_VALUE
+                || !claimedExecutions.add(executionId)) {
             throw unavailable();
         }
         var attempt = new Attempt(operationId, generation, executionId, host, boot);
@@ -84,6 +89,7 @@ public final class WorkspaceGitWitness {
                 throw unavailable();
             }
             active.remove();
+            claimedExecutions.remove(identity.get("executionId"));
             if (domain != null) {
                 domain.close();
             }
