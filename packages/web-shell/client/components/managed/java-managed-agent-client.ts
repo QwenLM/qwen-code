@@ -19,7 +19,11 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
-import type { Locator, Query, Result } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
+import type { GitScope, Locator, Query, Result } from './managed-workspace-git';
 import type {
   Request as InspectRequest,
   Result as InspectResult,
@@ -401,6 +405,74 @@ export class JavaManagedAgentClient {
       throw new Error('Invalid workspace Git inspection response');
     }
     return result;
+  }
+
+  async workspaceGitCapabilities(scope: GitScope, signal: AbortSignal) {
+    const {
+      workspaceId,
+      cwdRelative,
+      sessionId,
+      worktreeId,
+      worktreeRevision,
+    } = scope;
+    let cwd: string;
+    try {
+      cwd = normalizeGitCwd(cwdRelative);
+    } catch {
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    }
+    if (
+      !workspaceId?.trim() ||
+      (sessionId !== undefined && !sessionId?.trim()) ||
+      (worktreeId === undefined
+        ? worktreeRevision !== undefined
+        : !sessionId ||
+          !worktreeId?.trim() ||
+          !Number.isSafeInteger(worktreeRevision) ||
+          (worktreeRevision ?? 0) < 1)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    const result = await this.postWithTimeout<{
+      operation?: unknown;
+      data?: Record<string, unknown>;
+    }>(
+      '/workspaces/git/read',
+      {
+        operation: 'capabilities',
+        ...(sessionId !== undefined
+          ? { sessionId }
+          : { workspaceId, cwdRelative: cwd }),
+      },
+      signal,
+    ).catch((error: unknown) => {
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === 'SyntaxError')
+      )
+        return undefined;
+      throw error;
+    });
+    const data = result?.data;
+    if (
+      result?.operation !== 'capabilities' ||
+      data?.['v'] !== 1 ||
+      data['gitRead'] !== true ||
+      typeof data['gitInspect'] !== 'boolean' ||
+      data['workspaceId'] !== workspaceId ||
+      data['cwdRelative'] !== cwd ||
+      data['sessionId'] !== sessionId ||
+      data['worktreeId'] !== worktreeId ||
+      data['worktreeRevision'] !== worktreeRevision ||
+      (data['gitInspect'] && !worktreeId)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git capabilities',
+      );
+    return { gitInspect: data['gitInspect'] };
   }
 
   previewPrs(

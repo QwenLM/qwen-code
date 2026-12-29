@@ -66,10 +66,12 @@ final class RuntimeExecutionState {
             } catch (IllegalArgumentException exception) {
                 throw conflict("runtime_execution_conflict", "execution identity is already in use", exception);
             }
-        } else if (record.sameRequest(candidate) && dispatch
-                && (record.getState() == ToolExecutionRecord.State.PREPARED
-                        || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
-            transport.requireExecutionAdmission(context.lease(), context.session());
+        } else if (record.sameRequest(candidate) && !record.isTerminal()) {
+            record = bindingRepository.admitExecution(sessionRepository, executionRepository, candidate);
+            if (dispatch && (record.getState() == ToolExecutionRecord.State.PREPARED
+                    || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
+                transport.requireExecutionAdmission(context.lease(), context.session());
+            }
         }
         if (!record.sameRequest(candidate)) {
             throw conflict("runtime_idempotency_conflict", "idempotency key belongs to another request");

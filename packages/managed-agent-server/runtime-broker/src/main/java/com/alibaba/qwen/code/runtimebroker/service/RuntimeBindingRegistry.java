@@ -377,6 +377,26 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    <T> CompletionStage<T> dispatchControl(RuntimeBindingRecord binding,
+            Supplier<CompletionStage<T>> dispatch) {
+        Runnable release = bindingRepository.beginControlDispatch(binding);
+        CompletionStage<T> stage;
+        try {
+            stage = dispatch.get();
+            if (stage == null) {
+                throw new IllegalStateException("operation returned no CompletionStage");
+            }
+        } catch (RuntimeException | Error failure) {
+            release.run();
+            return CompletableFuture.failedFuture(failure);
+        }
+        // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.
+        return stage.thenApply(result -> {
+            release.run();
+            return result;
+        });
+    }
+
     void requireUsableLease(SessionContext context) {
         if (!provisioner.isUsable(context.lease())) {
             invalidateBinding(context.binding());
