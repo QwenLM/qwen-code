@@ -42,10 +42,14 @@ final class WorkspaceGitMutationsWire {
         if (fields.containsKey("sessionId")) {
             locator = new Locator(text(fields.remove("sessionId")), null, null);
         } else {
-            String workspace = text(fields.remove("workspaceId"));
-            String cwd = text(fields.remove("cwdRelative"));
-            locator = new Locator(null, workspace, cwd);
-            require(cwd.equals(locator.cwdRelative()) && cwd.matches(SAFE));
+            try {
+                String workspace = text(fields.remove("workspaceId"));
+                String cwd = text(fields.remove("cwdRelative"));
+                locator = new Locator(null, workspace, cwd);
+                require(cwd.equals(locator.cwdRelative()) && cwd.matches(SAFE));
+            } catch (ManagedAgentException error) {
+                throw WorkspaceGitProtocol.invalid();
+            }
         }
         if (read()) {
             require(fields.size() == 1);

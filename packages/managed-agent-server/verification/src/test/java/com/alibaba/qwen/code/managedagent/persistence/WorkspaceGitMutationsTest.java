@@ -55,6 +55,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     private Execution active;
     private int begins;
     private int ends;
+    private int cancels;
 
     @Override
     StorageIdentityReader identities() {
@@ -146,6 +147,15 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
                 fault.equals("wrongBoot") ? new Host(host.hostId(), "other") : host,
                 fault.equals("prebound") ? "domain" : null);
         return active;
+    }
+
+    @Override
+    public void cancel(Execution claim) {
+        assertThat(claim.isolationId()).isNull();
+        if (fault.equals("cancelFails")) {
+            throw new IllegalStateException("cancel interrupted");
+        }
+        cancels++;
     }
 
     @Override
@@ -365,6 +375,80 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         });
     }
 
+    @Test
+    void blocksAndRetainsFenceWhenWitnessCancelFailsBeforeDispatch() {
+        var write = request("stage");
+        write.put("files", List.of(Map.of("path", "a b", "version", OTHER)));
+        fault = "cancelFails";
+        refused(write, 409);
+        assertThat(runs).isZero();
+        assertThat(observations).isZero();
+        assertThat(holder()).isEqualTo(jdbc.queryForObject("SELECT operation_id FROM ma_workspace_git_journal", String.class));
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("blocked");
+    }
+
+    @Test
+    void realWitnessRequiresExplicitCancelBeforeNotDispatchedRelease() {
+        var supervisor = org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor.class);
+        var domain = org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor.Domain.class);
+        org.mockito.Mockito.when(supervisor.hostId()).thenReturn(host().hostId());
+        org.mockito.Mockito.when(supervisor.bootId()).thenReturn(host().bootId());
+        org.mockito.Mockito.when(domain.id()).thenReturn("domain-1");
+        org.mockito.Mockito.when(domain.sealed()).thenReturn(true);
+        var witness = new WorkspaceGitWitness(supervisor);
+        var attempts = new HashMap<String, WorkspaceGitWitness.Attempt>();
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        var access = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (b, p) -> true);
+        var realJournal = new WorkspaceGitJournal(jdbc, manager, (e, p) -> witness.verify(e, p));
+        var adapter = new WorkspaceGitMutations.Runner() {
+            @Override
+            public Host host() { return new Host(supervisor.hostId(), supervisor.bootId()); }
+            @Override
+            public Map<String, Object> inspect(WorkspaceGitAccess.Target target, Map<String, Object> input) {
+                return WorkspaceGitMutationsTest.this.inspect(target, input);
+            }
+            @Override
+            public Execution begin(String op, long generation, Host h, WorkspaceGitAccess.Target target) {
+                var a = witness.begin(op, generation, h.hostId(), h.bootId());
+                attempts.put(a.executionId(), a);
+                return new Execution(op, generation, a.executionId(), h, null);
+            }
+            @Override
+            public void cancel(Execution claim) {
+                attempts.get(claim.executionId()).cancel();
+            }
+            @Override
+            public void end(Execution claim) { attempts.remove(claim.executionId()).end(); }
+            @Override
+            public Plan prepare(Execution claim, Path root, Map<String, Object> input) {
+                throw new AssertionError("must not prepare after version rejection");
+            }
+            @Override
+            public Completion run(Execution execution, Path root, Map<String, Object> input) {
+                throw new AssertionError("must not dispatch after version rejection");
+            }
+            @Override
+            public Map<String, Object> proof(Execution execution) {
+                return Map.of("operationId", execution.operationId(), "generation", Math.toIntExact(execution.generation()),
+                        "executionId", execution.executionId(), "hostId", execution.host().hostId(),
+                        "bootId", execution.host().bootId(), "kind", "notDispatched");
+            }
+            @Override
+            public Map<String, Object> actual(Execution execution, Path root, Map<String, Object> input) {
+                throw new AssertionError("must not observe");
+            }
+        };
+        var m = new WorkspaceGitMutations(access, fence, realJournal, adapter);
+        var stale = request("stage");
+        stale.put("files", List.of(Map.of("path", "a b", "version", OTHER)));
+        assertThatThrownBy(() -> m.handle("tenant", "actor", stale)).isInstanceOf(ManagedAgentException.class);
+        assertThat(runs).isZero();
+        assertThat(attempts).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("failed");
+        assertThat(holder()).isNull();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"preview", "refs"})
     void distinguishesUnsupportedInspectionFromMalformedOrFailedReplies(String operation) {
@@ -395,6 +479,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         fault = "planExtra:" + extraField;
         refused(write, 409);
         assertThat(runs).isZero();
+        assertThat(cancels).isOne();
         assertThat(observations).isZero();
         assertThat(holder()).isNull();
         assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("failed");
@@ -417,6 +502,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         revoke();
         assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
         assertThat(runs).isOne();
+        assertThat(cancels).isZero();
         assertThat(checks).isOne();
         assertThat(observations).isOne();
     }
@@ -460,6 +546,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("failed");
         assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
         assertThat(checks).isOne();
+        assertThat(cancels).isEqualTo(mode.equals("refusal") ? 0 : 1);
         assertThat(runs).isEqualTo(mode.equals("refusal") ? 1 : 0);
     }
 
@@ -643,6 +730,11 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         refused(branch, 409);
         fault = "url";
         refused(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src"), 503);
+        for (String badCwd : List.of("../src", "./src", "src//", "a".repeat(1025))) {
+            var badRequest = new HashMap<String, Object>(Map.of("operation", "preview", "workspaceId", workspace, "cwdRelative", badCwd));
+            assertThatThrownBy(() -> handle(badRequest)).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("invalid_request"));
+        }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
         assertThat(runs).isZero();
     }
