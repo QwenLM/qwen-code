@@ -7,6 +7,8 @@
 import type { Application } from 'express';
 import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
 import type { LoadCompiledExtensionCatalogOptions } from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import {
@@ -18,11 +20,20 @@ import {
   registerCompiledIndexControlRoutes,
   type CompiledIndexControlHandle,
 } from './compiled-index-control.js';
+import {
+  registerBootstrapAndPromptRoutes,
+  type BootstrapAndPromptHandle,
+  type FusedAttemptTurnLookupHandler,
+} from './bootstrap-and-prompt.js';
 import type { WorkspaceManagementHandle } from '../routes/workspace-management.js';
 import type { StandbyPrimaryReadinessProvider } from '../routes/workspace-runtime.js';
 import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
+import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
+import type { SessionArchiveCoordinator } from '../server/session-archive.js';
+import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import type { ServeOptions } from '../types.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -40,6 +51,7 @@ export interface ServeAppStandbyDeps {
   onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
   worktreeRetentionInitialDelayMs?: number;
   compiledIndexCatalogOptions?: LoadCompiledExtensionCatalogOptions;
+  fusedAttemptTurnLookupWaitMs?: number;
 }
 
 export interface ServerStandbyWiring {
@@ -55,6 +67,9 @@ export interface ServerStandbyWiring {
   readonly lifecycleRouteOptions: {
     beforePrimaryChildReload?: (runtime: WorkspaceRuntime) => Promise<void>;
   };
+  readonly sessionRouteOptions: {
+    handleFusedAttemptTurnLookup?: FusedAttemptTurnLookupHandler;
+  };
   mountControl(
     app: Application,
     workspaceManagementHandle: WorkspaceManagementHandle,
@@ -68,12 +83,19 @@ export function createServerStandbyWiring(params: {
   enabled: boolean;
   deps: ServeAppStandbyDeps & {
     liveConversationWorkspace?: { readonly rootPath: string };
+    channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+    executionSandbox?: ExecutionSandboxSettings;
     createWorkspaceRuntime?: (
       cwd: string,
       options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
     ) => Promise<WorkspaceRuntime>;
   };
+  opts?: Pick<ServeOptions, 'promptDeadlineMs'>;
   workspaceRegistry: WorkspaceRegistry;
+  archiveCoordinator?: SessionArchiveCoordinator;
+  requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+  sendBridgeError?: SendBridgeError;
+  onFirstTurnSettled?: () => void;
   isClosing: () => boolean;
   daemonLog?: DaemonLogger;
 }): ServerStandbyWiring {
@@ -81,6 +103,7 @@ export function createServerStandbyWiring(params: {
   const standbyBindStateRef: { current?: StandbyBindStateReader } = {};
   let mountedStandbyBindState: StandbyBindStateReader | undefined;
   let mountedCompiledIndexHandle: CompiledIndexControlHandle | undefined;
+  let mountedBootstrapHandle: BootstrapAndPromptHandle | undefined;
 
   const isBoundWorkspace = (workspaceCwd: string): boolean =>
     standbyBindStateRef.current?.isBoundWorkspaceCwd(workspaceCwd) === true;
@@ -212,6 +235,21 @@ export function createServerStandbyWiring(params: {
     lifecycleRouteOptions: beforePrimaryChildReload
       ? { beforePrimaryChildReload }
       : {},
+    sessionRouteOptions: enabled
+      ? {
+          handleFusedAttemptTurnLookup: (req, res, next) => {
+            if (mountedBootstrapHandle) {
+              mountedBootstrapHandle.handleFusedAttemptTurnLookup(
+                req,
+                res,
+                next,
+              );
+            } else {
+              next();
+            }
+          },
+        }
+      : {},
     mountControl(app, workspaceManagementHandle, serveAppLifecycle) {
       if (!enabled) return;
       const reportDiagnostic = (line: string) => {
@@ -221,6 +259,27 @@ export function createServerStandbyWiring(params: {
           writeStderrLine(line);
         }
       };
+      if (
+        params.archiveCoordinator &&
+        params.requestedSessionIdAdmission &&
+        params.sendBridgeError
+      ) {
+        const bootstrapHandle = registerBootstrapAndPromptRoutes(app, {
+          workspaceRegistry,
+          archiveCoordinator: params.archiveCoordinator,
+          requestedSessionIdAdmission: params.requestedSessionIdAdmission,
+          sendBridgeError: params.sendBridgeError,
+          daemonLog,
+          promptDeadlineMs: params.opts?.promptDeadlineMs,
+          channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
+          executionSandbox: deps.executionSandbox,
+          onFirstTurnSettled: params.onFirstTurnSettled,
+          isClosing,
+          fusedAttemptTurnLookupWaitMs: deps.fusedAttemptTurnLookupWaitMs,
+        });
+        mountedBootstrapHandle = bootstrapHandle;
+        serveAppLifecycle.addAppDrain(() => bootstrapHandle.sealAndWait());
+      }
       const compiledIndexHandle = registerCompiledIndexControlRoutes(app, {
         workspaceRegistry,
         safeBody,
@@ -274,6 +333,7 @@ export function createServerStandbyWiring(params: {
           await Promise.all([
             standbyBindState.sealAndWait(),
             compiledIndexHandle.sealAndWait(),
+            mountedBootstrapHandle?.sealAndWait(),
           ]);
         },
       };
@@ -291,6 +351,7 @@ export function createServerStandbyWiring(params: {
       await Promise.all([
         mountedStandbyBindState?.sealAndWait(),
         mountedCompiledIndexHandle?.sealAndWait(),
+        mountedBootstrapHandle?.sealAndWait(),
       ]);
     },
   };

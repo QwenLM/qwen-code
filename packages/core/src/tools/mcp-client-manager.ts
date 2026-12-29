@@ -5,7 +5,7 @@
  */
 
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { isSdkMcpServerConfig } from '../config/config.js';
+import { isSdkMcpServerConfig } from '../config/mcp-server-config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,

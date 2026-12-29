@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
@@ -516,7 +516,13 @@ describe('Managed local startup supervision', () => {
             method: 'POST',
             path: '/api/agent/web-shell/v1/workspaces/create',
             tenantId: state.installationId,
-            actorId: 'local-user',
+            actorId: readFileSync(
+              path.resolve(
+                import.meta.dirname,
+                '../../managed-agent-server/verification/src/test/resources/managed-local/actor-id.txt',
+              ),
+              'utf8',
+            ).trim(),
           }),
         );
         expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--hostname');

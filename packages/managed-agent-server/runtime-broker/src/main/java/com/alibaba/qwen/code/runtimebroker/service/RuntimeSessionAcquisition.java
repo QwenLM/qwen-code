@@ -35,6 +35,7 @@ final class RuntimeSessionAcquisition {
         CompletionStage<BindingContext> selected = RuntimeBrokerSupport.selectBinding(
                 bindingProvisioning, bindingRegistry, request, pinned);
         return selected.thenCompose(binding -> {
+            bindingRegistry.checkDeployment();
             if (pinned != null && !pinned.sameIdentity(binding.record())) {
                 throw conflict("runtime_binding_changed", "The selected Runtime generation changed");
             }

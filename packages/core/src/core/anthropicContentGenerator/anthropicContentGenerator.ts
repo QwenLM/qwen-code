@@ -23,11 +23,11 @@ import {
   resolveReasoningDeclaration,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
-import {
-  AuthType,
-  type ContentGenerator,
-  type ContentGeneratorConfig,
-  type PromptCacheSharingParameters,
+import { AuthType } from '../../utils/auth-type.js';
+import type {
+  ContentGenerator,
+  ContentGeneratorConfig,
+  PromptCacheSharingParameters,
 } from '../contentGenerator.js';
 import {
   clampReasoningEffort,
