@@ -84,6 +84,12 @@ interface Prepared {
   readonly packages: readonly ManagedRuntimeExtensionPackage[];
 }
 
+export interface ManagedExtensionStageResult {
+  readonly mcpServers: readonly ManagedExtensionMcpPin[];
+  readonly hookCatalog: ManagedHookCatalogPin | null;
+  readonly hookCatalogSnapshot?: ManagedHookCatalog;
+}
+
 export interface ManagedExtensionRuntimeDependencies {
   /** An external workspace requires the Broker's per-Session authorization. */
   readonly agentsEnabled?: boolean | 'authorized-session';
@@ -117,11 +123,7 @@ export interface ManagedExtensionRuntimeDependencies {
       baseHookCatalog: ManagedHookCatalogPin | null;
       preparedMcpServers?: readonly ManagedExtensionMcpPin[];
     },
-  ) => Promise<{
-    mcpServers: readonly ManagedExtensionMcpPin[];
-    hookCatalog: ManagedHookCatalogPin | null;
-    hookCatalogSnapshot?: ManagedHookCatalog;
-  }>;
+  ) => Promise<ManagedExtensionStageResult>;
   // This is Session scoped: closing the Runtime would also stop its siblings.
   readonly drain: (
     sessionId: string,
@@ -457,11 +459,7 @@ export class ManagedExtensionRuntime {
           )
             throw new Error('Prepared extension package drifted.');
         }
-        const catalogs: {
-          mcpServers: readonly ManagedExtensionMcpPin[];
-          hookCatalog: ManagedHookCatalogPin | null;
-          hookCatalogSnapshot?: ManagedHookCatalog;
-        } = this.dependencies.stage
+        const catalogs: ManagedExtensionStageResult = this.dependencies.stage
           ? await this.dependencies.stage(
               sessionId,
               command,
@@ -565,11 +563,7 @@ export class ManagedExtensionRuntime {
       const packages = slots as ManagedRuntimeExtensionPackage[];
       const stagedOp = Boolean(this.dependencies.stage);
       try {
-        const catalogs: {
-          mcpServers: readonly ManagedExtensionMcpPin[];
-          hookCatalog: ManagedHookCatalogPin | null;
-          hookCatalogSnapshot?: ManagedHookCatalog;
-        } = this.dependencies.stage
+        const catalogs: ManagedExtensionStageResult = this.dependencies.stage
           ? await this.dependencies.stage(sessionId, command, packages, base)
           : { mcpServers: [], hookCatalog: null };
         const prepared: Prepared = {

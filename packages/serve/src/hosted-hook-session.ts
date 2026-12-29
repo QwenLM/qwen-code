@@ -1338,6 +1338,13 @@ export class HostedHookSession {
     )
       throw new Error('Hook catalog unavailable.');
     this.admitCatalog(catalog);
+    if (
+      preloadedCatalog !== undefined &&
+      expectedRevision > 0 &&
+      !this.lifecycleV2()
+    ) {
+      await waitForTurn(this.releaseEarlierOwners(false), signal);
+    }
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,

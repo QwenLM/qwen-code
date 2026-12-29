@@ -200,6 +200,10 @@ describe('Inline hookCatalogSnapshot on extension-prepare', () => {
         definitionDigest: 'b'.repeat(64),
       }),
     ).toBeUndefined();
+    runtime.sealAdmission();
+    await expect(
+      runtime.describeManifestCatalog(manifest, pin),
+    ).rejects.toThrow('managed_hook_closed');
   });
 
   it('omits hookCatalogSnapshot from preparedView when it exceeds the 8 MiB response ceiling', async () => {
@@ -572,5 +576,57 @@ describe('Inline hookCatalogSnapshot on extension-prepare', () => {
       expect.objectContaining({ kind: 'hook-catalog', pin }),
     );
     expect(hookSession.getCatalog()).toEqual(validCatalog);
+  });
+
+  it('skips spurious earlier-owner release on fresh rev-0 preload but preserves it on lifecycle-v1 upgrades', async () => {
+    const root = await makeTempDir('inline-hook-l1-release-');
+    const sessionKey = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: randomUUID(),
+    };
+    const session = await openTestSession(root, sessionKey);
+    const pin1: ManagedHookCatalogPin = {
+      catalogId: 'extensions:upgrade-test',
+      catalogRevision: 1,
+      definitionDigest: '1'.repeat(64),
+    };
+    const pin2: ManagedHookCatalogPin = {
+      catalogId: 'extensions:upgrade-test',
+      catalogRevision: 2,
+      definitionDigest: '2'.repeat(64),
+    };
+    const catalog1: ManagedHookCatalog = { ...pin1, hooks: [] };
+    const catalog2: ManagedHookCatalog = { ...pin2, hooks: [] };
+    const releaseSpy = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'release')
+      .mockResolvedValue();
+    const acquireSpy = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'acquire')
+      .mockResolvedValue();
+    const hookControlSpy = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'hookControl')
+      .mockRejectedValue(new Error('hookControl should not be called'));
+
+    const hookSession = new HostedHookSession(
+      { baseUrl: 'http://127.0.0.1:1', token: 'broker-token' },
+      session,
+      pin1,
+      undefined,
+      () => false,
+      `extensions-components-${'c'.repeat(64)}`,
+    );
+
+    // Fresh revision 0 skips releaseEarlierOwners and broker acquire.
+    await hookSession.configure('op-rev-1', pin1, 0, undefined, catalog1);
+    expect(releaseSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(hookControlSpy).not.toHaveBeenCalled();
+
+    // Lifecycle-v1 upgrade (expectedRevision > 0) still sweeps settled earlier owners.
+    await hookSession.configure('op-rev-2', pin2, 1, undefined, catalog2);
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(hookControlSpy).not.toHaveBeenCalled();
   });
 });

@@ -868,6 +868,7 @@ export class ManagedHookRuntime {
     manifest: ManagedHookManifest,
     expected: ManagedHookCatalogPin,
   ): Promise<ManagedHookCatalog | undefined> {
+    this.requireAdmission();
     const catalog = manifest.catalogs.find(
       (entry) =>
         entry.tenantId === this.workspace.tenantId &&
@@ -877,7 +878,9 @@ export class ManagedHookRuntime {
         entry.definitionDigest === expected.definitionDigest,
     );
     if (!catalog) return undefined;
-    return this.describeCatalogEntry(expected, catalog);
+    const exposed = await this.describeCatalogEntry(expected, catalog);
+    this.requireAdmission();
+    return exposed;
   }
 
   private async describeCatalogEntry(
