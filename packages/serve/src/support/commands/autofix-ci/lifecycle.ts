@@ -16,6 +16,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -1148,7 +1149,188 @@ function assertSafeLocalGitConfig(root: string, worktreePath: string): void {
   }
 }
 
-function unsafeRootAttributesProblem(root: string): string | null {
+function attributeUnsafeLabel(attr: string, value: string): string | null {
+  if (value === 'unset' || value === 'unspecified') return null;
+  if (attr === 'filter') {
+    return value === 'set' ? 'filter' : `filter=${value}`;
+  }
+  if (attr === 'diff') {
+    return value === 'set' ? 'diff' : `diff=${value}`;
+  }
+  if (
+    attr === 'merge' &&
+    value !== 'set' &&
+    value !== 'union' &&
+    value !== 'binary' &&
+    value !== 'text'
+  ) {
+    return `merge=${value}`;
+  }
+  return null;
+}
+
+function collectAttributeProbePaths(
+  root: string,
+  worktreePath: string,
+): Buffer | null {
+  const paths = new Set(['__autofix_ci_attr_probe__']);
+  for (const dir of new Set([root, worktreePath])) {
+    const res = spawnSync(
+      'git',
+      [...HARDENED_GIT_CONFIG_ARGS, '-C', dir, 'ls-files', '-z'],
+      {
+        timeout: 120_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+      },
+    );
+    if (res.error || res.status !== 0) return null;
+    const stdout = res.stdout;
+    const raw = Buffer.isBuffer(stdout)
+      ? stdout.toString('utf8')
+      : String(stdout ?? '');
+    for (const entry of raw.split('\0')) {
+      if (entry) paths.add(entry);
+    }
+  }
+  return Buffer.from(`${[...paths].sort().join('\0')}\0`, 'utf8');
+}
+
+function createTempAttributesGitDir(): string | null {
+  const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-attrs-'));
+  const res = spawnSync('git', ['init', '--bare', '--quiet', dir], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+  });
+  if (res.error || res.status !== 0) {
+    rmSync(dir, { recursive: true, force: true });
+    return null;
+  }
+  mkdirSync(join(dir, 'info'), { recursive: true });
+  return dir;
+}
+
+function readCheckAttrValues(
+  gitDir: string,
+  workTree: string,
+  paths: Buffer,
+): Map<string, string> | null {
+  const res = spawnSync(
+    'git',
+    [
+      ...HARDENED_GIT_CONFIG_ARGS,
+      '--git-dir',
+      gitDir,
+      '--work-tree',
+      workTree,
+      'check-attr',
+      '--stdin',
+      '-z',
+      '-a',
+    ],
+    {
+      input: paths,
+      timeout: 120_000,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+    },
+  );
+  if (res.error || res.status !== 0) return null;
+  const raw = Buffer.isBuffer(res.stdout)
+    ? res.stdout.toString('utf8')
+    : String(res.stdout ?? '');
+  const parts = raw.split('\0');
+  const values = new Map<string, string>();
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const path = parts[i];
+    const attr = parts[i + 1];
+    const value = parts[i + 2];
+    if (path && attr) values.set(`${path}\0${attr}`, value ?? '');
+  }
+  return values;
+}
+
+function infoAttributesProblem(
+  root: string,
+  worktreePath: string,
+  attributesPath: string,
+  text: string,
+): string | null {
+  const paths = collectAttributeProbePaths(root, worktreePath);
+  if (!paths) {
+    return `Repository git attributes at ${attributesPath} could not be evaluated; refusing to continue.`;
+  }
+  const gitDir = createTempAttributesGitDir();
+  if (!gitDir) {
+    return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+  }
+  try {
+    const infoPath = join(gitDir, 'info', 'attributes');
+    writeFileSync(infoPath, '');
+    const withoutInfo = readCheckAttrValues(gitDir, root, paths);
+    if (!withoutInfo) {
+      return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+    }
+    writeFileSync(infoPath, text);
+    const withInfo = readCheckAttrValues(gitDir, root, paths);
+    if (!withInfo) {
+      return `Repository git attributes at ${attributesPath} could not be evaluated; refusing to continue.`;
+    }
+    for (const [key, value] of withInfo) {
+      if (withoutInfo.get(key) === value) continue;
+      const attr = key.slice(key.indexOf('\0') + 1);
+      const unsafe = attributeUnsafeLabel(attr, value);
+      if (unsafe) {
+        return `Repository git attributes at ${attributesPath} defines a ${unsafe} driver; refusing to run git operations that would execute it.`;
+      }
+    }
+    return null;
+  } finally {
+    rmSync(gitDir, { recursive: true, force: true });
+  }
+}
+
+function dirtyRootAttributesProblem(
+  root: string,
+  worktreePath: string,
+  attributesPath: string,
+  text: string,
+): string | null {
+  const paths = collectAttributeProbePaths(root, worktreePath);
+  if (!paths) {
+    return `Repository git attributes at ${attributesPath} could not be evaluated; refusing to continue.`;
+  }
+  const gitDir = createTempAttributesGitDir();
+  if (!gitDir) {
+    return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+  }
+  const workTree = mkdtempSync(join(tmpdir(), 'autofix-ci-attrs-work-'));
+  try {
+    writeFileSync(join(workTree, '.gitattributes'), text);
+    writeFileSync(join(gitDir, 'info', 'attributes'), '');
+    const attrs = readCheckAttrValues(gitDir, workTree, paths);
+    if (!attrs) {
+      return `Repository git attributes at ${attributesPath} could not be evaluated; refusing to continue.`;
+    }
+    for (const [key, value] of attrs) {
+      const attr = key.slice(key.indexOf('\0') + 1);
+      const unsafe = attributeUnsafeLabel(attr, value);
+      if (unsafe) {
+        return `Repository git attributes at ${attributesPath} defines a ${unsafe} driver; refusing to run git operations that would execute it.`;
+      }
+    }
+    return null;
+  } finally {
+    rmSync(gitDir, { recursive: true, force: true });
+    rmSync(workTree, { recursive: true, force: true });
+  }
+}
+
+function unsafeRootAttributesProblem(
+  root: string,
+  worktreePath: string,
+): string | null {
   const rawPath = safeGitOpt(
     '-C',
     root,
@@ -1160,7 +1342,7 @@ function unsafeRootAttributesProblem(root: string): string | null {
     return 'Repository git attributes path could not be inspected; refusing to continue.';
   }
   const attributesPath = resolve(root, rawPath.trim());
-  let stat: ReturnType<typeof lstatSync>;
+  let stat: ReturnType<typeof lstatSync> | undefined;
   try {
     stat = lstatSync(attributesPath);
   } catch (err) {
@@ -1170,89 +1352,79 @@ function unsafeRootAttributesProblem(root: string): string | null {
       'code' in err &&
       err.code === 'ENOENT'
     ) {
+      stat = undefined;
+    } else {
+      return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+    }
+  }
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024 * 1024) {
+      return `Repository git attributes at ${attributesPath} is not a safe regular file; refusing to continue.`;
+    }
+    let text: string;
+    try {
+      text = readFileSync(attributesPath, 'utf8');
+    } catch {
+      return `Repository git attributes at ${attributesPath} could not be read; refusing to continue.`;
+    }
+    const problem = infoAttributesProblem(
+      root,
+      worktreePath,
+      attributesPath,
+      text,
+    );
+    if (problem) return problem;
+  }
+  const rootAttributesPath = join(root, '.gitattributes');
+  let rootAttributesText: string;
+  try {
+    const rootStat = lstatSync(rootAttributesPath);
+    if (
+      rootStat.isSymbolicLink() ||
+      !rootStat.isFile() ||
+      rootStat.size > 1024 * 1024
+    ) {
+      return `Repository git attributes at ${rootAttributesPath} is not a safe regular file; refusing to continue.`;
+    }
+    rootAttributesText = readFileSync(rootAttributesPath, 'utf8');
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      err.code === 'ENOENT'
+    ) {
       return null;
     }
-    return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+    return `Repository git attributes at ${rootAttributesPath} could not be inspected; refusing to continue.`;
   }
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024 * 1024) {
-    return `Repository git attributes at ${attributesPath} is not a safe regular file; refusing to continue.`;
-  }
-  let text: string;
-  try {
-    text = readFileSync(attributesPath, 'utf8');
-  } catch {
-    return `Repository git attributes at ${attributesPath} could not be read; refusing to continue.`;
-  }
-  const macros = new Map<string, string[]>();
-  const entries: string[][] = [];
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const firstToken = line.split(/\s/, 1)[0] ?? '';
-    let rest = line;
-    if (rest.startsWith('"')) {
-      let end = -1;
-      for (let i = 1; i < rest.length; i++) {
-        if (rest[i] === '\\') {
-          i += 1;
-          continue;
-        }
-        if (rest[i] === '"') {
-          end = i;
-          break;
-        }
-      }
-      if (end < 0) {
-        return `Repository git attributes at ${attributesPath} has a malformed quoted pattern; refusing to continue.`;
-      }
-      rest = rest.slice(end + 1);
-    } else {
-      const separator = rest.search(/\s/);
-      rest = separator < 0 ? '' : rest.slice(separator);
-    }
-    const tokens = rest.trim().split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
-    if (firstToken.startsWith('[attr]') && firstToken.length > 6) {
-      macros.set(firstToken.slice(6), tokens);
-    } else {
-      entries.push(tokens);
-    }
-  }
-  const expandUnsafe = (
-    tokens: string[],
-    stack: Set<string>,
-  ): string | null => {
-    for (const token of tokens) {
-      if (token.startsWith('-') || token.startsWith('!')) continue;
-      const macro = macros.get(token);
-      if (macro) {
-        if (stack.has(token)) continue;
-        stack.add(token);
-        const nested = expandUnsafe(macro, stack);
-        stack.delete(token);
-        if (nested) return nested;
-        continue;
-      }
-      if (!/^(?:filter|diff|merge)(?:=|$)/.test(token)) continue;
-      if (
-        token === 'merge=union' ||
-        token === 'merge=binary' ||
-        token === 'merge=text' ||
-        token === 'merge'
-      ) {
-        continue;
-      }
-      return token;
-    }
-    return null;
-  };
-  for (const tokens of entries) {
-    const dangerous = expandUnsafe(tokens, new Set());
-    if (dangerous) {
-      return `Repository git attributes at ${attributesPath} defines a ${dangerous} driver; refusing to run git operations that would execute it.`;
-    }
-  }
-  return null;
+  const tracked =
+    gitWithStatus([
+      '-C',
+      root,
+      'ls-files',
+      '--error-unmatch',
+      '--',
+      '.gitattributes',
+    ]).status === 0;
+  const clean =
+    tracked &&
+    gitWithStatus([
+      '-C',
+      root,
+      'diff',
+      'HEAD',
+      '--quiet',
+      '--',
+      '.gitattributes',
+    ]).status === 0;
+  if (clean) return null;
+  return dirtyRootAttributesProblem(
+    root,
+    worktreePath,
+    rootAttributesPath,
+    rootAttributesText,
+  );
 }
 
 function collectUserGitConfigFiles(): string[] {
@@ -1389,7 +1561,7 @@ function assertGitExecutionSafe(
   userGitBaselineFiles?: readonly string[],
 ): void {
   assertSafeLocalGitConfig(root, worktreePath);
-  const attributesProblem = unsafeRootAttributesProblem(root);
+  const attributesProblem = unsafeRootAttributesProblem(root, worktreePath);
   if (attributesProblem) {
     throw new AutofixCiRefusal('worktree_untrusted', attributesProblem);
   }
@@ -1734,8 +1906,9 @@ function validateRevertCandidate(
   const revertedExists = gitWithStatus([
     '-C',
     worktreePath,
-    'cat-file',
-    '-e',
+    'rev-parse',
+    '--verify',
+    '--quiet',
     `${revertedSha}^{commit}`,
   ]);
   if (revertedExists.status !== 0) {
@@ -2793,9 +2966,9 @@ export async function runPublish(options: {
         'core.fsmonitor=false',
         '-c',
         'core.hooksPath=/dev/null',
-        ...(forceWithLease ? [forceWithLease] : []),
         'push',
         '--no-verify',
+        ...(forceWithLease ? [forceWithLease] : []),
         remoteName,
         `${candidateHead}:refs/heads/${branchName}`,
       ]);
@@ -3510,7 +3683,7 @@ export async function runCleanup(options: {
         );
       }
       const unsafeConfig = unsafeLocalGitConfigKeys(root, safePath);
-      const unsafeAttributes = unsafeRootAttributesProblem(root);
+      const unsafeAttributes = unsafeRootAttributesProblem(root, safePath);
       if (
         unsafeConfig === null ||
         unsafeConfig.length > 0 ||

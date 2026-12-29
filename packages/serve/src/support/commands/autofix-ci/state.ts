@@ -46,6 +46,7 @@ import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
+import { asGitNames, gitfilePointer } from '../autofix-pr/worktree.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { isSafeCustomRegex } from './signature.js';
 import {
@@ -222,19 +223,6 @@ export function worktreePathForSignature(
  * this so settings/state of a trusted linked worktree stay inside that
  * worktree and can never read or write the primary checkout's `.qwen/`.
  */
-function gitfilePointerPath(dotGit: string): string | null {
-  try {
-    const text = readRegularTextFile(dotGit);
-    if (text === null || !text.startsWith('gitdir: ')) return null;
-    const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
-    if (!pointer || pointer.includes('\0')) return null;
-    if (/[\r\n]/.test(pointer)) return null;
-    return pointer;
-  } catch {
-    return null;
-  }
-}
-
 function resolveRootFromGitDir(targetDir: string): {
   root?: string;
   problem?: string;
@@ -262,7 +250,7 @@ function resolveRootFromGitDir(targetDir: string): {
         const commondirRaw = readRegularTextFile(commondirPath);
         if (
           commondirRaw === null ||
-          realpathSync.native(resolve(realGit, commondirRaw.trim())) !== realGit
+          asGitNames(realGit, commondirRaw.trim()) !== realGit
         ) {
           return {
             problem: `${dotGit} has a commondir redirect that is not itself`,
@@ -279,15 +267,22 @@ function resolveRootFromGitDir(targetDir: string): {
   if (!st.isFile()) {
     return { problem: `${dotGit} is neither a gitfile nor a git directory` };
   }
-  const pointer = gitfilePointerPath(dotGit);
-  if (!pointer) {
+  let pointer: string;
+  try {
+    const pointerText = readRegularTextFile(dotGit);
+    const parsed = pointerText === null ? null : gitfilePointer(pointerText);
+    if (typeof parsed !== 'string') {
+      return { problem: `${dotGit} is not a gitfile git reads` };
+    }
+    pointer = parsed;
+  } catch {
     return { problem: `${dotGit} is not a gitfile git reads` };
   }
   let entry: string;
   let worktreesDir: string;
   let commonDir: string;
   try {
-    entry = realpathSync.native(resolve(targetDir, pointer));
+    entry = asGitNames(targetDir, pointer);
     worktreesDir = dirname(entry);
     if (basename(worktreesDir) !== 'worktrees') {
       return {
@@ -298,8 +293,7 @@ function resolveRootFromGitDir(targetDir: string): {
     const mainWorktree = dirname(commonDir);
     if (
       basename(commonDir) !== '.git' ||
-      realpathSync.native(join(mainWorktree, '.git')) !==
-        realpathSync.native(commonDir)
+      asGitNames(mainWorktree, '.git') !== realpathSync.native(commonDir)
     ) {
       return {
         problem: `${dotGit} points to ${pointer}, whose common git dir is not a clone's`,
@@ -312,9 +306,7 @@ function resolveRootFromGitDir(targetDir: string): {
       };
     }
     const back = backRaw.replace(/[\r\n]+$/, '');
-    if (
-      realpathSync.native(resolve(entry, back)) !== realpathSync.native(dotGit)
-    ) {
+    if (asGitNames(entry, back) !== realpathSync.native(dotGit)) {
       return {
         problem: `${dotGit} does not match the admin entry's back-pointer`,
       };
@@ -322,8 +314,7 @@ function resolveRootFromGitDir(targetDir: string): {
     const commondirRaw = readRegularTextFile(join(entry, 'commondir'));
     if (
       commondirRaw === null ||
-      realpathSync.native(resolve(entry, commondirRaw.trim())) !==
-        realpathSync.native(commonDir)
+      asGitNames(entry, commondirRaw.trim()) !== realpathSync.native(commonDir)
     ) {
       return {
         problem: `${dotGit} points to ${pointer}, whose commondir does not match this clone's git directory`,
@@ -951,6 +942,42 @@ export function isValidGitSha(value: unknown): value is string {
   return typeof value === 'string' && GIT_SHA_HEX_RE.test(value);
 }
 
+function isValidProbeFailure(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  const numeric = (key: string) =>
+    typeof value[key] === 'number' && Number.isSafeInteger(value[key]);
+  if (
+    !numeric('runId') ||
+    !numeric('runAttempt') ||
+    typeof value['runUrl'] !== 'string' ||
+    typeof value['workflowName'] !== 'string' ||
+    (value['workflowId'] !== undefined && !numeric('workflowId')) ||
+    (value['workflowPath'] !== undefined &&
+      typeof value['workflowPath'] !== 'string') ||
+    !isValidGitSha(value['headSha']) ||
+    typeof value['signatureKey'] !== 'string' ||
+    typeof value['sig12'] !== 'string' ||
+    typeof value['allInfra'] !== 'boolean' ||
+    !Array.isArray(value['failedJobs'])
+  ) {
+    return false;
+  }
+  return value['failedJobs'].every(
+    (job) =>
+      isPlainRecord(job) &&
+      typeof job['id'] === 'number' &&
+      Number.isSafeInteger(job['id']) &&
+      typeof job['name'] === 'string' &&
+      typeof job['conclusion'] === 'string' &&
+      typeof job['failedStep'] === 'string' &&
+      typeof job['htmlUrl'] === 'string' &&
+      typeof job['infraMatched'] === 'boolean' &&
+      Array.isArray(job['infraPatterns']) &&
+      job['infraPatterns'].every((p) => typeof p === 'string') &&
+      typeof job['locus'] === 'string',
+  );
+}
+
 export function readCiState(statePath: string): AutofixCiState | null {
   const raw = readRegularJsonFile(statePath);
   if (!isPlainRecord(raw)) return null;
@@ -976,15 +1003,19 @@ export function readCiState(statePath: string): AutofixCiState | null {
       ? lastProbe.lastGreenSha
       : null;
     const safeTip = isValidGitSha(lastProbe.tipSha) ? lastProbe.tipSha : '';
+    const validFailure =
+      lastProbe.failure === undefined || isValidProbeFailure(lastProbe.failure);
     if (
       safeLastGreen !== lastProbe.lastGreenSha ||
-      safeTip !== lastProbe.tipSha
+      safeTip !== lastProbe.tipSha ||
+      !validFailure
     ) {
       lastProbe = {
         ...lastProbe,
         lastGreenSha: safeLastGreen,
         tipSha: safeTip,
       };
+      if (!validFailure) delete lastProbe.failure;
     }
   }
   let activeWorktree: AutofixCiState['activeWorktree'];

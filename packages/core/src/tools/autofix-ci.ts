@@ -150,8 +150,8 @@ class AutofixCiInvocation extends BaseToolInvocation<
     return parts.join(' ');
   }
 
-  private virtualShellCommand(): string {
-    const safeArgs = buildAutofixCiArgs(this.params).map((arg) => {
+  private virtualShellCommand(params: AutofixCiParams = this.params): string {
+    const safeArgs = buildAutofixCiArgs(params).map((arg) => {
       const escaped = arg.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
       if (/^[A-Za-z0-9._/:=-]+$/.test(escaped)) return escaped;
       return `'${escaped.replace(/'/g, "'\\''")}'`;
@@ -166,6 +166,17 @@ class AutofixCiInvocation extends BaseToolInvocation<
     const pm = this.config.getPermissionManager?.();
     if (!pm) return { denial: null, asks: false };
     const commandsToCheck = [this.virtualShellCommand()];
+    if (this.params.command === 'probe' && this.params.apply_rerun) {
+      commandsToCheck.push(
+        this.virtualShellCommand({
+          command: 'rerun',
+          run_id: this.params.run_id ?? 0,
+          repo: this.params.repo,
+          host: this.params.host,
+          branch: this.params.branch,
+        }),
+      );
+    }
     if (this.params.command === 'publish') {
       if (this.params.repro_cmd?.trim()) {
         commandsToCheck.push(this.params.repro_cmd.trim());

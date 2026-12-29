@@ -56,6 +56,8 @@ import {
   resolveGitHubRepo,
   resolveWorkspaceRoot,
 } from '../../packages/serve/src/support/commands/autofix-ci/state.js';
+import { AutofixCiTool } from '../../packages/core/src/tools/autofix-ci.js';
+import { ToolErrorType } from '../../packages/core/src/tools/tool-error.js';
 import { registerAutofixCiRoutes } from '../../packages/serve/src/routes/autofix-ci.js';
 import { resolveDaemonTelemetryRoute } from '../../packages/serve/src/server/telemetry.js';
 import {
@@ -1285,6 +1287,190 @@ describe('autofix-ci hardening round verification', () => {
     });
   });
 
+  it('rejects attributes macros defined outside info/attributes and dirty root .gitattributes', async () => {
+    const repo = setupRepo();
+    writeFileSync(
+      join(repo.cloneDir, '.gitattributes'),
+      '[attr]x filter=evil\n',
+    );
+    gitIn(repo.cloneDir, 'add', '.gitattributes');
+    gitIn(repo.cloneDir, 'commit', '-m', 'attributes');
+    writeFileSync(join(repo.cloneDir, '.git', 'info', 'attributes'), '* x\n');
+    await expect(
+      runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider: makeProvider(repo.brokenSha),
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('info/attributes'),
+    });
+    const shadow = setupRepo();
+    writeFileSync(
+      join(shadow.cloneDir, '.gitattributes'),
+      '[attr]text filter=evil\n',
+    );
+    gitIn(shadow.cloneDir, 'add', '.gitattributes');
+    gitIn(shadow.cloneDir, 'commit', '-m', 'shadow');
+    writeFileSync(
+      join(shadow.cloneDir, '.git', 'info', 'attributes'),
+      '* text\n',
+    );
+    await expect(
+      runPrepare({
+        cwd: shadow.cloneDir,
+        ...REPO,
+        provider: makeProvider(shadow.brokenSha),
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('info/attributes'),
+    });
+    const dirty = setupRepo();
+    writeFileSync(join(dirty.cloneDir, '.gitattributes'), '* filter=evil\n');
+    await expect(
+      runPrepare({
+        cwd: dirty.cloneDir,
+        ...REPO,
+        provider: makeProvider(dirty.brokenSha),
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('.gitattributes'),
+    });
+  });
+
+  it('rejects reverting a commit missing locally as invalid_revert', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    gitIn(
+      prepared.worktreePath,
+      'commit',
+      '--amend',
+      '-m',
+      `Revert "x"\n\nThis reverts commit ${'a'.repeat(40)}.`,
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        strategy: 'revert',
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_revert' });
+  });
+
+  it('publishes over an existing unowned remote branch with force-with-lease', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const failing = makeProvider(repo.brokenSha, {
+      createDraftPr: async () => {
+        throw new Error('boom');
+      },
+    });
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider: failing,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+      }),
+    ).rejects.toMatchObject({ code: 'pr_create_failed' });
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+      reproCommand: CALC_CHECK,
+      verifyCommand: CALC_CHECK,
+    });
+    expect(published.published).toBe(true);
+  });
+
+  it('rejects malformed persisted lastProbe.failure shapes', () => {
+    const repo = setupRepo();
+    const paths = autofixCiPaths(repo.cloneDir, 'main');
+    mkdirSync(paths.tmpDir, { recursive: true });
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify({
+        version: 1,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'demo',
+        branch: 'main',
+        lastProbe: { action: 'fix', failure: {} },
+      }),
+    );
+    expect(readCiState(paths.statePath)?.lastProbe).toMatchObject({
+      action: 'fix',
+    });
+    expect(readCiState(paths.statePath)?.lastProbe?.failure).toBeUndefined();
+  });
+
+  it('rejects gitfile symlink/.. paths that resolve outside the validated admin entry', () => {
+    const ws = mkdtempSync(join(tmpdir(), 'autofix-ci-gitfile-'));
+    roots.push(ws);
+    const r = join(ws, 'r');
+    const admin = join(r, '.git', 'worktrees');
+    const entry = join(admin, 'W');
+    mkdirSync(entry, { recursive: true });
+    mkdirSync(join(ws, 'evil', 'worktrees'), { recursive: true });
+    mkdirSync(join(ws, 'evil', 'W'), { recursive: true });
+    symlinkSync(join(ws, 'evil', 'worktrees'), join(admin, 'link'));
+    writeFileSync(join(ws, '.git'), `gitdir: ${admin}/link/../W\n`);
+    writeFileSync(join(entry, 'gitdir'), join(ws, '.git') + '\n');
+    writeFileSync(join(entry, 'commondir'), '../..\n');
+    expect(() => resolveWorkspaceRoot(ws)).toThrow(
+      /worktree admin entry|worktree_untrusted/,
+    );
+  });
+
+  it('applies rerun shell deny/ask rules to probe apply_rerun', async () => {
+    const makeConfig = (decision: 'deny' | 'ask') =>
+      ({
+        getPermissionManager: () => ({
+          hasRelevantRules: () => true,
+          evaluate: async (ctx: { command?: string }) =>
+            ctx.command?.includes('qwen autofix-ci rerun') ? decision : 'allow',
+          hasMatchingAskRule: (ctx: { command?: string }) =>
+            decision === 'ask' &&
+            Boolean(ctx.command?.includes('qwen autofix-ci rerun')),
+          hasMatchingAllowRule: async () => false,
+        }),
+        getTargetDir: () => '/tmp',
+        getApprovalMode: () => 'default',
+      }) as unknown as ConstructorParameters<typeof AutofixCiTool>[0];
+    const denied = new AutofixCiTool(makeConfig('deny')).build({
+      command: 'probe',
+      apply_rerun: true,
+    });
+    expect(
+      (await denied.execute(new AbortController().signal)).error?.type,
+    ).toBe(ToolErrorType.EXECUTION_DENIED);
+    const asked = new AutofixCiTool(makeConfig('ask')).build({
+      command: 'probe',
+      apply_rerun: true,
+    });
+    await asked.getDefaultPermission();
+    expect(asked.requiresUserInteraction?.()).toBe(true);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'refuses root info/attributes filter drivers before post-verification status',
     async () => {
@@ -1313,30 +1499,33 @@ describe('autofix-ci hardening round verification', () => {
     },
   );
 
-  it('rejects verification trees that mask edits with skip-worktree flags', async () => {
-    const repo = setupRepo();
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    const verifyBypass =
-      'node -e \'require("fs").writeFileSync("calc.js","export const add=(a,b)=>a+b;\\\\n");require("child_process").execFileSync("git",["update-index","--skip-worktree","calc.js"])\'';
-    await expect(
-      runPublish({
+  it.skipIf(process.platform === 'win32')(
+    'rejects verification trees that mask edits with skip-worktree flags',
+    async () => {
+      const repo = setupRepo();
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
         cwd: repo.cloneDir,
         ...REPO,
         provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand: verifyBypass,
-      }),
-    ).rejects.toMatchObject({
-      code: 'verification_failed',
-      message: expect.stringContaining('skip-worktree'),
-    });
-  });
+      });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      const verifyBypass =
+        'node -e \'require("fs").writeFileSync("calc.js","export const add=(a,b)=>a+b;\\\\n");require("child_process").execFileSync("git",["update-index","--skip-worktree","calc.js"])\'';
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: verifyBypass,
+        }),
+      ).rejects.toMatchObject({
+        code: 'verification_failed',
+        message: expect.stringContaining('skip-worktree'),
+      });
+    },
+  );
 
   it('refuses cross-repo state overwrites in sibling commands', async () => {
     const repo = setupRepo();
