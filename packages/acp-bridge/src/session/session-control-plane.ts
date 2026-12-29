@@ -5,6 +5,13 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  buildModelSwitchedEventData,
+  publishReasoningEffortUpdateFromResponse,
+  rememberAdvertisedSessionState,
+  resolveAdvertisedReasoningEffort,
+  type AdvertisedSessionState,
+} from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
 import { createApprovalModeGuardTracker } from './approval-mode-guard.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
@@ -214,7 +221,6 @@ import {
 import type {
   DeleteMessageGroupsResponse,
   SessionBranchParams,
-  SessionBranchResult,
   SessionRewindResult,
 } from '@qwen-code/acp-protocol/child/families/history.js';
 import type {
@@ -367,7 +373,6 @@ import {
   type SessionPrInfo,
   type BridgeTurnStatus,
   type BridgeSessionCatalogVersion,
-  type BridgeSessionFeedbackResult,
   type BridgePendingInteraction,
   type BridgeClientRequestContext,
   type CloseSessionOpts,
@@ -467,6 +472,10 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
+import {
+  PromptDispatchWaiter,
+  canSkipSuppressedSpawnRpc as skipRpc,
+} from './prompt-dispatch-waiter.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -851,7 +860,7 @@ interface ChannelInfo {
   userLanguageDelivery?: Promise<void>;
 }
 
-interface SessionEntry {
+interface SessionEntry extends AdvertisedSessionState {
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   sessionId: string;
   workspaceCwd: string;
@@ -4911,6 +4920,7 @@ export function createSessionControlPlane(
   // simultaneous calls don't collide while still being awaitable from
   // `shutdown()`.
   const inFlightSpawns = new Map<string, Promise<BridgeSession>>();
+  const promptDispatchWaiter = new PromptDispatchWaiter();
   const registeredInFlightSpawns = new Set<string>();
   let unboundSessionSpawns = 0;
   const abandonedNewSessionSettlements = new Set<Promise<void>>();
@@ -5238,26 +5248,28 @@ export function createSessionControlPlane(
         request.settled = true;
         generationRequests.delete(event.requestId);
         request.queue.fail(new Error('Generation stream consumer too slow'));
-        void request.connection
-          .extMethod(SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel, {
-            sessionId,
-            requestId: event.requestId,
-          })
-          .catch(() => undefined);
+        void requestChild(
+          request.connection,
+          SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel,
+          { sessionId, requestId: event.requestId },
+        ).catch(() => undefined);
       },
       (event) => {
         const request = workspaceGenerationRequests.get(event.requestId);
-        if (!request || request.connection !== infoRef.current?.connection)
+        if (
+          !request?.connection ||
+          request.connection !== infoRef.current?.connection
+        )
           return;
         if (request.queue.push(event)) return;
         request.settled = true;
         workspaceGenerationRequests.delete(event.requestId);
         request.queue.fail(new Error('Generation stream consumer too slow'));
-        void request.connection
-          ?.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
-            requestId: event.requestId,
-          })
-          .catch(() => undefined);
+        void requestChild(
+          request.connection,
+          SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel,
+          { requestId: event.requestId },
+        ).catch(() => undefined);
       },
       opts.onChannelDelivery,
       () => (infoRef.current?.sessionSpawnsInFlight ?? 0) > 0,
@@ -5387,6 +5399,7 @@ export function createSessionControlPlane(
         });
       },
       opts.resolveSessionAccess,
+      promptDispatchWaiter.bindChannel((s) => byId.get(s)?.channel === channel),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5943,6 +5956,7 @@ export function createSessionControlPlane(
       automaticMemory,
       persistReasoningPreference,
     } = worktreeInit ?? {};
+    const suppressStartup = worktreeInit?.suppressStartupEvents === true;
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6001,6 +6015,7 @@ export function createSessionControlPlane(
       ci.client.markSessionRegistrationInFlight(requestedSessionId);
     }
     let sessionRegistered = false;
+    let keepSuppressed = false;
     let sessionRemovedDuringInitialization = false;
     let emptyFailureTeardownStarted = false;
     let initializedSessionId: string | undefined;
@@ -6252,6 +6267,7 @@ export function createSessionControlPlane(
         undefined,
         {
           freshZeroTurn: true,
+          suppressEvents: suppressStartup,
           effectiveCwd: harness.extractAppliedInitialCwd(
             newSessionResp,
             initialCwd,
@@ -6385,15 +6401,23 @@ export function createSessionControlPlane(
       // silent fallback to the agent default model.
       let modelApplied: boolean | undefined;
       if (modelServiceId) {
-        modelApplied = await applyModelServiceId(
+        modelApplied = skipRpc.model(
+          suppressStartup,
           entry,
+          newSessionResp,
           modelServiceId,
-          initTimeoutMs,
-          clientId,
-        ).then(
-          () => true,
-          () => false,
-        );
+        )
+          ? true
+          : await applyModelServiceId(
+              entry,
+              modelServiceId,
+              initTimeoutMs,
+              clientId,
+              suppressStartup,
+            ).then(
+              () => true,
+              () => false,
+            );
       }
 
       const closeAfterInitFailure = async (reason: string) => {
@@ -6436,7 +6460,10 @@ export function createSessionControlPlane(
         }
       }
 
-      if (approvalMode) {
+      if (
+        approvalMode &&
+        !skipRpc.approval(suppressStartup, planMode, entry, approvalMode)
+      ) {
         try {
           const applied = await applyApprovalMode(
             entry,
@@ -6444,6 +6471,7 @@ export function createSessionControlPlane(
             false,
             clientId,
             planMode,
+            suppressStartup,
           );
           assertStartupPlanModeApplied(planMode, approvalMode, applied, entry);
         } catch (err) {
@@ -6471,6 +6499,7 @@ export function createSessionControlPlane(
       // fatal initialization has succeeded, otherwise a concurrent attach
       // can join a session that the failing initializer is about to close.
       if (effectiveScope === 'single' && !defaultEntry) defaultEntry = entry;
+      keepSuppressed = suppressStartup;
 
       return {
         sessionId: entry.sessionId,
@@ -6501,6 +6530,8 @@ export function createSessionControlPlane(
         ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       };
     } finally {
+      if (suppressStartup && !keepSuppressed && initializedSessionId)
+        byId.get(initializedSessionId)?.events.setPublishSuppressed(false);
       if (requestedSessionId !== undefined) {
         ci.client.clearSessionRegistrationInFlight(requestedSessionId);
         if (
@@ -6564,6 +6595,7 @@ export function createSessionControlPlane(
     modelId: string,
     timeoutMs: number,
     originatorClientId?: string,
+    suppressEvents = false,
   ): Promise<void> {
     const conn = entry.connection as unknown as {
       unstable_setSessionModel(p: {
@@ -6611,6 +6643,7 @@ export function createSessionControlPlane(
         );
         publishModelSwitched(entry, modelId, originatorClientId);
         if (
+          !suppressEvents &&
           persistDefault &&
           !isReservedStandaloneSessionSourceType(entry.sourceType)
         ) {
@@ -6642,9 +6675,9 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.modelRoundtripInFlight = false;
-        if (succeeded) {
+        if (succeeded && !suppressEvents) {
           void reconcileAfterRoundtrip(entry, 'model');
-        } else {
+        } else if (!succeeded) {
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=skipped reason=roundtrip_failed`,
           );
@@ -6666,6 +6699,7 @@ export function createSessionControlPlane(
     persist: boolean,
     originatorClientId?: string,
     planMode?: boolean,
+    suppressEvents = false,
   ): Promise<{
     sessionId: string;
     mode: ApprovalMode;
@@ -6789,9 +6823,11 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
-        if (succeeded) void reconcileAfterRoundtrip(entry, 'approvalMode');
-        else
+        if (succeeded && !suppressEvents) {
+          void reconcileAfterRoundtrip(entry, 'approvalMode');
+        } else if (!succeeded) {
           approvalModeGuards.recordFailure(entry.sessionId, cause, modeRequest);
+        }
       }
     });
     entry.approvalModeQueue = approvalWork.then(
@@ -7559,7 +7595,10 @@ export function createSessionControlPlane(
     modelId: string,
     originatorClientId: string | undefined,
     subscriptionSignedOut?: boolean,
+    opts?: { reconciled?: boolean },
   ): void => {
+    const previousModelId = entry.currentModelId;
+    if (previousModelId === modelId && !subscriptionSignedOut) return;
     entry.currentModelId = modelId;
     entry.modelPublishGeneration++;
     // `EventBus.publish` never throws (a closed bus is a return-undefined
@@ -7569,11 +7608,14 @@ export function createSessionControlPlane(
     entry.events.publish({
       type: 'model_switched',
       ...(entry.activePromptId ? { promptId: entry.activePromptId } : {}),
-      data: {
+      data: buildModelSwitchedEventData({
         sessionId: entry.sessionId,
         modelId,
-        ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
-      },
+        previousModelId,
+        modelsState: entry.advertisedModels,
+        reconciled: opts?.reconciled,
+        subscriptionSignedOut,
+      }),
       ...(originatorClientId ? { originatorClientId } : {}),
     });
   };
@@ -7692,6 +7734,9 @@ export function createSessionControlPlane(
         return;
       }
 
+      // A model switch can move the effective effort: refresh the cache.
+      rememberAdvertisedSessionState(entry, status?.state);
+
       if (target === 'model') {
         const actual = (
           status?.state?.models as { currentModelId?: string } | undefined
@@ -7704,7 +7749,9 @@ export function createSessionControlPlane(
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=corrected cached=${entry.currentModelId ?? '<unset>'} actual=${actual}`,
           );
-          publishModelSwitched(entry, actual, undefined);
+          publishModelSwitched(entry, actual, undefined, undefined, {
+            reconciled: true,
+          });
         }
       } else {
         const modes = status?.state?.modes as
@@ -7787,8 +7834,10 @@ export function createSessionControlPlane(
       branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
       freshZeroTurn?: boolean;
+      suppressEvents?: boolean;
     } = {},
   ): SessionEntry => {
+    if (options.suppressEvents) events.setPublishSuppressed(true);
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
     const createdAt = new Date().toISOString();
@@ -8235,6 +8284,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    rememberAdvertisedSessionState(entry, resp);
     Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
@@ -10368,6 +10418,7 @@ export function createSessionControlPlane(
         approvalModeGuards.recordTermination(sessionId);
       throw new SessionNotFoundError(sessionId);
     }
+    entry.events.setPublishSuppressed(false);
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
         sessionId,
@@ -11136,12 +11187,11 @@ export function createSessionControlPlane(
       request.settled = true;
       generationRequests.delete(requestId);
       queue.close();
-      void entry.connection
-        .extMethod(SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel, {
-          sessionId,
-          requestId,
-        })
-        .catch(() => undefined);
+      void requestChild(
+        entry.connection,
+        SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel,
+        { sessionId, requestId },
+      ).catch(() => undefined);
     };
     signal.addEventListener('abort', cancel, { once: true });
 
@@ -11153,7 +11203,8 @@ export function createSessionControlPlane(
 
     void raceLongLived(
       withTimeout(
-        entry.connection.extMethod(
+        requestChild(
+          entry.connection,
           SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
           { sessionId, requestId, prompt, ...(purpose ? { purpose } : {}) },
         ),
@@ -11164,15 +11215,13 @@ export function createSessionControlPlane(
       ),
       getTransportClosedReject(entry),
     )
-      .then((raw) => {
+      .then((response) => {
         if (request.settled) return;
-        const response = raw as Record<string, unknown>;
-        if (response['cancelled'] === true) {
+        if (response.cancelled === true) {
           queue.close();
           return;
         }
-        const model = response['model'];
-        const modelSource = response['modelSource'];
+        const { model, modelSource, inputTokens, outputTokens } = response;
         if (
           typeof model !== 'string' ||
           (modelSource !== 'fast' && modelSource !== 'main')
@@ -11184,12 +11233,8 @@ export function createSessionControlPlane(
           requestId,
           model,
           modelSource,
-          ...(typeof response['inputTokens'] === 'number'
-            ? { inputTokens: response['inputTokens'] }
-            : {}),
-          ...(typeof response['outputTokens'] === 'number'
-            ? { outputTokens: response['outputTokens'] }
-            : {}),
+          ...(typeof inputTokens === 'number' ? { inputTokens } : {}),
+          ...(typeof outputTokens === 'number' ? { outputTokens } : {}),
         });
         if (accepted) queue.close();
         else queue.fail(new Error('Generation stream consumer too slow'));
@@ -12232,6 +12277,7 @@ export function createSessionControlPlane(
       }
       entry.pendingPromptCount += 1;
       entry.hasAdmittedPrompt = true;
+      entry.events.setPublishSuppressed(false);
       let promptSlotReleased = false;
       const releasePromptSlot = () => {
         if (promptSlotReleased) return;
@@ -13012,6 +13058,7 @@ export function createSessionControlPlane(
       );
       result
         .finally(() => {
+          promptDispatchWaiter.recordSettled(sessionId, pendingEntry.promptId);
           signal?.removeEventListener('abort', onCallerAbort);
           dispatchSignal?.removeEventListener('abort', onQueuedDispatchAbort);
           if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
@@ -13316,6 +13363,9 @@ export function createSessionControlPlane(
       );
     },
 
+    waitForPromptLlmDispatch: (s, p, t, sig) =>
+      promptDispatchWaiter.waitForDispatch(s, p, t, sig),
+
     getSessionCurrentCwd(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
@@ -13615,10 +13665,11 @@ export function createSessionControlPlane(
                 : {}),
             };
             const mutation = isSideTask
-              ? (entry.connection.extMethod(
+              ? requestChild(
+                  entry.connection,
                   SERVE_CONTROL_EXT_METHODS.sessionSideTask,
                   params,
-                ) as Promise<unknown> as Promise<SessionBranchResult>)
+                )
               : requestChild(
                   entry.connection,
                   SERVE_CONTROL_EXT_METHODS.sessionBranch,
@@ -14444,10 +14495,11 @@ export function createSessionControlPlane(
         applyOptimisticInitialTitle(entry, displayName, {
           isCurrent: () => byId.get(sessionId) === entry,
           persist: (name) =>
-            entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-              sessionId,
-              initialDisplayName: name,
-            }),
+            requestChild(
+              entry.connection,
+              SERVE_CONTROL_EXT_METHODS.sessionTitle,
+              { sessionId, initialDisplayName: name },
+            ),
           onPublished: markSessionCatalogChanged,
           publishAuto: (name) =>
             entry.events.publish({
@@ -14526,20 +14578,19 @@ export function createSessionControlPlane(
                 : ''),
           );
           if (nextDisplayName) {
-            entry.connection
-              .extMethod(
-                SERVE_CONTROL_EXT_METHODS.sessionTitle,
-                metadata.initialTitle === true && wasUntitled
-                  ? { sessionId, initialDisplayName: nextDisplayName }
-                  : {
-                      sessionId,
-                      displayName: nextDisplayName,
-                      titleSource,
-                    },
-              )
-              .then((res: unknown) => {
-                const r = res as { persisted?: boolean } | undefined;
-                if (r && r.persisted === false) {
+            requestChild(
+              entry.connection,
+              SERVE_CONTROL_EXT_METHODS.sessionTitle,
+              metadata.initialTitle === true && wasUntitled
+                ? { sessionId, initialDisplayName: nextDisplayName }
+                : {
+                    sessionId,
+                    displayName: nextDisplayName,
+                    titleSource,
+                  },
+            )
+              .then((result) => {
+                if (result?.persisted === false) {
                   writeStderrLine(
                     `qwen serve: displayName for ${sessionId} was not persisted`,
                   );
@@ -16313,8 +16364,11 @@ export function createSessionControlPlane(
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
       const isModelChange = normalized.configId === 'model';
+      const isReasoningEffortChange =
+        normalized.configId === 'reasoning_effort';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
+        const previousReasoningEffort = resolveAdvertisedReasoningEffort(entry);
         if (isModelChange) entry.modelRoundtripInFlight = true;
         try {
           const response = await statusCache.withInvalidation(
@@ -16331,14 +16385,17 @@ export function createSessionControlPlane(
               ),
           );
           assertCurrentOwner();
-          if (entry.restoreState) {
-            entry.restoreState.configOptions = response.configOptions;
-          }
+          rememberAdvertisedSessionState(entry, response);
           if (isModelChange) {
             const currentModel = modelIdFromConfigOptionResponse(response);
             if (currentModel) {
               publishModelSwitched(entry, currentModel, undefined);
             }
+          } else if (isReasoningEffortChange) {
+            publishReasoningEffortUpdateFromResponse(entry, response, {
+              previousEffort: previousReasoningEffort,
+              originatorClientId: context?.clientId,
+            });
           }
           return response;
         } finally {
@@ -16549,7 +16606,7 @@ export function createSessionControlPlane(
       resolveTrustedClientId,
       assertSessionResetNotPending,
       beginSideRequest,
-      requestSessionStatus,
+      requestSessionStatus: (...args) => requestSessionStatus(...args),
     }),
 
     async generateSessionRecap(sessionId, context) {
@@ -16573,7 +16630,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
-      return await requestSessionStatus<BridgeSessionFeedbackResult>(
+      return await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionFeedback,
         { promptId: req.promptId, rating: req.rating },
@@ -17346,9 +17403,9 @@ export function createSessionControlPlane(
         throw new SessionNotFoundError(sessionId);
       if (signal?.aborted) return { sessionId, answer: null };
       const endSideRequest = beginSideRequest(entry);
-      const races: Array<Promise<unknown>> = [
+      const races = [
         withTimeout(
-          entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionBtw, {
+          requestChild(entry.connection, SERVE_CONTROL_EXT_METHODS.sessionBtw, {
             sessionId,
             question,
           }),
@@ -17369,13 +17426,7 @@ export function createSessionControlPlane(
       }
       let response: { sessionId: string; answer: string | null };
       try {
-        response = (await raceLongLived(
-          races,
-          getTransportClosedReject(entry),
-        )) as {
-          sessionId: string;
-          answer: string | null;
-        };
+        response = await raceLongLived(races, getTransportClosedReject(entry));
       } finally {
         cleanupAbort?.();
         endSideRequest();
@@ -18355,11 +18406,13 @@ export function createSessionControlPlane(
         request.settled = true;
         workspaceGenerationRequests.delete(requestId);
         queue.close();
-        void request.connection
-          ?.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
-            requestId,
-          })
-          .catch(() => undefined);
+        if (request.connection) {
+          void requestChild(
+            request.connection,
+            SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel,
+            { requestId },
+          ).catch(() => undefined);
+        }
       };
       signal.addEventListener('abort', cancel, { once: true });
 
@@ -18376,9 +18429,10 @@ export function createSessionControlPlane(
           await harness.withWorkspaceControl(channelInfo.harness, async () => {
             if (request.settled) return;
             workspaceGenerationRequests.set(requestId, request);
-            const raw = await raceLongLived(
+            const response = await raceLongLived(
               withTimeout(
-                channelInfo.connection.extMethod(
+                requestChild(
+                  channelInfo.connection,
                   SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart,
                   {
                     requestId,
@@ -18394,13 +18448,11 @@ export function createSessionControlPlane(
               getChannelClosedReject(channelInfo),
             );
             if (request.settled) return;
-            const response = raw as Record<string, unknown>;
-            if (response['cancelled'] === true) {
+            if (response.cancelled === true) {
               queue.close();
               return;
             }
-            const model = response['model'];
-            const modelSource = response['modelSource'];
+            const { model, modelSource, inputTokens, outputTokens } = response;
             if (
               typeof model !== 'string' ||
               (modelSource !== 'fast' && modelSource !== 'main')
@@ -18412,12 +18464,8 @@ export function createSessionControlPlane(
               requestId,
               model,
               modelSource,
-              ...(typeof response['inputTokens'] === 'number'
-                ? { inputTokens: response['inputTokens'] }
-                : {}),
-              ...(typeof response['outputTokens'] === 'number'
-                ? { outputTokens: response['outputTokens'] }
-                : {}),
+              ...(typeof inputTokens === 'number' ? { inputTokens } : {}),
+              ...(typeof outputTokens === 'number' ? { outputTokens } : {}),
             });
             if (accepted) queue.close();
             else queue.fail(new Error('Generation stream consumer too slow'));
@@ -18886,6 +18934,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      promptDispatchWaiter.dispose();
       void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
@@ -18907,6 +18956,7 @@ export function createSessionControlPlane(
 
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
+      promptDispatchWaiter.dispose();
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
       const daemonShutdown = shutdownReason === 'daemon_shutdown';
       const promptMessage = {
