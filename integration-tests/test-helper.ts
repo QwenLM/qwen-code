@@ -279,6 +279,11 @@ export class TestRig {
       optionsSettings['memory'] !== null
         ? (optionsSettings['memory'] as Record<string, unknown>)
         : {};
+    const privacySettings =
+      typeof optionsSettings['privacy'] === 'object' &&
+      optionsSettings['privacy'] !== null
+        ? (optionsSettings['privacy'] as Record<string, unknown>)
+        : {};
 
     const settings = {
       telemetry: {
@@ -291,6 +296,10 @@ export class TestRig {
       ...options.settings, // Allow tests to override/add settings
       // Per-key merge: a suite opting back into one flag keeps the other off.
       memory: { ...E2E_MEMORY_SETTINGS_DEFAULTS, ...memorySettings },
+      privacy: {
+        usageStatisticsEnabled: false,
+        ...privacySettings,
+      },
     };
     writeFileSync(
       join(qwenDir, 'settings.json'),
@@ -307,7 +316,13 @@ export class TestRig {
     if (!fs.existsSync(userSettingsPath)) {
       writeFileSync(
         userSettingsPath,
-        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+        JSON.stringify({
+          security: { folderTrust: { enabled: true } },
+          privacy: {
+            usageStatisticsEnabled: false,
+            ...privacySettings,
+          },
+        }),
       );
     }
     const trustStorePath = join(qwenHome, 'trustedFolders.json');
@@ -320,6 +335,11 @@ export class TestRig {
     vi.stubEnv('QWEN_HOME', qwenHome);
     vi.stubEnv('QWEN_RUNTIME_DIR', qwenHome);
     vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', trustStorePath);
+    if (privacySettings['usageStatisticsEnabled'] === true) {
+      vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', undefined);
+    } else {
+      vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'false');
+    }
   }
 
   createFile(fileName: string, content: string) {
@@ -1106,6 +1126,7 @@ export async function runForcedToolCallScenario(options: {
   vi.stubEnv('QWEN_HOME', join(rig.testDir!, '.qwen-home'));
   vi.stubEnv('QWEN_RUNTIME_DIR', join(rig.testDir!, '.qwen-home'));
   vi.stubEnv('QWEN_CODE_MODELS_DEV_REFRESH', 'off');
+  vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'false');
   vi.stubEnv('NO_PROXY', noProxy);
   vi.stubEnv('no_proxy', noProxy);
 
