@@ -511,15 +511,57 @@ for (const width of [390, 1360]) {
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
-    const expectFocused = (target: Locator) =>
-      expect
-        .poll(() =>
-          target.evaluate((element) => ({
-            active: document.activeElement === element,
-            hasFocus: document.hasFocus(),
-          })),
-        )
-        .toEqual({ active: true, hasFocus: true });
+    const expectFocused = async (target: Locator) => {
+      try {
+        await expect
+          .poll(() =>
+            target.evaluate((element) => ({
+              active: document.activeElement === element,
+              hasFocus: document.hasFocus(),
+            })),
+          )
+          .toEqual({ active: true, hasFocus: true });
+      } catch (error) {
+        const state = await target.evaluate((element) => {
+          const chain: Record<string, unknown>[] = [];
+          for (
+            let node: Element | null = element;
+            node && chain.length < 18;
+            node = node.parentElement
+          ) {
+            const style = getComputedStyle(node);
+            const rect = node.getBoundingClientRect();
+            chain.push({
+              tag: node.tagName,
+              slot: node.getAttribute('data-slot'),
+              role: node.getAttribute('role'),
+              label:
+                node.getAttribute('aria-label') ||
+                node.getAttribute('data-focus'),
+              hidden: node.getAttribute('hidden'),
+              style: node.getAttribute('style'),
+              display: style.display,
+              visibility: style.visibility,
+              contentVisibility: style.contentVisibility,
+              check: node.checkVisibility?.(),
+              rect: [Math.round(rect.width), Math.round(rect.height)],
+            });
+          }
+          const active = document.activeElement;
+          return {
+            activeTag: active?.tagName,
+            activeSlot: active?.getAttribute?.('data-slot'),
+            activeLabel:
+              active?.getAttribute?.('aria-label') ||
+              active?.getAttribute?.('data-focus'),
+            chain,
+          };
+        });
+        throw new Error(
+          `${(error as Error).message}\nFOCUS_STATE ${JSON.stringify(state)}`,
+        );
+      }
+    };
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
