@@ -639,20 +639,28 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
-    it('keeps the spawned child with --expose-gc under Bun', async () => {
+    it('runs a Bun stream-JSON session in process without V8 flags', async () => {
       Object.defineProperty(process.versions, 'bun', {
-        value: '1.3.14',
+        value: '1.4.4',
         configurable: true,
       });
+      const args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+      ];
+      process.argv = ['bun', 'scripts/cli-entry.js', ...args];
+      const setFlagsFromString = vi.fn();
+      vi.doMock('node:v8', () => ({ setFlagsFromString }));
       try {
         await import('../cli-entry.js?bun');
 
-        expect(spawnSyncMock).toHaveBeenCalledWith(
-          process.execPath,
-          ['--expose-gc', expect.stringMatching(/cli\.js$/), 'review', 'check'],
-          expect.anything(),
-        );
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(setFlagsFromString).not.toHaveBeenCalled();
+        expect(process.argv.slice(1)).toEqual([cliPath, ...args]);
       } finally {
+        vi.doUnmock('node:v8');
         delete process.versions.bun;
       }
     });

@@ -8,6 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BackgroundShellRegistry,
+  readEvictedShellTaskFromDisk,
+} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import {
   collectInterruptedShells,
   recordInterruptedShellNotice,
 } from './interrupted-shells.js';
@@ -559,5 +563,218 @@ describe('interrupted shell restore', () => {
     ]);
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+  it('preserves >512-char toolUseId for recovery and forbids matching truncated >64 KiB ids', async () => {
+    const reg = new BackgroundShellRegistry();
+    const longId = 't'.repeat(513);
+    reg.register({
+      shellId: 'bg_aaaa0513',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 100,
+      outputPath: join(dir, 'shell-bg_aaaa0513.output'),
+      abortController: new AbortController(),
+      toolUseId: longId,
+    });
+    reg.abortAll('daemon_shutdown');
+
+    // Original receipt matches the full 513-char ID.
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: longId },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: longId,
+                name: 'run_shell_command',
+                response: {
+                  output: 'Background shell started.\nid: bg_aaaa0513',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await expect(collectInterruptedShells(mockConfig)).resolves.toHaveLength(1);
+
+    // After rewind, an active call with a different (even 512-char truncated)
+    // call ID must not anchor the old task.
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: `${'t'.repeat(512)}... [truncated]`,
+                name: 'run_shell_command',
+                args: { command: 'sleep 10', is_background: true },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await expect(collectInterruptedShells(mockConfig)).resolves.toEqual([]);
+
+    // When a >64 KiB ID forces truncation, recovery must not match an active
+    // call whose ID equals the persisted truncated string.
+    const hugeReg = new BackgroundShellRegistry();
+    hugeReg.register({
+      shellId: 'bg_bbbb6400',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 100,
+      outputPath: join(dir, 'shell-bg_bbbb6400.output'),
+      abortController: new AbortController(),
+      toolUseId: 'h'.repeat(70 * 1024),
+    });
+    hugeReg.abortAll('daemon_shutdown');
+    const persisted = readEvictedShellTaskFromDisk(dir, 'bg_bbbb6400');
+    expect(persisted?.truncatedIds).toEqual(['toolUseId']);
+    expect(persisted?.toolUseId).toBeDefined();
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: persisted!.toolUseId,
+                name: 'run_shell_command',
+                args: { command: 'sleep 10', is_background: true },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await expect(collectInterruptedShells(mockConfig)).resolves.toEqual([]);
+
+    // Even a launch receipt whose callId collides with the truncated toolUseId
+    // must not anchor when `toolUseId` is marked truncated.
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: persisted!.toolUseId },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: persisted!.toolUseId,
+                name: 'run_shell_command',
+                response: {
+                  output: 'Background shell started.\nid: bg_bbbb6400',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await expect(collectInterruptedShells(mockConfig)).resolves.toEqual([]);
+  });
+
+  it('recovers a subagent shell without emitting a truncated toolUseId and refuses truncated owner IDs', async () => {
+    const ownerCallId = `call_${'a'.repeat(55)}`;
+    const ownerPromptId = `${mockConfig.getSessionId()}########4`;
+    const reg = new BackgroundShellRegistry();
+    reg.register({
+      shellId: 'bg_cccc0001',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 100,
+      outputPath: join(dir, 'shell-bg_cccc0001.output'),
+      abortController: new AbortController(),
+      toolUseId: 't'.repeat(70 * 1024),
+      ownerAgentId: 'general-purpose-call_sub',
+      ownerPromptId,
+      ownerCallId,
+      ownerRecordUuid: 'uuid-sub-1',
+    });
+    reg.abortAll('daemon_shutdown');
+
+    const persisted = readEvictedShellTaskFromDisk(dir, 'bg_cccc0001');
+    expect(persisted?.truncatedIds).toEqual(['toolUseId']);
+    expect(persisted?.ownerCallId).toBe(ownerCallId);
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: ownerPromptId,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'uuid-sub-1',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: ownerCallId,
+                name: 'agent',
+                args: {},
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const notices = await collectInterruptedShells(mockConfig);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.taskId).toBe('bg_cccc0001');
+    expect(notices[0]?.backgroundTask.toolUseId).toBeUndefined();
+
+    // When ownerCallId itself is truncated, matching on the truncated text is
+    // forbidden.
+    const hugeOwnerReg = new BackgroundShellRegistry();
+    hugeOwnerReg.register({
+      shellId: 'bg_dddd0001',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 100,
+      outputPath: join(dir, 'shell-bg_dddd0001.output'),
+      abortController: new AbortController(),
+      toolUseId: 'call-small',
+      ownerAgentId: 'general-purpose-call_huge',
+      ownerPromptId,
+      ownerCallId: 'o'.repeat(70 * 1024),
+      ownerRecordUuid: 'uuid-sub-2',
+    });
+    hugeOwnerReg.abortAll('daemon_shutdown');
+    const persistedHugeOwner = readEvictedShellTaskFromDisk(dir, 'bg_dddd0001');
+    expect(persistedHugeOwner?.truncatedIds).toEqual(['ownerCallId']);
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: ownerPromptId,
+        message: { parts: [{ text: 'delegate huge' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'uuid-sub-2',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: persistedHugeOwner!.ownerCallId,
+                name: 'agent',
+                args: {},
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await expect(collectInterruptedShells(mockConfig)).resolves.toEqual([]);
   });
 });

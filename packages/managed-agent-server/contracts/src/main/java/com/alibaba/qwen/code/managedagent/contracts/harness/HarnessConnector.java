@@ -59,11 +59,19 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsReasoningEffort() { return false; }
 
+    public default boolean supportsShellEnvironment() { return false; }
+
     public default boolean supportsPersonalMemory() { return false; }
 
     public default boolean supportsModelConfiguration() { return false; }
 
     public default boolean supportsUserMessageQueue() { return false; }
+
+    public default boolean supportsUserMessageSendNow() { return false; }
+
+    public default boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return false;
+    }
 
     public default boolean supportsContextCompression() { return false; }
 

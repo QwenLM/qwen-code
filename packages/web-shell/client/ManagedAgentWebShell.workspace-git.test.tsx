@@ -48,6 +48,14 @@ describe('ManagedAgentWebShell enableWorkspaceGit forwarding', () => {
       root.render(<ManagedAgentWebShell baseUrl="" />);
     });
     expect(observed.providers.at(-1)?.workspaceGit).toBeUndefined();
+    expect(observed.providers.at(-1)?.gitDiscovery).toBeUndefined();
+    await act(async () => {
+      root.render(<ManagedAgentWebShell baseUrl="" discoverWorkspaceGit />);
+    });
+    expect(observed.providers.at(-1)?.gitDiscovery?.capabilities).toBeTypeOf(
+      'function',
+    );
+    expect(observed.providers.at(-1)?.workspaceGit).toBeUndefined();
 
     await act(async () => {
       root.render(<ManagedAgentWebShell baseUrl="" enableWorkspaceGit />);
@@ -57,6 +65,20 @@ describe('ManagedAgentWebShell enableWorkspaceGit forwarding', () => {
     expect(
       enabled?.workspaceGit?.getWorkspaceGitHubCredentialStatus,
     ).toBeTypeOf('function');
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          enableWorkspaceGit
+          discoverWorkspaceGit
+        />,
+      );
+    });
+    expect(observed.providers.at(-1)?.gitDiscovery?.capabilities).toBeTypeOf(
+      'function',
+    );
+    expect(observed.providers.at(-1)?.workspaceGit).toBeUndefined();
 
     await act(async () => {
       root.render(

@@ -146,7 +146,8 @@ final class RuntimeBindingRecovery {
         CompletionStage<RuntimeBindingRecord> cleaned = lostRecovery.cleanupLost(lost);
         return !lookupOnly ? cleaned : cleaned.thenCompose(recovered -> {
             bindingRegistry.forgetBinding(recovered);
-            return failed(RuntimeTermination.lost());
+            return failed(RuntimeTermination.isTerminated(recovered)
+                    ? RuntimeTermination.terminatedLost() : RuntimeTermination.lost());
         });
     }
 

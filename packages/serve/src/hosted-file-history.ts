@@ -216,8 +216,10 @@ export async function commitHostedFileHistory(
   record: HostedFileHistoryRecord,
 ): Promise<void> {
   const saved = await readHostedFileHistory(session);
+  const runtimeBindingId = record.runtimeBindingId ?? saved?.runtimeBindingId;
   record = {
     ...record,
+    ...(runtimeBindingId !== undefined ? { runtimeBindingId } : {}),
     undoReceipts: record.undoReceipts ?? saved?.undoReceipts ?? [],
   };
   if (isDeepStrictEqual(saved, record)) return;

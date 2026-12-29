@@ -74,6 +74,7 @@ describe('a Mod written for Claude Code 2.1.332 in headless runs', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: false },
         auth: { selectedType: 'openai' },
@@ -99,6 +100,7 @@ describe('a Mod written for Claude Code 2.1.332 in headless runs', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     await run(
       process.execPath,

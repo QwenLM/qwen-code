@@ -85,6 +85,48 @@ describe('TestRig', () => {
     });
   });
 
+  it('disables usage statistics by default, keeps local OTEL, and honors opt-in', async () => {
+    vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'true');
+    const rig = new TestRig();
+    await rig.setup('usage stats default off');
+
+    const projectSettings = JSON.parse(
+      readFileSync(join(rig.testDir!, '.qwen', 'settings.json'), 'utf-8'),
+    ) as {
+      privacy?: Record<string, unknown>;
+      telemetry?: Record<string, unknown>;
+    };
+    const userSettings = JSON.parse(
+      readFileSync(join(rig.testDir!, '.qwen-home', 'settings.json'), 'utf-8'),
+    ) as { privacy?: Record<string, unknown> };
+
+    expect(projectSettings.privacy).toEqual({ usageStatisticsEnabled: false });
+    expect(userSettings.privacy).toEqual({ usageStatisticsEnabled: false });
+    expect(projectSettings.telemetry).toMatchObject({
+      enabled: true,
+      target: 'local',
+    });
+    expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBe('false');
+
+    const override = new TestRig();
+    await override.setup('usage stats opted back in', {
+      settings: { privacy: { usageStatisticsEnabled: true } },
+    });
+    const overriddenProject = JSON.parse(
+      readFileSync(join(override.testDir!, '.qwen', 'settings.json'), 'utf-8'),
+    ) as { privacy?: Record<string, unknown> };
+    const overriddenUser = JSON.parse(
+      readFileSync(
+        join(override.testDir!, '.qwen-home', 'settings.json'),
+        'utf-8',
+      ),
+    ) as { privacy?: Record<string, unknown> };
+
+    expect(overriddenProject.privacy).toEqual({ usageStatisticsEnabled: true });
+    expect(overriddenUser.privacy).toEqual({ usageStatisticsEnabled: true });
+    expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBeUndefined();
+  });
+
   it('removes the test directory during cleanup', async () => {
     delete process.env['KEEP_OUTPUT'];
     const rig = new TestRig();
