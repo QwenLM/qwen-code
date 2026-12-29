@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -27,7 +28,9 @@ afterEach(() => {
 });
 
 function makeTempDir(prefix) {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  // The spawned packager gates main() on path.resolve(process.argv[1]) ===
+  // __filename, so a symlinked tmpdir spelling would make it a silent no-op.
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), prefix));
   tempDirs.push(dir);
   return dir;
 }
@@ -86,9 +89,7 @@ function createFakeLinuxNodeArchive(rootDir) {
   mkdirSync(binDir, { recursive: true });
   const nodeBin = path.join(binDir, 'node');
   writeFileSync(nodeBin, '#!/bin/sh\nexit 0\n');
-  if (process.platform !== 'win32') {
-    chmodSync(nodeBin, 0o755);
-  }
+  chmodSync(nodeBin, 0o755);
   const archivePath = path.join(rootDir, 'node-v22.0.0-linux-x64.tar.gz');
   execFileSync(
     'tar',
@@ -99,7 +100,11 @@ function createFakeLinuxNodeArchive(rootDir) {
 }
 
 describe('standalone packaging dist entries', () => {
-  it('accounts for every esbuild dist entry in standalone packaging', () => {
+  // Enumerates the outputs declared as `outfile: 'dist/<name>'` or
+  // `outdir: 'dist/<name>'`. Builds that emit through an `entryPoints` map into
+  // a bare `outdir: 'dist'` are not covered here; the packager's own fail-closed
+  // dist scan still aborts the archive build on any entry missing from its sets.
+  it('accounts for every esbuild output declared at a dist/<name> path', () => {
     const esbuildScript = readFileSync('esbuild.config.js', 'utf8');
     const packageScript = readFileSync(
       'scripts/create-standalone-package.js',
@@ -142,39 +147,44 @@ describe('standalone packaging dist entries', () => {
     expect(allowedBlock[1]).not.toContain("'clone.mjs'");
   });
 
-  it('skips sandbox-image-only clone.mjs when packaging a standalone archive', () => {
-    const fixtureRoot = createMinimalPackageFixture();
-    const tmpDir = makeTempDir('qwen-standalone-clone-skip-');
-    writeFileSync(path.join(fixtureRoot, 'dist/clone.mjs'), 'export {};\n');
+  // validateNodeRuntime exempts only `win-x64` from its executable-bit check,
+  // and the fake Linux runtime above cannot carry one on a Windows host.
+  it.skipIf(process.platform === 'win32')(
+    'skips sandbox-image-only clone.mjs when packaging a standalone archive',
+    () => {
+      const fixtureRoot = createMinimalPackageFixture();
+      const tmpDir = makeTempDir('qwen-standalone-clone-skip-');
+      writeFileSync(path.join(fixtureRoot, 'dist/clone.mjs'), 'export {};\n');
 
-    const outDir = path.join(tmpDir, 'out');
-    execFileSync(
-      process.execPath,
-      [
-        path.join(fixtureRoot, 'scripts/create-standalone-package.js'),
-        '--target',
-        'linux-x64',
-        '--node-archive',
-        createFakeLinuxNodeArchive(tmpDir),
-        '--out-dir',
-        outDir,
-        '--skip-checksums',
-        '--version',
-        '0.0.0-test',
-      ],
-      { stdio: 'pipe' },
-    );
+      const outDir = path.join(tmpDir, 'out');
+      execFileSync(
+        process.execPath,
+        [
+          path.join(fixtureRoot, 'scripts/create-standalone-package.js'),
+          '--target',
+          'linux-x64',
+          '--node-archive',
+          createFakeLinuxNodeArchive(tmpDir),
+          '--out-dir',
+          outDir,
+          '--skip-checksums',
+          '--version',
+          '0.0.0-test',
+        ],
+        { stdio: 'pipe' },
+      );
 
-    const archiveEntries = execFileSync(
-      'tar',
-      ['-tzf', path.join(outDir, 'qwen-code-linux-x64.tar.gz')],
-      { encoding: 'utf8' },
-    )
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\\/g, '/'))
-      .filter(Boolean);
+      const archiveEntries = execFileSync(
+        'tar',
+        ['-tzf', path.join(outDir, 'qwen-code-linux-x64.tar.gz')],
+        { encoding: 'utf8' },
+      )
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\\/g, '/'))
+        .filter(Boolean);
 
-    expect(archiveEntries).toContain('qwen-code/lib/cli.js');
-    expect(archiveEntries).not.toContain('qwen-code/lib/clone.mjs');
-  });
+      expect(archiveEntries).toContain('qwen-code/lib/cli.js');
+      expect(archiveEntries).not.toContain('qwen-code/lib/clone.mjs');
+    },
+  );
 });
