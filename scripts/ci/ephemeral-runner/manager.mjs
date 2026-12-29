@@ -923,6 +923,7 @@ export function createManager(config, dependencies = {}) {
               'Ambiguous runner identity; manual reconciliation required',
             );
           await assertStillOwner();
+          assertNotInterrupted();
           try {
             await gh([
               '-X',
@@ -1004,7 +1005,9 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
+        assertNotInterrupted();
         await assertStillOwner();
+        assertNotInterrupted();
         try {
           await gh([
             '-X',
@@ -1113,7 +1116,10 @@ export function createManager(config, dependencies = {}) {
     const resourceAnchoredIdentity =
       Boolean(state?.name) && !state.runnerName && !state.runnerId;
     if (resourceAnchoredIdentity) {
-      for (const id of containers) await captureDiagnostics(id);
+      for (const id of containers) {
+        assertNotInterrupted();
+        await captureDiagnostics(id);
+      }
       assertNotInterrupted();
       try {
         await reconcileRegistration();
@@ -1139,15 +1145,28 @@ export function createManager(config, dependencies = {}) {
         // creation failed after removal the slot would replenish and leak
         // the registration. With this order a failed creation still leaves
         // the containers to bring the next cycle back.
-        if (!networks.length) {
-          await createNetwork(slot, state.name);
+        const quotaRetryAt = error.retryAt ?? error.cause?.retryAt;
+        try {
+          if (!networks.length) {
+            await createNetwork(slot, state.name);
+          }
+          for (const id of containers) {
+            if (interruptible && stopping) throw error;
+            await removeContainer(id);
+          }
+          if ((await listContainers(slot)).length)
+            throw new Error('Container cleanup failed');
+        } catch (anchorError) {
+          if (
+            quotaRetryAt !== undefined &&
+            anchorError?.retryAt === undefined &&
+            anchorError?.cause?.retryAt === undefined &&
+            !anchorError?.ownershipLost &&
+            !anchorError?.shutdownInterrupted
+          )
+            anchorError.retryAt = quotaRetryAt;
+          throw anchorError;
         }
-        for (const id of containers) {
-          if (interruptible && stopping) throw error;
-          await removeContainer(id);
-        }
-        if ((await listContainers(slot)).length)
-          throw new Error('Container cleanup failed');
         throw error;
       }
     }

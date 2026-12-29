@@ -430,6 +430,106 @@ for (const quotaSlot of [1, 2])
     });
   });
 
+test('cleanup-only stop after runner list skips deletion', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  await writeFile(
+    slot,
+    JSON.stringify({
+      name: 'ecs-qwen-trial-1-33333333-3333-4333-8333-333333333333',
+      runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+      runnerId: 1,
+      uncertain: false,
+    }),
+  );
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-aaaaaaaa',
+    status: 'offline',
+  });
+  let deletes = 0;
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        const result = await f.command(program, args, options);
+        manager.stop();
+        return result;
+      }
+      if (program === 'gh' && args.includes('DELETE')) deletes++;
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.start({ cleanupOnly: true }),
+    /Manager shutdown deadline elapsed/,
+  );
+  assert.equal(deletes, 0);
+  assert.equal(f.runnerList().length, 1);
+  assert.equal(JSON.parse(await readFile(slot, 'utf8')).runnerId, 1);
+});
+
+test('resource-anchored cleanup failure preserves quota retryAt', async (t) => {
+  const f = await managerFixture(t);
+  const name = 'ecs-qwen-trial-1-44444444-4444-4444-8444-444444444444';
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  await writeFile(slot, JSON.stringify({ name, uncertain: true }));
+  f.setRunner({ id: 1, name, status: 'offline' });
+  f.addOrphanContainer({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': name,
+  });
+  f.addForeignNetwork({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': name,
+  });
+  f.setFailDelete(true, 429);
+  f.setFailRemove(true);
+  const manager = createManager(f.config, f);
+  await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+    assert.equal(error.message, 'docker unavailable');
+    assert.ok(error.retryAt > Date.now());
+    return true;
+  });
+});
+
+test('resource-anchored top-level quota retryAt survives anchor creation failure', async (t) => {
+  const f = await managerFixture(t);
+  const name = 'ecs-qwen-trial-1-55555555-5555-4555-8555-555555555555';
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const retryAt = Date.now() + 60000;
+  await writeFile(slot, JSON.stringify({ name, uncertain: true }));
+  f.setRunner({ id: 1, name, status: 'offline' });
+  f.addOrphanContainer({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': name,
+  });
+  f.setFailNetworkCreate(true);
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        throw Object.assign(new Error('GitHub budget paused'), { retryAt });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+    assert.match(error.message, /network/);
+    assert.equal(error.retryAt, retryAt);
+    return true;
+  });
+});
+
 test('cleanup-only removes an orphan rejected marker with no slot state', async (t) => {
   const f = await managerFixture(t);
   const name = 'ecs-qwen-trial-1-22222222-2222-4222-8222-222222222222';
