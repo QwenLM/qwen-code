@@ -1240,12 +1240,20 @@ export const ComposerTaskChips = forwardRef<
                   onClick={() => openFleetTask(entry.task)}
                   onKeyDown={handleListKeyDown}
                 >
-                  <FleetBucketIcon bucket={entry.bucket} />
-                  <span className={styles.rowLabel} title={entry.displayLabel}>
-                    {entry.displayLabel}
+                  <span className={styles.fleetRowPrimary}>
+                    <FleetBucketIcon bucket={entry.bucket} />
+                    <span
+                      className={styles.rowLabel}
+                      title={entry.displayLabel}
+                    >
+                      {entry.displayLabel}
+                    </span>
                   </span>
                   {entry.location && (
-                    <span className={styles.fleetLocation}>
+                    <span
+                      className={styles.fleetLocation}
+                      title={entry.location}
+                    >
                       {entry.location}
                     </span>
                   )}
@@ -1260,11 +1268,14 @@ export const ComposerTaskChips = forwardRef<
                   <button
                     type="button"
                     className={styles.fleetPanelButton}
-                    aria-label={
-                      entry.location
-                        ? `${t('subSessionFleet.ack')} · ${entry.displayLabel} · ${entry.location}`
-                        : `${t('subSessionFleet.ack')} · ${entry.displayLabel}`
-                    }
+                    aria-label={[
+                      t('subSessionFleet.ack'),
+                      entry.displayLabel,
+                      entry.location,
+                      entry.task.id,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                     onKeyDown={handleListKeyDown}
                     onClick={() => acknowledge([entry.task])}
                   >
@@ -1278,7 +1289,9 @@ export const ComposerTaskChips = forwardRef<
                     data-testid="composer-fleet-stop"
                     aria-disabled={cancelling || undefined}
                     aria-label={t('subSessionFleet.stopAction', {
-                      name: entry.displayLabel,
+                      name: [entry.displayLabel, entry.location, entry.task.id]
+                        .filter(Boolean)
+                        .join(' · '),
                     })}
                     onClick={() => {
                       if (cancelling) return;

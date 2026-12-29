@@ -706,9 +706,80 @@ test('keeps same-name tasks distinguishable by source on narrow viewports', asyn
     }
   }
   await expect(
-    list.getByRole('button', { name: `Acknowledge · ${label} · prod` }),
+    list.getByRole('button', {
+      name: `Acknowledge · ${label} · prod · deploy-prod`,
+    }),
   ).toHaveCount(1);
   await expect(
-    list.getByRole('button', { name: `Acknowledge · ${label} · preview` }),
+    list.getByRole('button', {
+      name: `Acknowledge · ${label} · preview · deploy-preview`,
+    }),
   ).toHaveCount(1);
+});
+
+test('keeps the status icon with a very long task label on narrow viewports', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const label =
+    'Verify the deployment pipeline and run every smoke test against the production and preview clusters';
+  await mountFleetSession(page, testInfo, {
+    subSessions: [
+      launch({
+        id: 'long-label',
+        sessionId: 'child-long-label',
+        label,
+        status: 'failed',
+        lostContact: true,
+        daemonLink: 'prod',
+        endTime: now - 5_000,
+      }),
+    ],
+    viewport: { width: 360, height: 844 },
+    theme: 'light',
+  });
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await expect(chip).toBeVisible();
+  await chip.click();
+  const row = page
+    .getByTestId('composer-task-list')
+    .locator(
+      '[data-testid="composer-task-row"][data-session-id="child-long-label"]',
+    );
+  await expect(row).toBeVisible();
+  const geometry = await row.evaluate((el, labelText) => {
+    const open = el.querySelector<HTMLElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    const icon = open.querySelector<SVGElement>('svg')!;
+    const label = open.querySelector<HTMLElement>(`[title="${labelText}"]`)!;
+    const box = (node: Element) => {
+      const rect = node.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    return {
+      icon: box(icon),
+      label: box(label),
+      labelScrollWidth: label.scrollWidth,
+      labelClientWidth: label.clientWidth,
+      open: box(open),
+      row: box(el),
+    };
+  }, label);
+  expect(geometry.icon.top).toBeLessThan(geometry.label.bottom - 1);
+  expect(geometry.icon.bottom).toBeGreaterThan(geometry.label.top + 1);
+  expect(geometry.icon.right).toBeLessThanOrEqual(geometry.label.left + 1);
+  expect(geometry.label.width).toBeGreaterThanOrEqual(48);
+  expect(geometry.labelScrollWidth).toBeGreaterThan(geometry.labelClientWidth);
+  expect(geometry.open.right).toBeLessThanOrEqual(geometry.row.right + 1);
 });
