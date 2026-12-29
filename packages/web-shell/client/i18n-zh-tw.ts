@@ -2844,6 +2844,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.sourceMissing': '原始檔案已不存在',
   'turnOutputs.sourceUnavailable': '原始檔案無法使用',
   'turnOutputs.downloadCurrentSource': '下載目前原始檔案',
+  'turnOutputs.continueEditing': '繼續修改',
+  'turnOutputs.editCurrentSource': '修改目前原始檔案',
   'turnOutputs.downloadSourceChanged': (v) =>
     `下載 ${v?.name ?? ''}（工作區原始檔案在發佈後已修改）`,
   'turnOutputs.downloadSourceMissing': (v) =>

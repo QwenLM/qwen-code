@@ -3010,6 +3010,8 @@ export const ZH: Messages = {
   'turnOutputs.sourceMissing': '源文件已不存在',
   'turnOutputs.sourceUnavailable': '源文件不可用',
   'turnOutputs.downloadCurrentSource': '下载当前源文件',
+  'turnOutputs.continueEditing': '继续修改',
+  'turnOutputs.editCurrentSource': '修改当前源文件',
   'turnOutputs.downloadSourceChanged': (v) =>
     `下载 ${v?.name ?? ''}（工作区源文件在发布后已修改）`,
   'turnOutputs.downloadSourceMissing': (v) =>

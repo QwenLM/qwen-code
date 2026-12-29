@@ -151,6 +151,7 @@ import {
   displayPath,
   isDownloadableReviewFilePath,
   isRenderedFilePath,
+  ArtifactEditButton,
   type TurnOutputFileChange,
   type TurnOutputFileDiff,
   type TurnOutputOpenRequest,
@@ -612,6 +613,10 @@ interface ArtifactPanelProps {
   trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
+  artifactEdit?: {
+    byTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
+    onEdit: (path: string) => void;
+  };
   tableComposer?: TableComposer;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
@@ -860,6 +865,7 @@ export function ArtifactPanel({
   artifacts,
   sessionArtifacts,
   artifactTurnId,
+  artifactEdit,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -1504,6 +1510,27 @@ export function ArtifactPanel({
     (activeTab?.kind === 'files' || activeWorkspaceActions)
       ? tableComposer
       : undefined;
+  let editTarget: WebShellSessionArtifact | undefined;
+  if (
+    artifactEdit &&
+    panelComposer?.enabled &&
+    activeTab?.kind === 'artifact' &&
+    activeTabArtifact &&
+    sessionArtifacts?.includes(activeTabArtifact)
+  ) {
+    editTarget = activeTabArtifact;
+    if (activeTabArtifact.storage === 'published') {
+      for (const group of artifactEdit.byTurn.values()) {
+        const snapshot = group.find(
+          (item) => item.id === activeTab.artifactId && item.linkedSource,
+        );
+        if (snapshot) {
+          editTarget = snapshot;
+          break;
+        }
+      }
+    }
+  }
   const panel = (
     <RightPanelShell
       tabs={tabDescriptors}
@@ -1513,7 +1540,13 @@ export function ArtifactPanel({
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
+        editTarget && artifactEdit ? (
+          <ArtifactEditButton
+            artifact={editTarget}
+            sessionId={currentSessionId}
+            onEdit={artifactEdit.onEdit}
+          />
+        ) : explainTask && onExplainTask ? (
           <button
             type="button"
             className={styles.iconButton}

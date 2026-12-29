@@ -869,6 +869,8 @@ export const RU_PART3: Record<
   'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
   'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',
   'turnOutputs.downloadCurrentSource': 'Скачать текущий исходник',
+  'turnOutputs.continueEditing': 'Продолжить правку',
+  'turnOutputs.editCurrentSource': 'Изменить текущий исходник',
   'turnOutputs.downloadSourceChanged': (v) =>
     `Скачать ${v?.name ?? ''} (файл в рабочей области изменён после публикации)`,
   'turnOutputs.downloadSourceMissing': (v) =>

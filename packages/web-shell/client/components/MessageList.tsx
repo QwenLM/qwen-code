@@ -328,6 +328,7 @@ export interface MessageListProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onEditArtifact?: (path: string) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask?: (task: TurnOutputScheduledTask) => void;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -3706,6 +3707,7 @@ export const MessageList = memo(
       turnScheduledTasks,
       onReviewChanges,
       onOpenArtifact,
+      onEditArtifact,
       onDownloadArtifact,
       onOpenScheduledTask,
       onTurnOutputOpen,
@@ -6808,6 +6810,7 @@ export const MessageList = memo(
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
                 onOpenArtifact={onOpenArtifact}
+                onEditArtifact={onEditArtifact}
                 onDownloadArtifact={onDownloadArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
@@ -7126,6 +7129,7 @@ export const MessageList = memo(
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
+        onEditArtifact,
         onDownloadArtifact,
         onOpenScheduledTask,
         onReviewChanges,

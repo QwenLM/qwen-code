@@ -3122,6 +3122,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.sourceMissing': 'Source file missing',
   'turnOutputs.sourceUnavailable': 'Source file unavailable',
   'turnOutputs.downloadCurrentSource': 'Download current source',
+  'turnOutputs.continueEditing': 'Continue editing',
+  'turnOutputs.editCurrentSource': 'Edit current source',
   'turnOutputs.downloadSourceChanged': (v) =>
     `Download ${v?.name ?? ''} (workspace file modified since published)`,
   'turnOutputs.downloadSourceMissing': (v) =>
