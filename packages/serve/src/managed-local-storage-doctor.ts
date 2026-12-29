@@ -1707,13 +1707,16 @@ function extractDatabaseSchema(databaseTarget?: string): string | undefined {
   if (!normalized) {
     return undefined;
   }
-  try {
-    const parsed = new URL(normalized);
-    const schema = parsed.pathname.replace(/^\/+/u, '').split('/')[0]?.trim();
-    return schema ? decodeURIComponent(schema) : undefined;
-  } catch {
-    return undefined;
-  }
+  const rest = normalized.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '');
+  const slash = rest.indexOf('/');
+  const schema =
+    slash <= 0
+      ? undefined
+      : rest
+          .slice(slash + 1)
+          .split(/[/?#]/u)[0]
+          ?.trim();
+  return schema || undefined;
 }
 
 function isSelectCommandDenied(matchedLine?: string): boolean {
