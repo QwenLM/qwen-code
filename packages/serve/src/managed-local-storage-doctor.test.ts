@@ -1042,6 +1042,12 @@ describe.skipIf(process.platform === 'win32')(
       expect(otherDiagnosis?.excerpt).toContain(
         "SELECT command denied to user 'qwen_managed'@'127.0.0.1' for table 'session_variables'",
       );
+      expect(otherDiagnosis?.recoverySteps.join('\n')).toContain(
+        'SELECT on performance_schema.session_variables',
+      );
+      expect(otherDiagnosis?.recoverySteps.join('\n')).not.toContain(
+        'user_variables_by_thread',
+      );
     });
 
     it('refuses H2 startup when storage metadata is corrupt and no H2 database files establish ownership', async () => {

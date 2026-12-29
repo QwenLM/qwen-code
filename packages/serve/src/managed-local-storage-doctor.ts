@@ -1681,9 +1681,22 @@ function redactExactSecrets(text: string, secrets?: readonly string[]): string {
   return sanitized;
 }
 
+function extractDeniedSelectTable(excerpt?: string): string | undefined {
+  if (!excerpt) {
+    return undefined;
+  }
+  const match =
+    /SELECT command denied to user\b[^\r\n]*\bfor table\s+'([^'\r\n]+)'/i.exec(
+      excerpt,
+    );
+  const table = match?.[1]?.trim();
+  return table || undefined;
+}
+
 function buildMySqlRecoverySteps(
   kind: ManagedLocalFailureKind,
   databaseTarget?: string,
+  excerpt?: string,
 ): string[] {
   const target = databaseTarget ? ` (${databaseTarget})` : '';
   if (kind === 'mysql-connection-failed') {
@@ -1699,9 +1712,17 @@ function buildMySqlRecoverySteps(
     ];
   }
   if (kind === 'mysql-catalog-invalid') {
+    const deniedTable = extractDeniedSelectTable(excerpt);
+    const selectPrivilegeTarget = !deniedTable
+      ? 'performance_schema.user_variables_by_thread'
+      : deniedTable.includes('.')
+        ? deniedTable
+        : deniedTable === 'user_variables_by_thread'
+          ? 'performance_schema.user_variables_by_thread'
+          : `performance_schema.${deniedTable} (or table '${deniedTable}' in its schema)`;
     return [
       `Create the target application database${target} in MySQL before starting qwen serve --managed.`,
-      'Grant privileges on that database plus SELECT on performance_schema.user_variables_by_thread to your MySQL user, then retry.',
+      `Grant privileges on that database plus SELECT on ${selectPrivilegeTarget} to your MySQL user, then retry.`,
     ];
   }
   if (kind === 'mysql-session-requirements') {
@@ -1730,9 +1751,10 @@ function buildRecoverySteps(
   meta?: ManagedLocalStorageMeta,
   databaseEngine: 'h2' | 'mysql' = 'h2',
   databaseTarget?: string,
+  excerpt?: string,
 ): string[] {
   if (databaseEngine === 'mysql') {
-    return buildMySqlRecoverySteps(kind, databaseTarget);
+    return buildMySqlRecoverySteps(kind, databaseTarget, excerpt);
   }
   const databasePath = path.join(dataDirectory, 'database');
   if (kind === 'database-locked') {
@@ -1888,6 +1910,7 @@ export async function diagnoseManagedLocalStartupFailure(
     meta,
     databaseEngine,
     options.databaseTarget,
+    excerpt,
   );
   const backupDetail =
     backupPath && backupManifest
