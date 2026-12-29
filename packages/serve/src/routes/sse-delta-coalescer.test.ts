@@ -451,6 +451,13 @@ describe('sse-delta-coalescer unit contract', () => {
       2,
       {},
     ],
+    ['prev zero firstEventId', { firstEventId: 0, coalescedCount: 2 }, 2, {}],
+    [
+      'next fractional provenance',
+      {},
+      3.5,
+      { firstEventId: 2, coalescedCount: 2.5 },
+    ],
   ])(
     'passes frames with an inconsistent source range through: %s',
     async (_name, prevMeta, nextId, nextMeta) => {
@@ -484,6 +491,32 @@ describe('sse-delta-coalescer unit contract', () => {
       expect(emitted[1]).toBe(next);
     },
   );
+
+  it('passes an ID-less frame carrying firstEventId through', async () => {
+    const prev = makeDeltaEvent({
+      text: 'a',
+      extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 2 },
+    });
+    const next = makeDeltaEvent({ text: 'b' });
+    expect(canCoalesceDeltaEvents(prev, next)).toBe(false);
+    expect(() => mergeCoalescedDeltaEvents(prev, next)).toThrow(TypeError);
+
+    const emitted: BridgeEvent[] = [];
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        emitted.push(event);
+        return 'settled';
+      },
+    });
+    await coalescer.push(prev);
+    await coalescer.push(next);
+    await coalescer.flush();
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]).toBe(prev);
+    expect(emitted[1]).toBe(next);
+  });
 
   it('folds consistent carried ranges with the combined totals', () => {
     const merged = mergeCoalescedDeltaEvents(
