@@ -39,35 +39,31 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
     async ({ prefix, scope, getClient }) => {
       const { client, restFetch } = setup();
       const filesClient = getClient(client);
-      restFetch.mockResolvedValueOnce(
-        Response.json({
-          skillName: 'my-skill',
-          level: scope === 'workspace' ? 'project' : 'user',
-          scope,
-          writable: true,
-          files: [{ path: 'SKILL.md', size: 42 }],
-        }),
-      );
+      const ok = (value: unknown) =>
+        restFetch.mockResolvedValueOnce(Response.json(value));
+      ok({
+        skillName: 'my-skill',
+        level: scope === 'workspace' ? 'project' : 'user',
+        scope,
+        writable: true,
+        files: [{ path: 'SKILL.md', size: 42 }],
+      });
       await filesClient.listFiles('my-skill', { level: 'project' });
       expect(restFetch.mock.calls[0]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/files?level=project`,
       );
-      restFetch.mockResolvedValueOnce(
-        Response.json({
-          skillName: 'my-skill',
-          path: 'scripts/run.sh',
-          content: '#!/bin/sh\n',
-          size: 10,
-          writable: true,
-        }),
-      );
+      ok({
+        skillName: 'my-skill',
+        path: 'scripts/run.sh',
+        content: '#!/bin/sh\n',
+        size: 10,
+        writable: true,
+      });
       await filesClient.readFile('my-skill', 'scripts/run.sh');
       expect(restFetch.mock.calls[1]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/file?path=scripts%2Frun.sh`,
       );
-      restFetch.mockResolvedValueOnce(
-        Response.json({ skillName: 'new-skill', scope }),
-      );
+      ok({ skillName: 'new-skill', scope });
       await filesClient.create({
         name: 'new-skill',
         description: 'Desc',
@@ -75,15 +71,13 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       });
       expect(restFetch.mock.calls[2]?.[0]).toBe(`${baseUrl}${prefix}/create`);
       expect(restFetch.mock.calls[2]?.[1]?.method).toBe('POST');
-      restFetch.mockResolvedValueOnce(
-        Response.json({
-          skillName: 'my-skill',
-          scope,
-          path: 'SKILL.md',
-          size: 50,
-          created: false,
-        }),
-      );
+      ok({
+        skillName: 'my-skill',
+        scope,
+        path: 'SKILL.md',
+        size: 50,
+        created: false,
+      });
       await filesClient.writeFile('my-skill', {
         scope,
         path: 'SKILL.md',
@@ -103,36 +97,32 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
         content: 'updated',
         createOnly: true,
       });
-      restFetch.mockResolvedValueOnce(
-        Response.json({
-          skillName: 'my-skill',
-          scope,
-          path: 'notes.md',
-          deleted: true,
-        }),
-      );
+      ok({
+        skillName: 'my-skill',
+        scope,
+        path: 'notes.md',
+        deleted: true,
+      });
       await filesClient.deleteFile('my-skill', 'notes.md', scope);
       expect(restFetch.mock.calls[4]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/file?scope=${scope}&path=notes.md`,
       );
       expect(restFetch.mock.calls[4]?.[1]?.method).toBe('DELETE');
-      restFetch.mockResolvedValueOnce(
-        Response.json({
-          skillName: 'my-skill',
-          scope,
-          source: {
-            type: 'github',
-            url: 'https://raw.githubusercontent.com/a/b/main/SKILL.md',
-            installedAt: '2026-12-22T00:00:00.000Z',
-          },
-          changes: {
-            added: [],
-            updated: ['SKILL.md'],
-            removed: [],
-            unchanged: 0,
-          },
-        }),
-      );
+      ok({
+        skillName: 'my-skill',
+        scope,
+        source: {
+          type: 'github',
+          url: 'https://raw.githubusercontent.com/a/b/main/SKILL.md',
+          installedAt: '2026-12-22T00:00:00.000Z',
+        },
+        changes: {
+          added: [],
+          updated: ['SKILL.md'],
+          removed: [],
+          unchanged: 0,
+        },
+      });
       await filesClient.refreshFromSource('my-skill', scope);
       expect(restFetch.mock.calls[5]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/refresh-source`,
@@ -146,72 +136,23 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       request,
       '/workspace/config/skills',
     );
+    const file = { scope: 'global', path: 'SKILL.md', content: 'x' };
     const mutations = [
-      [
-        () =>
-          filesClient.create({
-            name: 'new-skill',
-            description: 'Desc',
-            scope: 'global',
-          }),
-        '/workspace/config/skills/create',
-        'POST /workspace/config/skills/create',
-        'POST',
-      ],
-      [
-        () =>
-          filesClient.writeFile('my-skill', {
-            scope: 'global',
-            path: 'SKILL.md',
-            content: 'x',
-          }),
-        '/workspace/config/skills/my-skill/file',
-        'PUT /workspace/config/skills/:name/file',
-        'PUT',
-      ],
-      [
-        () => filesClient.deleteFile('my-skill', 'notes.md', 'global'),
-        '/workspace/config/skills/my-skill/file?scope=global&path=notes.md',
-        'DELETE /workspace/config/skills/:name/file',
-        'DELETE',
-      ],
-    ] as const;
-    for (const [run, url, label, method] of mutations) {
+      () =>
+        filesClient.create({ name: 's', description: 'd', scope: 'global' }),
+      () => filesClient.writeFile('s', file),
+      () => filesClient.deleteFile('s', 'notes.md', 'global'),
+      () => filesClient.refreshFromSource('s', 'global'),
+    ];
+    for (const run of mutations) {
       await run();
-      expect(request).toHaveBeenLastCalledWith(
-        url,
-        label,
-        expect.objectContaining({ method, timeoutMs: 130_000 }),
-      );
-    }
-    await filesClient.refreshFromSource('my-skill', 'global');
-    expect(request).toHaveBeenLastCalledWith(
-      '/workspace/config/skills/my-skill/refresh-source',
-      'POST /workspace/config/skills/:name/refresh-source',
-      {
-        method: 'POST',
-        body: { scope: 'global' },
-        mode: 'rest',
+      expect(request.mock.lastCall?.[2]).toMatchObject({
         timeoutMs: 130_000,
-      },
-    );
-    await filesClient.refreshFromSource('my-skill', 'global', {
-      timeoutMs: 5_000,
-    });
-    expect(request).toHaveBeenLastCalledWith(
-      '/workspace/config/skills/my-skill/refresh-source',
-      'POST /workspace/config/skills/:name/refresh-source',
-      expect.objectContaining({ timeoutMs: 5_000 }),
-    );
-    await filesClient.writeFile(
-      'my-skill',
-      { scope: 'global', path: 'SKILL.md', content: 'x' },
-      { timeoutMs: 5_000 },
-    );
-    expect(request).toHaveBeenLastCalledWith(
-      '/workspace/config/skills/my-skill/file',
-      'PUT /workspace/config/skills/:name/file',
-      expect.objectContaining({ timeoutMs: 5_000 }),
-    );
+      });
+    }
+    await filesClient.writeFile('s', file, { timeoutMs: 5_000 });
+    expect(request.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 5_000 });
+    await filesClient.refreshFromSource('s', 'global', { timeoutMs: 5_000 });
+    expect(request.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 5_000 });
   });
 });

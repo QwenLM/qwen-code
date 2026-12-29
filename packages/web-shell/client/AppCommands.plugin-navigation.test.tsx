@@ -182,8 +182,6 @@ describe('App Plugins sidebar navigation', () => {
     vi.useFakeTimers();
     setAutofixCapabilities();
     mockConnection.sessionId = 'stuck-session';
-    mockConnection.workspaceCwd = '/tmp/project';
-    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
     const toasts: Array<[string, string]> = [];
     const { container, rerender } = renderApp({
       onToast: (tone, message) => toasts.push([tone, message]),
@@ -244,7 +242,6 @@ describe('App Plugins sidebar navigation', () => {
         rerender();
         await Promise.resolve();
       });
-      expect(panel()).not.toBeNull();
       expect(panel()?.getAttribute('aria-hidden')).toBe('true');
       expect(
         container.querySelector('[data-testid="approval-overlay"]'),

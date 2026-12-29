@@ -212,13 +212,39 @@ const mockSkillFiles = (source?: Record<string, unknown>) => {
   });
   mockRead();
 };
-const renderAndOpenSkill = async () => {
-  await renderPage();
+const openSkill = async (name: string) => {
   await act(async () => {
-    container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    container.querySelector<HTMLElement>(`[aria-label="${name}"]`)!.click();
   });
   await flush();
+};
+const markDirty = async (editor: HTMLTextAreaElement, suffix: string) => {
+  await act(async () => setInputValue(editor, `${editor.value}\n${suffix}`));
+};
+const renderAndOpenSkill = async () => {
+  await renderPage();
+  await openSkill('gh-skill');
   return editorTextarea()!;
+};
+const openDirty = async (suffix: string, source?: Record<string, unknown>) => {
+  mockSkillFiles(source);
+  const editor = await renderAndOpenSkill();
+  await markDirty(editor, suffix);
+  return editor;
+};
+const openRefreshDialog = async () => {
+  await act(async () => findButton('Refresh from source', container)!.click());
+  await act(async () => findButton('Refresh now')!.click());
+};
+const startPendingRefresh = async () => {
+  mockSkillFiles(githubSource);
+  let resolve!: (value: DaemonSkillSourceRefreshResult) => void;
+  skillsState.current.refreshFromSource.mockReturnValue(
+    new Promise<DaemonSkillSourceRefreshResult>((r) => (resolve = r)),
+  );
+  await renderAndOpenSkill();
+  await openRefreshDialog();
+  return resolve;
 };
 describe('SkillsManagerPage inline editor, create, and refresh integration', () => {
   it('shows Refresh from source only for skills with GitHub metadata and guards unsaved leave', async () => {
@@ -233,23 +259,13 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     mockRead();
     await renderPage();
     expect(findButton('New skill', container)).toBeDefined();
-    await act(async () => {
-      container
-        .querySelector<HTMLElement>('[aria-label="local-skill"]')!
-        .click();
-    });
-    await flush();
+    await openSkill('local-skill');
     expect(findButton('Refresh from source', container)).toBeUndefined();
     await act(async () => findButton('Skills', container)!.click());
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
+    await openSkill('gh-skill');
     expect(findButton('Refresh from source', container)).toBeDefined();
     const editor = editorTextarea()!;
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved change`);
-    });
+    await markDirty(editor, 'unsaved change');
     await act(async () => findButton('Skills', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     expect(editorTextarea()).not.toBeNull();
@@ -274,9 +290,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
     await renderPage();
     expect(findButton('New skill', container)).toBeUndefined();
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
+    await openSkill('gh-skill');
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
     expect(editorTextarea()).toBeNull();
     expect(findButton('New file', container)).toBeUndefined();
@@ -285,14 +299,9 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     mockSkillFiles();
     const onUseSkill = vi.fn();
     await renderPage(onUseSkill);
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
+    await openSkill('gh-skill');
     const editor = editorTextarea()!;
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved change`);
-    });
+    await markDirty(editor, 'unsaved change');
     await act(async () => findButton('Reference skill', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     expect(onUseSkill).not.toHaveBeenCalled();
@@ -309,19 +318,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       },
     ];
     await renderPage();
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
+    await openSkill('gh-skill');
     expect(editorTextarea()).toBeNull();
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
   it('guards app-level navigation while the editor is dirty', async () => {
-    mockSkillFiles();
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved sidebar navigation`);
-    });
+    await openDirty('unsaved sidebar navigation');
     const proceed = vi.fn();
     await act(async () => expect(runNavigationWithGuard(proceed)).toBe(true));
     expect(proceed).not.toHaveBeenCalled();
@@ -330,11 +332,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(proceed).toHaveBeenCalledTimes(1);
   });
   it('cancels a pending async guarded action when the user keeps editing', async () => {
-    mockSkillFiles();
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved async change`);
-    });
+    const editor = await openDirty('unsaved async change');
     let pending!: Promise<unknown>;
     await act(async () => {
       pending = runNavigationWithGuardAsync(async () => 'continued').catch(
@@ -389,11 +387,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await flush();
   });
   it('cancels a pending leave when the selected skill disappears', async () => {
-    mockSkillFiles();
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved selection`);
-    });
+    await openDirty('unsaved selection');
     let pending!: Promise<unknown>;
     await act(async () => {
       pending = runNavigationWithGuardAsync(async () => 'continued').catch(
@@ -407,11 +401,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
   });
   it('cancels a pending leave when a workspace switch resets the dialog', async () => {
-    mockSkillFiles();
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nunsaved reset`);
-    });
+    await openDirty('unsaved reset');
     let pending!: Promise<unknown>;
     await act(async () => {
       pending = runNavigationWithGuardAsync(async () => 'continued').catch(
@@ -427,14 +417,9 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
     skillsState.current.skills = skills;
     await renderPage();
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
+    await openSkill('gh-skill');
     const reopened = editorTextarea()!;
-    await act(async () => {
-      setInputValue(reopened, `${reopened.value}\nunsaved again`);
-    });
+    await markDirty(reopened, 'unsaved again');
     const proceed = vi.fn();
     await act(async () => expect(runNavigationWithGuard(proceed)).toBe(true));
     expect(document.body.textContent).toContain('Discard unsaved changes?');
@@ -442,18 +427,11 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(proceed).toHaveBeenCalledOnce();
   });
   it('keeps the dirty draft when a source refresh makes no changes', async () => {
-    mockSkillFiles(githubSource);
     skillsState.current.refreshFromSource.mockResolvedValue(
       refreshResult(false),
     );
-    const editor = await renderAndOpenSkill();
-    await act(async () =>
-      setInputValue(editor, `${editor.value}\nlocal draft`),
-    );
-    await act(async () =>
-      findButton('Refresh from source', container)!.click(),
-    );
-    await act(async () => findButton('Refresh now')!.click());
+    const editor = await openDirty('local draft', githubSource);
+    await openRefreshDialog();
     await flush();
     expect(document.body.textContent).toContain('Already up to date');
     await act(async () => findButton('Done')!.click());
@@ -462,16 +440,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
   it('reloads the editor after a source refresh that changes SKILL.md', async () => {
-    mockSkillFiles(githubSource);
     const updated =
       '---\nname: gh-skill\ndescription: From GitHub\n---\n\nRefreshed body\n';
     skillsState.current.refreshFromSource.mockResolvedValue(
       refreshResult(true),
     );
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nlocal draft`);
-    });
+    await openDirty('local draft', githubSource);
     mockRead(updated);
     await act(async () =>
       findButton('Refresh from source', container)!.click(),
@@ -516,18 +490,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
   });
   it('ignores a refresh response that resolves after a workspace switch', async () => {
-    mockSkillFiles(githubSource);
-    let resolveRefresh!: (value: DaemonSkillSourceRefreshResult) => void;
-    skillsState.current.refreshFromSource.mockReturnValue(
-      new Promise<DaemonSkillSourceRefreshResult>((resolve) => {
-        resolveRefresh = resolve;
-      }),
-    );
-    await renderAndOpenSkill();
-    await act(async () =>
-      findButton('Refresh from source', container)!.click(),
-    );
-    await act(async () => findButton('Refresh now')!.click());
+    const resolveRefresh = await startPendingRefresh();
     workspaceState.current.client = { switched: true };
     await renderPage();
     skillsState.current.reloadConfig.mockClear();
@@ -565,32 +528,14 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(findButton('New skill', container)).toBeDefined();
   });
   it('ignores a refresh response after the selected skill changes', async () => {
-    mockSkillFiles(githubSource);
-    let resolveRefresh!: (value: DaemonSkillSourceRefreshResult) => void;
-    skillsState.current.refreshFromSource.mockReturnValue(
-      new Promise<DaemonSkillSourceRefreshResult>((resolve) => {
-        resolveRefresh = resolve;
-      }),
-    );
-    await renderAndOpenSkill();
-    await act(async () =>
-      findButton('Refresh from source', container)!.click(),
-    );
-    await act(async () => findButton('Refresh now')!.click());
+    const resolveRefresh = await startPendingRefresh();
     skillsState.current.skills = skillsState.current.skills.filter(
       (skill) => skill.name !== 'gh-skill',
     );
     await renderPage();
-    await act(async () => {
-      container
-        .querySelector<HTMLElement>('[aria-label="local-skill"]')!
-        .click();
-    });
-    await flush();
+    await openSkill('local-skill');
     const editor = editorTextarea()!;
-    await act(async () =>
-      setInputValue(editor, `${editor.value}\nlocal draft`),
-    );
+    await markDirty(editor, 'local draft');
     skillsState.current.listFiles.mockClear();
     await act(async () => resolveRefresh(refreshResult(true)));
     await flush();

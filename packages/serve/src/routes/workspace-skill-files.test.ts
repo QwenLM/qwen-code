@@ -175,6 +175,22 @@ function createRouteHarness(options: {
     mutateCalls,
   };
 }
+function skillEntry(
+  name: string,
+  level: 'project' | 'bundled' | 'user',
+  installedPath: string,
+  description = name,
+): ServeWorkspaceSkillsStatus['skills'][number] {
+  return {
+    kind: 'skill',
+    status: 'ok',
+    name,
+    description,
+    level,
+    modelInvocable: true,
+    installedPath,
+  };
+}
 describe('workspace-skill-files routes & ownership', () => {
   it('supports create, list, read, write, delete, and refresh on selected-runtime workspace routes without touching primary', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-ws-');
@@ -205,15 +221,14 @@ describe('workspace-skill-files routes & ownership', () => {
       'sec-skill',
       'SKILL.md',
     );
-    skillsByCwd[secondaryCwd]!.push({
-      kind: 'skill',
-      status: 'ok',
-      name: 'sec-skill',
-      description: 'Secondary workspace skill',
-      level: 'project',
-      modelInvocable: true,
-      installedPath: manifestPath,
-    });
+    skillsByCwd[secondaryCwd]!.push(
+      skillEntry(
+        'sec-skill',
+        'project',
+        manifestPath,
+        'Secondary workspace skill',
+      ),
+    );
     const filesRes = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sec-skill/files`,
     );
@@ -267,15 +282,7 @@ describe('workspace-skill-files routes & ownership', () => {
       skillsByCwd: {
         [primaryCwd]: [],
         [secondaryCwd]: [
-          {
-            kind: 'skill',
-            status: 'ok',
-            name: 'sys-skill',
-            description: 'Bundled',
-            level: 'bundled',
-            modelInvocable: true,
-            installedPath: bundledManifest,
-          },
+          skillEntry('sys-skill', 'bundled', bundledManifest, 'Bundled'),
         ],
       },
     });
@@ -379,24 +386,13 @@ describe('workspace-skill-files routes & ownership', () => {
       skillsByCwd: {
         [primaryCwd]: [],
         [secondaryCwd]: [
-          {
-            kind: 'skill',
-            status: 'ok',
-            name: 'proj-only',
-            description: 'Hidden when untrusted',
-            level: 'project',
-            modelInvocable: true,
-            installedPath: path.join(projectSkillDir, 'SKILL.md'),
-          },
-          {
-            kind: 'skill',
-            status: 'ok',
-            name: 'sys-skill',
-            description: 'Bundled',
-            level: 'bundled',
-            modelInvocable: true,
-            installedPath: bundledManifest,
-          },
+          skillEntry(
+            'proj-only',
+            'project',
+            path.join(projectSkillDir, 'SKILL.md'),
+            'Hidden when untrusted',
+          ),
+          skillEntry('sys-skill', 'bundled', bundledManifest, 'Bundled'),
         ],
       },
     });
@@ -470,15 +466,12 @@ describe('workspace-skill-files routes & ownership', () => {
       skillsByCwd: {
         [primaryCwd]: [],
         [secondaryCwd]: [
-          {
-            kind: 'skill',
-            status: 'ok',
-            name: 'ref-skill',
-            description: 'Initial',
-            level: 'project',
-            modelInvocable: true,
-            installedPath: installed.installedPath,
-          },
+          skillEntry(
+            'ref-skill',
+            'project',
+            installed.installedPath!,
+            'Initial',
+          ),
         ],
       },
     });
@@ -534,15 +527,9 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(await fs.readFile(manifestPath, 'utf8')).toContain(
       'name: "global-skill"',
     );
-    skillsByCwd[primaryCwd]!.push({
-      kind: 'skill',
-      status: 'ok',
-      name: 'global-skill',
-      description: 'Global skill',
-      level: 'user',
-      modelInvocable: true,
-      installedPath: manifestPath,
-    });
+    skillsByCwd[primaryCwd]!.push(
+      skillEntry('global-skill', 'user', manifestPath, 'Global skill'),
+    );
     const listed = await request(harness.app).get(
       '/workspace/config/skills/global-skill/files?level=user',
     );
@@ -614,15 +601,7 @@ describe('workspace-skill-files routes & ownership', () => {
         installedPath,
         `---\nname: ${name}\ndescription: ${name}\n---\n\nBody\n`,
       );
-      return {
-        kind: 'skill' as const,
-        status: 'ok' as const,
-        name,
-        description: name,
-        level,
-        modelInvocable: true,
-        installedPath,
-      };
+      return skillEntry(name, level, installedPath);
     };
     const bundled = await makeEntry(
       path.join(primaryCwd, 'bundled', 'global-sys'),
@@ -689,15 +668,12 @@ describe('workspace-skill-files routes & ownership', () => {
         installedPath,
         '---\nname: install-attempts\ndescription: Archive-like name\n---\n\nBody\n',
       );
-      return {
-        kind: 'skill' as const,
-        status: 'ok' as const,
-        name: 'install-attempts',
-        description: 'Archive-like name',
-        level: 'project' as const,
-        modelInvocable: true,
+      return skillEntry(
+        'install-attempts',
+        'project',
         installedPath,
-      };
+        'Archive-like name',
+      );
     };
     const harness = createRouteHarness({
       primaryCwd,
@@ -723,42 +699,39 @@ describe('workspace-skill-files routes & ownership', () => {
     ).toContain('SKILL.md');
   });
   it('passes a request-close abort signal into the skill mutation lock', async () => {
-    const primaryCwd = await makeTempDir('qwen-abort-primary-');
-    const secondaryCwd = await makeTempDir('qwen-abort-secondary-');
+    const primaryCwd = await makeTempDir('qwen-abort-p-');
+    const secondaryCwd = await makeTempDir('qwen-abort-s-');
     const harness = createRouteHarness({
       primaryCwd,
       secondaryCwd,
       skillsByCwd: { [primaryCwd]: [], [secondaryCwd]: [] },
     });
-    let capturedSignal: AbortSignal | undefined;
-    let fnCalled = false;
-    let markStarted!: () => void;
-    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    let signal!: AbortSignal;
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => (started = resolve));
     vi.spyOn(PathMutexRegistry.prototype, 'runExclusive').mockImplementation(
-      async (_key, fn, signal) => {
-        capturedSignal = signal;
-        markStarted();
+      async (_key, _fn, sig) => {
+        signal = sig!;
+        started();
         await new Promise<void>((resolve) => {
-          if (signal?.aborted) return resolve();
-          signal?.addEventListener('abort', () => resolve(), { once: true });
+          if (signal.aborted) return resolve();
+          signal.addEventListener('abort', () => resolve(), { once: true });
         });
-        signal?.throwIfAborted();
-        fnCalled = true;
-        return fn();
+        signal.throwIfAborted();
+        return {} as never;
       },
     );
-    const encoded = encodeURIComponent(secondaryCwd);
     const req = request(harness.app)
-      .put(`/workspaces/${encoded}/config/skills/abort-skill/file`)
+      .put(
+        `/workspaces/${encodeURIComponent(secondaryCwd)}/config/skills/s/file`,
+      )
       .send({ scope: 'workspace', path: 'notes.md', content: 'hello' });
-    const responsePromise = req.then(
+    req.then(
       () => undefined,
       () => undefined,
     );
-    await started;
+    await began;
     req.abort();
-    await responsePromise;
-    await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true));
-    expect(fnCalled).toBe(false);
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
   });
 });

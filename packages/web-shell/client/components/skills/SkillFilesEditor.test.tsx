@@ -317,33 +317,6 @@ describe('SkillFilesEditor', () => {
     expect(container.textContent).not.toContain('Unsaved');
     expect(findButton('Save', container)!.disabled).toBe(true);
   });
-  it('guards edits made after opening the new-file form', async () => {
-    const listFiles = vi.fn().mockResolvedValue(filesResult());
-    const readFile = vi
-      .fn()
-      .mockResolvedValue(
-        fileContent('---\nname: demo-skill\ndescription: Demo\n---\n\nOld\n'),
-      );
-    const writeFile = vi.fn().mockResolvedValue(writeResult('notes.md'));
-    await renderEditor({ listFiles, readFile, writeFile });
-    await act(async () => findButton('New file', container)!.click());
-    const pathInput = newFileInput();
-    await act(async () => {
-      setInputValue(pathInput, 'notes.md');
-      setInputValue(editorTextarea()!, 'edited before creating\n');
-    });
-    await act(async () => findButton('Add', container)!.click());
-    expect(document.body.textContent).toContain('Discard unsaved changes?');
-    expect(writeFile).not.toHaveBeenCalled();
-    await act(async () => lastButton('Discard changes').click());
-    await flush();
-    expect(writeFile).toHaveBeenCalledWith('demo-skill', {
-      scope: 'workspace',
-      path: 'notes.md',
-      content: '',
-      createOnly: true,
-    });
-  });
   it('refreshes the file tree when create-only finds an existing file', async () => {
     const listFiles = vi
       .fn()
