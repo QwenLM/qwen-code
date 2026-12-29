@@ -278,6 +278,70 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertThat(transaction(() -> com.alibaba.qwen.code.managedagent.persistence.PersistenceTestAccess.blocked(jdbc, "tenant", install.session))).isFalse();
     }
 
+    @Test
+    void aMoveAfterAFailedChangeMatchesTheActiveRecordAndKeepsSessionAndChildGates() throws Exception {
+        var install = new InitialInstall();
+        install.commit("preparing", "prepared", "committed", "active");
+        ObjectNode active = install.previous;
+        ObjectNode failing = laterCommand(json.valueToTree(install.command));
+        ObjectNode preparing = commandPhase("preparing", failing, active);
+        preparing.set("previousBundleRef", active.get("bundleRef").deepCopy());
+        commit(install.journal, install.session, install.workspace, preparing, false, false);
+        ObjectNode failed = commandPhase("failed", failing, preparing);
+        failed.set("previousBundleRef", active.get("bundleRef").deepCopy());
+        commit(install.journal, install.session, install.workspace, failed, false, false);
+        install.previous = failed;
+
+        // Mark a Turn running so only a strict move may pass requireConfigurationCommit.
+        String turn = install.admit("first").turnId();
+        jdbc.update("UPDATE ma_turn SET status = 'RUNNING', is_submission_attempted = TRUE WHERE tenant_id = 'tenant' AND turn_id = ?", turn);
+
+        // Same bundle digest but altered command, altered acks, or unchanged root must all be refused.
+        ObjectNode otherCommand = phase("moved_with_other_command", failed.path("revision").asLong() + 1, failed);
+        assertRefused("turn_active", () -> commit(install.journal, install.session, install.workspace, otherCommand, false, false));
+
+        ObjectNode otherAcks = active.deepCopy();
+        otherAcks.put("revision", failed.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, failed).get("previousRecordRef"));
+        ((ObjectNode) otherAcks.path("rootSnapshotRef")).put("resourceId", "next-root");
+        ((ObjectNode) otherAcks.path("stageAckRefs").get(0)).put("resourceId", "other-hstage");
+        assertRefused("extension_initialization_conflict", () -> commit(install.journal, install.session, install.workspace, otherAcks, false, false));
+
+        ObjectNode sameRoot = active.deepCopy();
+        sameRoot.put("revision", failed.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, failed).get("previousRecordRef"));
+        assertRefused("extension_initialization_conflict", () -> commit(install.journal, install.session, install.workspace, sameRoot, false, false));
+
+        // A strict move matches the active record on every field except rootSnapshotRef and lands during the Turn.
+        ObjectNode validMove = active.deepCopy();
+        validMove.put("revision", failed.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, failed).get("previousRecordRef"));
+        ((ObjectNode) validMove.path("rootSnapshotRef")).put("resourceId", "next-root");
+        commit(install.journal, install.session, install.workspace, validMove, false, false);
+        JsonNode stored = ManagedMcpSettings.find(jdbc, "tenant", install.session);
+        assertThat(stored.at("/rootSnapshotRef/resourceId").asText()).isEqualTo("next-root");
+        assertThat(stored.path("command")).isEqualTo(active.path("command"));
+
+        // Moves still enforce workspace match, ACTIVE status, and child non-movability.
+        ObjectNode nextMove = stored.deepCopy();
+        nextMove.put("revision", stored.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, stored).get("previousRecordRef"));
+        ((ObjectNode) nextMove.path("rootSnapshotRef")).put("resourceId", "root");
+        assertRefused("unsupported_feature", () -> transaction(() -> {
+            sessions.requireConfigurationCommit("tenant", "other-workspace", install.session, nextMove);
+            return null;
+        }));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = 'tenant' AND session_id = ?",
+                install.session.getBytes(StandardCharsets.UTF_8));
+        assertRefused("session_state_conflict", () -> transaction(() -> {
+            sessions.requireConfigurationCommit("tenant", install.workspace, install.session, nextMove);
+            return null;
+        }));
+        jdbc.update("UPDATE ma_session SET status = 'ACTIVE', parent_session_id = 'parent', parent_child_run_id = 'run',"
+                        + " root_session_id = 'parent', child_depth = 1 WHERE tenant_id = 'tenant' AND session_id = ?",
+                install.session.getBytes(StandardCharsets.UTF_8));
+        assertRefused("child_launch_snapshot_invalid", () -> transaction(() -> {
+            sessions.requireConfigurationCommit("tenant", install.workspace, install.session, nextMove);
+            return null;
+        }));
+    }
+
     /** A Session created with pins, whose journal commits the install its creation receipt names. */
     private final class InitialInstall {
         private final String workspace = registerWorkspace();
@@ -558,7 +622,7 @@ class ManagedExtensionConfigurationAdmissionTest {
 
     private List<CommitResource> resources() {
         List<CommitResource> resources = new ArrayList<>();
-        for (String id : List.of("root", "next-root", "bundle", "other-bundle", "hstage", "rstage", "henable", "renable")) {
+        for (String id : List.of("root", "next-root", "bundle", "other-bundle", "hstage", "other-hstage", "rstage", "henable", "renable")) {
             resources.add(new CommitResource(id, "managed-test", 1, 2, DigestUtils.sha256Hex("{}"), Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8))));
         }
         return resources;

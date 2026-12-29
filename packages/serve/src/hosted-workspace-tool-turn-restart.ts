@@ -103,6 +103,8 @@ export class HostedWorkerRestart {
         !saved ||
         !this.external ||
         !isHostedFileHistoryRefusal(cause) ||
+        !saved.runtimeBindingId ||
+        !runtimeBindingId ||
         saved.runtimeBindingId === runtimeBindingId
       )
         throw cause;

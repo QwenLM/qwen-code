@@ -15,7 +15,11 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ManagedExtensionRuntimeControl } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import { HostedExtensionSession } from './hosted-extension-session.js';
+import { createHostedExtensionsManager } from './hosted-harness-session/configuration-routes.js';
+import type { HostedHarnessContract } from './hosted-harness-contract.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 import { hostedConfigScopedOwnerId } from './hosted-hook-session.js';
+import { parseMcpConfiguration } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-record.js';
 import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
@@ -74,6 +78,7 @@ async function fixture() {
     .spyOn(HostedWorkspaceBroker.prototype, 'warm')
     .mockImplementation(async function (this: HostedWorkspaceBroker) {
       this.runtime = owners;
+      this.provisionerKind = provisionerKind;
     });
   vi.spyOn(
     HostedWorkspaceBroker.prototype,
@@ -744,7 +749,7 @@ describe('Hosted extension Session on a Runtime that is gone for good', () => {
     expect((await moved(context)).binding).toBe('second-binding');
   });
 
-  it('moves the packages in use after a failed change, and then changes them', async () => {
+  it('moves the packages in use after a failed change', async () => {
     const context = await fixture();
     context.provider('external-workspace');
     await context.manager.submit(context.command());
@@ -755,10 +760,43 @@ describe('Hosted extension Session on a Runtime that is gone for good', () => {
     context.failPrepare(false);
 
     context.replaceRuntime('second-binding');
-    await context.manager.submit(context.command(1, 'next'));
+    await context.manager.restoreRuntime(true);
     expect(context.callbacks.move).toHaveBeenCalledTimes(1);
-    expect(context.callbacks.move.mock.invocationCallOrder[0]).toBeLessThan(
-      context.callbacks.drain.mock.invocationCallOrder.at(-1)!,
+    expect((await moved(context)).binding).toBe('second-binding');
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 1,
+      packages: [{ pin: { extensionId: 'sample' } }],
+    });
+  });
+
+  it('gates package changes at preparing before forgetting a terminated Runtime', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    await context.manager.submit(context.command());
+    context.replaceRuntime('second-binding');
+    context.callbacks.drain.mockClear();
+
+    // If the server's idle gate rejects preparing, submit must not commit a
+    // move or touch live components first.
+    const commitSpy = vi
+      .spyOn(context.session.authority, 'commitDomainRecord')
+      .mockRejectedValueOnce(new Error('turn_active'));
+    await expect(
+      context.manager.submit(context.command(1, 'next')),
+    ).rejects.toThrow('turn_active');
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+    expect(context.callbacks.drain).not.toHaveBeenCalled();
+    expect((await moved(context)).binding).toBe('original-binding');
+    commitSpy.mockRestore();
+
+    // Once preparing is admitted, drain is told the previous Runtime was
+    // confirmed terminated and rev 2 activates on the replacement Runtime.
+    await context.manager.submit(context.command(1, 'next'));
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+    expect(context.callbacks.drain).toHaveBeenLastCalledWith(
+      expect.objectContaining({ configRevision: 2 }),
+      undefined,
+      true,
     );
     expect(await context.manager.active()).toMatchObject({
       configRevision: 2,
@@ -770,5 +808,122 @@ describe('Hosted extension Session on a Runtime that is gone for good', () => {
         2,
       ),
     );
+  });
+
+  it('wires createHostedExtensionsManager.move to release MCP rows before committing and rebinding owners', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    const mcpPin = {
+      serverId: 'sample:srv',
+      serverRevision: 1,
+      definitionDigest: 'c'.repeat(64),
+    };
+    const hookPin = {
+      catalogId: 'sample-hooks',
+      catalogRevision: 1,
+      definitionDigest: 'd'.repeat(64),
+    };
+    const baseControl = context.control.getMockImplementation()!;
+    context.control.mockImplementation(async function (
+      this: HostedWorkspaceBroker,
+      operation: ManagedExtensionRuntimeControl,
+    ) {
+      const result = await baseControl.call(this, operation);
+      if (operation.kind === 'extension-prepare') {
+        return {
+          ...result,
+          mcpServers: [mcpPin],
+          hookCatalog: hookPin,
+        };
+      }
+      return result;
+    });
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
+      async function (this: HostedWorkspaceBroker) {
+        this.runtime = {
+          bindingId: 'original-binding',
+          generation: '1',
+          workspaceGeneration: '1',
+        };
+      },
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'control').mockImplementation(
+      async (operation) => ({
+        operationId: operation.operationId,
+        state: 'settled',
+        catalog:
+          operation.kind === 'mcp-configure'
+            ? {
+                serverId: mcpPin.serverId,
+                serverRevision: mcpPin.serverRevision,
+                definitionDigest: mcpPin.definitionDigest,
+                configRevision: operation.configRevision,
+                connectionGeneration: 1,
+                catalogRevision: 1,
+                tools: [],
+                resources: [],
+                prompts: [],
+                discovery: {
+                  tools: 'complete',
+                  resources: 'complete',
+                  prompts: 'complete',
+                },
+              }
+            : undefined,
+      }),
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl').mockImplementation(
+      async (operation) => ({
+        operationId: operation.operationId,
+        state: 'settled',
+        catalog: { ...hookPin, hooks: [] },
+      }),
+    );
+
+    const hosted = {
+      managed: context.session,
+      toolProfile: 'hosted-workspace-shell/1',
+    } as unknown as HostedSession;
+    const manager = await createHostedExtensionsManager(
+      { baseUrl: 'http://127.0.0.1:1', token: 'fixture-no-traffic' },
+      {
+        lifecycleV2Profiles: ['hosted-workspace-shell/1'],
+      } as unknown as HostedHarnessContract,
+    )(hosted);
+    await manager.submit(context.command());
+    const originalOwner = manager.ownerId(1);
+    expect(hosted.mcp?.broker.runtimeSessionId).toBe(originalOwner);
+    expect(hosted.hooks?.broker.runtimeSessionId).toBe(originalOwner);
+
+    const order: string[] = [];
+    const origForget = hosted.mcp!.forgetRuntime.bind(hosted.mcp!);
+    vi.spyOn(hosted.mcp!, 'forgetRuntime').mockImplementation(async () => {
+      order.push('forget');
+      await origForget();
+    });
+    const origCommit = context.session.authority.commitDomainRecord.bind(
+      context.session.authority,
+    );
+    vi.spyOn(
+      context.session.authority,
+      'commitDomainRecord',
+    ).mockImplementation(async (...args) => {
+      order.push('commit');
+      return origCommit(...args);
+    });
+
+    context.replaceRuntime('second-binding');
+    await manager.restoreRuntime(true);
+
+    const nextOwner = manager.ownerId(1);
+    expect(order).toEqual(['forget', 'commit']);
+    expect(nextOwner).not.toBe(originalOwner);
+    expect(hosted.mcp?.broker.runtimeSessionId).toBe(nextOwner);
+    expect(hosted.hooks?.broker.runtimeSessionId).toBe(nextOwner);
+    expect(
+      context.session.authority
+        .extensionRecordsInDomain('mcp_configuration')
+        .map((entry) => parseMcpConfiguration(entry.record).releaseState),
+    ).toEqual(['released']);
   });
 });

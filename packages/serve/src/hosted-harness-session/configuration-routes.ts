@@ -291,7 +291,13 @@ export function createHostedExtensionsManager(
               'Extension agents require the public child Session profile.',
             );
         },
-        drain: async (bundle, forceMcpServerId) => {
+        drain: async (bundle, forceMcpServerId, runtimeTerminated) => {
+          if (runtimeTerminated) {
+            await session.mcp?.forgetRuntime();
+            session.hooks = undefined;
+            session.mcp = undefined;
+            return;
+          }
           if (
             session.hooks &&
             !isDeepStrictEqual(session.hooks.selectedPin, bundle.hookCatalog)

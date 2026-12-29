@@ -155,6 +155,13 @@ it('accepts older records without receipts', async () => {
   });
 });
 
+it('rejects a non-string runtimeBindingId', async () => {
+  await persistRaw({ ...history(1, true), runtimeBindingId: 123 });
+  await expect(readHostedFileHistory(session)).rejects.toThrow(
+    'Invalid Hosted file history record.',
+  );
+});
+
 it.each([
   ['null list', 'expected an array'],
   ['object list', 'expected an array'],
@@ -782,15 +789,26 @@ describe('binding file history whose backups are gone', () => {
   });
 
   it.each([
-    ['the container that made them', 'external-workspace', 'first'],
-    ['a local Runtime', 'local-process', 'second'],
-  ])('still refuses in %s', async (_, provisionerKind, bindingId) => {
-    await commitHostedFileHistory(session, {
-      ...history(1, true),
-      runtimeBindingId: 'first',
-    });
-    const saved = await readHostedFileHistory(session);
-    await expect(bind(provisionerKind, bindingId)).rejects.toBe(refusal);
-    expect(await readHostedFileHistory(session)).toEqual(saved);
-  });
+    ['the container that made them', 'external-workspace', 'first', 'first'],
+    [
+      'a pre-upgrade record without a Runtime marker',
+      'external-workspace',
+      undefined,
+      'second',
+    ],
+    ['a local Runtime', 'local-process', 'first', 'second'],
+  ])(
+    'still refuses in %s',
+    async (_, provisionerKind, savedBindingId, bindingId) => {
+      await commitHostedFileHistory(session, {
+        ...history(1, true),
+        ...(savedBindingId !== undefined
+          ? { runtimeBindingId: savedBindingId }
+          : {}),
+      });
+      const saved = await readHostedFileHistory(session);
+      await expect(bind(provisionerKind, bindingId)).rejects.toBe(refusal);
+      expect(await readHostedFileHistory(session)).toEqual(saved);
+    },
+  );
 });

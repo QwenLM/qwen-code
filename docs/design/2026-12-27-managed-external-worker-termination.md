@@ -27,13 +27,14 @@ So one deleted container makes the Workspace unusable for good, even if nothing 
 
 ## Goals and non-goals
 
-- After the provider confirms the end of a container, every Session of the Workspace (except a child Session bound to one exact generation) works again with its next message, on a new container and the same files.
+- After the provider confirms the end of a container, every Session of the Workspace (except a child Session bound to one exact generation, or a Session whose MCP servers or Hooks are pinned outside `config_install` — see below) works again with its next message, on a new container and the same files.
 - A command that was cut off is never started again. Its result is reported as unknown.
 - A Turn that was running can be cancelled, and the Session can be used afterwards.
 - Without the confirmation, nothing changes.
 - Not a goal: a container that is paused or not reachable. It may come back and write.
 - Not a goal: ephemeral storage. Its files are lost with the container, so a silent change to an empty Workspace would be wrong.
 - Not a goal: session-isolated external Workspaces and the external foreground-Shell placement. They are bound to one Session rather than shared durable storage, so termination records are refused and the out-of-band ask does not run for them.
+- Not a goal: moving legacy Sessions without a hosted-extension configuration record (`config_install`) that carry legacy MCP settings or agent-definition-defined MCP servers or Hooks to a new container for continued MCP/Hook tool use. Close, suspend, Harness stop, and cancelling an in-flight call work after confirmed termination, while moving those legacy owners across Harnesses would require a separate durable move record.
 - Not a goal: a container that restarts under the same identity. [The restart design](2026-12-23-managed-external-worker-restart-active-turns.md) covers it.
 
 ## Design
@@ -94,7 +95,7 @@ One answer stays permanent: a child Session that is bound to one exact generatio
 
 ### 4. The Harness moves the Session
 
-Before each Turn, the Harness already asks the Worker for the state of the Session's packages, because a Worker can restart in place. It now also asks before it changes the packages. If the answer is that the generation is terminated, the Harness:
+Before each Turn, the Harness already asks the Worker for the state of the Session's packages, because a Worker can restart in place. If the answer is that the generation is terminated, the Harness:
 
 1. acquires the current generation, without naming the old one,
 2. installs the same packages in the same versions there, as it does after a restart in place,
@@ -102,7 +103,9 @@ Before each Turn, the Harness already asks the Worker for the state of the Sessi
 4. records the new generation in the configuration record of the Session,
 5. opens MCP connections and Hooks under a new owner ID, which is derived from that record.
 
-The record keeps the configuration revision, and only its Runtime changes. The server accepts such a record during a Turn. The first idea, a new revision, does not work: the server refuses a configuration change while a Turn is active.
+A package change goes through its normal idle-gated `preparing` commit first on the current generation, and only forgets the confirmed-terminated old generation during drain after admission, so a package change racing an active Turn cannot move or swap components before the idle gate refuses it.
+
+The record keeps the configuration revision, and only its Runtime changes. The server accepts such a record during a Turn while still enforcing the Session row lock, workspace match, `ACTIVE` status, and child-Session non-movability, and requiring exact content equality against the still-active record (including after a failed change) on every field except `rootSnapshotRef`. The first idea, a new revision, does not work: the server refuses a configuration change while a Turn is active.
 
 The move has to be recorded, because others need it. The next Harness of the Session must find the same owner IDs, to use them or to release them. The server reads the record to find the Runtime of the packages when it starts one of their agents. A crash before step 4 repeats the move, and a crash after it needs nothing more.
 
@@ -138,7 +141,8 @@ Without this step, a running Turn learns of the loss only when some other Sessio
 
 - A Session with an `ABANDONED` call cannot be closed. This limit exists today; see [the restart design](2026-12-23-managed-external-worker-restart-active-turns.md). It was confirmed here. The proof that the writers have stopped would allow a later change to lift it.
 - A child Session bound to one exact generation stays refused with `409 runtime_binding_changed` and does not re-bind to the replacement generation.
-- State inside the container is lost: background processes, files outside the Workspace, and the undo of earlier file changes.
+- A Session without a hosted-extension configuration record (`config_install`) that uses legacy MCP settings or agent-definition-defined MCP servers or Hooks can still close, suspend, and cancel cut-off calls after a confirmed termination, but cannot move its legacy MCP/Hook owner to a new container for continued MCP/Hook tool use.
+- State inside the container is lost: background processes, files outside the Workspace, and the undo of earlier file changes. File-history records written before this change carry no `runtimeBindingId` and are treated fail-closed as same-container (refused) until a Turn records the binding.
 - A change of packages that the loss cut off after its commit stays in recovery, and the Session with it. The time for this is short.
 - If the provider cannot confirm the termination, the Workspace stays blocked, as today.
 
@@ -169,7 +173,7 @@ Not tested yet: a real provider with real containers.
 
 - There is no schema change and no new setting.
 - An older server ignores the record and blocks the Workspace, as today. An older provider never sends it.
-- With an older Harness and a new server, new Sessions work, and so do existing Sessions without packages. An existing Session with packages (MCP servers or Hooks) keeps failing until its Harness is updated.
+- With an older Harness and a new server, new Sessions work, and so do existing Sessions without extension packages, MCP servers, or Hooks. An existing Session with packages (MCP servers or Hooks) keeps failing until its Harness is updated.
 - With a newer Harness and a server that has only the Broker part, the mark `details.terminated` is missing. The Harness then behaves like an older one.
 - An older Harness that gets a Session after its move does not know the new owner IDs. The MCP servers and Hooks of the Session fail there until a newer Harness takes it.
 

@@ -771,7 +771,7 @@ it('ends a Turn that is cancelled while it waits for a Hook on a deleted Worker'
 it('settles an async Hook on a deleted Worker, because no Turn waits for it', async () => {
   async = true;
   started = 'running';
-  cancelReply = 'running';
+  cancelReply = 'lost';
   await hooks.fire(
     HookEventName.PreToolUse,
     'call',
@@ -780,7 +780,15 @@ it('settles an async Hook on a deleted Worker, because no Turn waits for it', as
   );
   expect(execution().execution).toBe('dispatch_started');
   loseWorker('hook-status', true);
-  await vi.waitFor(() => expect(execution().execution).toBe('settled'));
+  await vi.waitFor(
+    () =>
+      expect(execution()).toMatchObject({
+        state: 'cancelled',
+        execution: 'settled',
+        reason: null,
+      }),
+    { timeout: 5_000 },
+  );
   expect(hooks.hasPendingOperations).toBe(false);
 });
 

@@ -192,3 +192,57 @@ it.each([true, false])(
     expect(mcp.hasPendingOperations()).toBe(!confirmed);
   },
 );
+
+it.each([
+  [
+    'a close',
+    (target: HostedMcpSession) => target.closeResources({ terminal: true }),
+  ],
+  ['a detach', (target: HostedMcpSession) => target.closeResources()],
+  ['a suspension', (target: HostedMcpSession) => target.suspend()],
+])(
+  '%s releases legacy (no-package) MCP connections on a deleted Worker',
+  async (_, end) => {
+    await mcp.closeResources({ terminal: true });
+    const legacy = new HostedMcpSession(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      [pin],
+      undefined,
+      undefined,
+      false,
+    );
+    await legacy.ensureReady();
+    alive = false;
+    controls = [];
+    await end(legacy);
+    expect(releaseStates().every((state) => state === 'released')).toBe(true);
+    expect(controls).toEqual([]);
+    expect(legacy.mountHeld).toBe(false);
+    expect(legacy.recoveryBlocked).toBe(false);
+  },
+);
+
+it('settles a cut-off request for a legacy (no-package) MCP Session on a deleted Worker', async () => {
+  await mcp.closeResources({ terminal: true });
+  const legacy = new HostedMcpSession(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    [pin],
+    undefined,
+    undefined,
+    false,
+  );
+  await legacy.ensureReady();
+  last = 'mcp-invoke';
+  terminated = true;
+  const answer = await legacy.invoke(randomUUID(), pin.serverId, {
+    kind: 'resource_read',
+    uri: 'memory://blob',
+  });
+  expect(answer).toMatchObject({
+    state: 'settled',
+    error: { code: 'managed_mcp_runtime_terminated' },
+  });
+  expect(legacy.hasPendingOperations()).toBe(false);
+});

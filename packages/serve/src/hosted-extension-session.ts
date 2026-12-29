@@ -61,6 +61,7 @@ export interface HostedExtensionCallbacks {
   drain(
     bundle: ManagedExtensionEffectiveBundle,
     forceMcpServerId?: string,
+    runtimeTerminated?: boolean,
   ): Promise<void>;
   enable(
     bundle: ManagedExtensionEffectiveBundle,
@@ -275,8 +276,6 @@ export class HostedExtensionSession {
       throw new HostedExtensionRevisionConflict(
         'Extension configuration revision conflicts.',
       );
-    // The change drains the current components, which needs their Runtime.
-    await this.restoreRuntime(true);
     const { broker } = await this.connectRuntime(command.operationId);
     const executionMode = this.executionMode(broker);
     const baseline =
@@ -895,18 +894,48 @@ export class HostedExtensionSession {
     };
   }
 
+  private async previousRuntimeTerminated(
+    current: ManagedConfigInstallRecord,
+    broker: HostedWorkspaceBroker,
+  ): Promise<boolean> {
+    if (
+      broker.provisionerKind !== 'external-workspace' ||
+      !broker.runtime?.bindingId
+    )
+      return false;
+    const previousActive = this.history.findLast(
+      (entry) =>
+        entry.phase === 'active' &&
+        entry.configRevision === current.previousConfigRevision,
+    );
+    if (!previousActive) return false;
+    const owner = await this.read<RuntimeOwner>(previousActive.rootSnapshotRef);
+    if (owner.runtime.bindingId === broker.runtime.bindingId) return false;
+    try {
+      await this.connectRuntime(
+        previousActive.phaseOperationId,
+        previousActive.rootSnapshotRef,
+      );
+      return false;
+    } catch (cause) {
+      return isRuntimeTerminated(cause);
+    }
+  }
+
   private async drainAndActivate(
     current: ManagedConfigInstallRecord,
     broker: HostedWorkspaceBroker,
     preparedBundle?: ManagedExtensionEffectiveBundle,
   ): Promise<void> {
     const phaseOperationId = current.phaseOperationId;
+    const terminated = await this.previousRuntimeTerminated(current, broker);
     await this.callbacks.drain(
       preparedBundle ?? (await this.bundle(current.bundleRef!)),
       current.mode === 'apply' &&
         ['reload', 'restart'].includes(current.command.mcpChange?.action ?? '')
         ? current.command.mcpChange?.serverId
         : undefined,
+      terminated,
     );
     const activated = await broker.extensionControl({
       kind: 'extension-activate',

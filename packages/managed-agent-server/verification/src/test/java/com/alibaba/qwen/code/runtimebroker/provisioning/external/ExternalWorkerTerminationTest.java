@@ -119,6 +119,25 @@ class ExternalWorkerTerminationTest {
         verifyTwoBrokers(h2());
     }
 
+    @Test
+    void mcpDefinitionsLookupOnATerminatedWorkerCarriesTerminatedDetail() {
+        try (var fixture = new Fixture(h2())) {
+            RuntimeBindingRecord original;
+            try (var before = fixture.broker("before")) {
+                original = fixture.bindings.findById(join(before.acquire("s1", "rs-1", "bootstrap")).getBindingId());
+            }
+            fixture.provider.terminate(original);
+            // Lookup-only recovery on a second Broker must still report details.terminated.
+            try (var after = fixture.broker("after")) {
+                RuntimeBrokerException error = refusal(after.mcpDefinitions("s1", "rs-1"));
+                assertEquals(LOST, error.getCode());
+                assertEquals(Map.of("terminated", true), error.getDetails());
+                assertEquals(RuntimeBindingRecord.State.RELEASED,
+                        fixture.bindings.findById(original.getBindingId()).getState());
+            }
+        }
+    }
+
     static void verifyReplacement(DataSource source) {
         try (var fixture = new Fixture(source); var broker = fixture.broker("broker")) {
             var first = join(broker.acquire("s1", "rs-1", "bootstrap", null, "claim-1"));
@@ -143,7 +162,8 @@ class ExternalWorkerTerminationTest {
 
             for (var refused : List.of(broker.acquire("s1", "rs-1", "bootstrap"),
                     broker.acquireRecovery("s1", "rs-1", original.getBindingId(), original.getGeneration()),
-                    broker.control("s1", "rs-1", Map.of("kind", "hook-status")))) {
+                    broker.control("s1", "rs-1", Map.of("kind", "hook-status")),
+                    broker.mcpDefinitions("s1", "rs-1"))) {
                 RuntimeBrokerException error = refusal(refused);
                 assertEquals(LOST, error.getCode());
                 assertEquals(Map.of("terminated", true), error.getDetails());
@@ -310,6 +330,9 @@ class ExternalWorkerTerminationTest {
                 assertEquals(LOST, refusal(after.cancelExecution("s1", "rs-1", call)).getCode());
                 assertEquals(ToolExecutionRecord.State.ABANDONED,
                         join(after.cancelExecution("s1", "rs-1", call)).getState());
+                RuntimeBrokerException definitions = refusal(after.mcpDefinitions("s1", "rs-1"));
+                assertEquals(LOST, definitions.getCode());
+                assertEquals(Map.of("terminated", true), definitions.getDetails());
                 assertEquals(LOST, refusal(after.acquireRecovery("s1", "rs-1", original.getBindingId(),
                         original.getGeneration())).getCode());
                 assertTrue(join(after.release("s1", "rs-1", true)));
