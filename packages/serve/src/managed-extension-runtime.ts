@@ -21,7 +21,10 @@ import {
   type ManagedExtensionRuntimeControl,
   type ManagedExtensionPreparedPackage,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
-import type { ManagedHookCatalogPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import type {
+  ManagedHookCatalog,
+  ManagedHookCatalogPin,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
@@ -81,6 +84,12 @@ interface Prepared {
   readonly packages: readonly ManagedRuntimeExtensionPackage[];
 }
 
+export interface ManagedExtensionStageResult {
+  readonly mcpServers: readonly ManagedExtensionMcpPin[];
+  readonly hookCatalog: ManagedHookCatalogPin | null;
+  readonly hookCatalogSnapshot?: ManagedHookCatalog;
+}
+
 export interface ManagedExtensionRuntimeDependencies {
   /** An external workspace requires the Broker's per-Session authorization. */
   readonly agentsEnabled?: boolean | 'authorized-session';
@@ -115,10 +124,7 @@ export interface ManagedExtensionRuntimeDependencies {
       baseHookCatalog: ManagedHookCatalogPin | null;
       preparedMcpServers?: readonly ManagedExtensionMcpPin[];
     },
-  ) => Promise<{
-    mcpServers: readonly ManagedExtensionMcpPin[];
-    hookCatalog: ManagedHookCatalogPin | null;
-  }>;
+  ) => Promise<ManagedExtensionStageResult>;
   // This is Session scoped: closing the Runtime would also stop its siblings.
   readonly drain: (
     sessionId: string,
@@ -477,7 +483,7 @@ export class ManagedExtensionRuntime {
           }
           throw replayFailure.reason;
         }
-        const catalogs = this.dependencies.stage
+        const catalogs: ManagedExtensionStageResult = this.dependencies.stage
           ? await this.dependencies.stage(
               sessionId,
               command,
@@ -494,7 +500,7 @@ export class ManagedExtensionRuntime {
           throw new Error('Prepared extension catalogs drifted.');
         this.environments.set(key, base.settings ?? {});
         this.prepared.set(key, existing);
-        return this.preparedView(existing);
+        return this.preparedView(existing, catalogs.hookCatalogSnapshot);
       }
       if (status.pendingOperationId)
         throw new Error('Original extension activation outcome is unknown.');
@@ -587,7 +593,7 @@ export class ManagedExtensionRuntime {
       const packages = slots as ManagedRuntimeExtensionPackage[];
       const stagedOp = Boolean(this.dependencies.stage);
       try {
-        const catalogs = this.dependencies.stage
+        const catalogs: ManagedExtensionStageResult = this.dependencies.stage
           ? await this.dependencies.stage(sessionId, command, packages, base)
           : { mcpServers: [], hookCatalog: null };
         const prepared: Prepared = {
@@ -598,7 +604,7 @@ export class ManagedExtensionRuntime {
           mcpServers: catalogs.mcpServers,
           hookCatalog: catalogs.hookCatalog,
         };
-        const view = this.preparedView(prepared);
+        const view = this.preparedView(prepared, catalogs.hookCatalogSnapshot);
         await fs.mkdir(
           path.dirname(this.operationPath(sessionId, command.operationId)),
           { recursive: true, mode: 0o700 },
@@ -1060,7 +1066,10 @@ export class ManagedExtensionRuntime {
     return { ...admitted, mcpServers: {}, hooks: {} };
   }
 
-  private preparedView(value: Prepared): ManagedExtensionPrepareResult {
+  private preparedView(
+    value: Prepared,
+    hookCatalogSnapshot?: ManagedHookCatalog,
+  ): ManagedExtensionPrepareResult {
     const result: ManagedExtensionPrepareResult = {
       operationId: value.command.operationId,
       state: 'prepared',
@@ -1106,6 +1115,15 @@ export class ManagedExtensionRuntime {
       mcpServers: value.mcpServers,
       hookCatalog: value.hookCatalog,
     };
+    if (hookCatalogSnapshot !== undefined && value.hookCatalog !== null) {
+      const withSnapshot: ManagedExtensionPrepareResult = {
+        ...result,
+        hookCatalogSnapshot,
+      };
+      if (Buffer.byteLength(JSON.stringify(withSnapshot)) <= 8 * 1024 * 1024) {
+        return withSnapshot;
+      }
+    }
     if (Buffer.byteLength(JSON.stringify(result)) > 8 * 1024 * 1024)
       throw new Error('Extension prepare response exceeds its size limit.');
     return result;

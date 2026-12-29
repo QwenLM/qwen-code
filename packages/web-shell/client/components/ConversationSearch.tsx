@@ -29,6 +29,7 @@ import {
   sessionUsesAutofixPr,
 } from './messages/autofix-pr-answer-json';
 import { stripReplyQuotesForPreview } from '../utils/reply-quote';
+import { isTimelineDividerAssistantBlock } from '../utils/timeline-dividers';
 import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { useConversationSearchI18n } from './conversation-search-i18n';
 import type { MessageListHandle } from './MessageList';
@@ -131,7 +132,10 @@ export function ConversationSearch({
   const liveCount = useMemo(
     () =>
       blocks.filter(
-        (block) => block.kind === 'user' || block.kind === 'assistant',
+        (block) =>
+          block.kind === 'user' ||
+          (block.kind === 'assistant' &&
+            !isTimelineDividerAssistantBlock(block)),
       ).length,
     [blocks],
   );
@@ -139,7 +143,9 @@ export function ConversationSearch({
     () =>
       JSON.stringify(
         blocks.flatMap((block) =>
-          block.kind === 'user' || block.kind === 'assistant'
+          block.kind === 'user' ||
+          (block.kind === 'assistant' &&
+            !isTimelineDividerAssistantBlock(block))
             ? [
                 [
                   block.id,

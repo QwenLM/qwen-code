@@ -944,6 +944,10 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.projectsHeaderStatic {
+  cursor: default;
+}
+
 .projectsHeaderToggle svg,
 .liveWorkspaceHeader > svg:last-child,
 .projectsHeaderAction svg {
@@ -4531,6 +4535,7 @@ button.livePendingSession:hover {
 
 .railLayout .railPrimary:has(+ .railCollapsedHeadroom) {
   min-height: min-content;
+  margin-block-end: 0;
 }
 
 .railLayout .rail:has(> .railCollapsedHeadroom) {
@@ -4560,7 +4565,9 @@ button.livePendingSession:hover {
   flex: 0 0 auto;
   width: 100%;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   padding: 2px 0 4px;
 }
 
@@ -4712,6 +4719,16 @@ button.livePendingSession:hover {
   justify-content: center;
 }
 
+.unifiedFooterRow [data-web-shell-settings-shortcut] {
+  width: 34px;
+  height: 34px;
+}
+
+.unifiedFooterRow [data-web-shell-settings-shortcut][aria-current='page'] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+}
+
 .unifiedFooterWaterline {
   padding: 6px 10px 0;
   display: flex;
@@ -4762,7 +4779,8 @@ button.livePendingSession:hover {
 @media (pointer: coarse) {
   .railBrandButton,
   .railOverflowPill,
-  .unifiedPrimaryTrigger {
+  .unifiedPrimaryTrigger,
+  .unifiedFooterRow [data-web-shell-settings-shortcut] {
     min-width: var(--sidebar-touch-target);
     min-height: var(--sidebar-touch-target);
   }

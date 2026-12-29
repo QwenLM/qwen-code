@@ -136,6 +136,7 @@ import {
 } from './tokenLimits.js';
 import { hasCycleInSchema } from '../tools/tools.js';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
+import * as chatPrompt from './llm-chat-prompt.js';
 import { clearLoadedSkillTracking } from '../tools/skill-utils.js';
 import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -2371,6 +2372,8 @@ export class LlmChat {
   private sessionStartContext?: string;
   private requestSystemInstruction?: GenerateContentConfig['systemInstruction'];
   private dispatchedRequest?: DispatchedLlmRequest;
+  // 仅保留最近一次返回用量的请求。重试、失败或仍在生成的请求不能提前替换明细。
+  private countedPrompt?: chatPrompt.CountedPrompt;
   /** Provenances already reported at dispatch, so a retry is not recounted. */
   private readonly injectedToolResults = new WeakSet<ToolOutputProvenance>();
 
@@ -2774,6 +2777,7 @@ export class LlmChat {
       // that is the conservative direction for the output clamp and is
       // replaced by the next usage report, whereas discarding the anchor falls
       // back to a walk that under-counts by the full system/tool overhead.
+      this.countedPrompt = undefined;
       this.lastPromptTokenCount = 0;
       this.lastPromptTokenCountIsEstimated = false;
       this.lastOutputTokenCount = 0;
@@ -2878,6 +2882,16 @@ export class LlmChat {
   getLastPromptTokenCount(targetRouteKey?: string): number {
     this.adoptTokenCountsForRoute(targetRouteKey);
     return this.lastPromptTokenCount;
+  }
+
+  getLastPromptSnapshot(): chatPrompt.CountedPrompt['snapshot'] | undefined {
+    this.adoptTokenCountsForRoute();
+    const prompt = this.countedPrompt;
+    return prompt &&
+      prompt.routeKey === this.tokenCountsRouteKey &&
+      prompt.budgetTokens === this.lastPromptTokenCount
+      ? prompt.snapshot
+      : undefined;
   }
 
   /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
@@ -3067,6 +3081,7 @@ export class LlmChat {
    * inherit this chat's last response metadata.
    */
   setLastPromptTokenCount(count: number, isEstimated = false): void {
+    this.countedPrompt = undefined;
     this.toolBudgetUsageAnchor = undefined;
     this.unaccountedContextSnapshots = new WeakSet<Part>();
     this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
@@ -3105,6 +3120,7 @@ export class LlmChat {
     outputTokenCount: number,
     isEstimated = false,
   ): void {
+    this.countedPrompt = undefined;
     this.toolBudgetUsageAnchor = undefined;
     this.unaccountedContextSnapshots = new WeakSet<Part>();
     // Usage saved with legacy memory on already counts visible snapshots. The
@@ -4281,6 +4297,7 @@ export class LlmChat {
           ) ?? [],
         );
         const lastPromptTokenCountBeforeHardRescue = this.lastPromptTokenCount;
+        const countedPromptBeforeHardRescue = this.countedPrompt;
         const lastPromptTokenCountWasEstimatedBeforeHardRescue =
           this.lastPromptTokenCountIsEstimated;
         // The rescue's COMPRESSED stamp clears response metadata (via
@@ -4435,6 +4452,7 @@ export class LlmChat {
             this.unaccountedContextSnapshots =
               unaccountedContextSnapshotsBeforeHardRescue;
             this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
+            this.countedPrompt = countedPromptBeforeHardRescue;
             this.lastPromptTokenCountIsEstimated =
               lastPromptTokenCountWasEstimatedBeforeHardRescue;
             this.lastOutputTokenCount = lastOutputTokenCountBeforeHardRescue;
@@ -6697,6 +6715,7 @@ export class LlmChat {
       }
     }
     let dispatchedAttempts = 0;
+    let snapshot: chatPrompt.PromptSnapshot | undefined;
     params.config?.abortSignal?.throwIfAborted();
     const apiCall = () => {
       // A dispatched request supersedes the report that sized it; only its own
@@ -6742,28 +6761,15 @@ export class LlmChat {
           /* Telemetry is observational. */
         }
       }
-      const {
-        abortSignal: _signal,
-        httpOptions: _http,
-        ...dispatchedConfig
-      } = active.request.config ?? {};
-      const dispatchedModel = getSystemPromptModel(
-        active.config ?? {},
-        active.model,
-      );
-      this.dispatchedRequest = {
-        model: dispatchedModel,
-        generationConfig: { ...dispatchedConfig },
-        ...(active.config && {
-          runtimeView: {
-            contentGenerator: active.generator,
-            contentGeneratorConfig: {
-              ...active.config,
-              model: dispatchedModel,
-            },
-          },
-        }),
-      };
+      this.dispatchedRequest = chatPrompt.captureDispatch(active);
+      if (!this.isForkedChat) {
+        snapshot = chatPrompt.capturePrompt(
+          this.config,
+          this.dispatchedRequest,
+          requestContents,
+          this.history,
+        );
+      }
       onModelRequestDispatched?.();
       const release = () => this.config.getFirstTurnYieldGate?.().release();
       return observeRequestDispatch(release, () =>
@@ -6840,6 +6846,7 @@ export class LlmChat {
           extraRetryErrorCodes: active.retryErrorCodes,
         },
         stalledError,
+        snapshot,
       );
       return chatChannel.trackProcessedStreamChannel(
         processedStream,
@@ -7293,6 +7300,7 @@ export class LlmChat {
    * Clears the chat history.
    */
   clearHistory(): void {
+    this.countedPrompt = undefined;
     this.toolProgress.reset();
     this.rejectedPromptCuts.clear();
     this.toolBudgetUsageAnchor = undefined;
@@ -7472,7 +7480,9 @@ export class LlmChat {
   setHistory(
     history: Content[],
     completedToolCallIds?: readonly string[],
+    options?: { preserveCountedPrompt?: boolean },
   ): void {
+    if (!options?.preserveCountedPrompt) this.countedPrompt = undefined;
     this.rejectedPromptCuts.clear();
     if (!this.chatRecordingService || this.isForkedChat) {
       history = withoutCompactionTranscriptHint(history);
@@ -7519,6 +7529,7 @@ export class LlmChat {
   }
 
   truncateHistory(keepCount: number): void {
+    this.countedPrompt = undefined;
     this.rejectedPromptCuts.truncate(keepCount);
     this.historyReplacementRevision++;
     const prevLen = this.history.length;
@@ -7546,6 +7557,7 @@ export class LlmChat {
   }
 
   stripThoughtsFromHistory(): void {
+    this.countedPrompt = undefined;
     this.historyReplacementRevision++;
     this.history = this.history
       .map(stripThoughtPartsFromContent)
@@ -7629,7 +7641,10 @@ export class LlmChat {
         ?.syncReviewedDeclarations?.(this.history, this);
     }
     this.clearPendingPartialState();
-    if (strippedEntries.length > 0) this.historyReplacementRevision++;
+    if (strippedEntries.length > 0) {
+      this.countedPrompt = undefined;
+      this.historyReplacementRevision++;
+    }
     return strippedEntries;
   }
 
@@ -7740,6 +7755,7 @@ export class LlmChat {
     abortSignal?: AbortSignal,
     retryClassificationContext?: RetryErrorClassificationContext,
     stalledError?: StalledToolError,
+    snapshot?: chatPrompt.PromptSnapshot,
   ): AsyncGenerator<GenerateContentResponse> {
     // Collect ALL parts from the model response (including thoughts for recording)
     const allModelParts: Part[] = [];
@@ -7972,10 +7988,10 @@ export class LlmChat {
             cachedContentTokenCount,
             thoughtsTokenCount,
           };
-          const lastPromptTokenCount = hasUsablePromptTokenCount
+          const reportedCount = hasUsablePromptTokenCount
             ? promptTokenCount
             : totalTokenCount;
-          if (lastPromptTokenCount) {
+          if (reportedCount) {
             // Always update the per-chat counter so this chat (including
             // subagents) can make its own compaction decisions.
             // Retain whatever route's counts currently occupy the slots
@@ -7990,7 +8006,14 @@ export class LlmChat {
               this.retainCurrentTokenCounts();
             }
             this.unaccountedContextSnapshots = new WeakSet<Part>();
-            this.lastPromptTokenCount = lastPromptTokenCount;
+            this.lastPromptTokenCount = reportedCount;
+            this.countedPrompt = snapshot
+              ? {
+                  routeKey,
+                  budgetTokens: reportedCount,
+                  snapshot: { ...snapshot, promptTokenCount: reportedCount },
+                }
+              : undefined;
             this.lastPromptTokenCountIsEstimated = false;
             this.lastOutputTokenCount = hasUsablePromptTokenCount
               ? getUsageOutputTokenCountForPromptEstimate({
@@ -8009,9 +8032,7 @@ export class LlmChat {
             // Mirror to the global telemetry only when wired — subagents
             // pass `telemetryService=undefined` to keep their context usage
             // out of the main session's UI counters.
-            this.telemetryService?.setLastPromptTokenCount(
-              lastPromptTokenCount,
-            );
+            this.telemetryService?.setLastPromptTokenCount(reportedCount);
             // Always mirror onto the chat — including zero — so a later
             // /context in this session cannot keep another session's cache
             // hit, and route retain/restore has a per-chat source (#12047).
@@ -8661,9 +8682,14 @@ export class LlmChat {
         ),
       );
       if (snapshots.length > 0) {
-        this.lastPromptTokenCount += estimateContentTokens([
+        const extra = estimateContentTokens([
           { role: 'user', parts: snapshots },
         ]);
+        this.lastPromptTokenCount += extra;
+        const prompt = this.countedPrompt;
+        if (prompt && prompt.routeKey === this.tokenCountsRouteKey) {
+          prompt.budgetTokens += extra;
+        }
         this.telemetryService?.setLastPromptTokenCount(
           this.lastPromptTokenCount,
         );
