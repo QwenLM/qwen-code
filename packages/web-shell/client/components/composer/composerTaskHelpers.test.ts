@@ -15,6 +15,7 @@ import {
   formatComposerTaskDuration,
   formatShellTaskSummary,
   getComposerTaskTitle,
+  isActiveBackgroundTask,
   isBackgroundChipTask,
   requiresStopConfirmation,
 } from './composerTaskHelpers';
@@ -194,6 +195,9 @@ describe('composerTaskHelpers', () => {
     expect(
       isBackgroundChipTask(makeAgent({ isBackgrounded: true, isIdle: true })),
     ).toBe(true);
+    expect(
+      isActiveBackgroundTask(makeAgent({ isBackgrounded: true, isIdle: true })),
+    ).toBe(false);
     expect(isBackgroundChipTask(makeAgent({ isBackgrounded: true }))).toBe(
       true,
     );

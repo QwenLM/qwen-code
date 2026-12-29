@@ -38,6 +38,26 @@ export function getRemoteRunChipTasks(
   return tasks;
 }
 
+function isBackgroundShellTask(task: ComposerChipTask): boolean {
+  return task.kind === 'shell' && task.isBackgrounded !== false;
+}
+
+export function isBackgroundChipTask(task: ComposerChipTask): boolean {
+  if (task.kind === 'monitor') return true;
+  if (task.kind === 'shell') return isBackgroundShellTask(task);
+  if (task.kind === 'agent' || task.kind === 'workflow') {
+    return task.isBackgrounded === true;
+  }
+  return false;
+}
+
+export function isActiveBackgroundTask(task: ComposerChipTask): boolean {
+  return (
+    isBackgroundChipTask(task) &&
+    !(task.kind === 'agent' && task.isIdle === true)
+  );
+}
+
 /**
  * Tasks that belong to THIS session's live background state — what the
  * composer chip row draws from and the environment panel lists.
@@ -53,7 +73,7 @@ export function isComposerTask(
   task: DaemonSessionTaskWithWorkflowStatus,
 ): task is Exclude<DaemonSessionTaskWithWorkflowStatus, { kind: 'agent' }> {
   if (task.kind === 'agent') return false;
-  if (task.kind === 'shell') return task.isBackgrounded !== false;
+  if (task.kind === 'shell') return isBackgroundShellTask(task);
   return !(task.kind === 'workflow' && task.isHistorical === true);
 }
 
@@ -93,8 +113,7 @@ function chipKindFor(
     // (it is retained for the whole session), so it gets no chip: it would pin
     // a stale count. It stays in the environment panel's subagents section.
     return includeAgents &&
-      task.isBackgrounded === true &&
-      !task.isIdle &&
+      isActiveBackgroundTask(task) &&
       task.status === 'running'
       ? 'agent'
       : undefined;

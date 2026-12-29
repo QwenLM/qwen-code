@@ -253,6 +253,9 @@ it('does not warn for empty scope or expose a hidden workspace failure', async (
   const { host, render, cleanup } = await mountTasks(data);
   ctx.onTestFinished(cleanup);
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('/b');
+  expect(host.querySelectorAll('[data-running-task]').length).toBeGreaterThan(
+    0,
+  );
   await render(0, new Set(['/b']));
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
@@ -312,9 +315,42 @@ it.each([
     new AbortController().signal,
   );
   expect(result.rows).toEqual([]);
-  expect(result.missing).toEqual(kind === 'backgroundTurn' ? [] : ['/a']);
+  expect(result.missing).toEqual(
+    ['duplicate', 'workspace', 'unknown'].includes(kind) ? ['/a'] : [],
+  );
   if (kind !== 'backgroundTurn')
     expect(client.sessionWorkflowTasks).not.toHaveBeenCalled();
+});
+
+it('skips out-of-scope standalone and voice activity without flagging missing data', async () => {
+  for (const sourceType of ['standalone', 'qwen-live']) {
+    const { client } = fixture();
+    const originalStatus = vi
+      .mocked(client.sessionStatus)
+      .getMockImplementation();
+    vi.mocked(client.sessionStatus).mockImplementation(async (sessionId) => {
+      if (sessionId !== 'a') return originalStatus!(sessionId);
+      return {
+        sessionId: 'a',
+        workspaceCwd: '/a',
+        sourceType,
+        hasActivePrompt: true,
+        hasRunningBackgroundTasks: true,
+      };
+    });
+    const result = await loadRunningTasks(
+      client,
+      workspaces,
+      new AbortController().signal,
+    );
+    expect(result.missing).toEqual([]);
+    expect(result.rows.map((row) => row.task.id).sort()).toEqual([
+      'agent-1',
+      'monitor-1',
+      'shell-1',
+    ]);
+    expect(client.sessionWorkflowTasks).toHaveBeenCalledExactlyOnceWith('b');
+  }
 });
 
 it('keeps confirmed rows, skips idle sessions, rejects ambiguous or mismatched owners', async () => {

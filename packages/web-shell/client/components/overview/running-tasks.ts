@@ -10,7 +10,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { resolveBatchChunkLimit } from '../../session-catalog/workspace-session-live-state';
-import { isBackgroundChipTask } from '../composer/composerTaskHelpers';
+import { isActiveBackgroundTask } from '../composer/composerTaskHelpers';
 import { scheduledRunTaskId } from '../sidebar/scheduled-task-session-groups';
 import { isLiveVoiceCard, type SessionIdentity } from './overview-model';
 
@@ -30,14 +30,28 @@ export type RunningRow = SessionIdentity & {
     | { kind: 'scheduled'; id: string; status: 'running' };
 };
 
+function isOwnerScope(session: {
+  sessionId: string;
+  workspaceCwd: string;
+  sourceType?: string;
+  sourceId?: string;
+}) {
+  return session.sourceType !== 'standalone' && !isLiveVoiceCard(session);
+}
+
+function isSameOwner(
+  session: { sessionId: string; workspaceCwd: string },
+  owner: SessionIdentity,
+) {
+  return (
+    session.sessionId === owner.sessionId &&
+    session.workspaceCwd === owner.workspaceCwd
+  );
+}
+
 export async function readOwner(client: TaskClient, owner: SessionIdentity) {
   const session = await client.sessionStatus(owner.sessionId);
-  if (
-    session.sessionId !== owner.sessionId ||
-    session.workspaceCwd !== owner.workspaceCwd ||
-    session.sourceType === 'standalone' ||
-    isLiveVoiceCard(session)
-  )
+  if (!isSameOwner(session, owner) || !isOwnerScope(session))
     throw new Error('Session owner changed');
   return session;
 }
@@ -60,8 +74,7 @@ export async function readTasks(client: TaskClient, sessionId: string) {
       return false;
     }
     return (
-      isBackgroundChipTask(task) &&
-      !(task.kind === 'agent' && task.isIdle) &&
+      isActiveBackgroundTask(task) &&
       (task.kind !== 'workflow' ||
         (!task.isHistorical &&
           (!task.parentSessionId || task.parentSessionId === sessionId)))
@@ -148,8 +161,13 @@ export async function loadRunningTasks(
         continue;
       }
       try {
-        const session = await readOwner(client, owner);
+        const session = await client.sessionStatus(sessionId);
         if (signal.aborted) return;
+        if (!isSameOwner(session, owner)) {
+          missing.add(workspaceCwd);
+          continue;
+        }
+        if (!isOwnerScope(session)) continue;
         const name = session.displayName?.trim() || sessionId;
         const scheduled =
           session.sourceType === 'scheduled_task'
