@@ -193,7 +193,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                             .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
                             .thenAccept(verified -> {
                                 context(lease, session, true);
-                                assertHeld(context);
+                                ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true);
                             }).exceptionally(error -> { throw acquireUncertain(error); });
                 } catch (RuntimeException error) {
                     throw acquireUncertain(error);
@@ -264,7 +264,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 if (external(context) && context.session().getState() != RuntimeSessionRecord.State.READY) {
                     throw WorkspaceExecutionStore.unavailable();
                 }
-                assertHeld(context);
+                assertHeldForDispatch(context);
                 if (v3(reference)) {
                     captureContext = requireWorkerCapture(context);
                 }
@@ -317,7 +317,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             Map<String, Object> payload, Map<String, Object> capture) {
         Context context;
         try {
-            context = requireOwnedWorkspace(lease, session);
+            context = requireOwnedContext(lease, session);
+            assertHeldForDispatch(context);
         } catch (RuntimeException error) {
             return CompletableFuture.completedFuture(
                     Map.of("state", "settled", "result", refusedBeforeDispatch(error, true)));
@@ -874,7 +875,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
                 return installAndActivate(context);
-            }).thenRun(() -> assertHeld(context));
+            }).thenRun(() -> ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true));
         }
         return reclaimLocalMount(context);
     }
@@ -898,6 +899,21 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             ownership.claim(context.binding(), context.session());
         }
         return CompletableFuture.completedFuture(null);
+    }
+
+    private void assertHeldForDispatch(Context context) {
+        try {
+            assertHeld(context);
+        } catch (RuntimeBrokerException refusal) {
+            if (!external(context) || refusal.getStatusCode() != 503 || !refusal.isRetryable()
+                    || !"tenant_guard_contended".equals(refusal.getCode())) {
+                throw refusal;
+            }
+            // A new holder can race the pre-claim check. The dispatch is now
+            // authorized, so recheck only ownership, never replay worker I/O.
+            // Allow one more bounded wait on the existing placement row.
+            assertHeld(context);
+        }
     }
 
     private void assertHeld(Context context) {

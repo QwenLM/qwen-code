@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -14,5 +15,10 @@ class ExternalWorkspaceOwnershipMySqlIT extends ExternalWorkspaceOwnershipTest {
     @Override
     DataSource source() {
         return mysql.initializedSource();
+    }
+
+    @Test
+    void externalPredicatesBoundTenantPlacementWait() throws Exception {
+        verifyPlacementPredicateTimeouts();
     }
 }

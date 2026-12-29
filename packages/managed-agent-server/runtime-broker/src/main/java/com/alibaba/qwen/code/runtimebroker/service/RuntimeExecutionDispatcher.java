@@ -227,6 +227,12 @@ final class RuntimeExecutionDispatcher {
                 && !prepared.isCancelRequested()) {
             throw conflict("runtime_execution_conflict", "Deferred execution requires its original payload");
         }
+        // A retryable guard refusal must leave the reservation unclaimed. Once
+        // EXECUTING, an exception means an uncertain outcome, not a safe retry.
+        if (!prepared.isCancelRequested() && prepared.getState() == ToolExecutionRecord.State.PREPARED
+                && WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())) {
+            bindingRepository.awaitExternalPlacement(context.binding().getRequest().getScope().getTenantId());
+        }
         track(prepared, () -> dispatch(context, prepared, payload, grant, verifiedPayload, externalChannelId));
     }
 

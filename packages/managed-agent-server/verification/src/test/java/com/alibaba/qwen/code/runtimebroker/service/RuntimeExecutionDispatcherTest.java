@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1539,6 +1540,38 @@ class RuntimeExecutionDispatcherTest {
         return executor;
     }
 
+    @Test
+    void externalFilePlacementContentionLeavesTheSameReservationRetryable() {
+        var fixture = new Fixture();
+        var request = new RuntimeProvisionRequest(fixture.session.getScope(), "harness", "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        when(fixture.prepared.getReference()).thenReturn(Map.of("dispatchMode", "deferred"));
+        Map<String, Object> payload = Map.of("toolName", "read_file", "input", Map.of());
+        when(fixture.transport.execute(eq(fixture.lease), eq(fixture.session), any(), eq(payload)))
+                .thenReturn(fixture.answer);
+
+        assertRetryableBeforeClaim(fixture, payload, null);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload);
+        fixture.answer.complete(Fixture.RESULT);
+
+        verify(fixture.transport).execute(eq(fixture.lease), eq(fixture.session), any(), eq(payload));
+        verify(fixture.state).settleExecution(fixture.executing, Fixture.RESULT);
+    }
+
+    private static void assertRetryableBeforeClaim(Fixture fixture, Map<String, Object> payload,
+            com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant grant) {
+        when(fixture.prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        var refusal = new RuntimeBrokerException(503, "tenant_guard_contended", "retry", true);
+        doThrow(refusal).doNothing().when(fixture.bindings).awaitExternalPlacement("tenant");
+        assertEquals(refusal, assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, grant)));
+        verifyNoInteractions(fixture.executions, fixture.transport, fixture.state);
+        when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenAnswer(call -> {
+            when(fixture.prepared.getState()).thenReturn(ToolExecutionRecord.State.DISPATCHING);
+            return fixture.prepared;
+        });
+    }
+
     private static final class Fixture {
         private static final Duration LEASE = Duration.ofSeconds(60);
         private static final Map<String, Object> REFERENCE = Map.of("sessionId", "runtime");
@@ -1549,6 +1582,7 @@ class RuntimeExecutionDispatcherTest {
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
         private final RuntimeSessionRepository sessions = mock(RuntimeSessionRepository.class);
+        private final RuntimeBindingRepository bindings = mock(RuntimeBindingRepository.class);
         private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
         private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         private final ScheduledExecutorService renewalScheduler = mock(ScheduledExecutorService.class);
@@ -1565,7 +1599,6 @@ class RuntimeExecutionDispatcherTest {
 
         private Fixture() {
             var registry = mock(RuntimeBindingRegistry.class);
-            var bindings = mock(RuntimeBindingRepository.class);
             var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                     WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
             when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, "harness", "local"));
@@ -1664,6 +1697,7 @@ class RuntimeExecutionDispatcherTest {
         when(fixture.transport.executeV3(eq(fixture.lease), eq(fixture.session), eq(reference),
                 eq(payload), any())).thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled", "result", result)));
 
+        assertRetryableBeforeClaim(fixture, payload, grant);
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, grant);
 
         verify(fixture.transport).executeV3(eq(fixture.lease), eq(fixture.session), eq(reference), eq(payload), any());
