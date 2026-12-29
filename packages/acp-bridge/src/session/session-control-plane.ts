@@ -14592,23 +14592,28 @@ export function createSessionControlPlane(
               p.number === bound.number &&
               canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(bound.url),
           );
+          const source = resolveMetadataPrSource(known?.source, bound.source);
+          const role = (bound.role ?? known?.role) as SessionPrInfo['role'];
+          const dependsOnPrs =
+            (source === 'create' || source === 'worktree') &&
+            role !== 'review' &&
+            role !== 'verify'
+              ? known?.dependsOnPrs
+              : undefined;
           entry.prs = [
             ...existing.filter((p) => p.number !== bound.number),
             {
               number: bound.number,
-              url: bound.url,
-              source: resolveMetadataPrSource(known?.source, bound.source),
+              url: dependsOnPrs && known ? known.url : bound.url,
+              source,
               ...((bound.state ?? known?.state)
                 ? {
                     state: (bound.state ??
                       known?.state) as SessionPrInfo['state'],
                   }
                 : {}),
-              ...((bound.role ?? known?.role)
-                ? {
-                    role: (bound.role ?? known?.role) as SessionPrInfo['role'],
-                  }
-                : {}),
+              ...(role ? { role } : {}),
+              ...(dependsOnPrs ? { dependsOnPrs } : {}),
               // The issue and activity snapshots are daemon-derived, never client-bound.
               ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
@@ -14716,6 +14721,11 @@ export function createSessionControlPlane(
         right: SessionPrInfo['activity'],
       ): boolean =>
         JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+      const sameDependencies = (
+        left: SessionPrInfo['dependsOnPrs'],
+        right: SessionPrInfo['dependsOnPrs'],
+      ): boolean =>
+        JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
       const unchanged =
         current.length === next.length &&
         current.every(
@@ -14724,7 +14734,8 @@ export function createSessionControlPlane(
             p.url === next[index]!.url &&
             p.state === next[index]!.state &&
             sameActivity(p.activity, next[index]!.activity) &&
-            sameIssueList(p.issues, next[index]!.issues),
+            sameIssueList(p.issues, next[index]!.issues) &&
+            sameDependencies(p.dependsOnPrs, next[index]!.dependsOnPrs),
         );
       entry.prs = next;
       recordSessionPrWrite(entry, 'persisted');

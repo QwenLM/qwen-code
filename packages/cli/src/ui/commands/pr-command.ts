@@ -114,13 +114,13 @@ export const prCommand: SlashCommand = {
     const sessionId = config.getSessionId();
     const input = args.trim();
     const usage = t(
-      'Usage: /pr [number | url | ~number | unbind <number | url>]',
+      'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
     const invalidReference = {
       type: 'message',
       messageType: 'error',
       content: t(
-        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+        'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
       ),
     } as const;
 
@@ -166,14 +166,13 @@ export const prCommand: SlashCommand = {
 
     if (/^depends(?:\s|$)/.test(input)) {
       const [, delivery, upstream, extra] = input.split(/\s+/);
-      const hint = '/pr depends <delivery-url> <upstream-url|clear>';
-      if (!delivery || !upstream || extra)
-        return { ...invalidReference, content: hint };
+      if (!delivery || !upstream || extra) return invalidReference;
       const state = await resolveArchiveState(sessionService, sessionId);
       const failed = {
-        ...invalidReference,
-        content: `${t('Could not read the PR bindings for this session.')}\n${hint}`,
-      };
+        type: 'message',
+        messageType: 'error',
+        content: `${t('Could not read the PR bindings for this session.')}\n${usage}`,
+      } as const;
       if (state === 'unresolved') return failed;
       try {
         const pr = await setSessionPrDependency(
@@ -181,11 +180,7 @@ export const prCommand: SlashCommand = {
           delivery,
           upstream === 'clear' ? null : upstream,
         );
-        if (!pr)
-          return {
-            ...invalidReference,
-            content: `${invalidReference.content}\n${hint}`,
-          };
+        if (!pr) return invalidReference;
         try {
           sessionService.emitSessionPrBound(sessionId, {
             number: pr.number,

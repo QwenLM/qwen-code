@@ -191,6 +191,30 @@ describe('prCommand', () => {
     expect(mocks.upsertSessionPrs).not.toHaveBeenCalled();
   });
 
+  it('distinguishes malformed depends syntax from unreadable storage', async () => {
+    const { context } = createContext();
+    const malformed = await prCommand.action?.(context, 'depends only-one');
+    expect(malformed).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: expect.stringContaining('Invalid PR reference'),
+    });
+    expect(mocks.setSessionPrDependency).not.toHaveBeenCalled();
+
+    mocks.setSessionPrDependency.mockRejectedValueOnce(
+      new Error('Session PR sidecar is invalid'),
+    );
+    const corrupt = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} clear`,
+    );
+    expect(corrupt).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: expect.stringContaining('Could not read the PR bindings'),
+    });
+  });
+
   it('rejects an invalid reference', async () => {
     const { context } = createContext();
     const result = await prCommand.action?.(context, 'not-a-pr');

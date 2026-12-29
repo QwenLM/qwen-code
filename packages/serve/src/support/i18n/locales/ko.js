@@ -1544,12 +1544,12 @@ export default {
   'No managed auto-memory entries matched: {{query}}':
     '일치하는 관리 자동 메모리 항목이 없습니다: {{query}}',
   'Bind a GitHub pull request to this session': '이 세션에 GitHub PR 연결',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': '이 세션에 연결된 PR이 없습니다.',
   'Bound PRs: {{list}}': '연결된 PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh를 통해 PR #{{number}}을(를) 확인할 수 없습니다. 대신 전체 PR URL을 전달하세요.',
   'Bound PR #{{number}} to this session: {{url}}':

@@ -1450,21 +1450,36 @@ function mergeSummaryPrs(
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;
     consumedLive.add(p.number);
-    ordered.push(
-      samePr
-        ? {
-            ...liveEntry,
-            ...(p.state ? { state: p.state } : {}),
-            ...(p.activity ? { activity: p.activity } : {}),
-            ...(p.issues ? { issues: p.issues } : {}),
-            // Daemon-derived like activity and issues: the sweep writes them
-            // to the sidecar only, so a live binding that never carried them
-            // must still publish what the sweep learned.
-            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
-            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
-          }
-        : p,
-    );
+    if (samePr) {
+      const liveBase = { ...liveEntry };
+      delete liveBase.dependsOnPrs;
+      const effectiveSource = liveEntry.source ?? p.source;
+      const includeDependencies =
+        p.dependsOnPrs !== undefined &&
+        (effectiveSource === 'create' || effectiveSource === 'worktree') &&
+        liveEntry.role !== 'review' &&
+        liveEntry.role !== 'verify';
+      ordered.push({
+        ...liveBase,
+        ...(includeDependencies
+          ? {
+              dependsOnPrs: p.dependsOnPrs,
+              url: p.url,
+              ...(liveEntry.source ? {} : { source: effectiveSource }),
+            }
+          : {}),
+        ...(p.state ? { state: p.state } : {}),
+        ...(p.activity ? { activity: p.activity } : {}),
+        ...(p.issues ? { issues: p.issues } : {}),
+        // Daemon-derived like activity and issues: the sweep writes them
+        // to the sidecar only, so a live binding that never carried them
+        // must still publish what the sweep learned.
+        ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+        ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
+      });
+    } else {
+      ordered.push(p);
+    }
   }
   for (const liveEntry of live) {
     // Gate on the PERSISTED size: eviction only happens at the cap, so

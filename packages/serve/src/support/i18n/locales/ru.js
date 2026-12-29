@@ -1219,12 +1219,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':

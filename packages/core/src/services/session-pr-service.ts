@@ -675,19 +675,25 @@ export function setSessionPrDependency(
     const upstream =
       upstreamUrl === null ? undefined : dependencyNumber(upstreamUrl);
     if (!number || (upstreamUrl !== null && !upstream)) return undefined;
-    const prs = await readSessionPrs(filePath);
-    if (!prs) return undefined;
+    const read = await readSessionPrsDetailed(filePath);
+    if (read.status === 'invalid') {
+      throw new Error('Session PR sidecar is invalid');
+    }
+    if (read.status === 'absent') return undefined;
+    const prs = read.prs;
+    const canonicalDeliveryUrl = canonicalSessionPrUrl(deliveryUrl);
     const matches = prs.filter(
       (pr) =>
         pr.number === number &&
-        pr.url.toLowerCase() === deliveryUrl.toLowerCase(),
+        canonicalSessionPrUrl(pr.url) === canonicalDeliveryUrl,
     );
     const delivery = matches[0];
     if (matches.length !== 1 || !delivery || !isDelivery(delivery))
       return undefined;
-    if (upstream && upstreamUrl)
+    if (upstream && upstreamUrl) {
+      delivery.url = deliveryUrl;
       delivery.dependsOnPrs = [{ number: upstream, url: upstreamUrl }];
-    else delete delivery.dependsOnPrs;
+    } else delete delivery.dependsOnPrs;
     if (!isValidSessionPr(delivery)) return undefined;
     await writeSessionPrs(filePath, prs);
     return delivery;

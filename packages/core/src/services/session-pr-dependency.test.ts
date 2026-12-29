@@ -68,6 +68,20 @@ describe('PR dependency sidecar', () => {
     });
     expect((await readSessionPrs(path))?.at(-1)?.dependsOnPrs).toBeUndefined();
   });
+  it('matches a stored URL variant by canonical identity and writes the canonical input', async () => {
+    await writeSessionPrs(path, [
+      { ...delivery, url: `${delivery.url}/?view=1` },
+      sibling,
+    ]);
+    expect(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    ).toMatchObject({ url: delivery.url, dependsOnPrs: [upstream] });
+    expect(await readSessionPrs(path)).toEqual([
+      { ...delivery, dependsOnPrs: [upstream] },
+      sibling,
+    ]);
+  });
+
   it('rejects unsafe input, same-number substitutions, review and self', async () => {
     for (const url of [
       delivery.url,
@@ -106,9 +120,9 @@ describe('PR dependency sidecar', () => {
       { ...sibling, dependsOnPrs: [upstream] },
     ]);
     await writeFile(path, '{');
-    expect(
-      await setSessionPrDependency(path, delivery.url, null),
-    ).toBeUndefined();
+    await expect(
+      setSessionPrDependency(path, delivery.url, null),
+    ).rejects.toThrow('Session PR sidecar is invalid');
     expect(await readSessionPrs(path)).toBeNull();
   });
 

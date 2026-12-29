@@ -1632,12 +1632,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':

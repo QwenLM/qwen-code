@@ -1173,12 +1173,12 @@ export default {
     'Nenhuma entrada de memória automática gerenciada correspondeu: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular um pull request do GitHub a esta sessão',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Uso: /pr [número | url | ~número | unbind <número | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'Nenhum PR vinculado a esta sessão.',
   'Bound PRs: {{list}}': 'PRs vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Não foi possível resolver o PR #{{number}} via gh. Informe a URL completa do PR.',
   'Bound PR #{{number}} to this session: {{url}}':

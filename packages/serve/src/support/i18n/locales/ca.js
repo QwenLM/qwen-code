@@ -1247,12 +1247,12 @@ export default {
     'Cap entrada de memòria automàtica gestionada coincideix: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincula una pull request de GitHub a aquesta sessió',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ús: /pr [número | url | ~número | unbind <número | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'Cap PR vinculat a aquesta sessió.',
   'Bound PRs: {{list}}': 'PR vinculats: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No s’ha pogut resoldre el PR #{{number}} mitjançant gh. Indiqueu l’URL complet del PR.',
   'Bound PR #{{number}} to this session: {{url}}':

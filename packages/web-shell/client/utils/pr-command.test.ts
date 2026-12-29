@@ -331,7 +331,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Bound PRs: #10 (open), #20 (merged), #30 https://github.com/o/r/pull/30 → https://github.com/other/r/pull/10\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+      'Bound PRs: #10 (open), #20 (merged), #30 https://github.com/o/r/pull/30 → https://github.com/other/r/pull/10\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
@@ -349,7 +349,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resEmpty.message).toBe(
-      'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+      'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
 
     const broken = createHarness({ statusError: new Error('disk fail') });
@@ -362,7 +362,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resErr.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
 
     const corrupt = createHarness();
@@ -379,7 +379,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resCorrupt.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
 
     // Explicit `/pr <number | url>` recovers a corrupt sidecar (matching CLI
@@ -504,7 +504,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+      'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
     expect(h.sessionStatus).not.toHaveBeenCalled();
     expect(h.workspaceByCwd).not.toHaveBeenCalled();

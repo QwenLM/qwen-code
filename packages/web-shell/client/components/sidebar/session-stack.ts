@@ -25,12 +25,12 @@ function dependencyKey(
   if (
     !session.workspaceCwd ||
     typeof pr?.url !== 'string' ||
-    !pr.url.startsWith('https://')
+    !/^https:\/\//i.test(pr.url)
   )
     return undefined;
   const ref = canonicalPrUrl(pr.url);
-  if (!ref || ref.url !== pr.url || ref.number !== pr.number) return undefined;
-  return `${session.workspaceCwd}\u0000${pr.url.toLowerCase()}`;
+  if (!ref || ref.number !== pr.number) return undefined;
+  return `${session.workspaceCwd}\u0000${ref.url.toLowerCase()}`;
 }
 
 /**

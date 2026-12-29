@@ -10,9 +10,11 @@
 
 `SessionPr`、`SessionPrInfo` 和 `DaemonSessionPrInfo` 在下游绑定上携带 `dependsOnPrs?: readonly { number: number; url: string }[]`。采用规范 HTTPS pull URL（主机、所有者、仓库及正整数编号），身份不区分大小写，禁止凭据与查询参数。A2 为每条交付写一个上游，不设置会话默认值。
 
-`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定。拒绝 review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑保留，切换仓库不继承。ACP 对账以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
+`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定，并按规范 PR 身份匹配已存绑定。拒绝 review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑保留，切换仓库不继承。ACP 对账及目录摘要以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
 
 Web Shell 主聊天和分栏将 `depends` 交给内置 CLI，不尝试元数据重绑。Web Shell `session-stack.ts` 在同工作区索引符合条件的 PR 归属。唯一匹配才产生 Stack 边，绝不按裸编号回退。沿用现有防环机制。目录不完整可能缺边。
+
+本片不扩展托管 Managed 的 Java `WebShellSessionPr` 记录。其容忍并丢弃该可选字段，因此托管会话在后续同步该镜像记录前不展示显式依赖边。
 
 ## 验收与开放问题
 

@@ -1199,12 +1199,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':

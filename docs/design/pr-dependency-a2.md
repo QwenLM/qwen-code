@@ -10,9 +10,11 @@
 
 `SessionPr`, `SessionPrInfo` and `DaemonSessionPrInfo` carry `dependsOnPrs?: readonly { number: number; url: string }[]` on the downstream binding. Use canonical HTTPS pull URLs (host, owner, repository and positive number), case-insensitive identity, no credentials or query. A2 writes one upstream per delivery, not a session-wide default.
 
-`/pr depends <delivery-url> <upstream-url|clear>` updates only an existing create/worktree binding under the core sidecar lock. Reject review/verify, self, ambiguous or missing delivery and unreadable storage. Never create or replace a binding. `/pr` lists edges. Ignore malformed dependency metadata without losing unrelated bindings. Rebinding the same PR preserves it; switching repositories does not. ACP reconciliation takes dependencies from disk, including clears, not from GitHub snapshot recency.
+`/pr depends <delivery-url> <upstream-url|clear>` updates only an existing create/worktree binding under the core sidecar lock, matching stored bindings by canonical PR identity. Reject review/verify, self, ambiguous or missing delivery and unreadable storage. Never create or replace a binding. `/pr` lists edges. Ignore malformed dependency metadata without losing unrelated bindings. Rebinding the same PR preserves it; switching repositories does not. ACP reconciliation and catalog summaries take dependencies from disk, including clears, not from GitHub snapshot recency.
 
 Web Shell main and split chats forward `depends` to the built-in CLI instead of attempting a metadata rebind. Web Shell `session-stack.ts` indexes eligible PR owners in the same workspace. Only one matching owner contributes a stack edge; no number-only fallback. The existing cycle guard still applies. Partial catalogs may omit edges.
+
+The hosted Managed Java `WebShellSessionPr` record is not extended in this slice. It tolerates and drops the optional field during its round trip, so managed-hosted sessions omit explicit edges until a follow-up updates that twin.
 
 ## Acceptance and open questions
 

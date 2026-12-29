@@ -70,6 +70,15 @@ describe('exact PR dependencies', () => {
       'parent',
     ]);
   });
+  it('matches an owner binding stored with an equivalent URL variant', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [{ ...upstream, url: `${upstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('ignores ambiguous owners and non-delivery children', () => {
     const parent = session('parent', { prs: [upstream] });
     expect(
