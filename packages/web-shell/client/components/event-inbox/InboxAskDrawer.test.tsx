@@ -69,6 +69,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  window.history.replaceState(null, '', '/');
 });
 
 const inboxBusyError = () =>
@@ -406,6 +407,7 @@ describe('InboxAskDrawer', () => {
               sessionId: 'sess-untrusted',
               summary: 'Untrusted workspace event',
               occurredAt: T0,
+              eventNumber: 77,
             },
           ],
           groups: [
@@ -436,6 +438,7 @@ describe('InboxAskDrawer', () => {
     const { onClose } = renderDrawer({
       client: client as unknown as DaemonClient,
       workspaces: TRUSTED_WORKSPACES,
+      allowNumberLink: true,
     });
 
     fireEvent.change(screen.getByTestId('inbox-ask-input'), {
@@ -449,7 +452,18 @@ describe('InboxAskDrawer', () => {
     const eventNode = screen.getByTestId('inbox-ask-event-evt-untrusted');
     expect(eventNode.tagName).toBe('DIV');
     expect(eventNode.textContent).toContain('Untrusted workspace event');
-    expect(screen.getByTestId('inbox-ask-action-act-untrusted')).toBeTruthy();
+    expect(
+      within(eventNode.parentElement!).getByRole('button', {
+        name: 'Copy number E77',
+      }),
+    ).toBeTruthy();
+    const actionCard = screen.getByTestId('inbox-ask-action-act-untrusted');
+    expect(
+      within(actionCard).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    expect(
+      within(actionCard).queryByRole('button', { name: 'Copy link E77' }),
+    ).toBeNull();
     expect(
       screen.queryByTestId('inbox-ask-action-inspect-act-untrusted'),
     ).toBeNull();
@@ -786,5 +800,74 @@ describe('InboxAskDrawer', () => {
       (screen.getByTestId('inbox-ask-model') as HTMLSelectElement).value,
     ).toBe('model-c');
     expect(clientB.analyzeInbox).not.toHaveBeenCalled();
+  });
+
+  it('shows copyable numbers on numbered sources and in the read-only preview header', async () => {
+    window.history.replaceState(null, '', '/event-inbox');
+    const analysis = makeAnalysis({
+      events: [{ ...makeAnalysis().events[0]!, eventNumber: 77 }],
+      groups: [
+        {
+          title: 'Numbered issue',
+          reason: 'Inspect the original event',
+          disposition: 'human',
+          eventIds: ['evt-1'],
+        },
+      ],
+      actions: [
+        {
+          actionId: 'act-inspect',
+          kind: 'escalate_human',
+          risk: 'high',
+          title: 'Review numbered issue',
+          reason: 'Inspect the original event',
+          workspaceId: 'ws-alpha',
+          sessionId: 'sess-7',
+          eventId: 'evt-1',
+          eventVersion: 'v1',
+          executable: false,
+        },
+      ],
+    });
+    const client = makeClient({
+      analyzeInbox: vi.fn().mockResolvedValue(analysis),
+    });
+    const { rerenderDrawer } = renderDrawer({
+      client: client as unknown as DaemonClient,
+      workspaces: TRUSTED_WORKSPACES,
+      allowNumberLink: true,
+    });
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Show numbered source' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    const actionCard = await screen.findByTestId(
+      'inbox-ask-action-act-inspect',
+    );
+    expect(
+      within(actionCard).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    const eventRow = await screen.findByTestId('inbox-ask-event-evt-1');
+    expect(
+      within(eventRow.parentElement!).getByRole('button', {
+        name: 'Copy number E77',
+      }),
+    ).toBeTruthy();
+    fireEvent.click(eventRow);
+    await screen.findByText('Readonly session transcript body');
+    const header = screen.getByTestId('inbox-source-back').parentElement!;
+    expect(
+      within(header).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    expect(
+      within(header).getByRole('button', { name: 'Copy link E77' }),
+    ).toBeTruthy();
+    rerenderDrawer({ allowNumberLink: false });
+    expect(
+      within(header).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    expect(
+      within(header).queryByRole('button', { name: 'Copy link E77' }),
+    ).toBeNull();
   });
 });

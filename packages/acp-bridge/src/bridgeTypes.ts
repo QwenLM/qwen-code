@@ -427,6 +427,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Suppress initial startup event-bus publishes so `lastEventId` stays 0 pre-prompt. */
+  suppressStartupEvents?: boolean;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
   /** Per-session automatic memory policy ('default' or 'off'). */
@@ -458,10 +460,10 @@ export interface BridgeSpawnRequest {
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
    * Start commit captured at creation for a plain session (no branch/worktree
-   * meta), set by the daemon route before spawn. The change overview's commit
-   * fallback scopes its window to `<baseCommit>..HEAD`.
+   * meta), set by the daemon route before spawn. `null` indicates the caller
+   * already resolved that no HEAD commit exists so the bridge skips probing.
    */
-  baseCommit?: string;
+  baseCommit?: string | null;
   /**
    * Optional caller-supplied session id. When provided, the agent uses this
    * id instead of generating a random UUID. Must be validated at the route
@@ -640,6 +642,8 @@ export interface BridgeRestoreSessionRequest {
   promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
+  /** Hold recovered-shell report markers until the caller confirms delivery. */
+  deferShellAck?: boolean;
   /** Load response projection for durable replay; defaults to full. */
   compactedReplayMode?: LiveReplayMode;
   /** Keep inherited fork records as model context without replaying them. */
@@ -1543,6 +1547,8 @@ export interface CloseSessionOpts {
    * the close attempt ultimately fails.
    */
   requireAgentClose?: boolean;
+  /** The remote copy already includes the title from the verified transcript. */
+  skipTitleReanchor?: boolean;
   /**
    * Require a durable close acknowledgement before deleting session data.
    * A timed-out caller leaves the close running on its original channel.
@@ -2289,6 +2295,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   loadSession(req: BridgeRestoreSessionRequest): Promise<BridgeRestoredSession>;
 
+  /** Confirm a deferred load delivered its recovered-shell notices. */
+  ackRecoveredShells?(sessionId: string): Promise<void>;
+
   /**
    * Resume an existing persisted session without requesting history replay.
    * Returns `attached: true` when the requested session is already live in
@@ -2559,6 +2568,21 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * `SessionNotFoundError` when the id is unknown.
    */
   getSessionEventEpoch(sessionId: string): string;
+
+  /** True when the live session was freshly spawned and has not yet admitted a prompt. */
+  isFreshZeroTurnSession?(sessionId: string): boolean;
+
+  /**
+   * Wait for the ACP child's first outbound LLM request dispatch timestamp
+   * (epoch ms) for `(sessionId, promptId)`, resolving `undefined` on prompt
+   * settlement, abort, or timeout without waiting for the first LLM token.
+   */
+  waitForPromptLlmDispatch?(
+    sessionId: string,
+    promptId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<number | undefined>;
 
   /**
    * Return the original event cursor for an admitted prompt. Retries must use

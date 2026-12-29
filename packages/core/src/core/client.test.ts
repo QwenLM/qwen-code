@@ -55,6 +55,7 @@ import {
 } from './contentGenerator.js';
 import { BaseLlmClient } from './baseLlmClient.js';
 import { MemoryManager } from '../memory/manager.js';
+import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
 import { LlmChat, userContentPushSnapshotKey } from './llm-chat.js';
@@ -7964,7 +7965,7 @@ Other open files:
         });
         return new Promise(() => {});
       });
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
       mockTurnRunFn.mockImplementation(() =>
         (async function* () {
           yield { type: 'content', value: 'Hello' };
@@ -10107,7 +10108,7 @@ Other open files:
 
     /** Makes the tool-call cap trip on the first stream event. */
     const tripToolCallCap = () =>
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
     const loopTurn = (promptId: string) => {
       mockTurnRunFn.mockReturnValue(textTurn('looping'));
       return run([{ text: 'trigger a loop' }], promptId, {
@@ -13615,7 +13616,7 @@ Other open files:
 
       it('fires the final MessageDisplay flush when the tool-call cap trips mid-stream', async () => {
         const mockMessageBus = displayBus();
-        vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+        vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
         mockTurnRunFn.mockReturnValue(textTurn('Hello, world.'));
 
         await run([{ text: 'trigger the cap' }], 'prompt-message-display-cap');
