@@ -986,3 +986,31 @@ describe('shared PR repository parsing', () => {
     },
   );
 });
+
+describe('explicit PR dependency', () => {
+  it('resolves the upstream from dependsOnPrs when both PRs target main', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(deriveSessionStacks([upstream, target]).get('down')).toBeDefined();
+  });
+});

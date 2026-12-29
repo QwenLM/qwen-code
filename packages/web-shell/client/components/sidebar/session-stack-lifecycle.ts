@@ -8,7 +8,12 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { collectStackCandidates, isDelivery, prRepoKey } from './session-stack';
+import {
+  collectStackCandidates,
+  isDelivery,
+  prBindingIdentity,
+  prRepoKey,
+} from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -264,6 +269,44 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   return undefined;
 }
 
+function explicitPrDependency(
+  candidates: readonly StackSession[],
+  target: StackSession,
+): UpstreamEdge | undefined {
+  const targetRefs = deliveryPrs(target).flatMap((pr) =>
+    Array.isArray(pr.dependsOnPrs) && pr.dependsOnPrs.length === 1
+      ? pr.dependsOnPrs
+      : [],
+  );
+  if (targetRefs.length === 0) return undefined;
+  const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
+  for (const upstream of candidates) {
+    for (const pr of deliveryPrs(upstream)) {
+      const identity = prBindingIdentity(pr);
+      if (
+        identity &&
+        targetRefs.some((ref) => prBindingIdentity(ref)?.url === identity.url)
+      ) {
+        matches.push({ upstream, matchedPr: pr });
+      }
+    }
+  }
+  if (matches.length === 1) return matches[0];
+  if (matches.length === 0) return undefined;
+  const unique = new Map(
+    matches.map(({ upstream, matchedPr }) => [
+      `${upstream.sessionId}\u0000${prBindingIdentity(matchedPr)?.url ?? ''}`,
+      { upstream, matchedPr },
+    ]),
+  );
+  if (unique.size === 1) return [...unique.values()][0];
+  return {
+    upstream: lowestId([...new Set(matches.map((m) => m.upstream))]),
+    dependencyOnly: true,
+    dependencyAmbiguous: true,
+  };
+}
+
 function declaredDependencyIds(session: StackSession): string[] {
   const value = session.dependsOnSessionIds;
   if (!Array.isArray(value)) return [];
@@ -295,6 +338,9 @@ function resolveUpstreamEdge(
       session.sessionId !== target.sessionId &&
       session.workspaceCwd === target.workspaceCwd,
   );
+
+  const explicitPr = explicitPrDependency(candidates, target);
+  if (explicitPr) return explicitPr;
 
   if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
     const shortBase = shortBranchName(targetBase);
