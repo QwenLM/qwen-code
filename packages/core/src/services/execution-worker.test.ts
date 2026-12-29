@@ -34,6 +34,29 @@ async function run(
 }
 
 describe('execution worker protocol', () => {
+  it('does not promise to wait for a shell in a disposable worker', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'execution-shell-wait-'));
+    const environment = createExecutionWorkerEnvironment({
+      workspace,
+      outputDirectory: workspace,
+      sessionId: 'shell-wait-test',
+      truncateToolOutputLines: 100,
+      fileReadCacheDisabled: false,
+    });
+    try {
+      const result = await run(environment, 'background', ToolNames.SHELL, {
+        command: 'exit 0',
+        is_background: true,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toContain('Check the status file');
+      expect(result.llmContent).not.toContain('it waits up to 10 minutes');
+    } finally {
+      await environment.dispose();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it.each([undefined, '1'])(
     'does not claim artifact registration with legacy enable override %s',
     async (enableOverride) => {

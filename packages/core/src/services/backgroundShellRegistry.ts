@@ -505,9 +505,12 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
+  private closed = false;
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
-  private notificationCallback: BackgroundShellNotificationCallback | undefined;
+  private notification:
+    | { callback: BackgroundShellNotificationCallback; waitsForExit: boolean }
+    | undefined;
   private statusChangeCallback: BackgroundShellStatusChangeCallback | undefined;
 
   /**
@@ -521,18 +524,24 @@ export class BackgroundShellRegistry {
   }
 
   get hasNotificationCallback(): boolean {
-    return this.notificationCallback !== undefined;
+    return this.notification !== undefined;
+  }
+
+  get waitsForExit(): boolean {
+    return this.notification?.waitsForExit ?? false;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   setNotificationCallback(
     cb: BackgroundShellNotificationCallback | undefined,
+    { waitsForExit = false }: { waitsForExit?: boolean } = {},
   ): void {
-    this.notificationCallback = cb;
-    // Best-effort replay for a transient unbind of THIS instance. No in-tree
-    // caller rebinds a registry that already holds entries — Session and the
-    // TUI hook each bind once against their own Config's fresh registry — so
-    // this serves out-of-tree consumers of the exported class. The terminal
-    // retention cap bounds what can be replayed.
+    this.notification = cb && { callback: cb, waitsForExit };
+    // Replay retained terminal notices that did not have a subscriber when the
+    // shell finished.
     if (!cb) return;
     const replayableEntries = Array.from(this.entries.values())
       .filter((entry) => entry.status !== 'running' && !entry.notified)
@@ -592,6 +601,10 @@ export class BackgroundShellRegistry {
     this.entries.set(entry.shellId, entry);
     this.writeStatusFile(entry);
     this.fireRegister(entry);
+    if (this.closed && entry.status === 'running') {
+      this.cancel(entry.shellId, Date.now());
+      return entry;
+    }
     // Mirror BackgroundTaskRegistry: registration is a status transition
     // (nothing → running) so subscribers that only care about
     // "what's in the registry now" can subscribe to a single callback
@@ -821,7 +834,7 @@ export class BackgroundShellRegistry {
   private emitNotification(entry: ShellTask): void {
     if (entry.notified) return;
 
-    if (!this.notificationCallback) {
+    if (!this.notification) {
       debugLogger.debug(
         `Notification left eligible for shell ${entry.shellId}: no callback registered`,
       );
@@ -897,7 +910,7 @@ export class BackgroundShellRegistry {
     };
 
     try {
-      this.notificationCallback(displayText, xmlParts.join('\n'), meta);
+      this.notification.callback(displayText, xmlParts.join('\n'), meta);
     } catch (error) {
       debugLogger.error(
         `Failed to emit shell notification for shell ${entry.shellId}:`,
@@ -921,25 +934,33 @@ export class BackgroundShellRegistry {
    * is reserved for `abortAll()` / shutdown, where the CLI process is
    * tearing down anyway and there is no settle handler to wait for.
    *
-   * Idempotent: no-op on entries that aren't `running`.
+   * Returns true when it issues the first cancellation request for a running shell.
    */
   requestCancel(
     shellId: string,
     interruptedBy?: ShellTask['interruptedBy'],
-  ): void {
+    reason?: unknown,
+  ): boolean {
     const entry = this.entries.get(shellId);
-    if (!entry || entry.status !== 'running') return;
+    if (
+      !entry ||
+      entry.status !== 'running' ||
+      entry.abortController.signal.aborted
+    ) {
+      return false;
+    }
     if (entry.settlePendingExit) {
       // The child already exited and only stream flush remains. Keep the
       // observed outcome instead of aborting into a cancelled status.
-      return;
+      return false;
     }
-    if (interruptedBy && !entry.abortController.signal.aborted) {
+    if (interruptedBy) {
       entry.interruptedBy = interruptedBy;
       // The recovery notice replaces the generic cancellation notification.
       entry.notified = true;
     }
-    entry.abortController.abort();
+    entry.abortController.abort(reason);
+    return true;
   }
 
   /**
@@ -964,6 +985,17 @@ export class BackgroundShellRegistry {
   settlePendingExits(): void {
     for (const entry of Array.from(this.entries.values())) {
       entry.settlePendingExit?.();
+    }
+  }
+
+  /** End a one-shot run, including spawns still on their way to register. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.settlePendingExits();
+    const endTime = Date.now();
+    for (const { shellId } of this.getAll()) {
+      this.cancel(shellId, endTime);
     }
   }
 

@@ -289,9 +289,11 @@ A one-shot run does not end while work that it started is still going on. When s
 - **Background agents and workflows** are waited for until they are done.
 - **Background shell commands** are waited for until they exit, for at most 10 minutes each. The time starts when the run has nothing else left to do. A command that is still running then is stopped, stderr names it, and the exit code does not change. The model is told to stop servers and watchers before it answers.
 
+Commands that a SessionStart message starts can continue into the user prompt that follows it. Container workers manage their own commands and stop them when the worker exits.
+
 In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
 
-To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or gets its `structured_output` call, it stops its background work at once.
+To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
 
 ### Managed Memory Completion
 

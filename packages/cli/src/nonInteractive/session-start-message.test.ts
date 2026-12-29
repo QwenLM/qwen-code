@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { BackgroundShellRegistry } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { runNonInteractive } from '../nonInteractiveCli.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
@@ -15,11 +16,13 @@ import {
   runWithSessionStartMessage,
 } from './session-start-message.js';
 
+let shells: BackgroundShellRegistry;
 const config = {
   getSessionId: () => 'session',
   getModel: () => 'model',
   getOutputFormat: () => 'text',
   getIncludePartialMessages: () => false,
+  getBackgroundShellRegistry: () => shells,
 } as unknown as Config;
 const settings = {} as LoadedSettings;
 
@@ -55,6 +58,7 @@ describe('runWithSessionStartMessage', () => {
     );
 
   beforeEach(() => {
+    shells = new BackgroundShellRegistry();
     run.mockReset();
     vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -87,7 +91,16 @@ describe('runWithSessionStartMessage', () => {
       ['Hook message', 'session########0'],
       ['Prompt', 'session########1'],
     ]);
-    expect(run.mock.calls[1][4]).toBeUndefined();
+    const abortController = run.mock.calls[0][4]?.shellHandoff?.abortController;
+    expect(abortController).toBeInstanceOf(AbortController);
+    expect(run.mock.calls[1][4]).toEqual({
+      shellHandoff: {
+        phase: 'prompt',
+        abortController,
+        events: [],
+        notifications: [],
+      },
+    });
     expect(process.stdout.write).not.toHaveBeenCalled();
   });
 

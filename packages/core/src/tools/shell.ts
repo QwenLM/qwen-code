@@ -5348,6 +5348,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
         returnDisplay: 'Command cancelled by user.',
       };
     }
+    const registry = this.config.getBackgroundShellRegistry();
+    if (registry.isClosed) {
+      const message = 'The run ended before the background shell could start.';
+      return { llmContent: message, returnDisplay: message };
+    }
 
     // Output goes under the project temp dir (which `ReadFileTool`
     // auto-allows by default), so the LLM can `Read` the captured output
@@ -5443,7 +5448,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const { result: resultPromise, pid } = executionHandle;
 
     if (pid !== undefined) registration.pid = pid;
-    const registry = this.config.getBackgroundShellRegistry();
     // Symmetric with the promote path above: `register` is internally
     // safe today (Map.set + emit), but a throwing subscriber would
     // propagate here and leave the already-spawned child + open output

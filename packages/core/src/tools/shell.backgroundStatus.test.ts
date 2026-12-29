@@ -143,6 +143,17 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     tmpDirs = [];
   });
 
+  it('declines to start a background shell after a one-shot run closes', async () => {
+    registry.close();
+    const result = await shellTool
+      .build({ command: 'echo hello', is_background: true })
+      .execute(new AbortController().signal);
+    expect(result.llmContent).toContain(
+      'The run ended before the background shell could start.',
+    );
+    expect(registry.getAll()).toHaveLength(0);
+  });
+
   it('only blocks intentional sleep for a complete running shell id in this registry', () => {
     const shellId = 'bg_a1b2c3d4';
     const check = (reason: string) =>
@@ -331,11 +342,10 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     });
   });
   it.each([
-    ['a one-shot run', false, true],
-    ['an ACP session', true, false],
-  ])('guides %s', async (_, isAcp, isOneShot) => {
-    Object.assign(mockConfig, { getExperimentalZedIntegration: () => isAcp });
-    registry.setNotificationCallback(vi.fn());
+    ['a one-shot run', true],
+    ['an ACP session', false],
+  ])('guides %s', async (_, isOneShot) => {
+    registry.setNotificationCallback(vi.fn(), { waitsForExit: isOneShot });
     const launch = () =>
       shellTool
         .build({ command: 'exit 0', is_background: true })

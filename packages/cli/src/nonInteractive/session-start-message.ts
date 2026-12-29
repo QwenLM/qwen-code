@@ -7,7 +7,11 @@
 import type { Config } from '@qwen-code/qwen-code-core';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { LoadedSettings } from '../config/settings.js';
-import type { runNonInteractive } from '../nonInteractiveCli.js';
+import type {
+  OneShotShellHandoff,
+  runNonInteractive,
+} from '../nonInteractiveCli.js';
+import { listenForHeadlessSignals } from './headless-signals.js';
 import type { ResultOptions } from './io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
@@ -44,13 +48,30 @@ export async function runWithSessionStartMessage(
     config.getOutputFormat() === OutputFormat.STREAM_JSON
       ? new StreamJsonOutputAdapter(config, config.getIncludePartialMessages())
       : new EarlierTurnOutputAdapter(config);
+  const handoff: OneShotShellHandoff = {
+    abortController: new AbortController(),
+    events: [],
+    notifications: [],
+  };
+  const stopListeningForSignals = listenForHeadlessSignals(
+    handoff.abortController,
+  );
   const unsubscribe = subscribeToHeadlessChatRecordingFailures(config, adapter);
-  let exitCode: number;
   try {
-    exitCode = await run(config, settings, message, promptId, { adapter });
+    const exitCode = await run(config, settings, message, promptId, {
+      adapter,
+      shellHandoff: { ...handoff, phase: 'startup' },
+    }).finally(unsubscribe);
+    if (exitCode !== 0) return exitCode;
+    return await run(config, settings, input, nextPromptId(promptId), {
+      shellHandoff: { ...handoff, phase: 'prompt' },
+    });
   } finally {
-    unsubscribe();
+    stopListeningForSignals();
+    // A failure could end the invocation before the prompt binds its output.
+    const shells = config.getBackgroundShellRegistry();
+    shells.close();
+    shells.setNotificationCallback(undefined);
+    shells.setRegisterCallback(undefined);
   }
-  if (exitCode !== 0) return exitCode;
-  return run(config, settings, input, nextPromptId(promptId));
 }

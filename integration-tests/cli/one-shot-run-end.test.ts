@@ -39,6 +39,7 @@ type Situation =
   | 'a subagent works'
   | 'the run waits for a task'
   | 'a hook message was answered'
+  | 'a hook starts a background command'
   | 'a Stop hook asks for another round'
   | 'a notification needs a tool'
   | 'a subagent failed'
@@ -105,7 +106,8 @@ describe('The end of a one-shot run', () => {
           enableManagedAutoMemory:
             situation === 'memory is saved after the answer',
         },
-        ...(situation === 'a hook message was answered'
+        ...(situation === 'a hook message was answered' ||
+        situation === 'a hook starts a background command'
           ? {
               hooks: {
                 SessionStart: [
@@ -207,6 +209,13 @@ describe('The end of a one-shot run', () => {
           return answered ? { content: 'Started it.' } : agent(true);
         case 'a hook message was answered':
           return text.includes(PROMPT) ? forever() : { content: 'Hello.' };
+        case 'a hook starts a background command':
+          if (!text.includes(PROMPT)) {
+            return answered ? { content: 'Hook reply.' } : startCommand;
+          }
+          if (text.includes('<task-notification>')) return report;
+          finishTask();
+          return answer;
         case 'a Stop hook asks for another round':
           return { content: 'The first answer.' };
         case 'a notification needs a tool':
@@ -705,6 +714,27 @@ describe('The end of a one-shot run', () => {
       exitCode: 0,
       stdout: 'The answer.\n',
     });
+  }, 60_000);
+
+  it('runs the user prompt before waiting for the startup hook shell', async () => {
+    const { ended } = await start(
+      'a hook starts a background command',
+      ['--output-format', 'json', '--max-wall-time', '15s'],
+      { report: { content: 'The command finished.' } },
+    );
+    const run = await ended;
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout).toContain('The answer.');
+    expect(run.stdout).not.toContain('Hook reply.');
+    expect(existsSync(join(rig.testDir!, 'late.txt'))).toBe(true);
+    expect(
+      run.frames
+        .filter(
+          ({ type, subtype }) =>
+            type === 'result' || subtype?.startsWith('task_'),
+        )
+        .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+    ).toEqual(['task_started', 'task_notification', 'result']);
   }, 60_000);
 
   it('prints the reply of each Goal turn', async () => {

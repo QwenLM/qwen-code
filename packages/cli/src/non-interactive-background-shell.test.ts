@@ -15,8 +15,13 @@ import {
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LlmEventType, OutputFormat } from '@qwen-code/qwen-code-core';
+import {
+  LlmEventType,
+  OutputFormat,
+  ToolNames,
+} from '@qwen-code/qwen-code-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
 import { runNonInteractive } from './nonInteractiveCli.js';
 
 const MINUTE = 60_000;
@@ -29,7 +34,16 @@ describe('background shells of a one-shot run', () => {
 
   beforeEach(async () => {
     // Files are still read for real, which `until` waits for.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({
+      toFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'Date',
+        'performance',
+      ],
+    });
     dir = mkdtempSync(join(tmpdir(), 'one-shot-shell-'));
     fixture = await createNonInteractiveCliTestFixture();
     setupMetricsMock();
@@ -100,6 +114,20 @@ describe('background shells of a one-shot run', () => {
     fixture.processStdoutSpy.mock.calls.map(([text]) => text).join('');
   const stderr = () =>
     fixture.processStderrSpy.mock.calls.map(([text]) => text).join('');
+
+  const structuredReply = (promptId: string) =>
+    createStreamFromEvents([
+      {
+        type: LlmEventType.ToolCallRequest,
+        value: {
+          callId: 'schema-call',
+          name: ToolNames.STRUCTURED_OUTPUT,
+          args: { ok: true },
+          isClientInitiated: false,
+          prompt_id: promptId,
+        },
+      },
+    ]);
 
   it('waits for a command and gives the model its notice', async () => {
     onAnswer = () => startShell('bg_1');
@@ -211,6 +239,362 @@ describe('background shells of a one-shot run', () => {
     expect(stderr()).toContain('Stopped background command "run bg_1"');
   });
 
+  it.each(['agent', 'workflow'])(
+    'pauses an existing wait during a later %s',
+    async (kind) => {
+      const {
+        backgroundShellRegistry: shells,
+        mockBackgroundTaskRegistry,
+        mockWorkflowRunRegistry,
+        mockLlmClient,
+      } = fixture;
+      const isWorking =
+        kind === 'agent'
+          ? mockBackgroundTaskRegistry.hasUnfinalizedTasks
+          : mockWorkflowRunRegistry.hasRunningEntries;
+      onAnswer = () => {
+        startShell('bg_1');
+        startShell('bg_2');
+      };
+      const send = mockLlmClient.sendMessageStream.getMockImplementation()!;
+      mockLlmClient.sendMessageStream.mockImplementation((...args) => {
+        if (mockLlmClient.sendMessageStream.mock.calls.length === 2) {
+          isWorking.mockReturnValue(true);
+        }
+        return send(...args);
+      });
+      const exitCode = run();
+      await until(() => stdout() === 'The answer.\n');
+      await pass(2 * MINUTE);
+      shells.complete('bg_1', 0, Date.now());
+      await until(() => stdout().includes('A remark.'), 100);
+      await pass(12 * MINUTE);
+      isWorking.mockReturnValue(false);
+      await pass(7 * MINUTE);
+      expect(shells.get('bg_2')?.abortController.signal.aborted).toBe(false);
+      await pass(2 * MINUTE);
+      expect(shells.get('bg_2')?.abortController.signal.aborted).toBe(true);
+      await until(() => exitCode() !== undefined, 100);
+      expect(stderr()).toContain('Stopped background command "run bg_2"');
+    },
+  );
+
+  it('stops an overdue command during a model-only completion turn', async () => {
+    const { backgroundShellRegistry: shells, mockLlmClient } = fixture;
+    let finishFollowUp!: () => void;
+    const followUp = new Promise<void>((resolve) => {
+      finishFollowUp = resolve;
+    });
+    const send = mockLlmClient.sendMessageStream.getMockImplementation()!;
+    onAnswer = () => {
+      startShell('bg_1');
+      startShell('bg_2');
+    };
+    mockLlmClient.sendMessageStream.mockImplementation((...args) =>
+      mockLlmClient.sendMessageStream.mock.calls.length === 2
+        ? (async function* () {
+            await followUp;
+            yield { type: LlmEventType.Content, value: 'Follow-up reply.' };
+          })()
+        : send(...args),
+    );
+    const exitCode = run();
+    await until(() => stdout() === 'The answer.\n');
+    await pass(9 * MINUTE);
+    shells.complete('bg_1', 0, Date.now());
+    await until(
+      () => mockLlmClient.sendMessageStream.mock.calls.length === 2,
+      100,
+    );
+    await pass(2 * MINUTE);
+    const settled = shells.get('bg_2')?.status;
+    finishFollowUp();
+    await until(() => exitCode() !== undefined, 100);
+    expect(settled).toBe('cancelled');
+    expect(stderr()).toContain('Stopped background command "run bg_2"');
+  });
+
+  it.each(['task_stop', 'output flush'])(
+    'preserves %s at the deadline',
+    async (cause) => {
+      const { backgroundShellRegistry: shells } = fixture;
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      onAnswer = () => startShell('bg_1');
+      const exitCode = run();
+      await until(() => stdout().includes('The answer.'));
+      await pass(10 * MINUTE - 100);
+      if (cause === 'task_stop') {
+        shells.requestCancel('bg_1');
+      } else {
+        const entry = shells.get('bg_1')!;
+        entry.settlePendingExit = () => {
+          delete entry.settlePendingExit;
+          shells.complete('bg_1', 0, Date.now());
+        };
+        setTimeout(() => entry.settlePendingExit?.(), 300);
+      }
+      await until(() => exitCode() !== undefined, 100);
+      expect(stderr()).not.toContain('Stopped background command');
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        [
+          'task_notification',
+          cause === 'task_stop' ? 'cancelled' : 'completed',
+        ],
+        ['result', cause === 'task_stop' ? 'The answer.' : 'A remark.'],
+      ]);
+    },
+  );
+
+  it('keeps a startup shell alive for the prompt and carries its JSON events forward', async () => {
+    const {
+      backgroundShellRegistry: shells,
+      mockLlmClient,
+      mockConfig,
+      mockSettings,
+    } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    let statusAtPrompt: string | undefined;
+    mockLlmClient.sendMessageStream.mockImplementation(() => {
+      const startup = mockLlmClient.sendMessageStream.mock.calls.length === 1;
+      expect(shells.waitsForExit).toBe(!startup);
+      if (startup) startShell('bg_1');
+      else {
+        statusAtPrompt = shells.get('bg_1')?.status;
+        shells.requestCancel('bg_1');
+      }
+      return createStreamFromEvents([
+        {
+          type: LlmEventType.Content,
+          value: startup ? 'Hook reply.' : 'Used the shell.',
+        },
+      ]);
+    });
+    let exitCode: number | undefined;
+    void runWithSessionStartMessage(
+      runNonInteractive,
+      mockConfig,
+      mockSettings,
+      'Start a server',
+      'Use the server',
+      'startup#0',
+    ).then((code) => (exitCode = code));
+    await until(() => exitCode !== undefined, 100);
+    expect(exitCode).toBe(0);
+    expect(statusAtPrompt).toBe('running');
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(stdout()).not.toContain('Hook reply.');
+    expect(taskFrames()).toEqual([
+      ['task_started', undefined],
+      ['task_notification', 'cancelled'],
+      ['result', 'Used the shell.'],
+    ]);
+  });
+
+  it.each([OutputFormat.JSON, OutputFormat.STREAM_JSON])(
+    'carries shells across a structured startup result in %s',
+    async (format) => {
+      const {
+        backgroundShellRegistry: shells,
+        mockConfig,
+        mockSettings,
+        mockLlmClient,
+        mockCoreExecuteToolCall,
+      } = fixture;
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+      useSharedLoopWithModToolHooks();
+      mockCoreExecuteToolCall.mockResolvedValue({
+        callId: 'schema-call',
+        responseParts: [{ text: 'OK' }],
+      });
+      // More completed shells than the registry retains for inspection.
+      const gapShells = Array.from({ length: 33 }, (_, id) => `bg_gap_${id}`);
+      let statusAtPrompt: string | undefined;
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        const startup = mockLlmClient.sendMessageStream.mock.calls.length === 1;
+        if (startup) startShell('bg_1');
+        else statusAtPrompt = shells.get('bg_1')?.status;
+        return structuredReply(startup ? 'startup#0' : 'startup#1');
+      });
+      let exitCode: number | undefined;
+      void runWithSessionStartMessage(
+        async (...args) => {
+          const code = await runNonInteractive(...args);
+          if (args[3] === 'startup#0' && code === 0) {
+            for (const id of gapShells) {
+              startShell(id);
+              shells.complete(id, 0, Date.now());
+            }
+            expect(shells.get(gapShells[0])).toBeUndefined();
+          }
+          return code;
+        },
+        mockConfig,
+        mockSettings,
+        'Start a server',
+        'Use the server',
+        'startup#0',
+      ).then((code) => (exitCode = code));
+      await until(() => exitCode !== undefined, 100);
+      expect(exitCode).toBe(0);
+      expect(statusAtPrompt).toBe('running');
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      const frames = taskMessages();
+      expect(
+        frames
+          .filter((frame) => frame.type !== 'result')
+          .map(({ subtype, data }) => [subtype, data.task_id, data.status]),
+      ).toEqual([
+        ['task_started', 'bg_1', undefined],
+        ...gapShells.map((id) => ['task_started', id, undefined]),
+        ...gapShells.map((id) => ['task_notification', id, 'completed']),
+        ['task_notification', 'bg_1', 'cancelled'],
+      ]);
+      expect(frames.at(-1)).toMatchObject({
+        type: 'result',
+        result: '{"ok":true}',
+      });
+    },
+  );
+
+  it.each([
+    ['workflow cleanup', OutputFormat.JSON, 'SIGINT', 130],
+    ['memory wait', OutputFormat.STREAM_JSON, 'SIGTERM', 143],
+    ['handoff', OutputFormat.JSON, 'SIGTERM', 143],
+  ] as const)(
+    'cancels the invocation during the startup %s',
+    async (stage, format, signal, exitCode) => {
+      const {
+        backgroundShellRegistry: shells,
+        mockConfig,
+        mockSettings,
+        mockLlmClient,
+        mockWorkflowRunRegistry,
+        mockCoreExecuteToolCall,
+      } = fixture;
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+      useSharedLoopWithModToolHooks();
+      mockCoreExecuteToolCall.mockResolvedValue({
+        callId: 'schema-call',
+        responseParts: [{ text: 'OK' }],
+      });
+      let waiting = false;
+      let finished = false;
+      const pending = new Promise<never>(() => {});
+      if (stage === 'workflow cleanup') {
+        mockWorkflowRunRegistry.list.mockReturnValue([{ runId: 'workflow' }]);
+        mockWorkflowRunRegistry.getHandle.mockReturnValue({
+          completion: pending,
+        });
+        mockWorkflowRunRegistry.abortAll.mockImplementationOnce(() => {
+          waiting = true;
+        });
+      } else if (stage === 'memory wait') {
+        vi.mocked(
+          mockLlmClient.getPendingMemoryTaskPromises,
+        ).mockImplementationOnce(() => {
+          waiting = true;
+          return [pending];
+        });
+      }
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        startShell('bg_1');
+        return structuredReply('startup#0');
+      });
+      const result = runWithSessionStartMessage(
+        async (...args) => {
+          const code = await runNonInteractive(...args);
+          if (stage === 'handoff' && args[3] === 'startup#0' && code === 0) {
+            process.emit(signal, signal);
+          }
+          return code;
+        },
+        mockConfig,
+        mockSettings,
+        'Start a server',
+        'Use the server',
+        'startup#0',
+      );
+      void result.catch(() => {}).finally(() => (finished = true));
+      if (stage !== 'handoff') {
+        await until(() => waiting || finished);
+        expect(waiting).toBe(true);
+        process.emit(signal, signal);
+      }
+      await until(() => finished, 100);
+      await expect(result).rejects.toThrow(`process.exit(${exitCode}) called`);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(shells.get('bg_1')?.status).toBe('cancelled');
+      const frames = taskMessages();
+      expect(
+        frames.map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+      ).toEqual(['task_started', 'task_notification', 'result']);
+      expect(frames.at(-1)).toMatchObject({
+        is_error: true,
+        terminal_reason: 'cancelled',
+      });
+    },
+  );
+
+  it('cancels late registrations when structured output ends a completion turn', async () => {
+    const {
+      backgroundShellRegistry: shells,
+      mockConfig,
+      mockLlmClient,
+      mockBackgroundTaskRegistry,
+      mockCoreExecuteToolCall,
+    } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+    useSharedLoopWithModToolHooks();
+    mockCoreExecuteToolCall.mockResolvedValue({
+      callId: 'schema-call',
+      responseParts: [{ text: 'OK' }],
+    });
+    mockBackgroundTaskRegistry.abortAll.mockImplementation(() =>
+      startShell('bg_late'),
+    );
+    mockLlmClient.sendMessageStream.mockImplementation(() => {
+      if (mockLlmClient.sendMessageStream.mock.calls.length === 1) {
+        startShell('bg_1');
+        return createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Waiting.' },
+        ]);
+      }
+      return structuredReply('prompt-id');
+    });
+    fixture.processStdoutSpy.mockImplementation((frame: string) => {
+      if (JSON.parse(frame).type === 'result') startShell('bg_after_result');
+      return true;
+    });
+    const exitCode = run();
+    await until(() => stdout().includes('Waiting.'));
+    shells.complete('bg_1', 0, Date.now());
+    await until(() => exitCode() !== undefined, 100);
+    expect(exitCode()).toBe(0);
+    expect(shells.get('bg_late')?.status).toBe('cancelled');
+    expect(shells.get('bg_after_result')?.status).toBe('cancelled');
+    expect(shells.hasNotificationCallback).toBe(false);
+    startShell('bg_after_unbind');
+    expect(shells.get('bg_after_unbind')?.status).toBe('cancelled');
+    expect(shells.get('bg_after_unbind')?.abortController.signal.aborted).toBe(
+      true,
+    );
+    expect(taskFrames()).toEqual([
+      ['task_started', undefined],
+      ['task_notification', 'completed'],
+      ['task_started', undefined],
+      ['task_notification', 'cancelled'],
+      ['result', '{"ok":true}'],
+    ]);
+  });
+
   it('starts no turn for a command that the model stopped', async () => {
     vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
       OutputFormat.STREAM_JSON,
@@ -276,19 +660,23 @@ describe('background shells of a one-shot run', () => {
     expect(fixture.backgroundShellRegistry.hasNotificationCallback).toBe(false);
   });
 
-  function taskFrames() {
+  function taskMessages() {
     return stdout()
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line))
+      .flat()
       .filter(
         ({ type, subtype }) =>
           type === 'result' || String(subtype).startsWith('task_'),
-      )
-      .map((frame) =>
-        frame.type === 'result'
-          ? ['result', frame.result]
-          : [frame.subtype, frame.data.status],
       );
+  }
+
+  function taskFrames() {
+    return taskMessages().map((frame) =>
+      frame.type === 'result'
+        ? ['result', frame.result]
+        : [frame.subtype, frame.data.status],
+    );
   }
 });
