@@ -36,8 +36,8 @@ public final class WorkspaceGitMutations {
      * inspect and prepare are read-only and synchronous (no surviving writers). prepare reserves a fresh
      * empty isolation domain and predicts exact W3 snapshots: head OID and SHA-256 symbolicRef/index/files/refs/config.
      * Refuse if prediction is impossible. No process may start in that domain until run.
-     * For commit, fix one commitTime per executionId and reuse it for prepare (gitPlan top-level commitTime),
-     * run (input.commitTime) and actual so predicted and observed commit OIDs agree.
+     * For commit, fix one commitTime per executionId and reuse it for prepare and actual (gitPlan top-level
+     * commitTime, outside input) and run (input.commitTime inside the input object).
      * run revalidates version conditions at the write and returns the {operation, data} envelope or (true, empty map)
      * for an explicit refusal. Throw on timeout, lost reply or uncertainty. proof only reads current witness state
      * to build W3 evidence authenticated independently by the journal verifier: notDispatched for a cancelled
@@ -197,9 +197,9 @@ public final class WorkspaceGitMutations {
             var proof = verified(current, execution, "exited");
             recheck.run();
             var actual = Map.copyOf(runner.actual(execution, target.root(), wire.input));
-            recheck.run();
             WorkspaceGitMutationsWire.checkActual(actual);
             observations = Map.of("proof", proof, "actual", actual);
+            recheck.run();
             success = !completion.rejected();
             var facts = (Map<?, ?>) current.data().get("evidence");
             if (!actual.equals(facts.get(success ? "intended" : "before"))

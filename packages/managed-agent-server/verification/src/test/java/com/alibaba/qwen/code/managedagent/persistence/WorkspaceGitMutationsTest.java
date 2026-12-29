@@ -144,6 +144,9 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     @Override
     public void cancel(Execution claim) {
         assertThat(claim.isolationId()).isNull();
+        if (fault.equals("cancelFails")) {
+            throw new IllegalStateException("cancel interrupted");
+        }
         cancels++;
     }
 
@@ -283,6 +286,18 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
             assertThat(error.getStatus()).isEqualTo(status);
             assertThat(error.getMessage()).doesNotContain("secret");
         });
+    }
+
+    @Test
+    void blocksAndRetainsFenceWhenWitnessCancelFailsBeforeDispatch() {
+        var write = request("stage");
+        write.put("files", List.of(Map.of("path", "a b", "version", OTHER)));
+        fault = "cancelFails";
+        refused(write, 409);
+        assertThat(runs).isZero();
+        assertThat(observations).isZero();
+        assertThat(holder()).isEqualTo(jdbc.queryForObject("SELECT operation_id FROM ma_workspace_git_journal", String.class));
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("blocked");
     }
 
     @Test
@@ -628,7 +643,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         refused(branch, 409);
         fault = "url";
         refused(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src"), 503);
-        for (String badCwd : List.of("../src", "a".repeat(1025))) {
+        for (String badCwd : List.of("../src", "./src", "src//", "a".repeat(1025))) {
             var badRequest = new HashMap<String, Object>(Map.of("operation", "preview", "workspaceId", workspace, "cwdRelative", badCwd));
             assertThatThrownBy(() -> handle(badRequest)).isInstanceOfSatisfying(ManagedAgentException.class,
                     error -> assertThat(error.getCode()).isEqualTo("invalid_request"));
