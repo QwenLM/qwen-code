@@ -351,8 +351,8 @@ final class RuntimeExecutionRecovery {
         }
         return mapFailure(safeStage(() -> {
             bindingRegistry.requireUsableLease(context);
-            return transport.control(context.lease(), context.session(),
-                    operation);
+            return bindingRegistry.dispatchControl(context.binding(),
+                    () -> transport.control(context.lease(), context.session(), operation));
         }), "runtime_shell_status_failed", "Shell status lookup failed")
             .thenApply(view -> {
                 if (!(view instanceof Map<?, ?> answer)
