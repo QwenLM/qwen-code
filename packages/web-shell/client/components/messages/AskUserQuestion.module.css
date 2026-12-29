@@ -417,7 +417,7 @@
 }
 
 .shortcuts {
-  flex: 0 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   margin-block: 0;
   margin-inline: 0 auto;
@@ -461,6 +461,7 @@
   );
   font-weight: 500;
   line-height: 1.5;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -474,6 +475,25 @@
   color: var(--secondary-foreground);
   opacity: 1;
   cursor: not-allowed;
+}
+
+.secondaryButton {
+  background: var(--background);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.secondaryButton:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+  opacity: 1;
+}
+
+.secondaryButton:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  opacity: 0.5;
 }
 
 .submitButton {
@@ -533,6 +553,7 @@
   );
   font-weight: 500;
   line-height: 1.5;
+  white-space: nowrap;
 }
 
 .ignoreButton:hover,
@@ -547,9 +568,19 @@
 }
 
 @supports (container-type: inline-size) {
-  @container (max-width: 420px) {
+  @container (max-width: 480px) {
+    .shortcuts,
     .actions > [data-shortcut]::after {
       display: none;
+    }
+
+    .actions {
+      gap: 6px;
+      margin-top: 16px;
+    }
+
+    .button {
+      padding: 3px 8px;
     }
   }
 }
