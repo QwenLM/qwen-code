@@ -5,7 +5,10 @@
  */
 
 import type OpenAI from 'openai';
-import type { GenerateContentParameters } from '@google/genai';
+import type {
+  GenerateContentConfig,
+  GenerateContentParameters,
+} from '@google/genai';
 import { FinishReason, GenerateContentResponse } from '../genai-compat.js';
 import type {
   ContentGeneratorConfig,
@@ -703,6 +706,19 @@ function stringChars(value: unknown): number {
 // the Anthropic wire — see ../stream-guards.ts (issue #9005 finding 4).
 
 export type { PipelineConfig } from './types.js';
+
+const REQUEST_SAMPLING_FIELDS: ReadonlyArray<
+  readonly [
+    keyof NonNullable<ContentGeneratorConfig['samplingParams']>,
+    keyof GenerateContentConfig,
+  ]
+> = [
+  ['temperature', 'temperature'],
+  ['top_p', 'topP'],
+  ['top_k', 'topK'],
+  ['presence_penalty', 'presencePenalty'],
+  ['frequency_penalty', 'frequencyPenalty'],
+];
 
 export class ContentGenerationPipeline {
   client: OpenAI;
@@ -2319,15 +2335,8 @@ export class ContentGenerationPipeline {
       // classifier requesting `temperature: 0`) whenever `samplingParams` does
       // not configure that key, while keeping `config > request` precedence and
       // avoiding unsolicited provider defaults.
-      const requestSamplingEntries: ReadonlyArray<readonly [string, unknown]> =
-        [
-          ['temperature', request.config?.temperature],
-          ['top_p', request.config?.topP],
-          ['top_k', request.config?.topK],
-          ['presence_penalty', request.config?.presencePenalty],
-          ['frequency_penalty', request.config?.frequencyPenalty],
-        ];
-      for (const [wireKey, requestValue] of requestSamplingEntries) {
+      for (const [wireKey, requestKey] of REQUEST_SAMPLING_FIELDS) {
+        const requestValue = request.config?.[requestKey];
         if (
           samplingParams[wireKey] === undefined &&
           requestValue !== undefined
@@ -2355,26 +2364,19 @@ export class ContentGenerationPipeline {
     }
 
     const params: Record<string, unknown> = {
-      // Parameters with request fallback but no defaults
-      ...addParameterIfDefined('temperature', 'temperature', 'temperature'),
-      ...addParameterIfDefined('top_p', 'top_p', 'topP'),
+      // Parameters with request fallback
+      ...Object.assign(
+        {},
+        ...REQUEST_SAMPLING_FIELDS.map(([wireKey, requestKey]) =>
+          addParameterIfDefined(String(wireKey), wireKey, requestKey),
+        ),
+      ),
 
       // Max tokens (special case: different property names)
       ...addParameterIfDefined('max_tokens', 'max_tokens', 'maxOutputTokens'),
 
       // Config-only parameters (no request fallback)
-      ...addParameterIfDefined('top_k', 'top_k', 'topK'),
       ...addParameterIfDefined('repetition_penalty', 'repetition_penalty'),
-      ...addParameterIfDefined(
-        'presence_penalty',
-        'presence_penalty',
-        'presencePenalty',
-      ),
-      ...addParameterIfDefined(
-        'frequency_penalty',
-        'frequency_penalty',
-        'frequencyPenalty',
-      ),
       ...this.buildReasoningConfig(request),
     };
 
