@@ -880,6 +880,11 @@ export function registerHostedTakeoverRoutes({
                           await commit('assistant', parts, model);
                         },
                       },
+                      registerSendNow: (trigger) => {
+                        if (session.active?.promptId === promptId) {
+                          session.active.sendQueuedUserMessagesNow = trigger;
+                        }
+                      },
                     }
                   : {}),
                 signal: abort.signal,
