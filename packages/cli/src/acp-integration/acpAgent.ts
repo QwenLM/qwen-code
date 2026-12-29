@@ -493,6 +493,10 @@ import {
   type ChildHeapProbe,
 } from './child-heap-probe.js';
 import {
+  bindShellSession,
+  sampleShellRoots,
+} from '@qwen-code/qwen-code-core/services/shell-root-samples.js';
+import {
   captureReasoningSnapshot,
   hasGenericEffortMapping,
   resolveReasoningForModel,
@@ -11552,6 +11556,13 @@ class QwenAgent implements Agent {
           rssBytes,
           cpuPercent,
           ...(childHeap ? { heap: childHeap } : {}),
+          ...(this.childHeapProbe
+            ? {
+                shellRoots: sampleShellRoots((id) =>
+                  this.sessions.get(id)?.getConfig(),
+                ),
+              }
+            : {}),
         });
       }
       case SERVE_STATUS_EXT_METHODS.sessionContext: {
@@ -19428,6 +19439,7 @@ class QwenAgent implements Agent {
       );
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);
+      if (this.childHeapProbe) bindShellSession(config, sessionId);
       this.standbyWatcherLifecycle?.armSessionIfSettled(config);
       session.bindWorkflowModeUpdates?.(
         () =>

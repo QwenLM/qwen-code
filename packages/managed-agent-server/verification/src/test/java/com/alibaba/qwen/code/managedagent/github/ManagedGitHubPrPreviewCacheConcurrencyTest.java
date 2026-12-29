@@ -15,9 +15,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,7 +39,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
     private final WorkspaceGitHubCredentialStore credentials = mock(WorkspaceGitHubCredentialStore.class);
     private final AtomicLong clock = new AtomicLong();
     private final AtomicReference<PreviewScope> currentScope = new AtomicReference<>(
-            new PreviewScope("rev-1", GIT_A, "gen-1"));
+            new PreviewScope("rev-1", GIT_A, "1:hash1"));
     private final AtomicReference<String> repositoryId = new AtomicReference<>("repo-1");
     private final AtomicReference<String> repositoryName = new AtomicReference<>("owner/repo");
     private final AtomicReference<String> visibility = new AtomicReference<>("PUBLIC");
@@ -157,9 +159,10 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var refreshEntered = new CountDownLatch(1);
         var releaseRefresh = new CountDownLatch(1);
+        var releaseRefreshOk = new AtomicBoolean();
         doAnswer(call -> {
             refreshEntered.countDown();
-            assertThat(releaseRefresh.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseRefreshOk.set(releaseRefresh.await(5, TimeUnit.SECONDS));
             return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "Recreated");
         }).when(executor).preview(any(), any(), any(), any(), any(), any());
 
@@ -179,6 +182,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
             assertThatThrownBy(() -> service.read("t", "a", detail("ws", ".", "tab", hit.get("previewId")), true))
                     .isInstanceOf(ManagedAgentException.class);
+            assertThat(releaseRefreshOk.get()).isTrue();
         }
 
         var nextHit = service.read("t", "a", negotiated("ws", ".", "tab", "prefer"), false);
@@ -194,9 +198,10 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var checksEntered = new CountDownLatch(1);
         var releaseChecks = new CountDownLatch(1);
+        var releaseChecksOk = new AtomicBoolean();
         doAnswer(call -> {
             checksEntered.countDown();
-            assertThat(releaseChecks.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseChecksOk.set(releaseChecks.await(5, TimeUnit.SECONDS));
             return checksResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE");
         }).when(executor).preview(any(), any(), any(), any(), any(), any());
 
@@ -212,11 +217,16 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseChecks.countDown();
             }
             assertThatThrownBy(() -> checksFuture.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isZero();
             assertThat(service.activeHandles()).isZero();
             assertThatThrownBy(() -> service.read("t", "a", detail("ws", ".", "tab", hit.get("previewId")), true))
                     .isInstanceOf(ManagedAgentException.class);
+            assertThat(releaseChecksOk.get()).isTrue();
         }
     }
 
@@ -227,10 +237,11 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var secondProbeEntered = new CountDownLatch(1);
         var releaseSecondProbe = new CountDownLatch(1);
         var probes = new AtomicInteger();
+        var releaseSecondProbeOk = new AtomicBoolean();
         doAnswer(call -> {
             if (probes.incrementAndGet() == 2) {
                 secondProbeEntered.countDown();
-                assertThat(releaseSecondProbe.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseSecondProbeOk.set(releaseSecondProbe.await(5, TimeUnit.SECONDS));
             }
             return currentScope.get();
         }).when(executor).verifyPreviewScope(any(), any(), any(), any());
@@ -255,10 +266,15 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseSecondProbe.countDown();
             }
             assertThatThrownBy(() -> staleHitFuture.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isZero();
             assertThat(service.read("t", "a", detail("ws", ".", "tab", newerLegacy.get("previewId")), true))
                     .containsEntry("kind", "previewChecks");
+            assertThat(releaseSecondProbeOk.get()).isTrue();
         }
     }
 
@@ -294,6 +310,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
             RuntimeException failure = terminalFailures.get(i);
             var earlierEntered = new CountDownLatch(1);
             var releaseEarlier = new CountDownLatch(1);
+            var releaseEarlierOk = new AtomicBoolean();
             doAnswer(call -> {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> req = call.getArgument(4);
@@ -302,7 +319,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 }
                 if ("earlier".equals(((WorkspaceSelection) call.getArgument(2)).cwdRelative())) {
                     earlierEntered.countDown();
-                    assertThat(releaseEarlier.await(5, TimeUnit.SECONDS)).isTrue();
+                    releaseEarlierOk.set(releaseEarlier.await(5, TimeUnit.SECONDS));
                     return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Earlier");
                 }
                 throw failure;
@@ -321,7 +338,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 }
                 assertThatThrownBy(() -> earlierActorA.get(5, TimeUnit.SECONDS))
                         .as("pending removal for WORKSPACE_DENIED on %s", failure)
-                        .hasCauseInstanceOf(ManagedAgentException.class);
+                        .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                    assertThat(error.getStatus()).isEqualTo(409);
+                                    assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                                }));
+                assertThat(releaseEarlierOk.get()).isTrue();
             }
 
             assertThat(localService.activeHandles())
@@ -366,10 +388,11 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var actorBProbeEntered = new CountDownLatch(1);
         var releaseActorB = new CountDownLatch(1);
+        var releaseActorBOk = new AtomicBoolean();
         doAnswer(call -> {
             if ("actorB".equals(call.getArgument(1))) {
                 actorBProbeEntered.countDown();
-                assertThat(releaseActorB.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseActorBOk.set(releaseActorB.await(5, TimeUnit.SECONDS));
             }
             return currentScope.get();
         }).when(executor).verifyPreviewScope(any(), any(), any(), any());
@@ -389,7 +412,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseActorB.countDown();
             }
             assertThatThrownBy(() -> actorBHit.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
+            assertThat(releaseActorBOk.get()).isTrue();
         }
         assertThat(service.cacheSize()).isOne();
         assertThat(service.epochBucketCount()).isZero();
@@ -400,11 +428,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var slowEntered = new CountDownLatch(1);
         var releaseSlow = new CountDownLatch(1);
         var calls = new AtomicInteger();
+        var releaseSlowOk = new AtomicBoolean();
         doAnswer(call -> {
             int n = calls.incrementAndGet();
             if (n == 1) {
                 slowEntered.countDown();
-                assertThat(releaseSlow.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseSlowOk.set(releaseSlow.await(5, TimeUnit.SECONDS));
                 return summaryResult(currentScope.get(), "repo-old", "owner/repo", "PUBLIC", "StaleR1");
             }
             return summaryResult(currentScope.get(), "repo-new", "owner/repo", "PUBLIC", "FreshR2");
@@ -421,7 +450,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseSlow.countDown();
             }
             assertThatThrownBy(() -> slowA.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
+            assertThat(releaseSlowOk.get()).isTrue();
         }
         assertThat(service.activeHandles()).isEqualTo(1);
         var hit = service.read("t", "actorB", negotiated("ws", ".", "client-B", "prefer"), false);
@@ -441,6 +475,8 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var releasePostHit = new CountDownLatch(1);
         var probeSeq = new AtomicInteger();
 
+        var releaseOldOk = new AtomicBoolean();
+        var releasePostHitOk = new AtomicBoolean();
         doAnswer(call -> {
             int n = probeSeq.incrementAndGet();
             if (n == 1) {
@@ -448,12 +484,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
             }
             if (n == 2) {
                 oldEntered.countDown();
-                assertThat(releaseOld.await(5, TimeUnit.SECONDS)).isTrue();
-                return new PreviewScope("rev-1", GIT_A, "gen-2");
+                releaseOldOk.set(releaseOld.await(5, TimeUnit.SECONDS));
+                return new PreviewScope("rev-1", GIT_A, "2:hash2");
             }
             if (n == 3) {
                 postHitEntered.countDown();
-                assertThat(releasePostHit.await(5, TimeUnit.SECONDS)).isTrue();
+                releasePostHitOk.set(releasePostHit.await(5, TimeUnit.SECONDS));
                 return currentScope.get();
             }
             return currentScope.get();
@@ -466,7 +502,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
             try {
                 assertThat(oldEntered.await(5, TimeUnit.SECONDS)).isTrue();
                 service.revoke("t", null, "ws");
-                currentScope.set(new PreviewScope("rev-1", GIT_A, "gen-2"));
+                currentScope.set(new PreviewScope("rev-1", GIT_A, "2:hash2"));
 
                 var postCold = service.read("t", "a", negotiated("ws", ".", "tab-new", "prefer"), false);
                 assertThat(postCold).containsEntry("fromCache", false);
@@ -480,13 +516,19 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
             }
 
             assertThatThrownBy(() -> preRotationHit.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             releasePostHit.countDown();
 
             var postHit = postRotationConcurrentHit.get(5, TimeUnit.SECONDS);
             assertThat(postHit).containsEntry("fromCache", true);
             assertThat(service.cacheSize()).isOne();
             assertThat(service.epochBucketCount()).isZero();
+            assertThat(releaseOldOk.get()).isTrue();
+            assertThat(releasePostHitOk.get()).isTrue();
         }
     }
 
@@ -536,11 +578,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var repoAEntered = new CountDownLatch(1);
         var releaseRepoA = new CountDownLatch(1);
+        var releaseRepoAOk = new AtomicBoolean();
         doAnswer(call -> {
             WorkspaceSelection sel = call.getArgument(2);
             if ("sub-a".equals(sel.cwdRelative())) {
                 repoAEntered.countDown();
-                assertThat(releaseRepoA.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseRepoAOk.set(releaseRepoA.await(5, TimeUnit.SECONDS));
                 return summaryResult(currentScope.get(), "repo-a", "owner/repo-a", "PRIVATE", "PrivateA");
             }
             return summaryResult(currentScope.get(), "repo-b", "owner/repo-b", "PRIVATE", "PrivateB");
@@ -559,7 +602,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseRepoA.countDown();
             }
             assertThatThrownBy(() -> repoARefresh.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
+            assertThat(releaseRepoAOk.get()).isTrue();
         }
         assertThat(service.cacheSize()).isZero();
         assertThat(service.epochBucketCount()).isZero();
@@ -574,10 +622,11 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var checksEntered = new CountDownLatch(1);
         var releaseChecks = new CountDownLatch(1);
         var checkCalls = new AtomicInteger();
+        var releaseChecksOk = new AtomicBoolean();
         doAnswer(call -> {
             if (checkCalls.incrementAndGet() == 1) {
                 checksEntered.countDown();
-                assertThat(releaseChecks.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseChecksOk.set(releaseChecks.await(5, TimeUnit.SECONDS));
                 return checksResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE");
             }
             throw new ManagedAgentException(503, "workspace_files_busy", "Transient busy");
@@ -596,7 +645,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseChecks.countDown();
             }
             assertThatThrownBy(() -> privateCheck.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
+            assertThat(releaseChecksOk.get()).isTrue();
         }
         assertThat(service.cacheSize()).isZero();
         assertThat(service.activeHandles()).isZero();
@@ -610,12 +664,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var checksEntered = new CountDownLatch(1);
         var releaseChecks = new CountDownLatch(1);
+        var releaseChecksOk = new AtomicBoolean();
         doAnswer(call -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             if ("previewChecks".equals(req.get("operation"))) {
                 checksEntered.countDown();
-                assertThat(releaseChecks.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseChecksOk.set(releaseChecks.await(5, TimeUnit.SECONDS));
                 return checksResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE");
             }
             return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "FetchedBeforeFlip");
@@ -634,12 +689,17 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseChecks.countDown();
             }
             assertThatThrownBy(() -> earlierCheck.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isZero();
             assertThat(service.activeHandles()).isZero();
             assertThatThrownBy(() -> service.read(
                     "t", "actorB", detail("ws", ".", "tab-b", laterRefresh.get("previewId")), true))
                     .isInstanceOf(ManagedAgentException.class);
+            assertThat(releaseChecksOk.get()).isTrue();
         }
     }
 
@@ -689,11 +749,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
     void monorepoSlowSubdirColdFillRejectedAfterFastRootCachedReplacedRepo() throws Exception {
         var subEntered = new CountDownLatch(1);
         var releaseSub = new CountDownLatch(1);
+        var releaseSubOk = new AtomicBoolean();
         doAnswer(call -> {
             WorkspaceSelection sel = call.getArgument(2);
             if ("packages/sub".equals(sel.cwdRelative())) {
                 subEntered.countDown();
-                assertThat(releaseSub.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseSubOk.set(releaseSub.await(5, TimeUnit.SECONDS));
                 return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "StaleSub");
             }
             return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshRoot");
@@ -710,7 +771,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseSub.countDown();
             }
             assertThatThrownBy(() -> slowSub.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
+            assertThat(releaseSubOk.get()).isTrue();
         }
         assertThat(service.cacheSize()).isOne();
         assertThat(service.activeHandles()).isOne();
@@ -723,11 +789,12 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var legacyEntered = new CountDownLatch(1);
         var releaseLegacy = new CountDownLatch(1);
         var calls = new AtomicInteger();
+        var releaseLegacyOk = new AtomicBoolean();
         doAnswer(call -> {
             int n = calls.incrementAndGet();
             if (n == 1) {
                 legacyEntered.countDown();
-                assertThat(releaseLegacy.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseLegacyOk.set(releaseLegacy.await(5, TimeUnit.SECONDS));
                 return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE", "TurnedPrivate");
             }
             if (n == 2) {
@@ -752,12 +819,17 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseLegacy.countDown();
             }
             assertThatThrownBy(() -> legacyPrivate.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isZero();
             assertThat(service.activeHandles()).isZero();
             assertThatThrownBy(() -> service.read(
                     "t", "actorB", detail("ws", ".", "tab-b", cachedLater.get("previewId")), true))
                     .isInstanceOf(ManagedAgentException.class);
+            assertThat(releaseLegacyOk.get()).isTrue();
         }
         assertThat(service.epochBucketCount()).isZero();
     }
@@ -767,10 +839,11 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         var slowEntered = new CountDownLatch(1);
         var releaseSlow = new CountDownLatch(1);
         var calls = new AtomicInteger();
+        var releaseSlowOk = new AtomicBoolean();
         doAnswer(call -> {
             if (calls.incrementAndGet() == 1) {
                 slowEntered.countDown();
-                assertThat(releaseSlow.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseSlowOk.set(releaseSlow.await(5, TimeUnit.SECONDS));
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Stale R1 scope changed");
             }
             return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshR2");
@@ -788,11 +861,16 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseSlow.countDown();
             }
             assertThatThrownBy(() -> staleSummary.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isOne();
             assertThat(service.activeHandles()).isOne();
             var hitR2 = service.read("t", "actorB", negotiated("ws", ".", "tab-3", "prefer"), false);
             assertThat(hitR2).containsEntry("fromCache", true);
+            assertThat(releaseSlowOk.get()).isTrue();
         }
     }
 
@@ -802,12 +880,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var detailEntered = new CountDownLatch(1);
         var releaseDetail = new CountDownLatch(1);
+        var releaseDetailOk = new AtomicBoolean();
         doAnswer(call -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             if ("previewChecks".equals(req.get("operation"))) {
                 detailEntered.countDown();
-                assertThat(releaseDetail.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseDetailOk.set(releaseDetail.await(5, TimeUnit.SECONDS));
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Old handle repo-1 changed");
             }
             return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshRepo2");
@@ -825,29 +904,35 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseDetail.countDown();
             }
             assertThatThrownBy(() -> staleDetail.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isOne();
             assertThat(service.activeHandles()).isOne();
             var hit = service.read("t", "actorB", negotiated("ws", ".", "tab-3", "prefer"), false);
             assertThat(hit).containsEntry("fromCache", true);
+            assertThat(releaseDetailOk.get()).isTrue();
         }
     }
 
     @Test
     void crossReplicaCredRotationAndRevisionUpdatePreservedWhileWorkerPrivateFlipStillEvicts() throws Exception {
         // 1. Cross-replica cred1 -> cred2 without local preview.revoke()
-        var scopeCred1 = new PreviewScope("rev-1", GIT_A, "cred-1");
-        var scopeCred2 = new PreviewScope("rev-1", GIT_A, "cred-2");
+        var scopeCred1 = new PreviewScope("rev-1", GIT_A, "1:hash1");
+        var scopeCred2 = new PreviewScope("rev-1", GIT_A, "2:hash2");
         currentScope.set(scopeCred1);
         service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
 
         var cred1Entered = new CountDownLatch(1);
         var releaseCred1 = new CountDownLatch(1);
+        var releaseCred1Ok = new AtomicBoolean();
         doAnswer(call -> {
             WorkspaceSelection sel = call.getArgument(2);
             if (".".equals(sel.cwdRelative())) {
                 cred1Entered.countDown();
-                assertThat(releaseCred1.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseCred1Ok.set(releaseCred1.await(5, TimeUnit.SECONDS));
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Cred rotated");
             }
             return summaryResult(scopeCred2, "repo-1", "owner/repo", "PUBLIC", "Cred2Entry");
@@ -866,16 +951,21 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseCred1.countDown();
             }
             assertThatThrownBy(() -> staleCred1.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(service.cacheSize()).isOne();
             assertThat(service.read("t", "actorB", negotiated("ws", "packages/sub", "tab-hit", "prefer"), false))
                     .containsEntry("fromCache", true);
+            assertThat(releaseCred1Ok.get()).isTrue();
         }
 
         // 2. Single-node rev-1 -> rev-2 metadata update for same actor & same repo-1
         var svcRev = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
-        var scopeRev1 = new PreviewScope("rev-1", GIT_A, "cred-1");
-        var scopeRev2 = new PreviewScope("rev-2", GIT_A, "cred-1");
+        var scopeRev1 = new PreviewScope("rev-1", GIT_A, "1:hash1");
+        var scopeRev2 = new PreviewScope("rev-2", GIT_A, "1:hash1");
         currentScope.set(scopeRev1);
         doAnswer(call -> summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Rev1"))
                 .when(executor).preview(any(), any(), any(), any(), any(), any());
@@ -883,12 +973,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var rev1DetailEntered = new CountDownLatch(1);
         var releaseRev1Detail = new CountDownLatch(1);
+        var releaseRev1DetailOk = new AtomicBoolean();
         doAnswer(call -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             if ("previewChecks".equals(req.get("operation"))) {
                 rev1DetailEntered.countDown();
-                assertThat(releaseRev1Detail.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseRev1DetailOk.set(releaseRev1Detail.await(5, TimeUnit.SECONDS));
                 return checksResult(scopeRev2, "repo-1", "owner/repo", "PUBLIC");
             }
             return summaryResult(scopeRev2, "repo-1", "owner/repo", "PUBLIC", "Rev2");
@@ -906,17 +997,22 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseRev1Detail.countDown();
             }
             assertThatThrownBy(() -> staleRev1Detail.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(svcRev.activeHandles()).isEqualTo(1);
             assertThat(svcRev.cacheSize()).isOne();
             assertThat(svcRev.read("t", "actorA", negotiated("ws", ".", "tab-3", "prefer"), false))
                     .containsEntry("fromCache", true);
+            assertThat(releaseRev1DetailOk.get()).isTrue();
         }
 
         // 3. Real-Worker previewScopeChanged (PRIVATE flip on same repo-1, G1, cred-1) still evicts gen=3 across actors
         var svcFlip = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
-        var scopeActorA = new PreviewScope("rev-A", GIT_A, "cred-1");
-        var scopeActorB = new PreviewScope("rev-B", GIT_A, "cred-1");
+        var scopeActorA = new PreviewScope("rev-A", GIT_A, "1:hash1");
+        var scopeActorB = new PreviewScope("rev-B", GIT_A, "1:hash1");
         doAnswer(call -> summaryResult(
                 "actorA".equals(call.getArgument(1)) ? scopeActorA : scopeActorB,
                 "repo-1", "owner/repo", "PUBLIC", "OpenPR"))
@@ -925,12 +1021,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
 
         var flipEntered = new CountDownLatch(1);
         var releaseFlip = new CountDownLatch(1);
+        var releaseFlipOk = new AtomicBoolean();
         doAnswer(call -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             if ("previewChecks".equals(req.get("operation"))) {
                 flipEntered.countDown();
-                assertThat(releaseFlip.await(5, TimeUnit.SECONDS)).isTrue();
+                releaseFlipOk.set(releaseFlip.await(5, TimeUnit.SECONDS));
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Worker previewScopeChanged");
             }
             return summaryResult(scopeActorB, "repo-1", "owner/repo", "PUBLIC", "ConcurrentActorB");
@@ -948,9 +1045,14 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                 releaseFlip.countDown();
             }
             assertThatThrownBy(() -> flipCheck.get(5, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(409);
+                                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                            }));
             assertThat(svcFlip.cacheSize()).isZero();
             assertThat(svcFlip.activeHandles()).isZero();
+            assertThat(releaseFlipOk.get()).isTrue();
         }
     }
 }

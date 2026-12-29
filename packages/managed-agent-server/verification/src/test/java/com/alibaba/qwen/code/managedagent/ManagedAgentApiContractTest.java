@@ -266,6 +266,8 @@ class ManagedAgentApiContractTest {
                             List.of("CreateSessionRequest")),
                     entry(SessionEventRequest.class,
                             List.of("SessionEventRequest")),
+                    entry(ApiModels.PublicShellEnvironment.class, List.of("PublicShellEnvironment")),
+                    entry(ApiModels.UpdateShellEnvironmentRequest.class, List.of("UpdateShellEnvironmentRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
@@ -1083,6 +1085,12 @@ class ManagedAgentApiContractTest {
         exchange(drift, "retryInitialWorkspaceRuntime", 409,
                 post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
                 null);
+        exchange(drift, "getSessionEnvironment", 200,
+                get("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionEnvironment", 409,
+                put("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                        .header(IDEMPOTENCY_KEY, "contract-environment"),
+                "{\"expected_revision\":0,\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1287,9 +1295,13 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-no-harness"),
                     """
-                    {"agent_id":"qwen-code",
+                    {"agent_id":"qwen-code","environment":{},
                      "input":[{"type":"input_text","text":"hi"}]}
                     """);
+            exchange(drift, "createSession", 400,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-environment"),
+                    "{\"agent_id\":\"qwen-code\",\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
             exchange(drift, "webShellCreateSession", 503,
                     post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant),
                     """

@@ -185,6 +185,10 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
       document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(ageText()).toContain('Cache window age 9s');
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(ageText()).toContain('Cache window age 10s');
   });
 
   it('clears age interval and expiry timer on capability loss and on unmount', async () => {
@@ -192,55 +196,93 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
     vi.setSystemTime(1_710_000_000_000);
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
-    const legacyBody: Preview = {
-      kind: 'preview',
-      version: 1,
-      previewId: 'preview-legacy',
-      remainingMs: 45_000,
-      observedAt: cachedBody.observedAt,
-      hasMore: false,
-      rows: [row],
-    };
-    const list = vi
-      .fn<PreviewApi['list']>()
-      .mockResolvedValueOnce(cachedBody)
-      .mockResolvedValue(legacyBody);
-    const api = { list, checks: vi.fn() };
-    const view = renderPreview(api, true);
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const timeoutCalls: Array<{
+      handle: ReturnType<typeof setTimeout>;
+      ms: number | undefined;
+    }> = [];
+    const clearedHandles: unknown[] = [];
+    try {
+      globalThis.setTimeout = ((
+        cb: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const h = origSetTimeout(cb, ms, ...args);
+        timeoutCalls.push({ handle: h, ms });
+        return h;
+      }) as typeof setTimeout;
+      globalThis.clearTimeout = ((h?: Parameters<typeof clearTimeout>[0]) => {
+        clearedHandles.push(h);
+        return origClearTimeout(h);
+      }) as typeof clearTimeout;
 
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
-    const ageIntervalCalls = () =>
-      setIntervalSpy.mock.calls.filter(([, ms]) => ms === 1_000).length;
-    expect(ageIntervalCalls()).toBe(1);
-    const intervalHandle = setIntervalSpy.mock.results.at(-1)?.value;
+      const legacyBody: Preview = {
+        kind: 'preview',
+        version: 1,
+        previewId: 'preview-legacy',
+        remainingMs: 45_000,
+        observedAt: cachedBody.observedAt,
+        hasMore: false,
+        rows: [row],
+      };
+      const list = vi
+        .fn<PreviewApi['list']>()
+        .mockResolvedValueOnce(cachedBody)
+        .mockResolvedValue(legacyBody);
+      const api = { list, checks: vi.fn() };
+      const view = renderPreview(api, true);
 
-    view.rerender(previewElement(api, false));
-    expect(screen.getByRole('alert').textContent).toBe(
-      'CI temporarily unavailable',
-    );
-    expect(ageIntervalCalls()).toBe(1);
-    expect(clearIntervalSpy).toHaveBeenCalledWith(intervalHandle);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
+      const ageIntervalCalls = () =>
+        setIntervalSpy.mock.calls.filter(([, ms]) => ms === 1_000).length;
+      expect(ageIntervalCalls()).toBe(1);
+      const intervalHandle = setIntervalSpy.mock.results.at(-1)?.value;
 
-    view.unmount();
+      const expiryHandleBeforeLoss = timeoutCalls
+        .filter((c) => (c.ms ?? 0) >= 20_000)
+        .at(-1)?.handle;
+      expect(expiryHandleBeforeLoss).toBeDefined();
+      view.rerender(previewElement(api, false));
+      expect(screen.getByRole('alert').textContent).toBe(
+        'CI temporarily unavailable',
+      );
+      expect(ageIntervalCalls()).toBe(1);
+      expect(clearIntervalSpy).toHaveBeenCalledWith(intervalHandle);
+      expect(clearedHandles).toContain(expiryHandleBeforeLoss);
 
-    const secondList = vi
-      .fn<PreviewApi['list']>()
-      .mockResolvedValue(cachedBody);
-    const secondView = renderPreview(
-      { list: secondList, checks: vi.fn() },
-      true,
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
-    expect(ageIntervalCalls()).toBe(2);
-    const secondIntervalHandle = setIntervalSpy.mock.results.at(-1)?.value;
-    secondView.unmount();
-    expect(clearIntervalSpy).toHaveBeenCalledWith(secondIntervalHandle);
+      view.unmount();
+
+      const timeoutCountBeforeSecond = timeoutCalls.length;
+      const secondList = vi
+        .fn<PreviewApi['list']>()
+        .mockResolvedValue(cachedBody);
+      const secondView = renderPreview(
+        { list: secondList, checks: vi.fn() },
+        true,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
+      expect(ageIntervalCalls()).toBe(2);
+      const secondIntervalHandle = setIntervalSpy.mock.results.at(-1)?.value;
+      const secondExpiryHandle = timeoutCalls
+        .slice(timeoutCountBeforeSecond)
+        .filter((c) => (c.ms ?? 0) >= 20_000)
+        .at(-1)?.handle;
+      expect(secondExpiryHandle).toBeDefined();
+      secondView.unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(secondIntervalHandle);
+      expect(clearedHandles).toContain(secondExpiryHandle);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
   });
 
   it('stops cache negotiation after capability loss and rejects leaked metadata on unnegotiated refresh', async () => {
@@ -392,12 +434,12 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
 
 describe('ManagedGitHubPrsDialogs preview cache wiring', () => {
   it.each([
-    { previewCache: true, listCache: true },
-    { previewCache: false, listCache: true },
-    { previewCache: undefined, listCache: undefined },
+    { previewCache: true },
+    { previewCache: false },
+    { previewCache: undefined },
   ])(
-    'passes githubPrPreviewCache=$previewCache alongside githubPrListCache=$listCache into ManagedPrPreview',
-    async ({ previewCache, listCache }) => {
+    'passes githubPrPreviewCache=$previewCache into ManagedPrPreview and negotiates summaryCacheMode',
+    async ({ previewCache }) => {
       const list = vi.fn<PreviewApi['list']>().mockImplementation((request) => {
         const { cachedAt: _cachedAt, ...withoutCachedAt } = cachedBody;
         return Promise.resolve(
@@ -443,7 +485,7 @@ describe('ManagedGitHubPrsDialogs preview cache wiring', () => {
                   'Alpha',
                   '.',
                   event.currentTarget,
-                  listCache,
+                  undefined,
                   previewCache,
                 )
               }
@@ -466,6 +508,90 @@ describe('ManagedGitHubPrsDialogs preview cache wiring', () => {
         expect(list.mock.calls[1][0].summaryCacheMode).toBe('refresh');
       } else {
         expect('summaryCacheMode' in list.mock.calls[0][0]).toBe(false);
+      }
+    },
+  );
+  it.each([
+    { listCache: true },
+    { listCache: false },
+    { listCache: undefined },
+  ])(
+    'passes githubPrListCache=$listCache into full list request after Open full list',
+    async ({ listCache }) => {
+      const listWorkspacePrs = vi.fn().mockResolvedValue({
+        v: 1,
+        available: true,
+        workspaceCwd: 'ws-1',
+        truncated: false,
+        limit: 30,
+        fetchedAt: Date.now(),
+        cacheState: 'fresh',
+        pullRequests: [],
+        hasMore: false,
+      });
+      const list = vi.fn<PreviewApi['list']>().mockResolvedValue({
+        kind: 'preview',
+        version: 1,
+        previewId: 'preview-legacy',
+        remainingMs: 50_000,
+        observedAt: 1_710_000_000_000,
+        hasMore: false,
+        rows: [row],
+      });
+      const provider = {
+        storageKey: 'managed:dialog-full-list-cache',
+        githubPrs: {
+          preview: { list, checks: vi.fn() },
+          listWorkspacePrs,
+          listWorkspacePrFiles: vi.fn(),
+          getCredentialStatus: vi.fn().mockReturnValue(new Promise(() => {})),
+          setCredential: vi.fn(),
+          bindSessionPr: vi.fn(),
+          unbindSessionPr: vi.fn(),
+          refreshSessionPrs: vi.fn(),
+        },
+      } as unknown as ManagedAgentProvider;
+
+      function Host() {
+        const controller = useManagedGitHubPrs({
+          provider,
+          interactive: true,
+          clientId: 'client-1',
+          t: (key) => key,
+          setSessions: vi.fn(),
+          setListRevision: vi.fn(),
+        });
+        return (
+          <I18nProvider language="en">
+            <button
+              onClick={(event) =>
+                controller.openWorkspace?.(
+                  'ws-1',
+                  'Alpha',
+                  '.',
+                  event.currentTarget,
+                  listCache,
+                  false,
+                )
+              }
+            >
+              Open preview
+            </button>
+            <ManagedGitHubPrsDialogs controller={controller} sessions={[]} />
+          </I18nProvider>
+        );
+      }
+
+      render(<Host />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
+      await screen.findByText('#42 Cached preview row');
+      fireEvent.click(screen.getByRole('button', { name: 'Open full list' }));
+      await waitFor(() => expect(listWorkspacePrs).toHaveBeenCalled());
+      const req = listWorkspacePrs.mock.calls[0][1] as Record<string, unknown>;
+      if (listCache === true) {
+        expect(req).toMatchObject({ cacheMode: 'prefer' });
+      } else {
+        expect('cacheMode' in req).toBe(false);
       }
     },
   );

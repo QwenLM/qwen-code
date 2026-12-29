@@ -237,7 +237,12 @@ final class ManagedGitHubPrPreviewCache {
             return true;
         }
         CredentialStamp current = currentCredentials.get(ticket.workspaceBucket());
-        return current == null || ticket.credentialGeneration().equals(current.credentialGeneration());
+        if (current == null || ticket.credentialGeneration().equals(current.credentialGeneration())) {
+            return true;
+        }
+        long ticketRevision = credentialRevision(ticket.credentialGeneration());
+        return ticketRevision > 0L && current.credentialRevision() > 0L
+                && ticketRevision > current.credentialRevision();
     }
 
     synchronized boolean isEpochUnchanged(EpochTicket ticket) {

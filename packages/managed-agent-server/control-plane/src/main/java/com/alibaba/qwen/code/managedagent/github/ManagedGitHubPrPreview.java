@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -209,9 +210,13 @@ public final class ManagedGitHubPrPreview {
         long generation;
         EpochTicket ticket = null;
         WorkspaceToken initialToken;
+        long initialTokenSeq = -1L;
         try {
             initialToken = !detail && previewCacheActive
                     ? credentials.workspaceToken(tenant, workspace) : null;
+            if (initialToken != null) {
+                initialTokenSeq = credentialObservationSequence.incrementAndGet();
+            }
         } catch (ManagedAgentException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -252,7 +257,7 @@ public final class ManagedGitHubPrPreview {
         var observedScope = new AtomicReference<PreviewScope>(detail ? handle.scope() : null);
         var hitContext = new AtomicReference<HitContext>();
         var ticketRef = new AtomicReference<>(ticket);
-        var tokenTracker = new TokenTracker(tenant, workspace);
+        var tokenTracker = new TokenTracker(tenant, workspace, initialToken, initialTokenSeq);
         ManagedAgentException directClientError = null;
         boolean succeeded = false;
         try {
@@ -339,7 +344,7 @@ public final class ManagedGitHubPrPreview {
                     String repoName = invalidatedRepoName != null ? invalidatedRepoName
                             : (hit != null ? hit.repositoryName() : null);
                     applyFailure(owner, id, handle, detail, generation, effectiveGeneration, activeTicket,
-                            failureKind, remoteProofRejected, repoId, repoName, observedScope.get());
+                            failureKind, remoteProofRejected, repoId, repoName, observedScope.get(), tokenTracker);
                 }
             } finally {
                 if (activeTicket != null) {
@@ -487,7 +492,19 @@ public final class ManagedGitHubPrPreview {
 
     private void applyFailure(Owner owner, String id, Handle handle, boolean detail, long requestGeneration,
             long effectiveGeneration, EpochTicket ticket, FailureKind failureKind, boolean remoteProofRejected,
-            String repoId, String repoName, PreviewScope observedScope) {
+            String repoId, String repoName, PreviewScope observedScope, TokenTracker tokenTracker) {
+        if (failureKind != FailureKind.TRANSIENT && ticket != null
+                && observedScope != null && observedScope.credentialGeneration() != null) {
+            try {
+                WorkspaceToken storeToken = tokenTracker.freshToken();
+                if (storeToken != null && storeToken.generation() != null
+                        && !storeToken.generation().equals(observedScope.credentialGeneration())) {
+                    cache.bindCredentialGeneration(ticket, storeToken.generation(), tokenTracker.observationSeq());
+                }
+            } catch (RuntimeException ignored) {
+                // Credential store read failures must not mask the original preview failure.
+            }
+        }
         String tenant = owner.tenant();
         String actor = owner.actor();
         String workspace = owner.workspace().workspaceId();
@@ -860,17 +877,26 @@ public final class ManagedGitHubPrPreview {
     private final class TokenTracker {
         private final String tenant;
         private final String workspaceId;
-        final AtomicLong lastReadSeq = new AtomicLong(-1L);
+        private final AtomicBoolean seedUsed = new AtomicBoolean();
+        final AtomicLong lastReadSeq;
         final Supplier<WorkspaceToken> supplier;
 
-        TokenTracker(String tenant, String workspaceId) {
+        TokenTracker(String tenant, String workspaceId, WorkspaceToken seededToken, long seedSeq) {
             this.tenant = tenant;
             this.workspaceId = workspaceId;
+            this.lastReadSeq = new AtomicLong(seededToken != null ? seedSeq : -1L);
             this.supplier = () -> {
-                WorkspaceToken token = credentials.workspaceToken(this.tenant, this.workspaceId);
-                lastReadSeq.set(credentialObservationSequence.incrementAndGet());
-                return token;
+                if (seededToken != null && seedUsed.compareAndSet(false, true)) {
+                    return seededToken;
+                }
+                return freshToken();
             };
+        }
+
+        WorkspaceToken freshToken() {
+            WorkspaceToken token = credentials.workspaceToken(tenant, workspaceId);
+            lastReadSeq.set(credentialObservationSequence.incrementAndGet());
+            return token;
         }
 
         long observationSeq() {

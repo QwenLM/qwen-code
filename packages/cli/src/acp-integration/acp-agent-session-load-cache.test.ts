@@ -367,16 +367,20 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       contextWindow: 64000,
       fastModel: '$S4_FAST_MODEL',
     });
-    const atomicReloadSpy = vi
-      .spyOn(settings, 'reloadScopesFromDiskAtomically')
-      .mockReturnValue(true);
-    vi.mocked(loadSettings).mockReturnValue(settings);
+    const atomicReloadSpy = vi.spyOn(
+      settings,
+      'reloadScopesFromDiskAtomically',
+    );
+    const prevEnvFastModel = process.env['S4_FAST_MODEL'];
 
     const s1 = makeSessionConfig('sess-env-ref', workspaceDir);
     const s2 = makeSessionConfig('sess-env-ref-2', workspaceDir);
+    const s3 = makeSessionConfig('sess-env-ref-3', workspaceDir);
     vi.mocked(loadCliConfig)
       .mockResolvedValueOnce(s1.config)
-      .mockResolvedValueOnce(s2.config);
+      .mockResolvedValueOnce(s2.config)
+      .mockResolvedValueOnce(s3.config);
+    vi.mocked(loadSettings).mockReturnValue(settings);
     vi.mocked(Session).mockImplementation(
       (_id, cfg) =>
         ({
@@ -408,12 +412,9 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       expect(atomicReloadSpy).toHaveBeenCalledTimes(0);
       expect(s1.setFastModel).not.toHaveBeenCalled();
 
-      // Changing workspace .env invalidates the settings snapshot so the next
-      // load re-reads scopes from disk.
-      fs.writeFileSync(
-        path.join(workspaceDir, '.env'),
-        'S4_FAST_MODEL=override-model\n',
-      );
+      // Reload with the variable still unset keeps the literal placeholder passthrough.
+      const envPath = path.join(workspaceDir, '.env');
+      fs.writeFileSync(envPath, 'S4_EXTRA_ENV_FLAG=1\n');
       await agent.loadSession({
         sessionId: 'sess-env-ref-2',
         cwd: workspaceDir,
@@ -422,7 +423,26 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
 
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
       expect(s2.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
+
+      // Once S4_FAST_MODEL resolves, real scope reload expands and forwards the new value.
+      process.env['S4_FAST_MODEL'] = 'override-model';
+      fs.writeFileSync(envPath, 'S4_EXTRA_ENV_FLAG=2\n');
+      const later = new Date(Date.now() + 10_000);
+      fs.utimesSync(envPath, later, later);
+      await agent.loadSession({
+        sessionId: 'sess-env-ref-3',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+
+      expect(atomicReloadSpy).toHaveBeenCalledTimes(2);
+      expect(s3.setFastModel).toHaveBeenCalledWith('override-model');
     } finally {
+      if (prevEnvFastModel === undefined) {
+        delete process.env['S4_FAST_MODEL'];
+      } else {
+        process.env['S4_FAST_MODEL'] = prevEnvFastModel;
+      }
       mockConnectionState.resolve();
       await agentPromise;
     }
