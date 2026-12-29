@@ -71,6 +71,40 @@ describe('navigation protocol', () => {
       expect(readNavigationUrl(url, '/agentic-code')).toEqual({ page });
     },
   );
+  it('keeps inboxEvent only for event-inbox navigation', () => {
+    const inbox = new URL(
+      'https://host/agentic-code/event-inbox?inboxEvent=E123&instanceId=i#host',
+    );
+    const samePage = buildNavigationUrl(
+      inbox,
+      { page: 'event-inbox' },
+      '/agentic-code',
+    );
+    expect(samePage.searchParams.get('inboxEvent')).toBe('E123');
+    expect(samePage.searchParams.get('instanceId')).toBe('i');
+    expect(samePage.hash).toBe('#host');
+    expect(
+      buildNavigationUrl(
+        inbox,
+        { page: 'event-inbox' },
+        '/other',
+      ).searchParams.has('inboxEvent'),
+    ).toBe(false);
+    expect(
+      buildNavigationUrl(
+        inbox,
+        { page: 'chat', sessionId: 's1' },
+        '/agentic-code',
+      ).searchParams.has('inboxEvent'),
+    ).toBe(false);
+    expect(
+      buildNavigationUrl(
+        new URL('https://host/agentic-code/session/s1?inboxEvent=E123'),
+        { page: 'event-inbox' },
+        '/agentic-code',
+      ).searchParams.has('inboxEvent'),
+    ).toBe(false);
+  });
   it('encodes session and workspace, prioritizes context and enforces the base boundary', () => {
     const route = {
       page: 'chat' as const,

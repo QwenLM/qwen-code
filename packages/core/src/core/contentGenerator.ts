@@ -28,10 +28,7 @@ import {
 } from '../models/modelConfigErrors.js';
 import { PROVIDER_SOURCED_FIELDS } from '../models/constants.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
-import {
-  getModuleNotFoundError,
-  wrapLazyModuleLoadError,
-} from '../utils/errors.js';
+import { wrapLazyModuleLoadError } from '../utils/errors.js';
 import type { ReasoningEffort } from './reasoning-effort.js';
 
 /**
@@ -524,10 +521,14 @@ export function resetPreloadedContentGenerator(
   }
 }
 
+// Boolean callers retain the existing initial-auth semantics. Only a login
+// request can opt into starting a legacy Qwen OAuth device flow.
+export type AuthRefreshMode = boolean | 'qwen-oauth-login';
+
 export async function createContentGenerator(
   generatorConfig: ContentGeneratorConfig,
   config: Config,
-  isInitialAuth?: boolean,
+  authMode?: AuthRefreshMode,
 ): Promise<ContentGenerator> {
   const validation = validateModelConfig(generatorConfig, false);
   if (!validation.valid) {
@@ -573,23 +574,15 @@ export async function createContentGenerator(
         '../qwen/qwenOAuth2.js'
       );
 
-      try {
-        const qwenClient = await getQwenOauthClient(
-          config,
-          isInitialAuth ? { requireCachedCredentials: true } : undefined,
+      const qwenClient = await getQwenOauthClient(config, {
+        requireCachedCredentials: authMode !== 'qwen-oauth-login',
+      });
+      loadBaseGenerator = async () => {
+        const { QwenContentGenerator } = await import(
+          '../qwen/qwenContentGenerator.js'
         );
-        loadBaseGenerator = async () => {
-          const { QwenContentGenerator } = await import(
-            '../qwen/qwenContentGenerator.js'
-          );
-          return new QwenContentGenerator(qwenClient, generatorConfig, config);
-        };
-      } catch (error) {
-        if (getModuleNotFoundError(error)) {
-          throw error;
-        }
-        throw new Error(error instanceof Error ? error.message : String(error));
-      }
+        return new QwenContentGenerator(qwenClient, generatorConfig, config);
+      };
     } else if (authType === AuthType.USE_ANTHROPIC) {
       loadBaseGenerator = async () => {
         const { createAnthropicContentGenerator } = await import(

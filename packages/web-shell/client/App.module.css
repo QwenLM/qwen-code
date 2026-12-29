@@ -914,6 +914,42 @@
   overflow: visible;
 }
 
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatPane {
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatViewWrap {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .content {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 24px;
+  padding-bottom: 16px;
+}
+
+/* `.content`'s only layout child is `.listFrame` (`flex: 1`), so aligning
+   `.content` itself can never move the welcome header — the header is a row
+   inside `.list`, which is the real scroll container. `safe` keeps the header's
+   top reachable once it grows taller than the pane; the plain fallback matches
+   what `.listWithWelcomeHeader` already ships for the mobile empty state. */
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer']
+  .content
+  [data-web-shell-message-list] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  justify-content: safe center;
+}
+
 .appChatEmpty .chatViewWithApproval {
   position: relative;
 }
@@ -1750,7 +1786,18 @@
   white-space: nowrap;
 }
 
+.queuedPromptNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 24px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
 .queuedPromptSpinner {
+  flex-shrink: 0;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;
