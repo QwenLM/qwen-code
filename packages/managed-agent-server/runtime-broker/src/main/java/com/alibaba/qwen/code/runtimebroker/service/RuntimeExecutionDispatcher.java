@@ -21,7 +21,6 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -40,9 +39,9 @@ import java.util.function.Supplier;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.dispatchReference;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
-import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failedToSettle;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.renewalDelayMillis;
@@ -354,6 +353,7 @@ final class RuntimeExecutionDispatcher {
         AtomicBoolean settledSuccessfully = new AtomicBoolean(false);
         AtomicBoolean refused = new AtomicBoolean();
         AtomicBoolean activationSkipped = new AtomicBoolean();
+        AtomicBoolean invokeStarted = new AtomicBoolean();
         AtomicReference<DispatchRenewal> renewalRef = new AtomicReference<>();
         AtomicReference<CompletionStage<String>> channelRef = new AtomicReference<>();
         CompletionStage<Map<String, Object>> invocation;
@@ -392,8 +392,11 @@ final class RuntimeExecutionDispatcher {
                     runtimeWaitMs.compareAndSet(null,
                             phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
                     invokeStartNanos.set(System.nanoTime());
-                    return started ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
+                    CompletionStage<Map<String, Object>> raw = started
+                            ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
                             : invokeRaw(context, executing, payload, grant, rpcStartNanos);
+                    invokeStarted.set(!started);
+                    return raw;
                 });
             };
             invocation = evidence == null ? activate.get() : evidence.handoff(activate);
@@ -417,7 +420,7 @@ final class RuntimeExecutionDispatcher {
         }
         if (!started && !refused.get() && !activationSkipped.get()) {
             invocation = handleResponse(context, executing, grant, invocation,
-                    rpcStartNanos, asyncInitialRpcMs);
+                    rpcStartNanos, asyncInitialRpcMs, invokeStarted);
         }
         return invocation
                 .thenCompose(result -> {
@@ -535,10 +538,9 @@ final class RuntimeExecutionDispatcher {
     private CompletionStage<Map<String, Object>> handleResponse(SessionContext context,
             ToolExecutionRecord executing, RuntimePublicationGrant grant,
             CompletionStage<Map<String, Object>> response, AtomicLong rpcStartNanos,
-            AtomicReference<Long> asyncInitialRpcMs) {
+            AtomicReference<Long> asyncInitialRpcMs, AtomicBoolean invokeStarted) {
         boolean externalShell = RuntimeExecutionExternalShell.lane(context, executing);
         boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
-        long rpcStart = rpcStartNanos.get();
         return measured
                 ? response
                         .thenCompose(answer -> {
@@ -550,13 +552,16 @@ final class RuntimeExecutionDispatcher {
                             }
                             asyncInitialRpcMs.compareAndSet(null,
                                     RuntimeExecutionPhaseTimings.toMillis(
-                                            System.nanoTime() - rpcStart));
+                                            System.nanoTime() - rpcStartNanos.get()));
                             return awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow));
                         })
                 : grant == null
                 ? response
                 : response
                         .handle((answer, error) -> {
+                            if (error != null && !invokeStarted.get()) {
+                                throw new CompletionException(unwrap(error));
+                            }
                             if (nonRetryableToolV3(error)) {
                                 throw new CompletionException(unwrap(error));
                             }
@@ -572,7 +577,7 @@ final class RuntimeExecutionDispatcher {
                             if (error == null) {
                                 asyncInitialRpcMs.compareAndSet(null,
                                         RuntimeExecutionPhaseTimings.toMillis(
-                                                System.nanoTime() - rpcStart));
+                                                System.nanoTime() - rpcStartNanos.get()));
                             }
                             return null;
                         })
@@ -705,15 +710,6 @@ final class RuntimeExecutionDispatcher {
     private static boolean nonRetryableToolV3(Throwable error) {
         return error != null && unwrap(error) instanceof RuntimeBrokerException failure
                 && !failure.isRetryable();
-    }
-
-    private static Map<String, Object> dispatchReference(ToolExecutionRecord record) {
-        if (!isProtocolV3(record.getReference())) {
-            return record.getReference();
-        }
-        Map<String, Object> reference = new LinkedHashMap<>(record.getReference());
-        reference.put("executionCallId", record.getExecutionCallId());
-        return Map.copyOf(reference);
     }
 
     private ToolExecutionRecord enterExecuting(

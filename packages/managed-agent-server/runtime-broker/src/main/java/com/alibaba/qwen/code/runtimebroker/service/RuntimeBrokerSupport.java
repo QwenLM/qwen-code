@@ -449,6 +449,15 @@ final class RuntimeBrokerSupport {
         return true;
     }
 
+    static Map<String, Object> dispatchReference(ToolExecutionRecord record) {
+        if (!isProtocolV3(record.getReference())) {
+            return record.getReference();
+        }
+        Map<String, Object> reference = new LinkedHashMap<>(record.getReference());
+        reference.put("executionCallId", record.getExecutionCallId());
+        return Map.copyOf(reference);
+    }
+
     static Map<String, Object> skippedDispatch(ToolExecutionRecord execution) {
         return notStarted(execution, conflict("runtime_execution_conflict",
                 "Runtime execution changed before dispatch"));

@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
@@ -245,6 +246,40 @@ class ExternalShellDispatchLaneTest {
         assertNull(fixture.settled.get());
         assertEquals("execution", fixture.unknown.get());
         assertEquals(List.of("begin"), fixture.events);
+    }
+
+    @Test
+    @Timeout(15)
+    void retryableChannelBeginFailureLeavesCallUnknownWithoutPolling() {
+        var fixture = new Fixture();
+        fixture.retryableBeginFailure = true;
+        fixture.answer.complete(Map.of("state", "executing"));
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(
+                Map.of("state", "settled", "result", fixture.workerEnvelope())));
+        fixture.dispatch();
+
+        assertNull(fixture.settled.get());
+        assertEquals("execution", fixture.unknown.get());
+        assertEquals(List.of("begin"), fixture.events);
+        verify(fixture.transport, never()).statusV3(any(), any(), any(), anyLong());
+    }
+
+    @Test
+    @Timeout(15)
+    void asyncChannelMeasuresRpcElapsedFromTransportStart() {
+        var fixture = new Fixture();
+        fixture.channel = new CompletableFuture<>();
+        fixture.answer.complete(Map.of("state", "executing"));
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(
+                Map.of("state", "settled", "result", fixture.workerEnvelope())));
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+        fixture.channel.complete("channel");
+        fixture.awaitOutcome();
+
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        verify(fixture.executions, org.mockito.Mockito.timeout(2_000)).mergePhaseTimings(
+                eq("execution"), argThat(timings -> timings.brokerDispatchMs() != null
+                        && timings.brokerDispatchMs() < 10_000L));
     }
 
     @Test
@@ -470,6 +505,7 @@ class ExternalShellDispatchLaneTest {
         private boolean finished;
         private boolean failDrain;
         private boolean failBegin;
+        private boolean retryableBeginFailure;
         private boolean holdExecute;
         private volatile Runnable onFinished = () -> { };
         private Runnable onRenew = () -> { };
@@ -611,6 +647,10 @@ class ExternalShellDispatchLaneTest {
                             ? CompletableFuture.failedFuture(new RuntimeBrokerException(
                                     409, "external_shell_publication_unavailable",
                                     "Channel refused", false))
+                            : retryableBeginFailure
+                            ? CompletableFuture.failedFuture(new RuntimeBrokerException(
+                                    503, "external_shell_publication_unavailable",
+                                    "Channel temporarily unavailable", true))
                             : channel;
                 }
 
