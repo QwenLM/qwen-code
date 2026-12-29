@@ -55,6 +55,7 @@ type SkillScopedPermissionManager = Pick<
   | 'evaluate'
   | 'findMatchingDenyRule'
   | 'getToolRegistrationStatus'
+  | 'hasDenyRules'
   | 'hasMatchingAskRule'
   | 'hasRelevantRules'
   | 'isToolDisabledByCoreToolsAllowList'
@@ -237,6 +238,9 @@ export function createSkillScopedAgentConfig(
 ): Config {
   const basePm = config.getPermissionManager?.();
   const scopedPm: SkillScopedPermissionManager = {
+    hasDenyRules(toolName?: string): boolean {
+      return basePm?.hasDenyRules(toolName) ?? false;
+    },
     hasRelevantRules(ctx: PermissionCheckContext): boolean {
       return isScopedTool(ctx.toolName) || !!basePm?.hasRelevantRules(ctx);
     },
