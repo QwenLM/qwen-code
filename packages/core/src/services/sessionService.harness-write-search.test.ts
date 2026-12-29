@@ -976,6 +976,33 @@ describe('SessionService Harness write operations and full-text search', () => {
       expect((await service.unarchiveSessions([id])).unarchived).toEqual([id]);
       expect(fs.readFileSync(harnessGenPath, 'utf8')).not.toBe(genAfterArchive);
       expect(fs.existsSync(legacyGenPath)).toBe(false);
+
+      expect(await service.removeSession(id)).toBe(true);
+      expect(fs.existsSync(harnessGenPath)).toBe(false);
+    });
+
+    it('cleans up archive-generation sidecars on batch removeSessions', async () => {
+      const id = 'bbbb1212-1212-4212-8212-121212121212';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harnessDir, `${id}.jsonl`),
+        makeHarnessLines(id, workspaceCwd, {
+          prompt: 'Batch delete fence test',
+        }),
+      );
+      const harnessGenPath = path.join(
+        harnessDir,
+        `${id}.jsonl.archive-generation`,
+      );
+
+      expect((await service.archiveSessions([id])).archived).toEqual([id]);
+      expect(fs.existsSync(harnessGenPath)).toBe(true);
+
+      const res = await service.removeSessions([id]);
+      expect(res.removed).toEqual([id]);
+      expect(fs.existsSync(harnessGenPath)).toBe(false);
     });
   });
 });

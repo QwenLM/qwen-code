@@ -16,6 +16,8 @@ import {
 } from './i18n';
 import type { WebShellLanguage } from './i18n';
 import { ZH_TW } from './i18n-zh-tw';
+import { JA } from './i18n-ja';
+import { AR } from './i18n-ar';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 import { CHANNEL_METHOD_PLATFORMS } from './components/channels/channel-platform';
 import { RU_PART6 } from './i18n-ru-part6';
@@ -1702,6 +1704,29 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+it('localizes managed.gitChanges keys in every non-EN full managed catalog', () => {
+  const keys = Object.keys(ZH).filter((k) => k.includes('gitChanges'));
+  const catalogs = { 'zh-CN': ZH, 'zh-TW': ZH_TW, ja: JA, ru: RU, ar: AR };
+  expect(keys).toHaveLength(9);
+  const enT = getTranslator('en');
+  for (const key of keys) {
+    const vars = { base: 'abc1234', count: 7 };
+    const en = enT(key, vars);
+    for (const [lang, catalog] of Object.entries(catalogs)) {
+      expect(Object.hasOwn(catalog, key), `${lang}:${key}`).toBe(true);
+      const text = getTranslator(lang as WebShellLanguage)(key, vars);
+      expect(text).not.toBe(en);
+      expect(text).not.toBe(key);
+      if (key.endsWith('summary')) expect(text).toContain('abc1234');
+      if (key.endsWith('summary')) expect(text).toContain('7');
+      if (lang === 'zh-TW') expect(text).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+  }
+  const sKey = 'managed.gitChanges.summary';
+  expect(enT(sKey, { base: 'b', count: 1 })).toMatch(/· 1 file$/);
+  expect(enT(sKey, { base: 'b', count: 7 })).toMatch(/· 7 files$/);
+});
+
 const SETTINGS_NAV_KEYS = [
   'settings.category.Review',
   'settings.localControl.openDaemonStatus',
@@ -2281,6 +2306,9 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.value.status.available',
   'artifact.value.status.missing',
   'artifact.value.status.changed',
+  ...'managed.gitIndex,managed.gitRefs,managed.gitIndex.commitAria,managed.gitIndex.changes,managed.gitIndex.updating,managed.gitIndex.verifyFailed,managed.gitRetry,managed.gitIndex.empty,managed.gitIndex.stage,managed.gitIndex.unstage,managed.gitIndex.allStaged,managed.gitIndex.previewRequired,managed.gitIndex.authorName,managed.gitIndex.email,managed.gitIndex.message,managed.gitIndex.confirm,managed.gitIndex.commitButton,managed.gitRefs.branches,managed.gitRefs.updating,managed.gitRefs.verifyFailed,managed.gitRefs.noAttachedHead,managed.gitRefs.ahead,managed.gitRefs.behind,managed.gitRefs.noUpstream,managed.gitRefs.current,managed.gitRefs.inUse,managed.gitRefs.switch,managed.gitRefs.switchTo,managed.gitRefs.createBranch,managed.gitRefs.newBranchAria,managed.gitRefs.branchNamePlaceholder,managed.gitRefs.remotes,managed.gitRefs.noRemotes,managed.gitRefs.removeRemote,managed.gitRefs.urlHidden,managed.gitRefs.remoteName,managed.gitRefs.remoteNamePlaceholder,managed.gitRefs.githubUrl,managed.gitRefs.updateRemote,managed.gitRefs.addRemote,managed.gitCancel,managed.gitConfirm,managed.gitIndex.nameHelp,managed.gitIndex.emailHelp,managed.gitIndex.messageConfirmHelp,managed.gitRefs.nameUnsupported,managed.gitRevoked,managed.gitRecheck,managed.gitRefs.urlHelp'.split(
+    ',',
+  ),
 ] as const;
 
 // Protocol tokens and acronyms deliberately stay identical across locales;

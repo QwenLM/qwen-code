@@ -8,6 +8,22 @@ const labels: Record<string, [string, string, string, string, string, string]> =
   {
     cases: ['Cases', '任务', '任務', 'Задачи', 'المهام', 'ケース'],
     settings: ['Settings', '设置', '設定', 'Настройки', 'الإعدادات', '設定'],
+    modelSettings: [
+      'Model settings',
+      '模型设置',
+      '模型設定',
+      'Настройки моделей',
+      'إعدادات النماذج',
+      'モデル設定',
+    ],
+    noDecisionModels: [
+      'No decision models available. Check the chat provider and its API key in the daemon environment.',
+      '暂无可选决策模型。请检查对话模型配置和守护进程环境中的 API 密钥。',
+      '暫無可選決策模型。請檢查對話模型設定和背景服務環境中的 API 金鑰。',
+      'Нет доступных моделей решений. Проверьте провайдера чата и ключ API в окружении демона.',
+      'لا توجد نماذج قرار متاحة. تحقّق من مزود الدردشة ومفتاح API في بيئة الخدمة.',
+      '利用可能な判断モデルがありません。チャット設定とデーモン環境の API キーを確認してください。',
+    ],
     learning: [
       'Learning',
       '行为学习',

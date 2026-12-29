@@ -516,9 +516,18 @@ describe('Hosted extension Session configuration', () => {
   });
 
   it.each(['revision', 'executionMode'] as const)(
-    'fails closed if extension-status reports mismatched %s after prepare',
+    'fails closed if extension-status reports mismatched %s during recovery',
     async (mismatch) => {
       const context = await fixture();
+      const command = context.command();
+      context.callbacks.drain.mockRejectedValueOnce(
+        new Error('interrupted before activate'),
+      );
+      await expect(context.manager.submit(command)).rejects.toThrow(
+        'interrupted before activate',
+      );
+      context.callbacks.drain.mockClear();
+      context.control.mockClear();
       const original = context.control.getMockImplementation()!;
       context.control.mockImplementation(async function (
         this: HostedWorkspaceBroker,
@@ -535,15 +544,20 @@ describe('Hosted extension Session configuration', () => {
         }
         return result;
       });
-      await expect(context.manager.submit(context.command())).rejects.toThrow(
-        'requires recovery',
-      );
+      await expect(
+        context.manager.continue(command.operationId),
+      ).rejects.toThrow('requires recovery');
       expect(context.callbacks.drain).not.toHaveBeenCalled();
+      expect(
+        context.control.mock.calls.filter(
+          ([operation]) => operation.kind === 'extension-status',
+        ),
+      ).toHaveLength(1);
       expect(
         context.control.mock.calls.filter(
           ([operation]) => operation.kind === 'extension-prepare',
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
       expect(
         context.control.mock.calls.filter(
           ([operation]) => operation.kind === 'extension-activate',
@@ -556,22 +570,12 @@ describe('Hosted extension Session configuration', () => {
     },
   );
 
-  it('reuses broker across submit/continue and skips redundant post-activate status', async () => {
+  it('reuses broker across submit/continue and skips redundant status probes', async () => {
     const context = await fixture();
     await context.manager.submit(context.command());
-    const statusCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-status',
-    );
-    // 1 initial runtime check + 1 post-prepare check (reuses broker in continue and activate response)
-    expect(statusCalls).toHaveLength(2);
-    const prepareCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-prepare',
-    );
-    const activateCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-activate',
-    );
-    expect(prepareCalls).toHaveLength(1);
-    expect(activateCalls).toHaveLength(1);
+    expect(
+      context.control.mock.calls.map(([operation]) => operation.kind),
+    ).toEqual(['extension-prepare', 'extension-activate']);
   });
 
   it('reuses in-memory bundle and packages from prepare in continue without store read-backs', async () => {
@@ -611,7 +615,7 @@ describe('Hosted extension Session configuration', () => {
 
       context.control.mockClear();
       await context.manager.restoreRuntime(onRestarted);
-      expect(kinds()).not.toContain('extension-prepare');
+      expect(kinds()).toEqual(['extension-status']);
       expect(onRestarted).not.toHaveBeenCalled();
 
       context.restart(command.operationId);

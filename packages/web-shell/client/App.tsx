@@ -1376,6 +1376,14 @@ export interface WebShellSidebarOptions {
   primaryNav?: WebShellSidebarPrimaryNavOptions;
   /** Whether to hide the "Workspaces" header row (with search and add workspace). Defaults to false (shown). */
   hideProjectHeader?: boolean;
+  /** Override or hide the standalone session group label. */
+  standaloneGroupLabel?: string | false;
+  /** Show the standalone session count next to its section label. */
+  standaloneShowCount?: boolean;
+  /** Hide the sort and bulk-select controls next to the primary New session button. */
+  hideSessionActionControls?: boolean;
+  /** Show a collapse/expand button in the sidebar top row. */
+  showTopCollapseToggle?: boolean;
   /** Customize which action buttons appear on session rows. */
   sessionActions?: WebShellSidebarSessionActionsOptions;
   /** Hide the footer completely or select the built-in entries it exposes. */
@@ -1770,6 +1778,8 @@ export interface WebShellProps extends ThemePresetOptions {
   renderWelcomeFooter?: WelcomeFooterRenderer;
   /** Host-driven task suggestions for the workspace bound to the welcome editor. */
   welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
+  /** Empty-state vertical layout: `'centered'` (default) or `'bottom-composer'`. */
+  welcomeLayout?: 'centered' | 'bottom-composer';
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -2018,19 +2028,14 @@ const RIGHT_PANEL_STATE_STORAGE_KEY = 'qwen-code-web-shell-right-panel-state';
 const DETAILS_CHILDREN_STORAGE_KEY = 'qwen-code-web-shell-details-children';
 const DETAILS_TAB_ID_PREFIX = 'side-task:details:';
 
-function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
+function resolveSidebarOptions(
+  sidebar: WebShellProps['sidebar'],
+): WebShellSidebarOptions & {
   enabled: boolean;
   defaultCollapsed: boolean;
   showCompactToggle: boolean;
   showSessionSourceSwitch: boolean;
   showLive: boolean;
-  branding?: false | WebShellSidebarBranding;
-  primaryNav?: WebShellSidebarPrimaryNavOptions;
-  hideProjectHeader?: boolean;
-  sessionActions?: WebShellSidebarSessionActionsOptions;
-  footer?: false | WebShellSidebarFooterOptions;
-  lockedWorkspace?: WebShellSidebarLockedWorkspace;
-  workspaceOverview?: false | WebShellSidebarWorkspaceOverviewOptions;
 } {
   const options = typeof sidebar === 'object' ? sidebar : {};
   return {
@@ -2045,6 +2050,10 @@ function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
       items: options.primaryNav?.items ?? ['newTask'],
     },
     hideProjectHeader: options.hideProjectHeader,
+    standaloneGroupLabel: options.standaloneGroupLabel,
+    standaloneShowCount: options.standaloneShowCount,
+    hideSessionActionControls: options.hideSessionActionControls,
+    showTopCollapseToggle: options.showTopCollapseToggle,
     sessionActions: options.sessionActions,
     footer:
       options.footer === false
@@ -3755,6 +3764,7 @@ export function App({
   renderWelcomeHeader,
   renderWelcomeFooter,
   welcomeSuggestions,
+  welcomeLayout = 'centered',
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -12657,6 +12667,9 @@ export function App({
   );
   const splitReturnTargetRef = useRef<SplitReturnTarget>('sessions');
   const focusComposerAfterSplitCloseRef = useRef(false);
+  const flushDeferredSplitPruneRef = useRef<(discard?: boolean) => void>(
+    () => {},
+  );
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
@@ -12716,6 +12729,7 @@ export function App({
             splitClassificationGenerationRef.current
           ) {
             setSplitViewSettled(true);
+            flushDeferredSplitPruneRef.current();
           }
           return;
         }
@@ -12726,8 +12740,10 @@ export function App({
           pushToast('info', t('session.splitAddFailed'));
         }
         if (result.kept.length === 0) {
+          flushDeferredSplitPruneRef.current();
           return;
         }
+        flushDeferredSplitPruneRef.current(true);
         setSplitSessionIds(result.kept);
         setMainView('split');
       });
@@ -13182,7 +13198,11 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  useSplitViewPersistence({
+  // True while the split view is only *temporarily* folded away because the
+  // container is narrower than the large-screen breakpoint. Growing back past the
+  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
+  const splitFoldedByShrinkRef = useRef(false);
+  const { handleSessionsDeletedCleanup } = useSplitViewPersistence({
     capabilitiesReady: Boolean(workspace.capabilities),
     externalSplitControlled,
     mainView,
@@ -13190,16 +13210,23 @@ export function App({
     splitReturnTargetRef,
     openSplitView,
     setSplitViewSettled,
+    pendingSplitOpenRef,
+    splitClassificationGenerationRef,
+    splitSessionIdsRef,
+    splitFoldedByShrinkRef,
+    mainViewRef,
+    onSplitSessionIdsChangeRef,
+    setPendingSplitPaneIds,
+    setSplitSessionIds,
+    handleSplitExit,
+    closeUsageTabs,
+    flushDeferredSplitPruneRef,
   });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink
   // folds the split, its panes unmount and take keyboard focus with them; flag
   // the composer to be refocused once the chat is shown again.
-  // True while the split view is only *temporarily* folded away because the
-  // container is narrower than the large-screen breakpoint. Growing back past the
-  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
-  const splitFoldedByShrinkRef = useRef(false);
   // The manual title an armed `/clear` carries into the next created session
   // (consumed by the deferred creation in ensureSessionForPrompt). Session
   // binding outside the carry flow — sidebar navigation, workspace switches,
@@ -13599,6 +13626,8 @@ export function App({
         if (
           owner.isCurrent() &&
           connectionRef.current.sessionId === activeConnection.sessionId &&
+          connectionRef.current.sessionContext?.kind === 'standalone' &&
+          !connectionRef.current.displayName &&
           !('state' in summary) &&
           summary.displayName?.trim()
         ) {
@@ -13652,19 +13681,32 @@ export function App({
     refreshActiveSessionDisplayName,
   );
   refreshActiveSessionDisplayNameRef.current = refreshActiveSessionDisplayName;
+  type PendingDisplayNameRefreshTarget =
+    | { kind: 'workspace'; sessionId: string; workspaceCwd: string }
+    | { kind: 'standalone'; sessionId: string };
   const delayedDisplayNameRefreshTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
   const pendingDisplayNameRefreshRef = useRef<
-    { sessionId: string; workspaceCwd: string } | undefined
+    PendingDisplayNameRefreshTarget | undefined
   >(undefined);
+  const sessionDisplayNameRef = useRef<string | undefined>(undefined);
   const refreshDisplayNameIfCurrent = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       const activeConnection = connectionRef.current;
       if (
-        activeConnection.sessionId !== sessionId ||
-        activeConnection.workspaceCwd !== workspaceCwd ||
-        activeConnection.displayName
+        activeConnection.sessionId !== target.sessionId ||
+        activeConnection.displayName ||
+        sessionDisplayNameRef.current
+      ) {
+        return;
+      }
+      if (target.kind === 'standalone') {
+        if (activeConnection.sessionContext?.kind !== 'standalone') return;
+      } else if (
+        activeConnection.workspaceCwd !== target.workspaceCwd ||
+        (activeConnection.sessionContext &&
+          activeConnection.sessionContext.kind !== 'workspace')
       ) {
         return;
       }
@@ -13673,7 +13715,7 @@ export function App({
     [],
   );
   const scheduleDelayedActiveSessionDisplayNameRefresh = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       pendingDisplayNameRefreshRef.current = undefined;
       if (delayedDisplayNameRefreshTimerRef.current !== null) {
         clearTimeout(delayedDisplayNameRefreshTimerRef.current);
@@ -13681,10 +13723,10 @@ export function App({
       delayedDisplayNameRefreshTimerRef.current = setTimeout(() => {
         delayedDisplayNameRefreshTimerRef.current = null;
         if (typeof document !== 'undefined' && document.hidden) {
-          pendingDisplayNameRefreshRef.current = { sessionId, workspaceCwd };
+          pendingDisplayNameRefreshRef.current = target;
           return;
         }
-        refreshDisplayNameIfCurrent(sessionId, workspaceCwd);
+        refreshDisplayNameIfCurrent(target);
       }, SESSION_CATALOG_TRAILING_REFRESH_MS);
     },
     [refreshDisplayNameIfCurrent],
@@ -13695,7 +13737,7 @@ export function App({
       const pending = pendingDisplayNameRefreshRef.current;
       if (!pending) return;
       pendingDisplayNameRefreshRef.current = undefined;
-      refreshDisplayNameIfCurrent(pending.sessionId, pending.workspaceCwd);
+      refreshDisplayNameIfCurrent(pending);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
@@ -13723,6 +13765,7 @@ export function App({
       untitledSessionLabel: t('sidebar.untitledSession'),
       loadingLabel: t('session.resolving'),
     });
+  sessionDisplayNameRef.current = sessionDisplayName;
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
@@ -18184,28 +18227,34 @@ export function App({
           ? new Error(`Turn error (block ${lastTurnErrorIdRef.current})`)
           : undefined;
       const productContext = connectionRef.current.sessionContext;
+      const triggerMissingDisplayNameRefresh = (
+        target: PendingDisplayNameRefreshTarget,
+      ) => {
+        scheduleDelayedActiveSessionDisplayNameRefresh(target);
+        if (typeof document !== 'undefined' && document.hidden) {
+          pendingDisplayNameRefreshRef.current = target;
+        } else {
+          void refreshActiveSessionDisplayNameRef.current();
+        }
+      };
       if (
         workspaceCwd &&
         (!productContext || productContext.kind === 'workspace')
       ) {
         sessionCatalogController.turnCompleted(workspaceCwd, sessionId);
         if (!sessionDisplayName) {
-          scheduleDelayedActiveSessionDisplayNameRefresh(
+          triggerMissingDisplayNameRefresh({
+            kind: 'workspace',
             sessionId,
             workspaceCwd,
-          );
-          if (typeof document !== 'undefined' && document.hidden) {
-            pendingDisplayNameRefreshRef.current = {
-              sessionId,
-              workspaceCwd,
-            };
-          } else {
-            void refreshActiveSessionDisplayNameRef.current();
-          }
+          });
         }
       }
       if (productContext?.kind === 'standalone' && !sessionDisplayName) {
-        void refreshActiveSessionDisplayNameRef.current();
+        triggerMissingDisplayNameRefresh({
+          kind: 'standalone',
+          sessionId,
+        });
       }
       dispatchSessionChangeRef.current?.({
         type: 'turn_complete',
@@ -19965,7 +20014,11 @@ export function App({
     portalRoot,
   );
   const submitMainPermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('./chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
       const request = pendingApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
@@ -20007,6 +20060,21 @@ export function App({
             ? await sessionActions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await sessionActions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || applied === false)) {
@@ -27051,7 +27119,12 @@ export function App({
     () =>
       environmentPanelReachable && environmentPanelItems.includes('subSessions')
         ? subSessions.fleet
-        : { ...subSessions.fleet, onOpenPanel: undefined },
+        : {
+            ...subSessions.fleet,
+            // Keep acknowledgement available without the history panel so
+            // reminders can still be dismissed.
+            onOpenPanel: undefined,
+          },
     [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
   );
   useEffect(() => {
@@ -27368,6 +27441,7 @@ export function App({
       worktreePath: sessionWorktree?.path,
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
+      acknowledgedTasks: subSessions.acknowledgedTasks,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,
@@ -28907,6 +28981,7 @@ export function App({
             onClose={navigationRailVisible ? undefined : returnToChat}
             onOpenSession={handleOpenSessionFromOverview}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             onOpenDaemonStatus={handleOpenDaemonStatus}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
@@ -28933,6 +29008,7 @@ export function App({
             // panel hides the action when the prop is absent.
             onOpenSplit={isLargeScreen ? openSplitView : undefined}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
             manageLiveState={false}
@@ -29075,6 +29151,9 @@ export function App({
           data-web-shell-ui-font={edits?.font}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-welcome-layout={
+            welcomeLayout === 'bottom-composer' ? 'bottom-composer' : undefined
+          }
           data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
@@ -29367,7 +29446,7 @@ export function App({
               <DeleteSessionDialog
                 workspaceCwd={lockedWorkspaceCwd}
                 onDeleted={(sessionIds, meta) => {
-                  closeUsageTabs(sessionIds);
+                  handleSessionsDeletedCleanup(sessionIds);
                   // Deleting the attached session must leave the deleted
                   // conversation: open a fresh draft in the same context,
                   // mirroring the Session Overview (#12619). The daemon's
@@ -29929,7 +30008,7 @@ export function App({
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
-                    closeUsageTabs(sessionIds);
+                    handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
                     // conversation: open a fresh draft in the same context,
                     // mirroring the Session Overview (#12619). The daemon's
@@ -30024,9 +30103,16 @@ export function App({
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
-                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                    Boolean(
+                      managedAgentProvider?.workspaceBinding?.createWorkspace,
+                    )
                       ? handleOpenExistingWorkspace
                       : undefined
+                  }
+                  newWorkspaceLabeled={
+                    managedMode &&
+                    managedSidebarSnapshot?.canCreateWorkspace &&
+                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
                   }
                   workspaces={workspaces}
                   lockedWorkspaceCwd={lockedWorkspaceCwd}
@@ -30077,6 +30163,12 @@ export function App({
                   }
                   showLive={sidebarOptions.showLive}
                   hideProjectHeader={sidebarOptions.hideProjectHeader}
+                  standaloneGroupLabel={sidebarOptions.standaloneGroupLabel}
+                  standaloneShowCount={sidebarOptions.standaloneShowCount}
+                  hideSessionActionControls={
+                    sidebarOptions.hideSessionActionControls
+                  }
+                  showTopCollapseToggle={sidebarOptions.showTopCollapseToggle}
                   sessionActions={sidebarOptions.sessionActions}
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}

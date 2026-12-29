@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RequestError } from '@agentclientprotocol/sdk';
+import { RequestError, type SessionModeState } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
 
@@ -16,6 +16,38 @@ const MODES = [
   { name: 'auto', kernel: 'auto' },
   { name: 'yolo', kernel: 'yolo' },
 ] as const;
+
+const DAEMON_AVAILABLE_MODES = [
+  {
+    id: 'plan',
+    name: 'Plan',
+    description: 'Analyze only, do not modify files or execute commands',
+  },
+  {
+    id: 'default',
+    name: 'Default',
+    description: 'Require approval for file edits or shell commands',
+  },
+  {
+    id: 'auto-edit',
+    name: 'Auto Edit',
+    description: 'Automatically approve file edits',
+  },
+  {
+    id: 'auto',
+    name: 'Auto',
+    description: 'LLM classifier auto-approves safe actions, blocks risky ones',
+  },
+  {
+    id: 'yolo',
+    name: 'YOLO',
+    description: 'Automatically approve all tools',
+  },
+] as const;
+
+export function isDaemonApprovalMode(modeId: string): boolean {
+  return DAEMON_AVAILABLE_MODES.some((entry) => entry.id === modeId);
+}
 
 type ModeConfig = Pick<Config, 'getPermissionMode' | 'isPlanMode'>;
 
@@ -97,12 +129,37 @@ export function describeApprovalMode(config: ModeConfig): {
   mode: string;
   planExecutionMode?: string;
 } {
-  const kernelMode = config.getPermissionMode();
-  // The daemon has no name for `dontAsk`, which only settings or a direct
-  // client can select.
-  const mode =
-    MODES.find(({ kernel }) => kernel === kernelMode)?.name ?? 'default';
+  const mode = normalizeKernelModeIdToDaemon(config.getPermissionMode());
   return config.isPlanMode()
     ? { mode: 'plan', planExecutionMode: mode }
     : { mode };
+}
+
+/** Maps a kernel permission mode ID into the daemon's approval-mode vocabulary. */
+export function normalizeKernelModeIdToDaemon(modeId: string): string {
+  if (modeId === 'plan') return 'plan';
+  // The daemon has no name for `dontAsk`, which only settings or a direct
+  // client can select.
+  return (
+    MODES.find(({ kernel, name }) => kernel === modeId || name === modeId)
+      ?.name ?? 'default'
+  );
+}
+
+/** Builds ACP `modes` in the daemon's approval-mode vocabulary. */
+export function buildSessionModesData(config: ModeConfig): SessionModeState {
+  const { mode, planExecutionMode } = describeApprovalMode(config);
+  return {
+    currentModeId: mode,
+    ...(planExecutionMode ? { _meta: { planExecutionMode } } : {}),
+    availableModes: DAEMON_AVAILABLE_MODES.map((entry) => ({ ...entry })),
+  };
+}
+
+/** Builds ACP `modes` in the daemon's vocabulary from a raw mode ID. */
+export function buildSessionModesDataFromId(modeId: string): SessionModeState {
+  return {
+    currentModeId: normalizeKernelModeIdToDaemon(modeId),
+    availableModes: DAEMON_AVAILABLE_MODES.map((entry) => ({ ...entry })),
+  };
 }

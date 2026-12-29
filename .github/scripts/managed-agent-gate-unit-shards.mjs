@@ -19,6 +19,36 @@ export const BROKER_NATIVE_PRODUCER_CLASSES = [
   'com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceBootContractTest',
 ];
 
+const BASE = 'com.alibaba.qwen.code.managedagent';
+const TENANT_CASES = new Map([
+  [
+    `${BASE}.Issue13180SignedModeTest`,
+    ['signedTrafficCreatesAndReadsBackWithinTheSignedTenant'],
+  ],
+  [
+    `${BASE}.ManagedStatusApiTest`,
+    [
+      'unauthorizedAndCrossTenantWorkspacesFailClosedWith404',
+      'sessionsAndIncidentsQueryRespectOwnerOnlyRbacAndZeroLeakage',
+      'channelDeliveryRetryEnforcesRbacOwnerOnlyAndIdempotency',
+    ],
+  ],
+  [
+    `${BASE}.ManagedSessionStoreIntegrationTest`,
+    [
+      'readsInlineResourcesInBatchOrderAndPreservesWriterScope',
+      'fencesWritersAndReplaysExactTransactions',
+    ],
+  ],
+  [
+    `${BASE}.harness.QwenHostedHarnessConnectorTest`,
+    [1, 2, 3, 4].map(
+      (i) =>
+        `pooledSessionRejectsMismatchedRegistration(String, String, String)[${i}]`,
+    ),
+  ],
+]);
+
 // Matches Maven Surefire's default test class naming patterns.
 const SUREFIRE_NAME_RE = /^(Test.*|.*Test|.*Tests|.*TestCase)$/;
 const RUNTIME_BROKER_PREFIX = 'com/alibaba/qwen/code/runtimebroker/';
@@ -166,9 +196,49 @@ export function verifyUnitShardReports(moduleDir, shardIndex, totalShards) {
   }
   const expectedSet = new Set(expected);
 
+  const { ran, failedClasses, tenantResults } = readReports(
+    moduleRoot,
+    TENANT_CASES,
+  );
+  const unconfirmed = [];
+  for (const [fqcn, names] of TENANT_CASES) {
+    if (
+      !expectedSet.has(fqcn) &&
+      discovered.some((entry) => entry.fqcn === fqcn)
+    )
+      continue;
+    for (const name of names) {
+      const key = `${fqcn}#${name}`;
+      if (!tenantResults.get(key)) unconfirmed.push(key);
+    }
+  }
+
+  const missing = expected.filter((name) => !(ran.get(name) > 0));
+  const unexpected = [...ran.keys()]
+    .filter((name) => !expectedSet.has(name))
+    .sort();
+  const failed = [...failedClasses].sort();
+
+  return {
+    ok:
+      missing.length === 0 &&
+      unexpected.length === 0 &&
+      failed.length === 0 &&
+      unconfirmed.length === 0,
+    unconfirmed,
+    expected,
+    ran,
+    missing,
+    unexpected,
+    failed,
+  };
+}
+
+function readReports(moduleRoot, requiredCases) {
   const reportsDir = path.join(moduleRoot, 'target', 'surefire-reports');
   const ran = new Map();
   const failedClasses = new Set();
+  const tenantResults = new Map();
 
   for (const file of existsSync(reportsDir) ? readdirSync(reportsDir) : []) {
     const outerClass = /^TEST-(.+)\.xml$/.exec(file)?.[1].split('$')[0];
@@ -184,22 +254,24 @@ export function verifyUnitShardReports(moduleDir, shardIndex, totalShards) {
       failedClasses.add(outerClass);
     }
     ran.set(outerClass, (ran.get(outerClass) ?? 0) + totalCases);
+
+    const report = xml.replace(/<!--[\s\S]*?-->/g, '');
+    const cases = /<testcase\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+    for (const [, attrs, body = ''] of report.matchAll(cases)) {
+      const fqcn = /(?:^|\s)classname="([^"]+)"/.exec(attrs)?.[1];
+      if (!requiredCases.has(fqcn)) continue;
+      const name = /(?:^|\s)name="([^"]+)"/.exec(attrs)?.[1];
+      const key = `${fqcn}#${name}`;
+      tenantResults.set(
+        key,
+        file === `TEST-${fqcn}.xml` &&
+          !tenantResults.has(key) &&
+          !/<(?:skipped|failure|error)\b/.test(body),
+      );
+    }
   }
 
-  const missing = expected.filter((name) => !(ran.get(name) > 0));
-  const unexpected = [...ran.keys()]
-    .filter((name) => !expectedSet.has(name))
-    .sort();
-  const failed = [...failedClasses].sort();
-
-  return {
-    ok: missing.length === 0 && unexpected.length === 0 && failed.length === 0,
-    expected,
-    ran,
-    missing,
-    unexpected,
-    failed,
-  };
+  return { ran, failedClasses, tenantResults };
 }
 
 function parsePositiveInt(raw, label) {
@@ -210,52 +282,98 @@ function parsePositiveInt(raw, label) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command, shardArg, totalArg, moduleDir] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const [command, shardArg, totalArg, moduleDir] = args;
+  const verifyBroker = command === 'verify-broker';
   if (
-    !['selector', 'verify'].includes(command) ||
-    !shardArg ||
-    !totalArg ||
-    !moduleDir
+    (verifyBroker && (args.length !== 2 || !shardArg)) ||
+    (!verifyBroker &&
+      (!['selector', 'verify'].includes(command) ||
+        args.length !== 4 ||
+        !shardArg ||
+        !totalArg ||
+        !moduleDir))
   ) {
     console.error(
-      'usage: node .github/scripts/managed-agent-gate-unit-shards.mjs selector|verify <shard-index> <total-shards> <maven-module-dir>',
+      'usage: node .github/scripts/managed-agent-gate-unit-shards.mjs selector|verify <shard-index> <total-shards> <maven-module-dir> | verify-broker <maven-module-dir>',
     );
     process.exit(2);
   }
 
   try {
-    const shardIndex = parsePositiveInt(shardArg, 'shard-index');
-    const totalShards = parsePositiveInt(totalArg, 'total-shards');
-    if (command === 'selector') {
-      const classes = partitionUnitShards(
-        discoverUnitTestClasses(moduleDir),
-        totalShards,
-        shardIndex,
+    if (command === 'verify-broker') {
+      const broker = 'com.alibaba.qwen.code.runtimebroker';
+      const cases = new Map([
+        [
+          `${broker}.RuntimeBrokerStorageAdmissionTest`,
+          'preCreateBusyPreservesTheOriginalIdentityAcrossRetriesAndBrokerRestart',
+        ],
+        [
+          `${broker}.RuntimeExternalWorkspaceDrainTest`,
+          'lostMandatoryAckNeverStopsAndRetryCommitsReceiptBeforeRetiredCleanup',
+        ],
+      ]);
+      const { tenantResults, failedClasses } = readReports(
+        resolveVerificationModule(shardArg),
+        cases,
       );
-      process.stdout.write(`${classes.join(',')}\n`);
-    } else {
-      const result = verifyUnitShardReports(moduleDir, shardIndex, totalShards);
-      for (const name of result.failed) {
-        console.error(
-          `::error::${moduleDir}: ${name} reported a failed or errored unit test`,
-        );
-      }
-      for (const name of result.missing) {
-        console.error(
-          `::error::${moduleDir}: ${name} ran no test in unit shard ${shardIndex}/${totalShards}`,
-        );
-      }
-      for (const name of result.unexpected) {
-        console.error(
-          `::error::${moduleDir}: ${name} ran outside unit shard ${shardIndex}/${totalShards}`,
-        );
-      }
-      if (!result.ok) {
+      for (const fqcn of [...failedClasses].sort()) {
+        console.error(`::error::${fqcn} reported a failed or errored test`);
         process.exitCode = 1;
-      } else {
-        console.log(
-          `${moduleDir}: verified ${result.expected.length} unit/H2 test classes in shard ${shardIndex}/${totalShards}`,
+      }
+      for (const [fqcn, name] of cases) {
+        const key = `${fqcn}#${name}`;
+        if (!tenantResults.get(key)) {
+          console.error(`::error::expected one successful Broker case ${key}`);
+          process.exitCode = 1;
+        }
+      }
+      if (!process.exitCode) {
+        console.log('Verified both Broker tenant cases');
+      }
+    } else {
+      const shardIndex = parsePositiveInt(shardArg, 'shard-index');
+      const totalShards = parsePositiveInt(totalArg, 'total-shards');
+      if (command === 'selector') {
+        const classes = partitionUnitShards(
+          discoverUnitTestClasses(moduleDir),
+          totalShards,
+          shardIndex,
         );
+        process.stdout.write(`${classes.join(',')}\n`);
+      } else {
+        const result = verifyUnitShardReports(
+          moduleDir,
+          shardIndex,
+          totalShards,
+        );
+        for (const name of result.unconfirmed) {
+          console.error(
+            `::error::${moduleDir}: expected one successful tenant case ${name} in unit shard ${shardIndex}/${totalShards}`,
+          );
+        }
+        for (const name of result.failed) {
+          console.error(
+            `::error::${moduleDir}: ${name} reported a failed or errored unit test`,
+          );
+        }
+        for (const name of result.missing) {
+          console.error(
+            `::error::${moduleDir}: ${name} ran no test in unit shard ${shardIndex}/${totalShards}`,
+          );
+        }
+        for (const name of result.unexpected) {
+          console.error(
+            `::error::${moduleDir}: ${name} ran outside unit shard ${shardIndex}/${totalShards}`,
+          );
+        }
+        if (!result.ok) {
+          process.exitCode = 1;
+        } else {
+          console.log(
+            `${moduleDir}: verified ${result.expected.length} unit/H2 test classes in shard ${shardIndex}/${totalShards}`,
+          );
+        }
       }
     }
   } catch (error) {

@@ -71,7 +71,9 @@ class ManagedSchemaTimeContractTest {
             "ma_usage_rollup_hourly=bucket_hour_ms,gmt_create,gmt_modified",
             "ma_ops_audit_log=gmt_create",
             "ma_ops_harness_drain=gmt_create,gmt_modified",
-            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified");
+            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified",
+            "ma_workspace_git_journal=gmt_create,gmt_modified",
+            "ma_model_catalog=gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -97,7 +99,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(136, count);
+        assertEquals(140, count);
         assertAll(checks);
     }
 

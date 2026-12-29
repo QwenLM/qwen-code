@@ -51,7 +51,11 @@ class QwenCodeAgent(AbstractInstalledAgent):
             env["OPENAI_BASE_URL"] = os.environ["OPENAI_BASE_URL"]
         else:
             env["OPENAI_BASE_URL"] = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        
+
+        env["QWEN_USAGE_STATISTICS_ENABLED"] = os.environ.get(
+            "QWEN_USAGE_STATISTICS_ENABLED", "false"
+        )
+
         return env
 
     @property

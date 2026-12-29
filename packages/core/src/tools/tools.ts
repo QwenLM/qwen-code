@@ -854,6 +854,10 @@ export interface AgentResultDisplay {
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
   pendingConfirmationCallId?: string;
+  /** UI key that distinguishes requests even when their call IDs match. */
+  pendingConfirmationKey?: string;
+  /** The nested agent that asks, if it is not this one. */
+  pendingConfirmationAgent?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1235,6 +1239,8 @@ export interface ToolConfirmationPayload {
   hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode explicitly chosen by the user on plan approval. */
+  requestedPlanExecutionMode?: string;
   /** Single-use daemon approval for implementation in a fresh session. */
   planApprovalId?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1311,6 +1317,8 @@ export interface ToolInfoConfirmationDetails {
   /** Display the prompt literally instead of interpreting inline Markdown. */
   renderPromptAsPlainText?: boolean;
   urls?: string[];
+  /** Auto-Edit asks for this call instead of approving it. */
+  autoEditAsks?: boolean;
   /** Permission rules for persistence, e.g. 'WebFetch(example.com)'. */
   permissionRules?: string[];
 }
