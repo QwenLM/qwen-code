@@ -84,14 +84,21 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
 
     @Override
     public byte[] read(Path checkout, byte[] request) {
-        try (var unit = new Unit(checkout, false)) {
+        try (var unit = checkoutUnit(checkout, false)) {
             return unit.dispatch(request);
         }
     }
 
     @Override
     public Domain reserve(Path checkout) {
-        return new Unit(checkout, true);
+        return checkoutUnit(checkout, true);
+    }
+
+    private Unit checkoutUnit(Path checkout, boolean write) {
+        if (checkout == null) {
+            throw unavailable();
+        }
+        return new Unit(checkout, write);
     }
 
     private final class Unit implements Domain {
@@ -135,10 +142,13 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
 
         @Override
         public synchronized byte[] dispatch(byte[] request) {
-            if (consumed || request.length > 65536 || !host.equals(LocalRuntimeStore.HostIdentity.linux())) {
+            if (consumed) {
                 throw unavailable();
             }
             consumed = true;
+            if (request == null || request.length > 65536 || !host.equals(LocalRuntimeStore.HostIdentity.linux())) {
+                throw unavailable();
+            }
             Process process = null;
             try {
                 if (!imageMount.equals(requirePrivateMount(image))) {

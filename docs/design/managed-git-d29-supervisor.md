@@ -8,6 +8,8 @@ The journal requires an independent stop verifier. A worker reply or parent exit
 
 ## Execution and proof
 
+Only `capabilities()` can launch `--help` without a checkout. Both `read` and `reserve` require a checkout. The supervisor rejects requests over 64 KiB and responses over 2 MiB. The first `dispatch` call consumes the domain. If that call fails, even during validation, the domain remains unsealed and cannot be reused.
+
 Require a dedicated non-root Linux account, exclusive cgroup v2 delegation and a trusted, immutable, root-owned read-only image mount without submounts. Deployment must exclude other writers and mount changes. Recheck host and mount identity before launch. Release the bootstrap gate only for the sole enrolled process. Bubblewrap isolates networking and exposes a read-only checkout; only a single-use write domain binds its ordinary `.git` directory writable.
 
 The delegated cgroup root is dedicated to Git supervision, not shared with runtime broker groups or other writers. The delegated cgroup root and its `cgroup.procs` belong to that service account and the service process runs inside that subtree. The read-only image is a root-level read-only filesystem mount (mountinfo mount root `/`) rather than a subdirectory bind of a writable filesystem, and deployments must not expose that filesystem writable elsewhere; it contains a pre-created `/checkout` mountpoint directory. Host policy must allow the non-root account to create bubblewrap user namespaces without denying sandbox capabilities; missing prerequisites fail closed at startup or dispatch.
