@@ -1469,7 +1469,19 @@ export function AddWorkspaceDialog({
                                   event.preventDefault();
                                   acceptSuggestion(suggestion);
                                 }}
-                                onMouseMove={() => setHighlight(index)}
+                                onMouseMove={(event) => {
+                                  // The first hover may have zero movement. Once a row
+                                  // is selected, ignore stationary mouse events that
+                                  // WebKit synthesizes when the list scrolls under it.
+                                  if (
+                                    highlight < 0 ||
+                                    !folderFields ||
+                                    event.movementX ||
+                                    event.movementY
+                                  ) {
+                                    setHighlight(index);
+                                  }
+                                }}
                               >
                                 {browseDirectories && (
                                   <FolderOpenIcon
