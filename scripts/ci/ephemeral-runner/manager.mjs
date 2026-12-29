@@ -589,7 +589,6 @@ export function createManager(config, dependencies = {}) {
 
   async function observeSlot(slot, id, runnerId, signal) {
     const sample = { runnerId, until: performance.now() + 12_000 };
-    observations.set(slot, sample);
     try {
       const names = (
         await run('docker', ['top', id, '-eo', 'pid,comm'], {
@@ -604,6 +603,7 @@ export function createManager(config, dependencies = {}) {
     } catch {
       // Process visibility is advisory and must never delay shutdown or renewal.
     }
+    if (!signal.aborted) observations.set(slot, sample);
   }
 
   const containerHasWorker = async (id) => {
@@ -642,21 +642,29 @@ export function createManager(config, dependencies = {}) {
       (status === 403 &&
         (remaining === 0 || retry !== undefined || limitMessage));
     const exhausted = remaining === 0;
+    const previousWindow = reset !== undefined && reset * 1000 <= now;
     const resetAt = reset * 1000 > now ? reset * 1000 : 0;
-    if (limited || exhausted) {
-      const deadline = Math.max(
-        exhausted ? resetAt : 0,
-        retry ? now + retry * 1000 : 0,
-      );
+    if (!previousWindow) {
+      if (limited || exhausted) {
+        const deadline = Math.max(
+          exhausted ? resetAt : 0,
+          retry ? now + retry * 1000 : 0,
+        );
+        quota.failures = (quota.failures ?? 0) + 1;
+        quota.until = Math.max(
+          quota.until ?? 0,
+          deadline || now + backoffDelay(quota.failures, true),
+        );
+        response.retryAt = quota.until;
+      } else if (status >= 200 && status < 300) quota.failures = 0;
+    } else if (limited && retry !== undefined) {
       quota.failures = (quota.failures ?? 0) + 1;
-      quota.until = Math.max(
-        quota.until ?? 0,
-        deadline || now + backoffDelay(quota.failures, true),
-      );
+      quota.until = Math.max(quota.until ?? 0, now + retry * 1000);
       response.retryAt = quota.until;
-    } else if (status >= 200 && status < 300) quota.failures = 0;
+    }
     expireWindow(now);
     if (
+      !previousWindow &&
       remaining !== undefined &&
       (resetAt || (remaining > 0 && remaining <= reserve))
     ) {
@@ -665,7 +673,7 @@ export function createManager(config, dependencies = {}) {
       if (resetAt) quota.headerResetAt = resetAt;
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
-    if (limited || remaining <= reserve)
+    if (!previousWindow && (limited || remaining <= reserve))
       log(
         `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
       );
@@ -840,8 +848,10 @@ export function createManager(config, dependencies = {}) {
       !stopping &&
       !lostOwnership &&
       Date.now() < jobsExpireAt
-    )
+    ) {
       for (const [id, match] of matches) if (match) jobs.set(id, match);
+      if (jobs.size) dependencies.onJobsReady?.();
+    }
   }
 
   async function gh(args, input) {
@@ -1764,6 +1774,8 @@ export function createManager(config, dependencies = {}) {
                   );
                 }
                 if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                else if ([403, 404, 429].includes(refusal.status))
+                  nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
             if (remoteSsh && Date.now() < stopAt) {

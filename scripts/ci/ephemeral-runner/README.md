@@ -406,7 +406,9 @@ At startup and after shutdown of a manager, fleet takes the manager lock
 and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
-reports stopped. Reports normally run every 10 seconds. Check the node's
+reports stopped. Reports normally run every 10 seconds. Busy hosts may
+report sooner to refresh runner identities, start a due job scan or
+publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
 Only an affirmative report response starts or renews the manager. Capacity
 is advisory: CPU, memory and free space on the local `stateDir` filesystem,

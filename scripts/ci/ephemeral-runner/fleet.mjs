@@ -69,8 +69,14 @@ export async function runFleet(
     throw new Error('Fleet requires local Docker');
   const quota = {};
   const storage = {};
+  let wake = new AbortController();
   const newManager = () =>
-    makeManager(config, { quota, storage, observeSlots: true });
+    makeManager(config, {
+      quota,
+      storage,
+      observeSlots: true,
+      onJobsReady: () => wake.abort(),
+    });
   let manager = newManager();
   if (
     (config.storage !== undefined || config.minFreeInodes !== undefined) &&
@@ -92,8 +98,18 @@ export async function runFleet(
       state = 'stopped';
       cleanupFailed = false;
     } catch (error) {
-      cleanupFailed = true;
-      console.error('fleet: cleanup failed; remaining in drain', error.message);
+      if (error?.retryAt ?? error?.cause?.retryAt) {
+        console.error(
+          'fleet: cleanup deferred by budget cooldown',
+          error.message,
+        );
+      } else {
+        cleanupFailed = true;
+        console.error(
+          'fleet: cleanup failed; remaining in drain',
+          error.message,
+        );
+      }
       manager = newManager();
     }
     completion = undefined;
@@ -120,6 +136,7 @@ export async function runFleet(
         !(quotaUnavailable && storage.blocked !== 'quota');
       if (blocked) drain();
       const reported = state;
+      let reportBy = Infinity;
       let enabled = false;
       let status;
       try {
@@ -148,6 +165,7 @@ export async function runFleet(
             ? Math.round(1000 * (1 - idle / elapsed)) / 10
             : undefined;
         previousCpu = cpu;
+        const now = Date.now();
         const { busyRunners, ...slotUsage } =
           reported === 'stopped'
             ? { busy: 0, idle: slots, failed: 0, unknown: 0, draining: 0 }
@@ -159,7 +177,14 @@ export async function runFleet(
                 ...manager.slotUsage?.(),
                 draining: reported === 'draining' ? slots : 0,
               };
-        const now = Date.now();
+        if (busyRunners?.length) {
+          // Renew the whole list before its oldest sample expires. Never
+          // chase a stalled probe faster than the five-second probe cadence.
+          const earliest = Math.min(...busyRunners.map((r) => r.validMs));
+          reportBy = now + Math.max(5000, earliest - 1000);
+          if (quota.nextJobScan > now && reported === 'running')
+            reportBy = Math.min(reportBy, quota.nextJobScan);
+        }
         const budget = {
           ...(quota.resetAt > now && {
             remaining: quota.left,
@@ -245,11 +270,17 @@ export async function runFleet(
         lease = setTimeout(drain, interval + timeout);
       }
       if (signal.aborted) break;
-      await wait(interval - (performance.now() - started), undefined, {
-        signal,
-      }).catch((error) => {
-        if (!signal.aborted) throw error;
+      // A scan can finish during the POST. Only interrupt the sleep so
+      // reports stay serialized and the current grant is always processed.
+      const waitSignal = AbortSignal.any([signal, wake.signal]);
+      const delay = Math.min(
+        interval - (performance.now() - started),
+        reportBy - Date.now(),
+      );
+      await wait(delay, undefined, { signal: waitSignal }).catch((error) => {
+        if (!waitSignal.aborted) throw error;
       });
+      wake = new AbortController();
     }
   } finally {
     signal.removeEventListener('abort', drain);
