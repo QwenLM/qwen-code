@@ -64,6 +64,9 @@ describe('SessionOverviewPanel monitor cards managed and filter states', () => {
     expect(
       container.querySelector('[data-web-shell-managed-fleet-section]'),
     ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-view="runningTasks"]'),
+    ).toBeNull();
     expect(viewSwitchButton('cards').disabled).toBe(true);
     expect(viewSwitchButton('list').disabled).toBe(true);
     expect(viewSwitchButton('list').getAttribute('data-state')).toBe('on');

@@ -1,0 +1,238 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import { useI18n } from '../../i18n';
+import { formatRuntime } from '../../utils/formatRuntime';
+import { cancelComposerTask } from '../composer/composerTaskHelpers';
+import { Button } from '../ui/button';
+import {
+  loadRunningTasks,
+  readOwner,
+  readTasks,
+  type RunningRow,
+  type TaskClient,
+} from './running-tasks';
+
+interface Props {
+  client: TaskClient;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  excluded: ReadonlySet<string>;
+  search: string;
+  refreshVersion: number;
+  canStop: (row: RunningRow) => boolean;
+  onOpen: (row: RunningRow) => void;
+}
+
+export function RunningTasksOverview({
+  client,
+  workspaces,
+  excluded,
+  search,
+  refreshVersion,
+  canStop,
+  onOpen,
+}: Props) {
+  const { t } = useI18n();
+  const [type, setType] = useState('');
+  const [result, setResult] =
+    useState<Awaited<ReturnType<typeof loadRunningTasks>>>();
+  const [revision, setRevision] = useState(0);
+  const [confirm, setConfirm] = useState<RunningRow>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = useRef<AbortController | null>(null);
+  const allowed = useRef(canStop);
+  useLayoutEffect(() => {
+    allowed.current = canStop;
+  });
+  useEffect(() => {
+    setConfirm(undefined);
+  }, [search, excluded]);
+  useEffect(() => {
+    setError('');
+  }, [refreshVersion]);
+  useLayoutEffect(() => {
+    const request = new AbortController();
+    current.current = request;
+    setResult(undefined);
+    setConfirm(undefined);
+    setBusy(false);
+    void loadRunningTasks(client, workspaces ?? [], request.signal).then(
+      (value) => {
+        if (!request.signal.aborted) setResult(value);
+      },
+    );
+    return () => request.abort();
+  }, [client, workspaces, refreshVersion, revision]);
+  async function act(row: RunningRow, stop: boolean) {
+    const request = current.current;
+    if (!request || busy) return;
+    setBusy(true);
+    setConfirm(undefined);
+    setError('');
+    try {
+      const { task, sessionId } = row;
+      await readOwner(client, row);
+      if (request.signal.aborted) return;
+      if (!stop) {
+        onOpen(row);
+        return;
+      }
+      if (task.kind === 'scheduled') return;
+      const fresh = (await readTasks(client, sessionId)).filter(
+        (item) => item.id === task.id && item.kind === task.kind,
+      );
+      if (request.signal.aborted) return;
+      if (
+        !allowed.current(row) ||
+        fresh.length !== 1 ||
+        fresh[0]?.startTime !== task.startTime
+      ) {
+        setError(t('tasks.alreadyStopped'));
+        return;
+      }
+      await cancelComposerTask(
+        {
+          cancelTask: (id, kind) =>
+            client.sessionTaskCancel(sessionId, id, kind),
+        },
+        task,
+      );
+    } catch {
+      if (!request.signal.aborted)
+        setError(t(stop ? 'tasks.cancelFailed' : 'runningTasks.partial'));
+    } finally {
+      if (!request.signal.aborted) {
+        setBusy(false);
+        if (stop) setRevision((v) => v + 1);
+      }
+    }
+  }
+  const kinds = {
+    agent: 'Agent',
+    shell: t('tasks.kind.shell'),
+    monitor: t('tasks.kind.monitor'),
+    workflow: t('tasks.kind.workflow'),
+    scheduled: t('runningTasks.scheduled'),
+  };
+  const query = search.trim().toLowerCase();
+  const rows = result?.rows.filter(
+    ({ task, name, workspaceCwd, sessionId }) =>
+      !excluded.has(workspaceCwd) &&
+      (!type || type === task.kind) &&
+      [
+        name,
+        workspaceCwd,
+        sessionId,
+        task.id,
+        'label' in task ? task.label : '',
+      ].some((text) => text.toLowerCase().includes(query)),
+  );
+  return (
+    <section className="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          className="min-h-10 max-w-full rounded-md border bg-background px-2 text-foreground"
+          aria-label={t('runningTasks.types')}
+          value={type}
+          onChange={(e) => {
+            setType(e.target.value);
+            setConfirm(undefined);
+          }}
+        >
+          <option value="">{t('runningTasks.types')}</option>
+          {Object.entries(kinds).map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <span className="min-w-0 flex-1 basis-64 text-muted-foreground">
+          {t('runningTasks.scope')}
+        </span>
+      </div>
+      {error && <div role="alert">{error}</div>}
+      {!result ? (
+        <div role="status">{t('common.loading')}</div>
+      ) : result.unavailable || result.missing.length ? (
+        <div role="alert">
+          {t('runningTasks.partial')} {result.missing.join(', ')}
+        </div>
+      ) : !rows?.length ? (
+        <div role="status">
+          {t(result.rows.length ? 'common.noResults' : 'tasks.empty')}
+        </div>
+      ) : null}
+      {rows?.map((row) => {
+        const { task, name, sessionId, workspaceCwd } = row;
+        const duration =
+          'runtimeMs' in task &&
+          Number.isFinite(task.runtimeMs) &&
+          task.runtimeMs >= 0
+            ? formatRuntime(task.runtimeMs)
+            : '—';
+        return (
+          <div
+            key={JSON.stringify([workspaceCwd, sessionId, task.kind, task.id])}
+            className="flex flex-wrap items-center gap-2 border-b py-2"
+            data-running-task={task.kind}
+          >
+            <div className="min-w-0 flex-1 basis-64">
+              <div className="font-medium">
+                {kinds[task.kind]} · {t('tasks.running')} ·{' '}
+                <span className="tabular-nums">{duration}</span>
+              </div>
+              <div>
+                {'label' in task && task.label ? `${task.label} · ` : ''}
+                {task.id}
+              </div>
+              <div className="text-muted-foreground">
+                {workspaceCwd} · {name}
+                {name !== sessionId && ` · ${sessionId}`}
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => void act(row, false)}
+            >
+              {t('sources.openSession')}
+            </Button>
+            {task.kind !== 'scheduled' &&
+              Number.isFinite(task.startTime) &&
+              canStop(row) && (
+                <>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      confirm === row ? void act(row, true) : setConfirm(row)
+                    }
+                  >
+                    {t(
+                      confirm === row
+                        ? 'tasks.action.confirmStop'
+                        : 'tasks.action.stop',
+                    )}
+                  </Button>
+                  {confirm === row && (
+                    <Button
+                      variant="ghost"
+                      onClick={() => setConfirm(undefined)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                  )}
+                </>
+              )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
