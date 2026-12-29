@@ -9,6 +9,7 @@ import type {
   EffectiveAutomaticMemoryPolicy,
   SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import type { PrAttention } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type {
@@ -1476,6 +1477,7 @@ export type SessionPrMergeStateStatusInfo =
 
 export interface SessionPrActivityInfo {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
