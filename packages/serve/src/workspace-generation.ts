@@ -11,6 +11,10 @@ import {
   parseWorkspaceGenerationOptions,
 } from './support/acp-integration/generation.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import {
+  acpMethodNotFoundPayload,
+  isAcpMethodNotFoundError,
+} from './server/acp-method-not-found.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
 import {
@@ -162,6 +166,16 @@ export function mountWorkspaceGenerationRoutes(
       }
     } catch (error) {
       if (!abort.signal.aborted && !res.destroyed) {
+        if (isAcpMethodNotFoundError(error)) {
+          await write(
+            formatGenerationSse('error', {
+              type: 'error',
+              code: 'not_implemented',
+              message: acpMethodNotFoundPayload(error).error,
+            }),
+          ).catch(() => undefined);
+          return;
+        }
         const kind = (error as { data?: { errorKind?: unknown } } | null)?.data
           ?.errorKind;
         const code =

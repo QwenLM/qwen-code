@@ -26,6 +26,7 @@ import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { PR_DISCUSSION_MESSAGES_AR } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_AR } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_AR } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
@@ -61,6 +62,28 @@ import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'الكل',
+        'goals.filterActive': 'قيد التنفيذ',
+        'goals.attention': 'تحتاج إلى إجراء',
+        'goals.search': 'البحث في الأهداف أو الجلسات',
+        'goals.allWorkspaces': 'كل مساحات العمل',
+        'goals.sort': 'ترتيب الأهداف',
+        'goals.newest': 'الأحدث أولاً',
+        'goals.budgetSort': 'الأعلى استهلاكاً للميزانية',
+        'goals.reset': 'إعادة ضبط عوامل التصفية',
+        'goals.noMatches': 'لا توجد أهداف مطابقة.',
+        'goals.confirmClear':
+          'مسح الهدف؟ سيتوقف التنفيذ التلقائي مع الاحتفاظ بالمحادثة.',
+        'goals.confirmRenew': 'تسمح المتابعة بميزانية جديدة للتنفيذ التلقائي.',
+        'goals.renew': 'السماح والمتابعة',
+        'goals.details': 'تفاصيل الهدف',
+        'goals.blockedHint': 'افتح الجلسة لحل المشكلة قبل المتابعة.',
+        'goals.limitedHint': 'تحقق من السبب في الجلسة قبل إعادة المحاولة.',
+        'goals.error.goalChanged': 'تغيّر الهدف. راجع الهدف ثم حاول مرة أخرى.',
+      }),
   ...AR_TRANSCRIPT_MESSAGES,
   ...AR_INTERACTIVE_MESSAGES,
   ...BROWSER_NOTIFICATION_MESSAGES_AR,
@@ -88,6 +111,7 @@ export const AR: Messages = {
   ...DAEMON_STATUS_MESSAGES_AR,
   ...PR_DISCUSSION_MESSAGES_AR,
   ...DAEMON_CLEANUP_MESSAGES_AR,
+  ...DAEMON_LOGS_MESSAGES_AR,
   ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,

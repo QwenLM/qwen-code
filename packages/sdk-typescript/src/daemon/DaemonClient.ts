@@ -44,6 +44,7 @@ import {
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
+import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
@@ -79,6 +80,7 @@ import {
 } from './session-artifacts.js';
 import {
   channelEventsQuerySuffix,
+  daemonLogsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionSortCapability,
@@ -130,6 +132,8 @@ import {
   applyCapabilitiesCacheUpdate,
   bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
+  normalizeCapabilityFeatures,
+  normalizeDaemonCapabilities,
   normalizeWorkspaceCwd,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
@@ -1501,16 +1505,16 @@ export class DaemonClient {
       `${this.baseUrl}/capabilities`,
       'GET /capabilities',
       { mode: 'rest', signal },
-    );
+    ).then((capabilities) => normalizeDaemonCapabilities(capabilities));
   }
 
-  /** @internal Native streaming and multipart requests bypass ACP translation. */
+  /** @internal Session portability requests use native REST and the transfer timeout. */
   workspaceSessionRequest<T>(
     selector: string,
     path: string,
     opts: {
       headers: Record<string, string>;
-      body?: FormData;
+      body?: FormData | string;
       signal?: AbortSignal;
     },
     consume: (response: Response) => Promise<T>,
@@ -1525,7 +1529,7 @@ export class DaemonClient {
             response,
             method === 'GET'
               ? 'GET /workspaces/:workspace/session/:id/bundle'
-              : 'POST /workspaces/:workspace/session-imports',
+              : `POST /workspaces/:workspace${path}`,
           );
         }
         return consume(response);
@@ -1611,7 +1615,7 @@ export class DaemonClient {
     const request = this.fetchConditionalJson<DaemonCapabilities>(
       `${this.baseUrl}/capabilities`,
       'GET /capabilities',
-    );
+    ).then((raw) => normalizeDaemonCapabilities(raw));
     if (generation === cache.capabilitiesGeneration) {
       cache.capabilitiesRequest = request;
     }
@@ -1710,8 +1714,8 @@ export class DaemonClient {
       // Scope-sensitive writes rely on a fresh check to reject older daemons
       // that silently ignore unsupported options (for example memory scope).
       const caps = await this.capabilities();
-      supported =
-        Array.isArray(caps.features) && caps.features.includes(capability);
+      const features = normalizeCapabilityFeatures(caps.features);
+      supported = features !== undefined && features.includes(capability);
     }
     if (!supported) {
       throw new DaemonCapabilityMissingError(
@@ -1852,6 +1856,10 @@ export class DaemonClient {
     return Scheduler.previewAgent(this.jsonRequest.bind(this), request, signal);
   }
 
+  async getInboxEvent(eventNumber: number, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.getInboxEventRequest(eventNumber, signal));
+  }
+
   getInboxAgent(signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }
@@ -1874,6 +1882,18 @@ export class DaemonClient {
 
   undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
+  }
+
+  /** Read a bounded, redacted tail of the active daemon log file. */
+  async getDaemonLogs(
+    query?: Logs.DaemonLogsQuery,
+    signal?: AbortSignal,
+  ): Promise<Logs.DaemonLogsResponse> {
+    return await this.jsonRequest<Logs.DaemonLogsResponse>(
+      `/daemon/logs${daemonLogsQuerySuffix(query)}`,
+      'GET /daemon/logs',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
   }
 
   promptLinks(): PromptLinks.DaemonPromptLinksClient {
@@ -8193,8 +8213,9 @@ export class DaemonClient {
 
     return this.capabilities().then((caps) => {
       signal?.throwIfAborted();
+      const advertised = normalizeCapabilityFeatures(caps.features);
       for (const feature of features) {
-        if (!Array.isArray(caps.features) || !caps.features.includes(feature)) {
+        if (!advertised || !advertised.includes(feature)) {
           throw new DaemonCapabilityMissingError(
             feature,
             `daemon does not advertise the ${feature} feature`,

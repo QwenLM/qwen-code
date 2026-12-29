@@ -1870,6 +1870,9 @@ export default {
   'Background agent needs approval': "L'agent en segon pla necessita aprovació",
   'Approve or deny the request above': 'Aprova o denega la sol·licitud de dalt',
   'from nested agent': "de l'agent imbricat",
+  'Requested by {{agent}}': 'Sol·licitat per {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necessita la teva aprovació. Envia o esborra el text per respondre.',
   Running: 'En execució',
   Pausing: 'Pausant',
   Paused: 'En pausa',
@@ -2454,6 +2457,15 @@ export default {
   'Claude plugin marketplace': 'Mercat de connectors de Claude',
   Commands: 'Ordres',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': "no s'executa: {{reason}}",
+  'Skipped:': 'Omesos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Errors:',
+  '{{count}} in this session, last: {{failure}}':
+    "{{count}} en aquesta sessió, l'últim: {{failure}}",
+  'another Mod was disabled or removed; restart to run the rest':
+    "s'ha desactivat o eliminat un altre Mod; reinicia per executar la resta",
   'Could not load this marketplace.': "No s'ha pogut carregar aquest mercat.",
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivat',
@@ -2621,6 +2633,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
   'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
+  'toolDisplayName.GetContextRemaining': 'Consulta el context restant',
 
   // ============================================================================
   // Ordres noves i noves cadenes

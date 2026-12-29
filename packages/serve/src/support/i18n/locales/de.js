@@ -1403,6 +1403,15 @@ export default {
   Reconnect: 'Neu verbinden',
   'View tools': 'Werkzeuge anzeigen',
   'Status:': 'Status:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'läuft nicht: {{reason}}',
+  'Skipped:': 'Inaktiv:',
+  'hooks for {{events}}': 'Hooks für {{events}}',
+  'Failures:': 'Fehler:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in dieser Sitzung, zuletzt: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'ein anderer Mod wurde deaktiviert oder entfernt; Neustart, um die übrigen auszuführen',
   'Command:': 'Befehl:',
   'Working Directory:': 'Arbeitsverzeichnis:',
   'No server selected': 'Kein Server ausgewählt',
@@ -1810,6 +1819,9 @@ export default {
     'abgelehnt — Konfiguration bearbeiten, um erneut zu genehmigen',
   'Background agent needs approval': 'Hintergrund-Agent wartet auf Genehmigung',
   'from nested agent': 'von verschachteltem Agent',
+  'Requested by {{agent}}': 'Angefordert von {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" benötigt Ihre Genehmigung. Senden oder löschen Sie Ihre Eingabe, um zu antworten.',
   'Approve or deny the request above':
     'Genehmigen oder lehnen Sie die obige Anfrage ab',
   Running: 'Läuft',

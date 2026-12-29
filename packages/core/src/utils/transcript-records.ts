@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Part } from '@google/genai';
 import {
   markToolResultDisplayRestored,
   restoreToolResultDisplayEnvelope,
@@ -39,6 +40,7 @@ export interface TranscriptRecordInput {
     readonly parts?: readonly unknown[];
   };
   readonly model?: unknown;
+  readonly sessionModelId?: unknown;
   readonly usageMetadata?: unknown;
   readonly toolCallResult?: unknown;
   readonly systemPayload?: unknown;
@@ -106,7 +108,7 @@ export interface TranscriptUuidChainResult {
 
 export const GENERATED_UI_STATE_SUBTYPE = 'generated_ui_state';
 
-const RECORD_TYPES = new Set<TranscriptRecordType>([
+export const RECORD_TYPES = new Set<TranscriptRecordType>([
   'user',
   'assistant',
   'tool_result',
@@ -873,4 +875,19 @@ export function isLifecycleUiTelemetryEvent(uiEvent: unknown): boolean {
     eventName === 'tool_lifecycle' ||
     eventName === 'hook_lifecycle'
   );
+}
+
+/**
+ * Returns the nested-parts array from a `functionResponse`, if present.
+ * qwen-code attaches media here (see
+ * `coreToolScheduler.createFunctionResponsePart`); the standard
+ * `@google/genai` FunctionResponse type does not declare it.
+ *
+ * Exported so post-compact image extraction/counting walks the SAME
+ * carrier the slimmer strips — otherwise the two disagree on where tool
+ * media lives and screenshots silently vanish from restoration.
+ */
+export function getFunctionResponseParts(part: Part): Part[] | undefined {
+  const fr = part.functionResponse as { parts?: unknown } | undefined;
+  return Array.isArray(fr?.parts) ? (fr.parts as Part[]) : undefined;
 }

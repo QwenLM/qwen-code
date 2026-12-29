@@ -50,6 +50,7 @@ import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
   bindSkillBodyErrorHandler,
+  cloneSkillConfig,
   ensureSkillBodyLoaded,
   materializeBundledSkillFromManifest,
   parseBundledSkillsManifest,
@@ -491,6 +492,7 @@ export class SkillManager {
   async refreshCache(options?: {
     throwOnError?: boolean;
     reuseDiscovery?: boolean;
+    preserveActivations?: boolean;
   }): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
@@ -588,6 +590,9 @@ export class SkillManager {
     // `/skills` UI) instead of only landing in debug logs. Otherwise
     // an author who wrote `src/***/file.tsx` sees a permanent "gated
     // by path-based activation" error with no actionable diagnostic.
+    const previouslyActivated = options?.preserveActivations
+      ? this.activationRegistry?.getActivatedNames()
+      : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
       this.config.getProjectRoot(),
@@ -601,6 +606,7 @@ export class SkillManager {
           ),
         );
       },
+      previouslyActivated,
     );
 
     debugLogger.info(
@@ -743,6 +749,47 @@ export class SkillManager {
     }
     this.updateWatchersFromCache();
     debugLogger.info('Skill directory watchers started');
+  }
+
+  /**
+   * Arms directory watchers using the already-populated skills cache, then
+   * runs a single stat-reused reconciliation once watchers are ready so
+   * additions, edits, or deletions during the deferred window are not lost.
+   */
+  async armWatchersIfCached(): Promise<void> {
+    if (
+      this.watchStarted ||
+      !this.skillsCache ||
+      this.config.getBareMode() ||
+      this.config.isSafeMode() ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
+      return;
+    }
+    this.watchStarted = true;
+    const generation = ++this.watchGeneration;
+    await this.ensureUserSkillsDir();
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+    const watcherReadies = [...this.watchers.values()]
+      .map((lease) => lease.ready)
+      .filter((p): p is Promise<void> => p !== undefined);
+    if (watcherReadies.length > 0) {
+      await Promise.all(watcherReadies);
+    }
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    await this.refreshCache({
+      reuseDiscovery: true,
+      preserveActivations: true,
+    });
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
   }
 
   /**
@@ -1188,24 +1235,23 @@ export class SkillManager {
               `Extension "${extension.name}" skill "${skill.name}" has invalid priority (${typeof skill.priority}: ${String(skill.priority)}); treating as 0.`,
             );
           }
-          skills.push({
-            ...skill,
-            // The registry identity carries the owner, so two extensions
-            // shipping `pdf` contribute two names and a reader can tell where
-            // a skill came from. The manifest and the workspace
-            // extension-skill store keep using the authored spelling;
-            // `Config.isSkillEnabled` bridges the two.
-            name: qualifySkillName(extension.name, skill.name),
-            authoredName: skill.name,
-            extensionName: extension.name,
-            extensionDisplayName: extension.displayName,
-            // Normalize so downstream consumers reading `skill.priority`
-            // (e.g. the `/skills` display sort) observe the same value
-            // reflected by the warning above.
-            priority: hasInvalidPriority
-              ? 0
-              : (skill.priority as number | undefined),
-          });
+          const cloned = cloneSkillConfig(skill);
+          // The registry identity carries the owner, so two extensions
+          // shipping `pdf` contribute two names and a reader can tell where
+          // a skill came from. The manifest and the workspace
+          // extension-skill store keep using the authored spelling;
+          // `Config.isSkillEnabled` bridges the two.
+          cloned.name = qualifySkillName(extension.name, skill.name);
+          cloned.authoredName = skill.name;
+          cloned.extensionName = extension.name;
+          cloned.extensionDisplayName = extension.displayName;
+          // Normalize so downstream consumers reading `skill.priority`
+          // (e.g. the `/skills` display sort) observe the same value
+          // reflected by the warning above.
+          cloned.priority = hasInvalidPriority
+            ? 0
+            : (skill.priority as number | undefined);
+          skills.push(cloned);
         });
       }
       debugLogger.debug(

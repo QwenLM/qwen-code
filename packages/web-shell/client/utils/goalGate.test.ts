@@ -6,7 +6,12 @@
 
 import { describe, expect, it } from 'vitest';
 import type { GoalRecord } from '@qwen-code/sdk/daemon';
-import { canResumeGoal, isGoalGateBlocked } from './goalGate';
+import {
+  canResumeGoal,
+  hasVisibleGoal,
+  isGoalGateBlocked,
+  needsGoalAuthorization,
+} from './goalGate';
 
 // A real sentinel reason from core's goal-protocol.ts, used here as inert
 // prose: the gate must not parse `lastReason`, so the strongest fixture is the
@@ -46,6 +51,20 @@ describe('isGoalGateBlocked', () => {
         goalState: { v: 2, goal: goal({ status: 'active' }), activity: 'idle' },
       }),
     ).toBe(true);
+    expect(
+      isGoalGateBlocked({
+        sessionId: 's1',
+        goalState: { v: 2, goal: goal({ status: 'active' }), activity: 'idle' },
+        goalReadOnly: true,
+      }),
+    ).toBe(false);
+    expect(
+      isGoalGateBlocked({
+        sessionId: 's1',
+        goalState: null,
+        goalReadOnly: true,
+      }),
+    ).toBe(true);
     expect(isGoalGateBlocked({ goalState: undefined })).toBe(false);
   });
 });
@@ -65,6 +84,70 @@ describe('canResumeGoal', () => {
         goal({ status: 'usage_limited', limitKind: 'token_budget' }),
       ),
     ).toBe(true);
+  });
+
+  it('requires fresh authorization for budget stops and spent ceilings', () => {
+    for (const limitKind of [
+      'token_budget',
+      'turn_budget',
+      'time_budget',
+    ] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status: 'usage_limited', limitKind })),
+      ).toBe(true);
+    }
+    for (const limitKind of [
+      'evidence_catalog',
+      'checkpoint_request',
+      undefined,
+    ] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status: 'usage_limited', limitKind })),
+      ).toBe(false);
+    }
+    for (const status of ['active', 'paused', 'blocked'] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status, limitKind: 'token_budget' })),
+      ).toBe(false);
+    }
+  });
+
+  it('confirms a spent ceiling even when limitKind is absent or the Goal is paused', () => {
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'usage_limited', tokensUsed: 1200, tokenBudget: 1000 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'paused', tokensUsed: 1200, tokenBudget: 1000 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'blocked', turnCount: 3, turnBudget: 3 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({
+          status: 'paused',
+          activeTimeMs: 6000,
+          activeTimeBudgetMs: 5000,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'paused', tokensUsed: 500, tokenBudget: 1000 }),
+      ),
+    ).toBe(false);
+    expect(needsGoalAuthorization(goal({ status: 'paused' }))).toBe(false);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'active', tokensUsed: 2000, tokenBudget: 1000 }),
+      ),
+    ).toBe(false);
   });
 
   it('decides by status alone, never by stop metadata', () => {
@@ -87,5 +170,21 @@ describe('canResumeGoal', () => {
     expect(
       canResumeGoal(goal({ status: 'blocked', limitKind: 'evidence_catalog' })),
     ).toBe(true);
+  });
+});
+
+describe('hasVisibleGoal', () => {
+  it('hides absent and completed goals and keeps every live status', () => {
+    expect(hasVisibleGoal(null)).toBe(false);
+    expect(hasVisibleGoal(undefined)).toBe(false);
+    expect(hasVisibleGoal({ status: 'complete' })).toBe(false);
+    for (const status of [
+      'active',
+      'paused',
+      'blocked',
+      'usage_limited',
+    ] as const) {
+      expect(hasVisibleGoal({ status })).toBe(true);
+    }
   });
 });

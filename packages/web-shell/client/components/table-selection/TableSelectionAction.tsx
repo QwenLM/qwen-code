@@ -27,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
   isChartEligible,
+  isDataResultSelection,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -81,6 +82,14 @@ function useTableSelectionScope() {
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
 }
 
+export function useTableComposer() {
+  const target = useContext(TableComposerContext);
+  const scope = useTableSelectionScope();
+  return scope && target?.enabled && target.scope === scope
+    ? target
+    : undefined;
+}
+
 export function useTableSelectionReset(reset: () => void) {
   const scope = useTableSelectionScope();
   const previous = useRef(scope);
@@ -110,7 +119,8 @@ export function TableSelectionAction({
   const scope = useTableSelectionScope();
   const { language } = useI18n();
   const [blocked, setBlocked] = useState(false);
-  const result = selection?.source === 'data-result/v1';
+  const result =
+    selection !== undefined && isDataResultSelection(selection.source);
   const [missingEditor, setMissingEditor] = useState(true);
   // The sibling composer may attach its handle later in the same commit.
   useEffect(() => {

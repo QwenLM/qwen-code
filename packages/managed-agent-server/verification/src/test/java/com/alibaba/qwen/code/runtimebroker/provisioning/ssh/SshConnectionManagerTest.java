@@ -46,6 +46,76 @@ class SshConnectionManagerTest {
             "/opt/qwen's cli/cli.js", "/var/tmp/qwen", List.of("/workspace"), 34561);
 
     @Test
+    void gitProbeTransportFailureIsRetryableAndStopsBeforeDispatch() {
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            assertTrue(command.getLast().endsWith(" --help"));
+            return new HostCommandRunner.Result(255, new byte[0]);
+        })) {
+            var failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("git", Map.of("protocolVersion", 1, "operation", "status"))));
+            assertEquals(502, failure.getStatusCode());
+            assertEquals("workspace_git_unavailable", failure.getCode());
+            assertTrue(failure.isRetryable());
+        }
+    }
+
+    @Test
+    void gitRequiresItsOwnHandshakeAndBoundsTheRemoteExchange() {
+        var enabled = new AtomicBoolean();
+        var calls = new AtomicInteger();
+        var runner = new SshConnectionManager.CommandRunner() {
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout) {
+                if (input.length == 0) {
+                    return success();
+                }
+                assertTrue(command.getLast().endsWith(" --help"));
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1,
+                        "capabilities", Map.of(enabled.get() ? "workspaceGit" : "workspaceGitHub", 1))));
+            }
+
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout, int limit) {
+                assertEquals(Duration.ofSeconds(30), timeout);
+                assertEquals(2097152, limit);
+                assertTrue(command.getLast().endsWith(" managed-runtime-bootstrap"));
+                assertFalse(JsonCodec.parseObject(input, "git").containsKey("auth"));
+                if (calls.incrementAndGet() == 1) {
+                    return new HostCommandRunner.Result(0, new byte[limit + 1]);
+                }
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1,
+                        "ok", true, "result", Map.of("qwenVersion", "test", "git", Map.of("protocolVersion", 1)))));
+            }
+        };
+        try (var manager = new SshConnectionManager(URI.create("http://127.0.0.1:8080"), controlDirectory, runner)) {
+            Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
+            assertThrows(IllegalArgumentException.class, () -> manager.bootstrap(NODE,
+                    Map.of("git", Map.of("protocolVersion", 1, "operation", "diffFile", "path", "a".repeat(65536)))));
+            var unsupported = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, request));
+            assertEquals("workspace_files_unsupported", unsupported.getCode());
+            assertEquals(409, unsupported.getStatusCode());
+            assertFalse(unsupported.isRetryable());
+            assertEquals(0, calls.get());
+            Map<String, Object> discovery = Map.of("git", Map.of("protocolVersion", 1, "operation", "capabilities"));
+            var discoveryRefused = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, discovery));
+            assertEquals("workspace_files_unsupported", discoveryRefused.getCode());
+            assertEquals(409, discoveryRefused.getStatusCode());
+            assertFalse(discoveryRefused.isRetryable());
+            enabled.set(true);
+            assertEquals(Map.of("workspaceGit", 1), manager.bootstrap(NODE, discovery));
+            assertEquals(0, calls.get());
+            assertEquals("workspace_git_unavailable", assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request)).getCode());
+            assertEquals("test", manager.bootstrap(NODE, request).get("qwenVersion"));
+            var withExtra = manager.bootstrap(NODE, Map.of("git", Map.of(
+                    "protocolVersion", 1, "operation", "capabilities", "extra", true)));
+            assertEquals("test", withExtra.get("qwenVersion"));
+            assertEquals(3, calls.get());
+        }
+    }
+
+    @Test
     void adoptsPersistedForwardsAndRetiresTheOriginalPortWithoutResolvingItAgain() {
         var commands = new ArrayList<List<String>>();
         var runner = survivingMaster(commands);

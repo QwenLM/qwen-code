@@ -728,6 +728,15 @@ export function registerHostedSessionOpenRoutes({
       error(res, 400, 'invalid_hosted_foreground_only');
       return;
     }
+    const requestedAskUserQuestionEnabled = body?.['askUserQuestionEnabled'];
+    if (
+      requestedAskUserQuestionEnabled !== undefined &&
+      typeof requestedAskUserQuestionEnabled !== 'boolean'
+    ) {
+      error(res, 400, 'invalid_hosted_ask_user_question_enabled');
+      return;
+    }
+    let askUserQuestionEnabled = requestedAskUserQuestionEnabled !== false;
     if (
       foregroundOnly &&
       ((toolProfile !== undefined &&
@@ -987,6 +996,14 @@ export function registerHostedSessionOpenRoutes({
       resident &&
       requestedForegroundOnly !== undefined &&
       (resident.foregroundOnly === true) !== foregroundOnly
+    ) {
+      error(res, 409, 'hosted_tool_profile_conflict');
+      return;
+    }
+    if (
+      resident &&
+      requestedAskUserQuestionEnabled !== undefined &&
+      (resident.askUserQuestionEnabled !== false) !== askUserQuestionEnabled
     ) {
       error(res, 409, 'hosted_tool_profile_conflict');
       return;
@@ -2069,6 +2086,9 @@ export function registerHostedSessionOpenRoutes({
                   ...(userInstructionsRef ? { userInstructionsRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
+                  ...(askUserQuestionEnabled
+                    ? {}
+                    : { askUserQuestionEnabled: false }),
                   ...(mcpServers ? { mcpServers } : {}),
                   ...(hookCatalog ? { hookCatalog } : {}),
                   ...(isHostedWorkspaceShellProfile(toolProfile) ||
@@ -2270,7 +2290,12 @@ export function registerHostedSessionOpenRoutes({
         (definition?.['foregroundOnly'] !== undefined &&
           typeof definition['foregroundOnly'] !== 'boolean') ||
         (requestedForegroundOnly !== undefined &&
-          foregroundOnly !== (definition?.['foregroundOnly'] === true))
+          foregroundOnly !== (definition?.['foregroundOnly'] === true)) ||
+        (definition?.['askUserQuestionEnabled'] !== undefined &&
+          typeof definition['askUserQuestionEnabled'] !== 'boolean') ||
+        (requestedAskUserQuestionEnabled !== undefined &&
+          askUserQuestionEnabled !==
+            (definition?.['askUserQuestionEnabled'] !== false))
       ) {
         await managed.close();
         error(res, 409, 'hosted_tool_profile_conflict');
@@ -2304,6 +2329,7 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       foregroundOnly = definition?.['foregroundOnly'] === true;
+      askUserQuestionEnabled = definition?.['askUserQuestionEnabled'] !== false;
       if (
         !create &&
         toolProfile === undefined &&
@@ -2445,6 +2471,7 @@ export function registerHostedSessionOpenRoutes({
         ...(childSnapshots ? { childSnapshots: true } : {}),
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
+        ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
         ...((isHostedWorkspaceShellProfile(toolProfile) ||
           isHostedWorkspaceExternalShellProfile(toolProfile)) &&
         captureBytes !== undefined
@@ -4014,9 +4041,11 @@ export function registerHostedSessionOpenRoutes({
         }) as typeof res.end;
       }
     }
-    // The control plane may push without an attachment; the push route itself
-    // still rejects an empty or foreign client ID.
-    const unattachedPush = req.method === 'POST' && req.path === '/events/push';
+    // The control plane may push or wake queued send-now without an attachment;
+    // the route itself still rejects an empty or foreign client ID.
+    const unattachedPush =
+      req.method === 'POST' &&
+      (req.path === '/events/push' || req.path === '/user-messages:send-now');
     if (instance && session && req.method !== 'GET') {
       if (!identity(req, sessions, req.method === 'DELETE' || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
@@ -4029,6 +4058,7 @@ export function registerHostedSessionOpenRoutes({
             '/prompt',
             '/heartbeat',
             '/cancel',
+            '/user-messages:send-now',
             '/managed-runtime/cancel',
             '/lifecycle',
             '/detach',
@@ -4074,7 +4104,13 @@ export function registerHostedSessionOpenRoutes({
     if (
       session &&
       req.method !== 'GET' &&
-      !['/lifecycle', '/detach', '/heartbeat', '/cancel'].includes(req.path) &&
+      ![
+        '/lifecycle',
+        '/detach',
+        '/heartbeat',
+        '/cancel',
+        '/user-messages:send-now',
+      ].includes(req.path) &&
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';

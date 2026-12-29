@@ -252,6 +252,15 @@ export default {
   'Claude plugin marketplace': 'Marketplace de plugins de Claude',
   Commands: 'Comandos',
   'Components:': 'Componentes:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'no se ejecuta: {{reason}}',
+  'Skipped:': 'Omitidos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Fallos:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} en esta sesión, el último: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'se desactivó o eliminó otro Mod; reinicia para ejecutar los demás',
   'Could not load this marketplace.': 'No se pudo cargar este marketplace.',
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivado',
@@ -445,6 +454,7 @@ export default {
   'toolDisplayName.ConvertImage': 'Convertir imagen',
   'toolDisplayName.TranscribeAudio': 'Transcribir audio',
   'toolDisplayName.RecallMediaMemory': 'Recuperar memoria multimedia',
+  'toolDisplayName.GetContextRemaining': 'Consultar contexto restante',
   '[fixed-only: runs via media policies, not the model]':
     '[solo fijo: se ejecuta mediante políticas de medios, no el modelo]',
   '↑ to manage attachments': '↑ para gestionar adjuntos',
@@ -2360,6 +2370,9 @@ export default {
   'Approve or deny the request above':
     'Aprueba o deniega la solicitud de arriba',
   'from nested agent': 'de un agente anidado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necesita tu aprobación. Envía o borra tu entrada para responder.',
   Running: 'En ejecución',
   Pausing: 'Pausando',
   Paused: 'En pausa',

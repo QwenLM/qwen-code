@@ -129,8 +129,18 @@ it('links a moving range to a pinned plot but never drafts stale data', async ()
   await h.open();
   await act(async () => h.move()!.click());
   expect(action()).not.toBeNull();
+  expect(
+    h.panel()!.querySelector('[title="Save chart as SVG"]'),
+  ).not.toBeNull();
   await show(5, 1);
   expect(action()).toBeNull();
+  expect(
+    h
+      .panel()!
+      .querySelector(
+        '[title="Save chart as SVG"], [data-web-shell-analysis-report]',
+      ),
+  ).toBeNull();
   const selected = () =>
     Array.from(h.portal.querySelectorAll('[data-table-highlighted]'), (node) =>
       node.getAttribute('data-web-shell-chart-point'),

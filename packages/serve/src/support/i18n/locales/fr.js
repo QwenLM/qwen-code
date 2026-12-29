@@ -613,6 +613,15 @@ export default {
   'Stopped because': 'Arrêté parce que',
   'Version:': 'Version :',
   'Status:': 'Statut :',
+  'Mod:': 'Mod :',
+  'not running: {{reason}}': "ne s'exécute pas : {{reason}}",
+  'Skipped:': 'Ignorés :',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Échecs :',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} dans cette session, dernier : {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'un autre Mod a été désactivé ou supprimé ; redémarrez pour exécuter les autres',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Êtes-vous sûr de vouloir désinstaller l\'extension "{{name}}" ?',
   'This action cannot be undone.': 'Cette action est irréversible.',
@@ -1849,6 +1858,9 @@ export default {
   'Background agent needs approval':
     "L'agent en arrière-plan nécessite une approbation",
   'from nested agent': "de l'agent imbriqué",
+  'Requested by {{agent}}': 'Demandé par {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" a besoin de votre approbation. Envoyez ou effacez votre saisie pour répondre.',
   'Approve or deny the request above':
     'Approuvez ou refusez la demande ci-dessus',
   Running: 'En cours',

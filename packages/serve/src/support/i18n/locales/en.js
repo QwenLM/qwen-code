@@ -257,6 +257,15 @@ export default {
   'Claude plugin marketplace': 'Claude plugin marketplace',
   Commands: 'Commands',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'not running: {{reason}}',
+  'Skipped:': 'Skipped:',
+  'hooks for {{events}}': 'hooks for {{events}}',
+  'Failures:': 'Failures:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in this session, last: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'another Mod was disabled or removed; restart to run the rest',
   'Could not load this marketplace.': 'Could not load this marketplace.',
   'Current: {{scope}}': 'Current: {{scope}}',
   Disabled: 'Disabled',
@@ -419,6 +428,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
   'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
+  'toolDisplayName.GetContextRemaining': 'toolDisplayName.GetContextRemaining',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
   'toolDisplayName.TaskList': 'toolDisplayName.TaskList',
@@ -2480,6 +2490,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',

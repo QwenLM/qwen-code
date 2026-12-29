@@ -246,6 +246,15 @@ export default {
   'Claude plugin marketplace': 'Claude 플러그인 마켓플레이스',
   Commands: '명령',
   'Components:': '구성 요소:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '실행되지 않음: {{reason}}',
+  'Skipped:': '건너뜀:',
+  'hooks for {{events}}': '{{events}} 훅',
+  'Failures:': '실패:',
+  '{{count}} in this session, last: {{failure}}':
+    '이 세션에서 {{count}}회, 최근: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '다른 Mod가 비활성화되거나 제거되었습니다. 나머지를 실행하려면 다시 시작하세요',
   'Could not load this marketplace.': '이 마켓플레이스를 불러오지 못했습니다.',
   'Current: {{scope}}': '현재: {{scope}}',
   Disabled: '사용 안 함',
@@ -437,6 +446,7 @@ export default {
   'toolDisplayName.ConvertImage': '이미지 변환',
   'toolDisplayName.TranscribeAudio': '오디오 전사',
   'toolDisplayName.RecallMediaMemory': '미디어 메모리 불러오기',
+  'toolDisplayName.GetContextRemaining': '남은 컨텍스트 확인',
   '[fixed-only: runs via media policies, not the model]':
     '[고정 전용: 미디어 정책으로 실행되며 모델이 호출하지 않음]',
   '↑ to manage attachments': '↑로 첨부 파일 관리',
@@ -2274,6 +2284,9 @@ export default {
   'Background agent needs approval': '백그라운드 에이전트 승인 필요',
   'Approve or deny the request above': '위의 요청을 승인하거나 거부하세요',
   'from nested agent': '중첩 에이전트에서',
+  'Requested by {{agent}}': '{{agent}}의 요청',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}"이(가) 승인을 기다리고 있습니다. 입력을 보내거나 지우면 응답할 수 있습니다.',
   Running: '실행 중',
   Pausing: '일시 중지 중',
   Paused: '일시 중지됨',

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { KeyRoundIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -20,12 +26,17 @@ interface CredentialProps {
 export function ManagedGitCredentialsDialog({
   client,
   workspaceId,
+  modalRestoreFocusRef,
   onClose,
-}: CredentialProps & { onClose: () => void }) {
+}: CredentialProps & {
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}) {
   const { t } = useI18n();
   return (
     <DialogShell
       title={t('managed.githubPrs.credential.title')}
+      modalRestoreFocusRef={modalRestoreFocusRef}
       onClose={onClose}
     >
       <div className="flex flex-col gap-3">

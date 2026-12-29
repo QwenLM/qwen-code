@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository.PackagePermissions;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
@@ -331,7 +332,8 @@ class ManagedSubagentApprovalModeTest {
         when(oldHarness.supportsSubagentApprovalMode()).thenReturn(false);
         when(packages.requiresSubagentApprovalModeCapability(anyString(), anyString(), anyList())).thenReturn(true);
         var management = new ManagedExtensionManagementService(
-                sessionStore, sessions, records, packages, JSON, oldHarness);
+                sessionStore, sessions, records, packages, JSON, oldHarness,
+                mock(ManagedSessionSkills.class, call -> null));
         var applyCommand = JSON.createObjectNode().put("expectedConfigRevision", 0);
         applyCommand.putArray("extensions").add(pin.deepCopy());
         assertThatThrownBy(() -> management.submit("tenant", "operator", "parent", "apply-subagent-1", applyCommand))

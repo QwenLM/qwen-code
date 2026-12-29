@@ -9,6 +9,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,37 +18,37 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_INBOX_AGENT_LEARNING,
-  DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import {
   readUserInboxAgentSettings,
   replaceUserInboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
-import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { DaemonClient, createInboxLearningClient } from '@qwen-code/sdk/daemon';
 import { tagListener } from '../local-control/listener-identity.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { planInboxCase } from './case-plan.js';
 import * as model from './conversation-model.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
 import { createInboxCaseStore, type InboxCase } from './case-store.js';
-import {
-  createDaemonInboxLearning,
-  type DaemonInboxLearningDeps,
-} from './daemon-agent-learning.js';
+import { type DaemonInboxLearningDeps } from './daemon-agent-learning.js';
 import {
   createInboxEpisodeStore,
   resolveInboxEpisodesFilePath,
   type InboxEpisodeInput,
 } from './episode-store.js';
 import type { InboxAuditEntry } from './executor.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
+import {
+  LEARNING_TEST_NOW,
+  makeLearningHarness,
+  makeLearningSettings,
+  observationFixture,
+} from './daemon-agent-learning.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
-const NOW = 1_800_000_000_000;
+const NOW = LEARNING_TEST_NOW;
 
 vi.mock(
   import('@qwen-code/settings/config/serve-inbox-agent-store.js'),
@@ -74,90 +76,21 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function makeSettings(overrides: Partial<InboxAgentSettings> = {}) {
-  return {
-    ...DEFAULT_INBOX_AGENT_SETTINGS,
-    mode: 'assist',
-    workspaceIds: ['ws-a'],
-    modelServiceId: 'm',
-    policies: [
-      {
-        id: 'p-ci',
-        name: 'CI policy',
-        enabled: true,
-        workspaceIds: ['ws-a'],
-        eventKinds: ['pr_attention'],
-        prSignals: ['failingCi'],
-        instructions: '',
-        mode: 'assist',
-        allowedActions: ['dispatch_playbook', 'complete_case'],
-        allowedPlaybooks: ['diagnose_pr_readonly'],
-      },
-    ],
-    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
-    ...overrides,
-  } satisfies InboxAgentSettings;
-}
-
-function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
-  const workspaceCwd = join(home, workspaceId);
-  mkdirSync(workspaceCwd, { recursive: true });
-  return {
-    workspaceId,
-    workspaceCwd,
-    bridge: { getSessionSummary: vi.fn() },
-    sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
-    trusted: true,
-    routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
-    generationGuard: { closed: false },
-    env: { mode: 'parent-process', overlayKeys: [] },
-  };
-}
-
-function makeLearning(
+const makeSettings = makeLearningSettings;
+const makeLearning = (
   settings: InboxAgentSettings,
   caseStore?: DaemonInboxLearningDeps['caseStore'],
-) {
-  const feedback: Array<{ decisionId: string; feedback: string }> = [];
-  replaceUserInboxAgentSettings(settings, () => {});
-  const app = express();
-  app.use(express.json());
-  const runtimeB = makeRuntime('ws-b');
-  const runtime = makeRuntime();
-  const runtimes = [runtime, runtimeB, makeRuntime('ws-ssh', true)];
-  const registry = {
-    getByWorkspaceId: (id: string) =>
-      runtimes.find((runtime) => runtime.workspaceId === id),
-    listAllEntries: () => [],
-  } as unknown as WorkspaceRegistry;
-  const service = createInboxAgentSettingsService(() => ({
-    workspaceIds: runtimes
-      .filter((rt) => rt.trusted)
-      .map((rt) => rt.workspaceId),
-    modelServiceIds: ['m'],
-  }));
-  const handle = createDaemonInboxLearning({
-    app,
-    runtimeToken: 'primary-token',
-    strictGate: (_req, _res, next) => next(),
+  readEffectiveSettings?: () => InboxAgentSettings,
+  now = () => NOW,
+) =>
+  makeLearningHarness({
+    home,
     auditFilePath,
-    caseFilePath: `${auditFilePath}.cases`,
-    registry,
-    service,
-    caseStore:
-      caseStore ??
-      ({
-        list: () => ({ items: [] }),
-        journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
-      } as unknown as DaemonInboxLearningDeps['caseStore']),
-    inbox: { current: () => [] },
-    gate: (_req, _res, next) => next(),
-    models: () => [],
-    resolveDefaultModelId: () => undefined,
-    now: () => NOW,
+    settings,
+    caseStore,
+    readEffectiveSettings,
+    now,
   });
-  return { app, handle, runtime, runtimeB, feedback, service };
-}
 
 it('uses only SDK-confirmed preferences in planning and drops them after revocation', async () => {
   const settings = makeSettings({ mode: 'observe' });
@@ -188,13 +121,16 @@ it('uses only SDK-confirmed preferences in planning and drops them after revocat
       action: 'dispatch_playbook',
       playbookId: 'diagnose_pr_readonly',
     } as const;
-    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
-      JSON.stringify({
-        choice,
-        reason: 'CI failed',
-        expectedOutcome: 'Diagnosis',
-      }),
-    );
+    const complete = vi
+      .spyOn(model, 'completeInboxDecisionWithUsage')
+      .mockResolvedValue({
+        text: JSON.stringify({
+          choice,
+          reason: 'CI failed',
+          expectedOutcome: 'Diagnosis',
+        }),
+        metadata: { configuredModel: 'm', outputTokens: 0 },
+      });
     const plan = async () => {
       complete.mockClear();
       const result = await planInboxCase({
@@ -374,6 +310,36 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it.each(['', '?workspaceId=ws-a'])(
+    'keeps observations until DELETE /episodes%s succeeds',
+    async (query) => {
+      const { app, handle } = makeLearning(makeSettings());
+      const item = makeCase();
+      handle.recordDecision(
+        item,
+        { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+        item,
+      );
+      handle.recordObservation(observationFixture);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      const http = request(await listenForInboxTest(app));
+      const clear = () =>
+        http.delete(`/daemon/inbox/agent/learning/episodes${query}`).set(AUTH);
+      const file = resolveInboxEpisodesFilePath(auditFilePath);
+      renameSync(file, `${file}.saved`);
+      mkdirSync(file);
+      await clear().expect(503);
+      rmdirSync(file);
+      renameSync(`${file}.saved`, file);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      await clear().expect(200, { deletedCount: 1 });
+      expect(readEpisodes()).toEqual([]);
+      expect(handle.listObservations('ws-a')).toEqual([]);
+    },
+  );
+
   it.each([
     ['private receipt', 'agent_private'],
     ['inbox-agent', 'agent_private'],
@@ -477,10 +443,11 @@ describe('daemon inbox learning regressions', () => {
       record(1, 'redirect');
       record(2, 'redirect');
       const base = '/daemon/inbox/agent/learning/proposals';
-      const mine = (app = h.app) =>
-        request(app).post(`${base}/mine`).set(AUTH).send({}).expect(200);
+      const http = request(await listenForInboxTest(h.app));
+      const mine = (client = http) =>
+        client.post(`${base}/mine`).set(AUTH).send({}).expect(200);
       if (scenario === 'legacy') {
-        const page = await request(h.app)
+        const page = await http
           .get('/daemon/inbox/agent/learning/episodes')
           .set(AUTH)
           .expect(200);
@@ -492,8 +459,10 @@ describe('daemon inbox learning regressions', () => {
           resolveInboxEpisodesFilePath(auditFilePath),
           JSON.stringify({ version: 1, episodes: page.body.items }),
         );
-        const [proposal] = (await mine(makeLearning(makeSettings()).app)).body
-          .created;
+        const restarted = await listenForInboxTest(
+          makeLearning(makeSettings()).app,
+        );
+        const [proposal] = (await mine(request(restarted))).body.created;
         expect(proposal.draftExperience?.guidance ?? '').not.toContain(
           'existing developer sessions',
         );
@@ -515,14 +484,14 @@ describe('daemon inbox learning regressions', () => {
       record(3, 'accept');
       if (scenario === 'remine') {
         await mine();
-        const stale = await request(h.app)
+        const stale = await http
           .get(`${base}?status=superseded`)
           .set(AUTH)
           .expect(200);
         expect(stale.body.items).toMatchObject([{ id: proposal.id }]);
       }
       const valid = scenario === 'unrelated';
-      await request(h.app)
+      await http
         .post(`${base}/${proposal.id}/decide`)
         .set(AUTH)
         .send({
@@ -620,7 +589,7 @@ describe('daemon inbox learning regressions', () => {
       decisionId: 'dec-1',
     });
     expect(readEpisodes()).toMatchObject([{ hasHumanDecision: true }]);
-    const page = await request(h.app)
+    const page = await request(await listenForInboxTest(h.app))
       .get('/daemon/inbox/agent/learning/episodes')
       .set(AUTH)
       .expect(200);
@@ -767,8 +736,9 @@ describe('daemon inbox learning regressions', () => {
       policies: [],
     });
     const h = makeLearning(settings);
+    const http = request(await listenForInboxTest(h.app));
     const replay = (id: string) =>
-      request(h.app)
+      http
         .post('/daemon/inbox/agent/learning/replay')
         .set(AUTH)
         .send({
@@ -820,14 +790,15 @@ describe('daemon inbox learning regressions', () => {
     const h = makeLearning(settings);
     const reads = vi.mocked(readUserInboxAgentSettings);
     reads.mockClear();
-    const first = await request(h.app)
+    const http = request(await listenForInboxTest(h.app));
+    const first = await http
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
       .expect(200);
     expect(first.body.sampleCount).toBe(2000);
     expect(reads).toHaveBeenCalledTimes(1);
-    const second = await request(h.app)
+    const second = await http
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
@@ -835,12 +806,106 @@ describe('daemon inbox learning regressions', () => {
     expect(second.body.sampleCount).toBe(2000);
     expect(reads).toHaveBeenCalledTimes(2);
     reads.mockClear();
-    const mined = await request(h.app)
+    const mined = await http
       .post('/daemon/inbox/agent/learning/proposals/mine')
       .set(AUTH)
       .send({ workspaceIds: ['ws-a'] })
       .expect(200);
     expect(mined.body.created).toHaveLength(1);
     expect(reads.mock.calls.length).toBeLessThan(20);
+  });
+
+  it('uses the effective off mode for capture and replay when the configured route is revoked', async () => {
+    const settings = makeSettings({ mode: 'assist' });
+    const feedback: Array<{ decisionId: string; feedback: string }> = [];
+    const h = makeLearning(
+      settings,
+      {
+        list: () => ({ items: [] }),
+        journal: () => ({ intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore'],
+      () => ({ ...settings, mode: 'off' }),
+    );
+    h.handle.recordDecision(
+      makeCase(),
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      makeCase(),
+      ['failingCi'],
+    );
+    expect(readEpisodes()[0]).toMatchObject({ proposedMode: 'off' });
+    const response = await request(await listenForInboxTest(h.app))
+      .post('/daemon/inbox/agent/learning/replay')
+      .set(AUTH)
+      .send({ settings })
+      .expect(200);
+    expect(response.body.samples).toMatchObject([
+      { baselineMode: 'off', candidateMode: 'assist' },
+    ]);
+  });
+
+  it('clamps captured proposedMode to effective off when a stored journal mode remains', async () => {
+    const settings = makeSettings({ mode: 'automatic' });
+    const feedback: Array<{ decisionId: string; feedback: string }> = [];
+    const h = makeLearning(
+      settings,
+      {
+        list: () => ({ items: [] }),
+        journal: () => ({ proposedMode: 'automatic', intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore'],
+      () => ({ ...settings, mode: 'off' }),
+    );
+    h.handle.recordDecision(
+      makeCase(),
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      makeCase(),
+      ['failingCi'],
+    );
+    h.handle.recordOutcome({
+      inboxCase: makeCase({ id: 'case-2' }),
+      outcome: 'completed',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      proposedAction: 'complete_case',
+      proposedMode: 'assist',
+      policyIds: ['p-ci'],
+      decisionId: 'dec-2',
+    });
+    expect(readEpisodes()).toMatchObject([
+      { proposedMode: 'off' },
+      { proposedMode: 'off' },
+    ]);
+  });
+
+  it('caps captured proposedMode at the current effective mode', async () => {
+    const settings = makeSettings({ mode: 'assist' });
+    const feedback: Array<{ decisionId: string; feedback: string }> = [];
+    const h = makeLearning(
+      settings,
+      {
+        list: () => ({ items: [] }),
+        journal: () => ({ proposedMode: 'automatic', intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore'],
+      () => settings,
+    );
+    h.handle.recordDecision(
+      makeCase(),
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      makeCase(),
+      ['failingCi'],
+    );
+    h.handle.recordOutcome({
+      inboxCase: makeCase({ id: 'case-2' }),
+      outcome: 'completed',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      proposedAction: 'complete_case',
+      proposedMode: 'automatic',
+      policyIds: ['p-ci'],
+      decisionId: 'dec-2',
+    });
+    expect(readEpisodes()).toMatchObject([
+      { proposedMode: 'assist' },
+      { proposedMode: 'assist' },
+    ]);
   });
 });

@@ -1768,6 +1768,9 @@ export default {
   'Background agent needs approval': 'Фоновый агент требует подтверждения',
   'Approve or deny the request above': 'Подтвердите или отклоните запрос выше',
   'from nested agent': 'от вложенного агента',
+  'Requested by {{agent}}': 'Запрос от {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" ожидает вашего одобрения. Отправьте или очистите ввод, чтобы ответить.',
   Running: 'Выполняется',
   Pausing: 'Приостанавливается',
   Paused: 'Приостановлено',
@@ -2584,6 +2587,15 @@ export default {
   'Claude plugin marketplace': 'Маркетплейс плагинов Claude',
   Commands: 'Команды',
   'Components:': 'Компоненты:',
+  'Mod:': 'Мод:',
+  'not running: {{reason}}': 'не работает: {{reason}}',
+  'Skipped:': 'Пропуск:',
+  'hooks for {{events}}': 'хуки для {{events}}',
+  'Failures:': 'Сбои:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} в этом сеансе, последний: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'другой мод отключён или удалён; перезапустите, чтобы работали остальные',
   'Could not load this marketplace.': 'Не удалось загрузить этот маркетплейс.',
   'Current: {{scope}}': 'Текущая: {{scope}}',
   Disabled: 'Отключено',
@@ -2699,6 +2711,7 @@ export default {
   'toolDisplayName.ReadFile': 'Чтение файла',
   'toolDisplayName.ZoomImage': 'Масштаб изображения',
   'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.GetContextRemaining': 'Проверка оставшегося контекста',
   'toolDisplayName.Glob': 'Glob',
   'toolDisplayName.Shell': 'Запуск команды',
   'toolDisplayName.Shell Command': 'Команда Shell',

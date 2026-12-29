@@ -22,6 +22,7 @@ import {
   BoundSessionGoneError,
   BoundSessionQueueFullError,
   BoundSessionUnavailableError,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   ChannelLoopScheduler,
@@ -34,6 +35,7 @@ import {
 } from '@qwen-code/channel-base';
 import type {
   ChannelAgentBridge,
+  ChannelAttendance,
   ChannelBase,
   ChannelBoundSessions,
   ChannelLoopRunner,
@@ -149,7 +151,7 @@ async function disconnectWorkerChannels(
 }
 
 interface DaemonCapabilitiesLike {
-  features: string[];
+  features: string[] | Record<string, boolean>;
   workspaceCwd?: string;
   /**
    * Registered runtimes advertised by a multi-workspace daemon.
@@ -254,6 +256,11 @@ export interface RunChannelDaemonWorkerOptions {
   reportStartup?: (message: ChannelStartupReportMessage) => Promise<void>;
   startupSignal?: AbortSignal;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ) => Promise<boolean>;
   promptAuthorization?: string;
 }
 
@@ -383,6 +390,7 @@ export function createBoundSessionsAccessor(
     sessionId: string,
     prompt: string,
     idempotencyKey?: string,
+    attendance?: ChannelAttendance,
   ): Promise<Response> =>
     client.requestRest(`/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: 'POST',
@@ -406,6 +414,7 @@ export function createBoundSessionsAccessor(
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
           [CHANNEL_BOUND_RELAY_META_KEY]: true,
+          ...(attendance ? { [CHANNEL_ATTENDANCE_META_KEY]: attendance } : {}),
           ...(promptAuthorization
             ? { [CHANNEL_PROMPT_AUTHORIZATION_META_KEY]: promptAuthorization }
             : {}),
@@ -554,8 +563,10 @@ export function createBoundSessionsAccessor(
   };
   return {
     listPrBindings,
-    deliverPrompt: async (sessionId, prompt, idempotencyKey) => {
-      let res = await postPrompt(sessionId, prompt, idempotencyKey);
+    deliverPrompt: async (sessionId, prompt, idempotencyKey, attendance) => {
+      const send = () =>
+        postPrompt(sessionId, prompt, idempotencyKey, attendance);
+      let res = await send();
       let releaseWake: (() => Promise<void>) | undefined;
       let wokeSession = false;
       try {
@@ -598,7 +609,7 @@ export function createBoundSessionsAccessor(
             await discardBody(res);
             // Same idempotency key: the first POST was a 404 (never
             // admitted), and a response-loss retry must dedupe too.
-            res = await postPrompt(sessionId, prompt, idempotencyKey);
+            res = await send();
           }
         }
         if (res.status === 404) {
@@ -779,6 +790,10 @@ export function createDaemonChannelBridgeFacade(
 
   if (opts.exposeBtw && bridge.btw) {
     facade.btw = bridge.btw.bind(bridge);
+  }
+  if (bridge.reportUserMessageAccepted) {
+    facade.reportUserMessageAccepted =
+      bridge.reportUserMessageAccepted.bind(bridge);
   }
 
   if (bridge.respondToPermission) {
@@ -1063,6 +1078,14 @@ export async function runChannelDaemonWorker(
     }
   }
 
+  const capabilityFeatures = Array.isArray(capabilities.features)
+    ? capabilities.features
+    : capabilities.features && typeof capabilities.features === 'object'
+      ? Object.entries(capabilities.features)
+          .filter(([, enabled]) => enabled === true)
+          .map(([feature]) => feature)
+      : [];
+
   const bridge = new DaemonChannelBridge({
     cwd: daemonWorkspace,
     sessionFactory: createDaemonSessionFactory({
@@ -1070,16 +1093,16 @@ export async function runChannelDaemonWorker(
       DaemonSessionClient: sdk.DaemonSessionClient,
       clientId: `qwen-channel-worker:${process.pid}`,
     }),
-    sessionAttachments: capabilities.features.includes(
+    sessionAttachments: capabilityFeatures.includes(
       SESSION_ATTACHMENTS_FEATURE,
     ),
-    sessionPermissionVote: capabilities.features.includes(
+    sessionPermissionVote: capabilityFeatures.includes(
       SESSION_PERMISSION_VOTE_FEATURE,
     ),
-    sessionWorktreePersistence: capabilities.features.includes(
+    sessionWorktreePersistence: capabilityFeatures.includes(
       SESSION_WORKTREE_PERSISTENCE_FEATURE,
     ),
-    sessionWorktreeReset: capabilities.features.includes(
+    sessionWorktreeReset: capabilityFeatures.includes(
       SESSION_WORKTREE_RESET_FEATURE,
     ),
     ...(opts.promptAuthorization
@@ -1105,6 +1128,7 @@ export async function runChannelDaemonWorker(
     ...(opts.channelLoopMcpHost
       ? { channelLoopMcpHost: opts.channelLoopMcpHost }
       : {}),
+    reportUserMessageAccepted: opts.reportUserMessageAccepted,
   });
 
   const channels = new Map<string, ChannelBase>();
@@ -1119,8 +1143,8 @@ export async function runChannelDaemonWorker(
   try {
     await abortableStartup(bridge.start(), startupSignal);
     const bridgeFacade = createDaemonChannelBridgeFacade(bridge, {
-      exposeBtw: capabilities.features.includes(SESSION_BTW_FEATURE),
-      exposeShellCommand: capabilities.features.includes(
+      exposeBtw: capabilityFeatures.includes(SESSION_BTW_FEATURE),
+      exposeShellCommand: capabilityFeatures.includes(
         SESSION_SHELL_COMMAND_FEATURE,
       ),
     });
@@ -1716,6 +1740,8 @@ export const daemonWorkerCommand: CommandModule<unknown, DaemonWorkerArgs> = {
             subscribeMessage,
           ),
         channelLoopMcpHost,
+        reportUserMessageAccepted:
+          channelLoopMcpHost.reportUserMessageAccepted.bind(channelLoopMcpHost),
         sendReady: (ready) => {
           process.send?.({ type: 'ready', ...ready });
         },

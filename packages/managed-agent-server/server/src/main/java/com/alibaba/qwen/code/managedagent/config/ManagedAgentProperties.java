@@ -191,6 +191,7 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private Long contextWindowSize;
         private List<String> reasoningEfforts = List.of();
 
         public void setReasoningEfforts(List<String> reasoningEfforts) {
@@ -1053,6 +1054,7 @@ public class ManagedAgentProperties
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
         private String subagentApprovalModeMax = "default";
+        private String platformPackagesFile = "";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -1096,6 +1098,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
                                 + subagentApprovalModeMax);
+            }
+            if (!platformPackagesFile.isBlank() && !enabled) {
+                throw new IllegalStateException("qwen.managed-agent.extensions.platform-packages-file"
+                        + " requires qwen.managed-agent.extensions.enabled");
             }
         }
     }
@@ -1224,6 +1230,7 @@ public class ManagedAgentProperties
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

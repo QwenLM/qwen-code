@@ -52,6 +52,7 @@ import {
   readHostedFileHistory,
 } from '../hosted-file-history.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
+import { isHostedPublicPlanProfile } from '../hosted-plan-mode.js';
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
@@ -111,6 +112,10 @@ import {
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
 import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -133,6 +138,7 @@ import {
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { extensionAgentsOf } from './configuration-routes.js';
 import { startHostedEventIngest } from './event-ingest.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
@@ -1001,15 +1007,13 @@ export async function executeHostedTurn(
               ))
           )
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
-          // The model attempt follows with no effect in between, so the two
-          // commits share a transaction. A workflow runs before its next
-          // commit, and a Hook Session reads the Store first.
+          // The next pre-model commit (first Hook occurrence or model attempt)
+          // follows with no external effect in between, so they share a batch.
+          // A workflow runs before its next commit.
           await session.managed.sink.write(
             inputRecord,
             undefined,
-            workflowLaunch === undefined && !session.hooks
-              ? { batchWithNext: true }
-              : undefined,
+            workflowLaunch === undefined ? { batchWithNext: true } : undefined,
           );
           savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');
@@ -1116,6 +1120,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -1186,6 +1191,7 @@ export async function executeHostedTurn(
         } else onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        let loopStop: HostedLoopStop | undefined;
         const resumeTokenCounts = session.lastTurnTokenCounts;
         session.lastTurnTokenCounts = undefined;
         let finalTokenCounts: HostedTurnTokenCounts | undefined;
@@ -1298,6 +1304,11 @@ export async function executeHostedTurn(
                             );
                           },
                         },
+                        registerSendNow: (trigger) => {
+                          if (session.active?.promptId === promptId) {
+                            session.active.sendQueuedUserMessagesNow = trigger;
+                          }
+                        },
                       }
                     : {}),
                   signal: abort.signal,
@@ -1344,6 +1355,12 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
+                  ...(resumed
+                    ? {
+                        committedMessageSequence: (id: string) =>
+                          authority.committedEvent(`message:${id}`)?.sequence,
+                      }
+                    : {}),
                   prepareModel: async (
                     prepared,
                     round,
@@ -1436,6 +1453,13 @@ export async function executeHostedTurn(
             stopReason = cause.code;
           if (
             stopReason === 'error' &&
+            cause instanceof HostedLoopDetectedError
+          ) {
+            stopReason = cause.code;
+            loopStop = cause.detail;
+          }
+          if (
+            stopReason === 'error' &&
             cause instanceof WorkflowStartCancelledError
           ) {
             // A registry-side cancel while the workflow start is held
@@ -1468,7 +1492,13 @@ export async function executeHostedTurn(
         if (toolTurn?.runtimeHeld) session.heldRuntimeTurns.add(promptId);
         turnResult = record(session, sessionId, 'system', null, {
           subtype: 'turn_result',
-          systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
+          systemPayload: {
+            promptId,
+            state,
+            stopReason,
+            endedAt: Date.now(),
+            ...(loopStop ? { loopStop } : {}),
+          },
         });
         onTurnResult?.(turnResult);
         await forceFlushTraces(500).catch(() => undefined);
@@ -1553,6 +1583,7 @@ export async function executeHostedTurn(
     throw cause;
   }
   if (!turnResult) throw new Error('Hosted turn did not settle.');
+  await planHostedChannelReply(session, promptId);
   return turnResult;
 }
 
@@ -1624,15 +1655,8 @@ export function registerHostedPromptRoute({
         throw new Error('Approval selection is unavailable for this Session.');
       if (
         approvalSelection?.planMode &&
-        (![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+        (!isHostedPublicPlanProfile(session.toolProfile) ||
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {

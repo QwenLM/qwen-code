@@ -1810,6 +1810,9 @@ export default {
   'Background agent needs approval':
     'Agente em segundo plano precisa de aprovação',
   'from nested agent': 'do agent aninhado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" precisa da sua aprovação. Envie ou limpe sua entrada para responder.',
   'Approve or deny the request above': 'Aprove ou negue a solicitação acima',
   Running: 'Em execução',
   Pausing: 'Pausando',
@@ -2293,6 +2296,15 @@ export default {
   Runtime: 'Tempo de execução',
   Status: 'Estado',
   'Status:': 'Estado:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'não está em execução: {{reason}}',
+  'Skipped:': 'Omitidos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Falhas:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} nesta sessão, a última: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'outro Mod foi desativado ou removido; reinicie para executar os demais',
   Use: 'Uso',
   '中国 (China)': 'China',
   '中国 (China) - 阿里云百炼': 'China - 阿里云百炼',

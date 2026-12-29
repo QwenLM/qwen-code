@@ -48,6 +48,7 @@ export function questionWaitDefinitionAdmitted(
     !definition ||
     typeof definition !== 'object' ||
     Array.isArray(definition) ||
+    definition['askUserQuestionEnabled'] === false ||
     definition['foregroundOnly'] === true ||
     definition['mcpServers'] !== undefined ||
     definition['hookCatalog'] !== undefined ||

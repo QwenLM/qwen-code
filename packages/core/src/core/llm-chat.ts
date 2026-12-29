@@ -63,6 +63,8 @@ import {
 } from './turn-timing-tracker.js';
 import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
+import { observeRequestDispatch } from './loggingContentGenerator/request-dispatch.js';
+import { flushDeferredRecordingBarrier } from '../services/chat-recording-async-init.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -266,6 +268,12 @@ import { InvalidStreamError } from './invalid-stream-error.js';
 import { isInputInspectionFailure } from './input-inspection.js';
 import { RejectedPromptCuts } from '../services/rejected-prompts.js';
 import { TaskNotificationPartFilter } from './task-notification-leak-filter.js';
+import {
+  isValidContent,
+  isValidContentPart,
+  isValidNonThoughtTextPart,
+  isValidResponse,
+} from './response-validity.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   isTrailingUserPrompt,
@@ -282,6 +290,8 @@ import {
 } from '../utils/api-history-metadata.js';
 
 export { InvalidStreamError };
+// Published from this module before the validity helpers moved out of it.
+export { isValidNonThoughtTextPart } from './response-validity.js';
 
 const debugLogger = createDebugLogger('QWEN_CODE_CHAT');
 // Gemini can emit this filler after tool results; filtering and validation
@@ -371,19 +381,11 @@ function canonicalPlanToolName(toolName: string | undefined): string {
   return canonicalToolName(toolName);
 }
 
-/**
- * Single source of the pointer text that replaces an approved plan's
- * `functionCall.args.plan` (#6237). Shared by the tool scheduler's
- * post-approval rewrite and the load-side pass below so the two surfaces
- * cannot drift.
- */
-export function approvedPlanRedactionText(planPath: string): string {
-  return (
-    `[Plan approved and saved to ${planPath}. The plan text was ` +
-    `removed from the conversation after approval; read that ` +
-    `file if you need to consult it again.]`
-  );
-}
+import {
+  approvedPlanRedactionText,
+  LlmRequestPreparationError,
+} from './llm-chat-helpers.js';
+export { approvedPlanRedactionText, LlmRequestPreparationError };
 
 /**
  * Pure history-wide variant of the approved-plan redaction: rewrites the
@@ -668,12 +670,6 @@ export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
 ) => Promise<void>;
-
-export class LlmRequestPreparationError extends Error {
-  constructor(cause: unknown) {
-    super('Model request durability preparation failed.', { cause });
-  }
-}
 export function llmPreparedProviderPin(
   config: ContentGeneratorConfig | undefined,
 ): string {
@@ -1314,7 +1310,7 @@ function isPlainTextPart(part: Part | undefined): part is Part & {
   text: string;
 } {
   // Delegate to the shared predicate used by normal history consolidation
-  // (see `isValidNonThoughtTextPart` below) so the recovery-merge path and
+  // (see `isValidNonThoughtTextPart`) so the recovery-merge path and
   // the consolidated-history path agree on what counts as "plain text".
   // Keeping the type predicate here gives callers `part.text: string`
   // narrowing; the underlying checks (thought, thoughtSignature, function*,
@@ -1642,71 +1638,6 @@ function delay(
       resolveRef();
     },
   };
-}
-
-/**
- * Returns true if the response is valid, false otherwise.
- *
- * The DashScope provider may return the last 2 chunks as:
- * 1. A choice(candidate) with finishReason and empty content
- * 2. Empty choices with usage metadata
- * We'll check separately for both of these cases.
- */
-function isValidResponse(response: GenerateContentResponse): boolean {
-  if (response.usageMetadata) {
-    return true;
-  }
-
-  if (response.candidates === undefined || response.candidates.length === 0) {
-    return false;
-  }
-
-  if (response.candidates.some((candidate) => candidate.finishReason)) {
-    return true;
-  }
-
-  const content = response.candidates[0]?.content;
-  return content !== undefined && isValidContent(content);
-}
-
-export function isValidNonThoughtTextPart(part: Part): boolean {
-  return (
-    typeof part.text === 'string' &&
-    !part.thought &&
-    !part.thoughtSignature &&
-    // Technically, the model should never generate parts that have text and
-    //  any of these but we don't trust them so check anyways.
-    !part.functionCall &&
-    !part.functionResponse &&
-    !part.inlineData &&
-    !part.fileData
-  );
-}
-
-function isValidContent(content: Content): boolean {
-  if (content.parts === undefined || content.parts.length === 0) {
-    return false;
-  }
-  for (const part of content.parts) {
-    if (part === undefined || Object.keys(part).length === 0) {
-      return false;
-    }
-    if (!isValidContentPart(part)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isValidContentPart(part: Part): boolean {
-  const isInvalid =
-    !part.thought &&
-    !part.thoughtSignature &&
-    part.text !== undefined &&
-    part.text === '' &&
-    part.functionCall === undefined;
-
-  return !isInvalid;
 }
 
 const UPSTREAM_DEGRADED_PLACEHOLDER = '(request timeout)';
@@ -2456,6 +2387,66 @@ export class LlmChat {
    * total (#12047).
    */
   private lastCachedContentTokenCount = 0;
+
+  /**
+   * The route and the context window of the most recent request on this
+   * chat, as the send layer resolved them. An exact route or a full-turn
+   * override sends to another route than the session's active one, against
+   * that route's window. Read by `getContextUsageSnapshot`; `undefined`
+   * until the first request (#17320).
+   */
+  private lastRequestRouteKey: string | undefined;
+  private lastRequestContextWindowTokens: number | undefined;
+  private lastRequestAutoCompactionAvailable = true;
+
+  /**
+   * The live context-usage numbers behind `get_context_remaining`: the last
+   * prompt count the route reported (or the local estimate when the route
+   * has not reported yet), the previous response's output count, and the
+   * window those are measured against. Read-only; the fields themselves
+   * stay private so the send path keeps owning them (#17313).
+   */
+  getContextUsageSnapshot(): {
+    promptTokens: number;
+    promptTokensIsEstimated: boolean;
+    outputTokens: number;
+    contextWindowTokens: number;
+    /**
+     * Whether the counts describe the route of the most recent request —
+     * the route the current turn's next request goes to. Usage is recorded
+     * under the route that reported it (#9454), and a later keyed read can
+     * move the counters to another route's; presenting that route's numbers
+     * as the request route's usage would certify a falsehood (#17320 R6-3).
+     */
+    countsMatchRequestRoute: boolean;
+    /**
+     * Whether the send path runs auto-compaction on the route of the most
+     * recent request. An exact full-turn route is sent without it, both
+     * proactively and in the overflow recovery, so nothing may advertise a
+     * compaction level there (#17320).
+     */
+    autoCompactionAvailable: boolean;
+  } {
+    // PURE read of the single-slot counters — no adoption, so the read
+    // cannot mutate the slots, the retained per-route map, or telemetry.
+    const requestRouteKey = this.lastRequestRouteKey;
+    return {
+      promptTokens: this.lastPromptTokenCount,
+      promptTokensIsEstimated: this.lastPromptTokenCountIsEstimated,
+      outputTokens: this.lastOutputTokenCount,
+      // The window the send layer last used; until the first request, the
+      // session's own.
+      contextWindowTokens:
+        this.lastRequestContextWindowTokens ??
+        this.config.getContentGeneratorConfig()?.contextWindowSize ??
+        DEFAULT_TOKEN_LIMIT,
+      countsMatchRequestRoute:
+        requestRouteKey === undefined ||
+        this.tokenCountsRouteKey === undefined ||
+        this.tokenCountsRouteKey === requestRouteKey,
+      autoCompactionAvailable: this.lastRequestAutoCompactionAvailable,
+    };
+  }
 
   /**
    * Route identity (model + auth type + endpoint; see
@@ -3762,6 +3753,9 @@ export class LlmChat {
     // estimate.
     const contextWindowForClamp =
       cgConfigForThresholds?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
+    this.lastRequestRouteKey = requestRouteKey;
+    this.lastRequestContextWindowTokens = contextWindowForClamp;
+    this.lastRequestAutoCompactionAvailable = !exactRoute;
     let promptTokensForClamp = 0;
 
     const previousGenerationConfig = options?.preparedRequest
@@ -6736,7 +6730,7 @@ export class LlmChat {
       );
       this.dispatchedRequest = {
         model: dispatchedModel,
-        generationConfig: structuredClone(dispatchedConfig),
+        generationConfig: { ...dispatchedConfig },
         ...(active.config && {
           runtimeView: {
             contentGenerator: active.generator,
@@ -6748,10 +6742,14 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return chatChannel.observeChatChannelDispatch(
-        this.config.getSessionId(),
-        channelTracker.current,
-        () => active.generator.generateContentStream(active.request, prompt_id),
+      const release = () => this.config.getFirstTurnYieldGate?.().release();
+      return observeRequestDispatch(release, () =>
+        chatChannel.observeChatChannelDispatch(
+          this.config.getSessionId(),
+          channelTracker.current,
+          () =>
+            active.generator.generateContentStream(active.request, prompt_id),
+        ),
       );
     };
     const authType = active.authType;
@@ -7777,6 +7775,9 @@ export class LlmChat {
 
     try {
       for await (const chunk of streamResponse) {
+        if (this.chatRecordingService?.hasDeferredInitialWrite?.()) {
+          await flushDeferredRecordingBarrier(this.chatRecordingService);
+        }
         const preparations = getToolCallPreparations(chunk);
         if (stalledError && stalled.attemptsTool(chunk, preparations.length))
           throw stalledError;

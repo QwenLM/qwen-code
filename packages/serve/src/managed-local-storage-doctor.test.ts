@@ -660,7 +660,9 @@ describe.skipIf(process.platform === 'win32')(
         brokenBytes,
         { mode: 0o600 },
       );
-      const mutatedState = createAlternateValidStateJson(46200);
+      // Restore refuses when a recorded port accepts connections. Low ports are
+      // never assigned to another test's server.
+      const mutatedState = createAlternateValidStateJson(1);
       expect(mutatedState).not.toBe(stateContent);
       await writeFile(path.join(directory, 'state.json'), mutatedState, {
         mode: 0o600,
@@ -854,6 +856,64 @@ describe.skipIf(process.platform === 'win32')(
       ).toBeUndefined();
       expect(await computeRuntimeFileFingerprint(undefined)).toBeUndefined();
     });
+
+    it.each([
+      [
+        'newer',
+        'Database schema version 15 is newer than or unsupported',
+        'schema-version-newer',
+      ],
+      ['checksum', 'Migration checksum mismatch', 'flyway-checksum-mismatch'],
+    ])(
+      'blocks repeated MySQL startup only for the rejected jar: %s',
+      async (marker, message, reason) => {
+        const dir = (temporary = await mkdtemp(
+          path.join(os.tmpdir(), 'schema-guard-'),
+        ));
+        const options = {
+          databaseEngine: 'mysql' as const,
+          databaseTarget: 'mysql://localhost/test',
+          runtimeFingerprint: 'sha256:a',
+          cliVersion: '1.0.0',
+        };
+        const logPath = path.join(dir, 'server.log');
+        await writeFile(logPath, `secret\n${message}\n`);
+        await diagnoseManagedLocalStartupFailure({
+          ...options,
+          dataDirectory: dir,
+          logPath,
+        });
+        await prepareManagedLocalStorageForStartup(dir, options);
+        await writeFile(
+          logPath,
+          `secret\nQWEN_SCHEMA_BLOCKED:${marker}:15:14\n${message}\n`,
+        );
+        await diagnoseManagedLocalStartupFailure({
+          ...options,
+          dataDirectory: dir,
+          logPath,
+        });
+        const blocker = await readFile(
+          path.join(dir, 'startup-blocker.json'),
+          'utf8',
+        );
+        expect(blocker).not.toContain('secret');
+        expect(JSON.parse(blocker)).toMatchObject({
+          reason,
+          databaseVersion: '15',
+          runtimeVersion: '14',
+        });
+        await expect(
+          prepareManagedLocalStorageForStartup(dir, options),
+        ).rejects.toThrow(reason);
+        const upgraded = { ...options, runtimeFingerprint: 'sha256:b' };
+        await prepareManagedLocalStorageForStartup(dir, upgraded);
+        await recordManagedLocalStorageReady(dir, upgraded);
+        await expect(
+          stat(path.join(dir, 'startup-blocker.json')),
+        ).rejects.toMatchObject({ code: 'ENOENT' });
+      },
+    );
 
     it('diagnoses MySQL startup failures with MySQL guidance and redacts secrets', async () => {
       temporary = await mkdtemp(

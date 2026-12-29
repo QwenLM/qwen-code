@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isAbsolute } from 'node:path';
+import { isLoopbackBind } from '../../loopback-binds.js';
 import { serveCommandMetadata } from './serve-command-metadata.js';
 import { parseJoinLink } from '../../agent-host-join.js';
 import { listExplicitCandidates } from '../../local-control/lan-interfaces.js';
@@ -19,6 +21,7 @@ import {
   resolveServeRateLimitOptions,
   validateServeMaxPendingPromptsPerSession,
   validateServeMcpOptions,
+  validateServeStandbyOptions,
 } from '../../serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
@@ -204,6 +207,19 @@ function primaryWorkspaceArg(
   return Array.isArray(workspace) ? workspace[0] : workspace;
 }
 
+function stripBackupConfigArgs(argv: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (/^--(?:backup-config|backupConfig)(?:=|$)/.test(arg)) {
+      if (!arg.includes('=')) i++;
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
 export const serveCommand: CommandModule<unknown, ServeArgs> = {
   ...serveCommandMetadata.serve,
   builder: (yargs: Argv) =>
@@ -213,6 +229,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         default: 4170,
         description:
           'TCP port to bind (use 0 for an OS-assigned ephemeral port)',
+      })
+      .option('backup-config', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Schedule backups to initialized repositories (loopback only). Pass an absolute private JSON file outside workspaces and data roots. Restart manually with this flag to keep scheduling.',
       })
       .option('hostname', {
         type: 'string',
@@ -489,6 +511,25 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow unencrypted Agent Host HTTP connections outside loopback (trusted demo networks only).',
       })
       .check((argv) => {
+        const file = argv['backup-config'];
+        if (
+          file !== undefined &&
+          (typeof file !== 'string' ||
+            !isAbsolute(file) ||
+            !isLoopbackBind(argv.hostname) ||
+            argv.profile !== 'default' ||
+            argv['managed-only'] ||
+            argv['managed-web-config'] !== undefined ||
+            argv['local-control'] ||
+            argv['agent-host-server'] ||
+            argv['experimental-managed-runtime-worker'] ||
+            argv['experimental-managed-runtime-url'] !== undefined ||
+            argv['join'])
+        ) {
+          throw new Error(
+            '--backup-config requires one absolute file and a local loopback daemon.',
+          );
+        }
         if (Array.isArray(argv['conversations-dir'])) {
           throw new Error('pass --conversations-dir once.');
         }
@@ -881,8 +922,34 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Rate limit window duration in ms (default 60000). ' +
           'Requires --rate-limit.',
+      })
+      .option('standby-only', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Start in tenantless single-slot standby mode: pre-warm one unbound ' +
+          'ACP child immediately without eager primary preheat, emit object ' +
+          'feature flags on GET /capabilities, and accept one-way workspace ' +
+          'binding via POST /qwen/control/standby/bind.',
+      })
+      .option('standby-pool-size', {
+        type: 'number',
+        description:
+          'Number of pre-warmed standby ACP children to maintain (currently supports only 1).',
+      })
+      .option('standby-replenish', {
+        type: 'string',
+        choices: ['idle', 'always', 'never'] as const,
+        description:
+          'Standby ACP replenishment policy after a child is claimed: ' +
+          '"idle" (replenish only when no bound child is live), "always", or "never".',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    const backupConfigFile = argv['backup-config'];
+    const launchDeps = {
+      updateRestartArgv: stripBackupConfigArgs(process.argv.slice(2)),
+      ...(backupConfigFile !== undefined ? { backupConfigFile } : {}),
+    };
     if (
       (argv['managed-web-config'] !== undefined || argv.managed) &&
       validateExecutionSandboxSelection(readOperatorSandboxSettings())
@@ -954,9 +1021,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const { runManagedLocalServe } = await import(
           '../../managed-local-serve.js'
         );
-        const handle = await runManagedLocalServe(managedOptions, {
-          updateRestartArgv: process.argv.slice(2),
-        });
+        const handle = await runManagedLocalServe(managedOptions, launchDeps);
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],
@@ -1087,6 +1152,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const maxPendingPromptsPerSession = argv['max-pending-prompts-per-session'];
     try {
       validateServeMaxPendingPromptsPerSession(maxPendingPromptsPerSession);
+      validateServeStandbyOptions(
+        argv['standby-pool-size'],
+        argv['standby-replenish'],
+      );
     } catch (err) {
       writeStderrLine(
         `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
@@ -1357,6 +1426,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { restoreAskUserQuestion: true }
           : {}),
         ...(channelSelection !== undefined ? { channelSelection } : {}),
+        ...(argv['standby-only'] === true ? { standbyOnly: true } : {}),
+        ...(argv['standby-pool-size'] !== undefined
+          ? { standbyPoolSize: argv['standby-pool-size'] }
+          : {}),
+        ...(argv['standby-replenish'] !== undefined
+          ? { standbyReplenish: argv['standby-replenish'] }
+          : {}),
       } satisfies Parameters<typeof runQwenServe>[0];
       if (openWithAuth) {
         const { applyOpenWithAuth } = await import('../../open-with-auth.js');
@@ -1376,9 +1452,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'tools.executionSandbox does not support qwen serve with local control, agent host join, or managed runtime flags.',
         );
       }
-      const handle = await runQwenServe(serveOptions, {
-        updateRestartArgv: process.argv.slice(2),
-      });
+      const handle = await runQwenServe(serveOptions, launchDeps);
       const joined = argv['join'] ? parseJoinLink(argv['join']) : undefined;
       const hostTarget = joined
         ? { ...joined, token: agentHostEnrollmentToken }

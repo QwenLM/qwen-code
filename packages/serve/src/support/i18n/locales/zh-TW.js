@@ -241,6 +241,15 @@ export default {
   'Claude plugin marketplace': 'Claude 外掛市場',
   Commands: '命令',
   'Components:': '元件：',
+  'Mod:': 'Mod：',
+  'not running: {{reason}}': '未執行：{{reason}}',
+  'Skipped:': '已略過：',
+  'hooks for {{events}}': '{{events}} 的 hook',
+  'Failures:': '失敗：',
+  '{{count}} in this session, last: {{failure}}':
+    '本工作階段 {{count}} 次，最近一次：{{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '另一個 Mod 已被停用或移除，重新啟動後其餘的才會執行',
   'Could not load this marketplace.': '無法載入此市場來源。',
   'Current: {{scope}}': '目前：{{scope}}',
   Disabled: '已禁用',
@@ -395,6 +404,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子會話',
   'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查詢剩餘上下文',
   'toolDisplayName.TaskCreate': '建立任務',
   'toolDisplayName.TaskUpdate': '更新任務',
   'toolDisplayName.TaskList': '任務列表',
@@ -2512,6 +2522,9 @@ export default {
   'Background agent needs approval': '背景 agent 等待審批',
   'Approve or deny the request above': '請核准或拒絕上方的請求',
   'from nested agent': '來自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 發起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你審批。送出或清空輸入框後即可處理。',
   Running: '執行中',
   Pausing: '暫停中',
   Paused: '已暫停',

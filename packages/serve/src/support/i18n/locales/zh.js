@@ -242,6 +242,15 @@ export default {
   'Claude plugin marketplace': 'Claude 插件市场',
   Commands: '命令',
   'Components:': '组件：',
+  'Mod:': 'Mod：',
+  'not running: {{reason}}': '未运行：{{reason}}',
+  'Skipped:': '已跳过：',
+  'hooks for {{events}}': '{{events}} 的 hook',
+  'Failures:': '失败：',
+  '{{count}} in this session, last: {{failure}}':
+    '本会话 {{count}} 次，最近一次：{{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '另一个 Mod 已被禁用或移除，重启后其余的才会运行',
   'Could not load this marketplace.': '无法加载该市场源。',
   'Current: {{scope}}': '当前：{{scope}}',
   Disabled: '已禁用',
@@ -399,6 +408,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子会话',
   'toolDisplayName.WaitSubSessions': '等待子会话',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查询剩余上下文',
   'toolDisplayName.TaskCreate': '创建任务',
   'toolDisplayName.TaskUpdate': '更新任务',
   'toolDisplayName.TaskList': '任务列表',
@@ -2746,6 +2756,9 @@ export default {
   'Background agent needs approval': '后台 agent 等待审批',
   'Approve or deny the request above': '请批准或拒绝上方的请求',
   'from nested agent': '来自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 发起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你审批。发送或清空输入框后即可处理。',
   Running: '运行中',
   Pausing: '暂停中',
   Paused: '已暂停',

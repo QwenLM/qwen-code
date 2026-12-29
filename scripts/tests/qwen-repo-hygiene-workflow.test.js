@@ -693,7 +693,6 @@ describe('repo-hygiene size gate', () => {
         expect(prBody).not.toContain('fix: small [A]');
       });
     },
-    60_000,
   );
 });
 
@@ -1028,7 +1027,7 @@ describe('repo-hygiene runner', () => {
         'timeout (100ms)',
       );
     });
-  }, 15_000);
+  });
 
   it('settles the log stream without hanging on a stream error', () => {
     const runner = readFileSync(runnerScriptPath, 'utf8');

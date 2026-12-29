@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -66,8 +65,8 @@ class ManagedSessionListQueryBudgetTest {
         assertThat(small.webShellSessions).hasSize(7);
         assertThat(large.webShellSessions).hasSize(21);
         assertThat(large.webShellQueries).isEqualTo(small.webShellQueries);
-        assertThat(large.webShellDefinitionQueries).isEqualTo(1);
-        assertThat(large.webShellMcpQueries).isEqualTo(1);
+        assertThat(large.webShellDefinitionQueries).isZero();
+        assertThat(large.webShellMcpQueries).isZero();
         assertThat(large.webShellReceiptQueries).isEqualTo(1);
         assertThat(large.webShellLineageQueries).isEqualTo(1);
 
@@ -177,82 +176,51 @@ class ManagedSessionListQueryBudgetTest {
     }
 
     @Test
-    void planModeSupportedSessionsFailsClosedWhenPinnedDefinitionDrifts() throws Exception {
-        Fixture fixture = new Fixture();
-        String tenant = UUID.randomUUID().toString();
-        fixture.createWorkspace(tenant);
-        String agent = fixture.createDefinition(tenant, "agent-pinned", shellDefinition());
-        String sessionId = fixture.createWorkspaceSession(tenant, agent);
-        var record = fixture.store.requireSession(tenant, sessionId);
-        String digest = fixture.jdbc.queryForObject(
-                "SELECT digest FROM ma_agent_definition WHERE tenant_id = ? AND agent_id = ?",
-                String.class, tenant, agent);
-
-        fixture.jdbc.update("UPDATE ma_agent_definition SET digest = ? WHERE tenant_id = ? AND agent_id = ?",
-                "0".repeat(64), tenant, agent);
-        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
-                tenant, List.of(record), Map.of()))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getStatus()).isEqualTo(409);
-                    assertThat(error.getCode()).isEqualTo("hosted_agent_definition_conflict");
-                });
-
-        fixture.jdbc.update("UPDATE ma_agent_definition SET digest = ?, definition_json = '{}'"
-                + " WHERE tenant_id = ? AND agent_id = ?", digest, tenant, agent);
-        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
-                tenant, List.of(record), Map.of()))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getStatus()).isEqualTo(409);
-                    assertThat(error.getCode()).isEqualTo("hosted_agent_definition_conflict");
-                });
-
-        fixture.jdbc.update("DELETE FROM ma_agent_definition WHERE tenant_id = ? AND agent_id = ?",
-                tenant, agent);
-        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
-                tenant, List.of(record), Map.of()))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getStatus()).isEqualTo(404);
-                    assertThat(error.getCode()).isEqualTo("agent_not_found");
-                });
-    }
-
-    @Test
-    void planModeSupportedSessionsScopesPinnedAndMcpReadsPerTenant() throws Exception {
+    void planModeSupportedSessionsAdmitsHooksMcpAndSettingsWhileExcludingChildrenAndLegacyMcp() throws Exception {
         Fixture fixture = new Fixture();
         String tenantA = UUID.randomUUID().toString();
         String tenantB = UUID.randomUUID().toString();
         fixture.createWorkspace(tenantA);
         fixture.createWorkspace(tenantB);
-        fixture.createDefinition(tenantA, "shared-agent", shellDefinition());
-        fixture.createDefinition(tenantB, "shared-agent", hookDefinition());
-        String shared = fixture.createWorkspaceSession(tenantA, "shared-agent");
-        String tenantBSession = fixture.createWorkspaceSession(tenantB, "shared-agent");
-        fixture.jdbc.update("UPDATE ma_session SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
-                shared, tenantB, tenantBSession);
-        fixture.jdbc.update("UPDATE ma_event_stream SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
-                shared, tenantB, tenantBSession);
-        fixture.insertValidMcpSettings(tenantB, shared);
+        fixture.createDefinition(tenantA, "agent-shell", shellDefinition());
+        fixture.createDefinition(tenantA, "agent-hooks", hookDefinition());
+        fixture.createDefinition(tenantA, "agent-mcp", Map.of(
+                "model", Map.of(),
+                "instructions", "",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default"),
+                "mcp_servers", List.of(Map.of("server_id", "docs", "server_revision", 1,
+                        "definition_digest", "a".repeat(64)))));
+        fixture.createDefinition(tenantA, "agent-both", Map.of(
+                "model", Map.of(),
+                "instructions", "",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default"),
+                "hook_catalog", Map.of("catalog_id", "review", "catalog_revision", 1,
+                        "definition_digest", "c".repeat(64)),
+                "mcp_servers", List.of(Map.of("server_id", "docs", "server_revision", 1,
+                        "definition_digest", "a".repeat(64)))));
+        String shellId = fixture.createWorkspaceSession(tenantA, "agent-shell");
+        String hooksId = fixture.createWorkspaceSession(tenantA, "agent-hooks");
+        String mcpId = fixture.createWorkspaceSession(tenantA, "agent-mcp");
+        String bothId = fixture.createWorkspaceSession(tenantA, "agent-both");
+        String settingsId = fixture.createWorkspaceSession(tenantA, "qwen-code");
+        fixture.insertValidMcpSettings(tenantA, settingsId);
+        String legacyMcpId = fixture.createWorkspaceSession(tenantA, "qwen-code");
+        fixture.jdbc.update("UPDATE ma_session SET tool_profile = 'hosted-workspace-mcp/1'"
+                + " WHERE tenant_id = ? AND session_id = ?", tenantA, legacyMcpId);
+        String foreignId = fixture.createWorkspaceSession(tenantB, "qwen-code");
 
-        var recordA = fixture.store.requireSession(tenantA, shared);
-        var recordB = fixture.store.requireSession(tenantB, shared);
-        assertThat(fixture.store.planModeSupportedSessions(tenantA, List.of(recordA), Map.of()))
-                .containsExactly(shared);
-        assertThat(fixture.store.planModeSupportedSessions(tenantB, List.of(recordB), Map.of())).isEmpty();
-    }
-
-    @Test
-    void planModeSupportedSessionsFailsClosedOnCorruptMcpSettings() throws Exception {
-        Fixture fixture = new Fixture();
-        String tenant = UUID.randomUUID().toString();
-        fixture.createWorkspace(tenant);
-        String sessionId = fixture.createWorkspaceSession(tenant, "qwen-code");
-        fixture.insertValidMcpSettings(tenant, sessionId);
-        var record = fixture.store.requireSession(tenant, sessionId);
-        fixture.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE tenant_id = ? AND session_id = ?",
-                "0".repeat(64), tenant, sessionId);
-        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
-                tenant, List.of(record), Map.of()))
-                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+        var records = List.of(
+                fixture.store.requireSession(tenantA, shellId),
+                fixture.store.requireSession(tenantA, hooksId),
+                fixture.store.requireSession(tenantA, mcpId),
+                fixture.store.requireSession(tenantA, bothId),
+                fixture.store.requireSession(tenantA, settingsId),
+                fixture.store.requireSession(tenantA, legacyMcpId),
+                fixture.store.requireSession(tenantB, foreignId));
+        assertThat(fixture.store.planModeSupportedSessions(tenantA, records, Map.of()))
+                .containsExactlyInAnyOrder(shellId, hooksId, mcpId, bothId, settingsId);
     }
 
     @Test
@@ -458,9 +426,7 @@ class ManagedSessionListQueryBudgetTest {
         for (WebShellSession row : webShell) {
             String kind = kinds.get(row.sessionId());
             boolean isChild = "child".equals(kind);
-            boolean expectPlan = "plain_root".equals(kind)
-                    || "ext_pkg_root".equals(kind)
-                    || "clean_def_root".equals(kind);
+            boolean expectPlan = !isChild;
             boolean expectChildAgents = !isChild;
             assertThat(row.planModeSupported()).as("planMode for %s", kind).isEqualTo(expectPlan);
             assertThat(row.capabilities().childAgents()).as("childAgents for %s", kind).isEqualTo(expectChildAgents);

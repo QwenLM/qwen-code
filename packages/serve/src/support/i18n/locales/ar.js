@@ -294,6 +294,15 @@ export default {
   'Claude plugin marketplace': 'متجر إضافات Claude',
   Commands: 'الأوامر',
   'Components:': 'المكوّنات:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'لا يعمل: {{reason}}',
+  'Skipped:': 'تم تخطيها:',
+  'hooks for {{events}}': 'خطافات {{events}}',
+  'Failures:': 'الإخفاقات:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} في هذه الجلسة، الأخير: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'تم تعطيل Mod آخر أو إزالته؛ أعد التشغيل لتشغيل البقية',
   'Could not load this marketplace.': 'تعذّر تحميل هذا المتجر.',
   'Current: {{scope}}': 'الحالي: {{scope}}',
   Disabled: 'معطّل',
@@ -447,6 +456,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
   'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
+  'toolDisplayName.GetContextRemaining': 'استعلام السياق المتبقي',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
   'toolDisplayName.TaskList': 'قائمة الأعمال',
@@ -2432,6 +2442,9 @@ export default {
   'Background agent needs approval': 'وكيل الخلفية يحتاج إلى موافقة',
   'Approve or deny the request above': 'وافق على الطلب أعلاه أو ارفضه',
   'from nested agent': 'من وكيل متداخل',
+  'Requested by {{agent}}': 'بطلب من {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    'يحتاج "{{agent}}" إلى موافقتك. أرسل النص المُدخل أو امسحه للرد.',
   Running: 'قيد التشغيل',
   Pausing: 'جارٍ الإيقاف المؤقت',
   Paused: 'متوقف مؤقتاً',

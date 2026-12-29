@@ -12,7 +12,13 @@ import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import { selectionMessages } from './messages';
 
 export interface TableSelection {
-  source: 'Markdown' | 'CSV' | 'TSV' | 'XLSX' | 'data-result/v1';
+  source:
+    | 'Markdown'
+    | 'CSV'
+    | 'TSV'
+    | 'XLSX'
+    | 'data-result/v1'
+    | 'data-result/v2';
   result?: {
     resultId?: string;
     source?: string;
@@ -44,6 +50,12 @@ export interface TableSelection {
   value: (index: number, column: number) => string | number | boolean | null;
 }
 
+export function isDataResultSelection(
+  source: TableSelection['source'],
+): boolean {
+  return source === 'data-result/v1' || source === 'data-result/v2';
+}
+
 const SAMPLE_LIMIT = 5;
 const revisionIds = new WeakMap<object, number>();
 let nextRevisionId = 0;
@@ -57,6 +69,25 @@ export function isChartEligible(
     (!!selection.filtered ||
       (selection.rowCount > 1 && selection.columns.length > 1))
   );
+}
+
+function escapePromptChar(char: string): string {
+  if (char === '\n' || char === '\t' || char === '\r') return char;
+  // Emit one escape per UTF-16 code unit, including both halves of a pair.
+  return char
+    .split('')
+    .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .join('');
+}
+
+// Prompt routing scans the full text for mentions, even inside annotations.
+function escapePromptText(text: string): string {
+  return text.replace(/[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapePromptChar);
+}
+
+// SQL drafts keep normal operators and parameters; only @ can divert an agent.
+export function escapeSqlPromptText(text: string): string {
+  return text.replace(/[@\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapePromptChar);
 }
 
 export function selectionRevision(parts: readonly unknown[]): string {
@@ -143,14 +174,13 @@ export function selectionTag(
     search: selection.search && clip(selection.search),
     filters: filters.slice(0, SAMPLE_LIMIT).map((f) => clip(f)),
     sort: selection.sort,
-    rowBasis:
-      source === 'data-result/v1'
-        ? 'preview body, 1-based'
-        : source === 'Markdown'
-          ? 'original body, 1-based'
-          : source === 'XLSX'
-            ? 'worksheet'
-            : 'original records including header, 1-based',
+    rowBasis: isDataResultSelection(source)
+      ? 'preview body, 1-based'
+      : source === 'Markdown'
+        ? 'original body, 1-based'
+        : source === 'XLSX'
+          ? 'worksheet'
+          : 'original records including header, 1-based',
     rowCount,
     columnCount: columns.length,
     columns: sampleColumns.map((col) => ({
@@ -184,15 +214,7 @@ export function selectionTag(
   ]
     .filter(Boolean)
     .join(' · ');
-  // Prompt routing scans the full text for mentions, even inside annotations.
-  const json = JSON.stringify(data).replace(
-    /[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-    (c) =>
-      c
-        .split('')
-        .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
-        .join(''),
-  );
+  const json = escapePromptText(JSON.stringify(data));
   return {
     id: `table-selection:${id}`,
     kind: 'table-selection',

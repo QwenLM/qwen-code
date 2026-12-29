@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -12,11 +12,15 @@ import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel } from './helpers/fake-model.js';
 import {
+  alive,
   FAKE_MODEL,
   fakeProviderSettings,
+  killAll,
   killGroup,
   newSandbox,
+  processTree,
   qwen,
+  until,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
@@ -26,52 +30,6 @@ const ID_2 = '22222222-2222-4222-8222-222222222222';
 function normalizeProjectRoot(projectRoot: string): string {
   const resolved = path.resolve(projectRoot);
   return os.platform() === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-async function until<T>(
-  what: string,
-  probe: () => Promise<T | undefined> | T | undefined,
-): Promise<T> {
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    const value = await probe();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function processTree(root: number): number[] {
-  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
-    encoding: 'utf8',
-  })
-    .trim()
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const tree = [root];
-  for (const pid of tree) {
-    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
-  }
-  return tree;
-}
-
-function killAll(pids: number[]): void {
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
 }
 
 function touch(sandbox: Sandbox, name: string) {

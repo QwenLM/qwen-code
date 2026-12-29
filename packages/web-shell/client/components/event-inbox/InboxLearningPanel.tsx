@@ -30,6 +30,7 @@ import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { errorStatus } from './inbox-error-status';
 import { InboxKnowledgePanel } from './InboxKnowledgePanel';
+import { InboxObservationsPanel } from './InboxObservationsPanel';
 import { ReplaySummaryBlock } from './ReplaySummaryBlock';
 
 const PROPOSAL_STATUSES: ReadonlyArray<DaemonInboxProposalStatus | ''> = [
@@ -53,6 +54,7 @@ const MODES: readonly DaemonInboxAgentMode[] = [
   'assist',
   'automatic',
 ];
+const modeRank = (mode: DaemonInboxAgentMode) => MODES.indexOf(mode);
 const POLICY_ACTIONS: DaemonInboxAgentPolicy['allowedActions'] = [
   'defer',
   'escalate_human',
@@ -216,6 +218,21 @@ export function InboxLearningPanel({
   const label = (key: string) => t(`eventInbox.learning.${key}`);
   const learning = useMemo(() => createInboxLearningClient(client), [client]);
   const authorizedWorkspaces = view.settings.workspaceIds;
+  const savedSettings = view.unavailableModels
+    ? { ...view.settings, ...view.unavailableModels }
+    : view.settings;
+  const savedMode = view.unavailableModels?.mode ?? view.settings.mode;
+  const availableModels = new Set(view.modelServiceIds);
+  const poolMemberWriteBlocked =
+    savedMode !== 'off' &&
+    (view.settings.modelPools ?? []).some((pool) =>
+      pool.members.some(
+        (member) => !availableModels.has(member.modelServiceId),
+      ),
+    );
+  const policyWriteBlocked =
+    (savedMode !== 'off' && Boolean(view.unavailableModels)) ||
+    poolMemberWriteBlocked;
 
   const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [proposalStatus, setProposalStatus] = useState<
@@ -264,6 +281,8 @@ export function InboxLearningPanel({
     text: string;
   } | null>(null);
   const [experiencesStale, setExperiencesStale] = useState(true);
+  const [observationsRefreshVersion, setObservationsRefreshVersion] =
+    useState(0);
   const [busy, setBusy] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -624,8 +643,39 @@ export function InboxLearningPanel({
         </section>
       )}
 
+      <InboxObservationsPanel
+        learning={learning}
+        workspaceId={
+          workspaceFilter && authorizedWorkspaces.includes(workspaceFilter)
+            ? workspaceFilter
+            : undefined
+        }
+        learningEnabled={learningEnabled}
+        effectiveMode={view.settings.mode}
+        settingsRevision={view.revision}
+        refreshToken={refreshToken + observationsRefreshVersion}
+      />
+
       {/* Proposals section */}
       <section className="min-w-0 space-y-2">
+        {policyWriteBlocked && (
+          <p
+            id="inbox-policy-write-blocked"
+            role="status"
+            className="rounded-md bg-muted p-2"
+            data-testid={
+              poolMemberWriteBlocked
+                ? 'inbox-learning-pool-blocked'
+                : 'inbox-learning-write-blocked'
+            }
+          >
+            {label(
+              poolMemberWriteBlocked
+                ? 'repairPoolMembers'
+                : 'repairModelsForPolicy',
+            )}
+          </p>
+        )}
         <div className={row}>
           <h3 className="font-semibold">{label('proposalsTitle')}</h3>
           <select
@@ -669,6 +719,42 @@ export function InboxLearningPanel({
           const detailedReplay =
             activeReplayKey && cachedReplay?.key === activeReplayKey
               ? cachedReplay.report
+              : undefined;
+          const savedModeRank = modeRank(savedMode);
+          const acceptModeBlocked =
+            proposal.kind !== 'experience_candidate' &&
+            proposal.draftPolicy !== undefined &&
+            modeRank(proposal.draftPolicy.mode) > savedModeRank;
+          const editedModeBlocked =
+            editedPolicy !== null &&
+            modeRank(editedPolicy.mode) > savedModeRank;
+          const rollbackModeBlocked =
+            proposal.previousPolicy !== undefined &&
+            proposal.previousPolicy !== null &&
+            modeRank(proposal.previousPolicy.mode) > savedModeRank;
+          const modeHintId = `inbox-policy-mode-blocked-${proposal.id}`;
+          const showModeHint =
+            !policyWriteBlocked &&
+            ((canDecide && !isEditing && acceptModeBlocked) ||
+              (isEditing && editedModeBlocked) ||
+              (canRollback && rollbackModeBlocked));
+          const acceptDescribedBy =
+            proposal.kind === 'experience_candidate'
+              ? undefined
+              : policyWriteBlocked
+                ? 'inbox-policy-write-blocked'
+                : acceptModeBlocked
+                  ? modeHintId
+                  : undefined;
+          const confirmDescribedBy = policyWriteBlocked
+            ? 'inbox-policy-write-blocked'
+            : editedModeBlocked
+              ? modeHintId
+              : undefined;
+          const rollbackDescribedBy = policyWriteBlocked
+            ? 'inbox-policy-write-blocked'
+            : rollbackModeBlocked
+              ? modeHintId
               : undefined;
           return (
             <article
@@ -740,6 +826,17 @@ export function InboxLearningPanel({
                 summary={proposal.replaySummary}
                 detailedReport={detailedReplay}
               />
+
+              {showModeHint && (
+                <p
+                  id={modeHintId}
+                  role="status"
+                  className="rounded-md bg-muted p-2"
+                  data-testid={modeHintId}
+                >
+                  {label('policyModeBlocked')}
+                </p>
+              )}
 
               <details className="min-w-0">
                 <summary className="cursor-pointer text-muted-foreground">
@@ -858,8 +955,11 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
+                      aria-describedby={confirmDescribedBy}
                       disabled={
                         busy ||
+                        policyWriteBlocked ||
+                        editedModeBlocked ||
                         !editedPolicy.name.trim() ||
                         (editedPolicy.enabled &&
                           editedPolicy.allowedActions.length === 0)
@@ -876,7 +976,7 @@ export function InboxLearningPanel({
                             const report = await learning.replayInboxPolicy(
                               {
                                 settings: buildCandidateSettings(
-                                  view.settings,
+                                  savedSettings,
                                   proposal,
                                   submittedPolicy,
                                 ),
@@ -985,7 +1085,7 @@ export function InboxLearningPanel({
                         const report = await learning.replayInboxPolicy(
                           {
                             settings: buildCandidateSettings(
-                              view.settings,
+                              savedSettings,
                               proposal,
                               activePolicy,
                             ),
@@ -1011,8 +1111,11 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
+                      aria-describedby={acceptDescribedBy}
                       disabled={
                         busy ||
+                        (proposal.kind !== 'experience_candidate' &&
+                          (policyWriteBlocked || acceptModeBlocked)) ||
                         (!detailedReplay?.id && !proposal.replaySummary.id)
                       }
                       onClick={() =>
@@ -1165,7 +1268,8 @@ export function InboxLearningPanel({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busy}
+                    aria-describedby={rollbackDescribedBy}
+                    disabled={busy || policyWriteBlocked || rollbackModeBlocked}
                     onClick={() =>
                       void runAction(
                         async (signal) => {
@@ -1672,6 +1776,7 @@ export function InboxLearningPanel({
                       if (signal.aborted) return;
                       setConfirmingClear(null);
                       setReplays({});
+                      setObservationsRefreshVersion((n) => n + 1);
                       await loadAll(
                         signal,
                         workspaceFilter,

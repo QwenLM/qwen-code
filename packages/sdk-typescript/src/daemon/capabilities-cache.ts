@@ -47,6 +47,36 @@ export function createCapabilitiesCacheState(): CapabilitiesCacheState {
   };
 }
 
+export function normalizeCapabilityFeatures(
+  raw: unknown,
+): string[] | undefined {
+  if (Array.isArray(raw)) {
+    return raw.every((feature) => typeof feature === 'string')
+      ? raw
+      : undefined;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const entries = Object.entries(raw);
+    if (!entries.every(([, enabled]) => typeof enabled === 'boolean')) {
+      return undefined;
+    }
+    return entries
+      .filter(([, enabled]) => enabled === true)
+      .map(([feature]) => feature);
+  }
+  return undefined;
+}
+
+export function normalizeDaemonCapabilities<T extends { features?: unknown }>(
+  raw: T,
+): T {
+  const normalized = normalizeCapabilityFeatures(raw.features);
+  if (!normalized || normalized === raw.features) {
+    return raw;
+  }
+  return { ...raw, features: normalized };
+}
+
 export function isSeedableDaemonCapabilities(
   value: unknown,
 ): value is DaemonCapabilities {
@@ -56,8 +86,7 @@ export function isSeedableDaemonCapabilities(
   const candidate = value as Record<string, unknown>;
   return (
     candidate['v'] === 1 &&
-    Array.isArray(candidate['features']) &&
-    candidate['features'].every((feature) => typeof feature === 'string')
+    normalizeCapabilityFeatures(candidate['features']) !== undefined
   );
 }
 
@@ -65,12 +94,8 @@ export function extractCapabilitiesCacheUpdate(
   capabilities: DaemonCapabilities,
   now = Date.now(),
 ): CapabilitiesCacheUpdate {
-  const features = Array.isArray(capabilities.features)
-    ? capabilities.features
-    : undefined;
-  const validFeatures =
-    features !== undefined &&
-    features.every((feature) => typeof feature === 'string');
+  const features = normalizeCapabilityFeatures(capabilities.features);
+  const validFeatures = features !== undefined;
   const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
   const expiresAt = now + CAPABILITY_PREFLIGHT_TTL_MS;
   const workspaces = Array.isArray(capabilities.workspaces)
@@ -159,17 +184,15 @@ export function parseAttachmentChunkCapability(body: unknown): {
   chunked: boolean;
   expiresAt: number;
 } {
-  if (
-    !body ||
-    typeof body !== 'object' ||
-    !('features' in body) ||
-    !Array.isArray(body.features) ||
-    !body.features.every((feature: unknown) => typeof feature === 'string')
-  ) {
+  const features =
+    body && typeof body === 'object' && 'features' in body
+      ? normalizeCapabilityFeatures((body as { features?: unknown }).features)
+      : undefined;
+  if (!features) {
     throw new Error('Invalid attachment capabilities response');
   }
   return {
-    chunked: body.features.includes('session_attachment_chunk_upload'),
+    chunked: features.includes('session_attachment_chunk_upload'),
     expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
   };
 }
