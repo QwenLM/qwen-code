@@ -811,8 +811,15 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
       registry: WorkspaceRegistry,
       worktreePath: string,
     ) => Promise<{ sessions: number; unknown: number }>;
+    withRepositoryTurn?: <T>(
+      runtime: WorkspaceRuntime,
+      work: () => Promise<T>,
+    ) => Promise<T>;
   },
 ): void {
+  const withRepositoryTurn =
+    deps.withRepositoryTurn ??
+    (<T>(_runtime: WorkspaceRuntime, work: () => Promise<T>) => work());
   const plans = new Map<string, ReleasePlan>();
   const forgetExpiredPlans = (): void => {
     const now = Date.now();
@@ -921,104 +928,108 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
         .json({ code: 'invalid_plan', error: 'planId is required' });
       return;
     }
-    try {
-      runtime.generationGuard?.assertOpen();
-      applyReadHeaders(res);
-      forgetExpiredPlans();
-      const plan = plans.get(planId);
-      if (!plan || plan.path !== requestedPath || isExpired(plan)) {
-        staleResponse(res, planId, 'The release plan is missing or expired');
-        return;
-      }
-      if (
-        plan.runtime !== runtime ||
-        plan.generationId !== runtime.generationGuard?.id
-      ) {
-        staleResponse(
-          res,
-          planId,
-          'The release plan belongs to another workspace generation',
-        );
-        return;
-      }
-      const result = await inspectTarget({
-        runtime,
-        registry: deps.workspaceRegistry,
-        requestedPath,
-        countLiveSessionsIn: deps.countLiveSessionsIn,
-      });
-      runtime.generationGuard?.assertOpen();
-      if (isInspectionBlocked(result)) {
-        res.status(409).json(responseForBlocked(requestedPath, planId, result));
-        return;
-      }
-      if (!sameIdentity(plan.identity, result.identity)) {
-        staleResponse(
-          res,
-          planId,
-          'The worktree Git identity changed after preview',
-        );
-        return;
-      }
-      const current = candidateMap(result.candidates);
-      const planned = candidateMap(plan.candidates);
-      if (plan.executed && current.size === 0) {
+    return withRepositoryTurn(runtime, async () => {
+      try {
+        runtime.generationGuard?.assertOpen();
+        applyReadHeaders(res);
+        forgetExpiredPlans();
+        const plan = plans.get(planId);
+        if (!plan || plan.path !== requestedPath || isExpired(plan)) {
+          staleResponse(res, planId, 'The release plan is missing or expired');
+          return;
+        }
+        if (
+          plan.runtime !== runtime ||
+          plan.generationId !== runtime.generationGuard?.id
+        ) {
+          staleResponse(
+            res,
+            planId,
+            'The release plan belongs to another workspace generation',
+          );
+          return;
+        }
+        const result = await inspectTarget({
+          runtime,
+          registry: deps.workspaceRegistry,
+          requestedPath,
+          countLiveSessionsIn: deps.countLiveSessionsIn,
+        });
+        runtime.generationGuard?.assertOpen();
+        if (isInspectionBlocked(result)) {
+          res
+            .status(409)
+            .json(responseForBlocked(requestedPath, planId, result));
+          return;
+        }
+        if (!sameIdentity(plan.identity, result.identity)) {
+          staleResponse(
+            res,
+            planId,
+            'The worktree Git identity changed after preview',
+          );
+          return;
+        }
+        const current = candidateMap(result.candidates);
+        const planned = candidateMap(plan.candidates);
+        if (plan.executed && current.size === 0) {
+          res.status(200).json(
+            responseForPlan(plan, {
+              blocked: false,
+              beforeBytes: 0,
+              afterBytes: 0,
+              releasedBytes: 0,
+            }),
+          );
+          return;
+        }
+        if (
+          current.size !== planned.size ||
+          [...planned].some(
+            ([relative, candidate]) =>
+              current.get(relative)?.fingerprint !== candidate.fingerprint,
+          )
+        ) {
+          staleResponse(res, planId, 'The build output changed after preview');
+          return;
+        }
+        if (plan.executed) {
+          staleResponse(res, planId, 'The release plan was already executed');
+          return;
+        }
+        for (const candidate of plan.candidates) {
+          await removeCandidate(candidate, runtime);
+        }
+        plan.executed = true;
+        runtime.generationGuard?.assertOpen();
         res.status(200).json(
           responseForPlan(plan, {
             blocked: false,
-            beforeBytes: 0,
+            beforeBytes: plan.candidates.reduce(
+              (total, candidate) => total + candidate.beforeBytes,
+              0,
+            ),
             afterBytes: 0,
-            releasedBytes: 0,
+            releasedBytes: plan.candidates.reduce(
+              (total, candidate) => total + candidate.beforeBytes,
+              0,
+            ),
           }),
         );
-        return;
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        if (error instanceof Error && error.message === 'release plan stale') {
+          staleResponse(res, planId, 'The build output changed during release');
+          return;
+        }
+        await sendGitError(
+          res,
+          error,
+          `POST ${EXECUTE_PATH}`,
+          deps.sendBridgeError,
+          runtime.workspaceCwd,
+        );
       }
-      if (
-        current.size !== planned.size ||
-        [...planned].some(
-          ([relative, candidate]) =>
-            current.get(relative)?.fingerprint !== candidate.fingerprint,
-        )
-      ) {
-        staleResponse(res, planId, 'The build output changed after preview');
-        return;
-      }
-      if (plan.executed) {
-        staleResponse(res, planId, 'The release plan was already executed');
-        return;
-      }
-      for (const candidate of plan.candidates) {
-        await removeCandidate(candidate, runtime);
-      }
-      plan.executed = true;
-      runtime.generationGuard?.assertOpen();
-      res.status(200).json(
-        responseForPlan(plan, {
-          blocked: false,
-          beforeBytes: plan.candidates.reduce(
-            (total, candidate) => total + candidate.beforeBytes,
-            0,
-          ),
-          afterBytes: 0,
-          releasedBytes: plan.candidates.reduce(
-            (total, candidate) => total + candidate.beforeBytes,
-            0,
-          ),
-        }),
-      );
-    } catch (error) {
-      if (sendGenerationClosedError(res, error)) return;
-      if (error instanceof Error && error.message === 'release plan stale') {
-        staleResponse(res, planId, 'The build output changed during release');
-        return;
-      }
-      await sendGitError(
-        res,
-        error,
-        `POST ${EXECUTE_PATH}`,
-        deps.sendBridgeError,
-        runtime.workspaceCwd,
-      );
-    }
+    });
   });
 }

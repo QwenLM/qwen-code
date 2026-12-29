@@ -642,6 +642,10 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
     sendBridgeError: deps.sendBridgeError,
     mutationMiddleware: strictMutation,
     countLiveSessionsIn,
+    withRepositoryTurn: <T>(
+      runtime: WorkspaceRuntime,
+      work: () => Promise<T>,
+    ) => repositoryKey(runtime).then((key) => takePruneTurn(key, work)),
   });
 
   app.post(

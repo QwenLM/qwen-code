@@ -27,6 +27,10 @@ import { GitLogContent } from './GitLogDialog';
 import { GitHubPrsContent } from './GitHubPrsDialog';
 import { GitPrCreateForm } from './GitPrCreateForm';
 import { GitWorktreesContent } from './GitWorktreesDialog';
+import type {
+  WorktreeReleaseExecuteRequest,
+  WorktreeReleasePreviewRequest,
+} from './worktree-release';
 import {
   GitWorktreesWorkspaceSwitcher,
   getSwitchableWorktreesWorkspaces,
@@ -406,6 +410,41 @@ export function GitDialog({
     },
     [effectiveWorktreesWorkspaceCwd],
   );
+  const previewRelease = useCallback(
+    async ({
+      workspaceCwd: targetCwd,
+      worktreePath,
+    }: WorktreeReleasePreviewRequest) => {
+      const result = await client
+        .workspaceByCwd(targetCwd)
+        .workspaceGitWorktreeArtifactReleasePreview(worktreePath);
+      return {
+        worktreePath,
+        planId: result.planId ?? '',
+        onlyDisposablePaths: result.paths,
+        releasableBytes: result.releasableBytes,
+        allowed: !result.blocked && result.paths.length > 0,
+        ...(result.blockReason ? { blockedReason: result.blockReason } : {}),
+      };
+    },
+    [client],
+  );
+  const executeRelease = useCallback(
+    async ({
+      workspaceCwd: targetCwd,
+      worktreePath,
+      planId,
+    }: WorktreeReleaseExecuteRequest) => {
+      const result = await client
+        .workspaceByCwd(targetCwd)
+        .workspaceGitWorktreeArtifactRelease(worktreePath, planId);
+      return {
+        releasedBytes: result.releasedBytes,
+        releasedPaths: result.paths,
+      };
+    },
+    [client],
+  );
   const workspaceLabelText = effectiveWorkspaceCwd
     ? (labeledWorkspaces.find((ws) => ws.cwd === effectiveWorkspaceCwd)
         ?.label ?? workspaceBasename(effectiveWorkspaceCwd))
@@ -505,6 +544,8 @@ export function GitDialog({
                   : undefined
               }
               onSubtitleChange={setSubtitle}
+              onPreviewRelease={previewRelease}
+              onExecuteRelease={executeRelease}
             />
           ) : (
             <GitHubPrsContent
