@@ -656,13 +656,27 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       }
     }
     if (!Number.isFinite(next)) return;
+    let timer: number | undefined;
     const expire = () => {
       setNodes((current) => pruneExpiredReports(current));
     };
-    const timer = window.setTimeout(expire, Math.max(0, next - monotonicNow()));
+    const arm = (delay: number) => {
+      timer = window.setTimeout(
+        () => {
+          const remaining = next - monotonicNow();
+          if (remaining > 0) {
+            arm(Math.max(1, Math.ceil(remaining)));
+            return;
+          }
+          expire();
+        },
+        Math.max(0, Math.ceil(delay)),
+      );
+    };
+    arm(next - monotonicNow());
     document.addEventListener('visibilitychange', expire);
     return () => {
-      window.clearTimeout(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', expire);
     };
   }, [nodes, getReportDeadline, monotonicNow, pruneExpiredReports]);
