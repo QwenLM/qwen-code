@@ -326,15 +326,19 @@ function hasWindowsNetworkOrDevicePrefix(filePath: string): boolean {
 
 /** Programs on Windows disagree about `..` after a link, as in `link\..\x`. */
 const GOES_UP_AFTER_NAME =
-  /(?:^|[\\/])(?!\.{1,2}[\\/])[^\\/]+[\\/]+\.\.(?:[\\/]|$)/;
+  /(?:^|[\\/])(?!\.{1,2}[\\/])[^\\/]+[\\/]+(?:\.[\\/]+)*\.\.(?:[\\/]|$)/;
 
-function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
-  if (hasWindowsNetworkOrDevicePrefix(filePath) || hops > MAX_LINK_HOPS)
-    return null;
+/** `outer` counts the links of the whole lookup, also those inside targets. */
+function resolveLocalWindowsPath(
+  filePath: string,
+  outer?: { links: number },
+): string | null {
+  if (hasWindowsNetworkOrDevicePrefix(filePath)) return null;
   const absolutePath = path.resolve(filePath);
   const { root } = path.parse(absolutePath);
   if (hasWindowsNetworkOrDevicePrefix(root)) return null;
 
+  const followed = outer ?? { links: 0 };
   // Inspect each link before following it. A realpath call can open a
   // network share before the permission manager gets to decide.
   let current = root;
@@ -342,8 +346,9 @@ function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
     current = path.join(current, part);
     try {
       const entry = fs.lstatSync(current, { throwIfNoEntry: false });
-      if (!entry && hops > 0) return null;
+      if (!entry && outer) return null;
       if (!entry?.isSymbolicLink()) continue;
+      if (++followed.links > MAX_LINK_HOPS) return null;
       const target = fs.readlinkSync(current);
       if (
         hasWindowsNetworkOrDevicePrefix(target) ||
@@ -352,7 +357,7 @@ function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
         return null;
       const resolved = resolveLocalWindowsPath(
         path.resolve(path.dirname(current), target),
-        hops + 1,
+        followed,
       );
       if (resolved === null) return null;
       current = resolved;

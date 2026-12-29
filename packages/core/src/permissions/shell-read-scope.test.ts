@@ -409,6 +409,7 @@ describe('isUnpromptedShellRead', () => {
       link('src/deep', 'into');
       fs.writeFileSync(path.join(workspace, 'src', 'notes.txt'), 'src notes');
       link('inside/../notes.txt', 'linked-notes');
+      link('inside/./../notes.txt', 'linked-notes-dot');
       link('src/notes.txt', 'plain-notes');
     });
 
@@ -416,6 +417,25 @@ describe('isUnpromptedShellRead', () => {
       shell.windows = true;
       expect(await runs('cat plain-notes')).toBe(true);
       expect(await runs('cat linked-notes')).toBe(false);
+      expect(await runs('cat linked-notes-dot')).toBe(false);
+    });
+
+    it('stops on Windows at links that multiply with every level', async () => {
+      shell.windows = true;
+      const last = 16;
+      for (let i = 0; i <= last; i++) {
+        fs.symlinkSync(
+          i === last ? '.' : `twice${i + 1}/twice${i + 1}`,
+          path.join(workspace, `twice${i}`),
+        );
+      }
+      const lstat = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(await runs('ls twice0')).toBe(false);
+        expect(lstat.mock.calls.length).toBeLessThan(5_000);
+      } finally {
+        lstat.mockRestore();
+      }
     });
 
     it('checks reads from the filesystem-resolved starting directory', async () => {
