@@ -655,6 +655,8 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
