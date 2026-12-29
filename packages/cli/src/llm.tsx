@@ -91,6 +91,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -234,6 +235,7 @@ import {
 } from './utils/uncaught-exception-handler.js';
 
 let uncaughtExceptionHandler: ((error: unknown) => void) | undefined;
+const ignoreStderrWriteError = () => {};
 
 export function setupUncaughtExceptionHandler(config: Config) {
   // runCliEntryPoint() registered the basic handleUncaughtException at startup,
@@ -530,6 +532,14 @@ export async function main() {
   markAcpStartup('argsParseEnd');
   profileCheckpoint('after_parse_arguments');
   const isAcpMode = argv.acp || argv.experimentalAcp;
+  if (!isAcpMode && !isInteractiveInvocation(argv)) {
+    // A failed diagnostic write can emit an async error while stdout still
+    // holds results. Keep it out of the process-wide exception handler even
+    // if the error that ends the run is reported after main() throws.
+    process.stderr
+      .off('error', ignoreStderrWriteError)
+      .on('error', ignoreStderrWriteError);
+  }
   // The daemon checked this launch environment for collisions before spawning.
   // Child settings and provider reloads can independently reload workspace .env.
   const daemonProjectMemoryBase =
@@ -1284,7 +1294,9 @@ export async function main() {
       attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    registerLspHotReload(config, registerCleanup);
+    if (!lightweightStandbyBootstrap) {
+      registerLspHotReload(config, registerCleanup);
+    }
 
     const extensionRefreshState = new ExtensionRefreshState();
     const extensionFileWatcher =
@@ -1497,7 +1509,8 @@ export async function main() {
           ...(lightweightStandbyBootstrap
             ? {
                 standbyOnlyLightweightBootstrap: true,
-                onPostInitialize: () => {
+                onFirstTurnSettled: () => {
+                  registerLspHotReload(config, registerCleanup);
                   if (
                     isBareMode(argv.bare) ||
                     config.getShellExecutionSandbox?.()
@@ -1859,7 +1872,7 @@ export async function main() {
       // never reach this branch. If a future stream-json equivalent of
       // structured output is added, plumb the exit code through the
       // function's return value the way `runNonInteractive` below does.
-      process.exit(process.exitCode ?? 0);
+      return exitAfterStdout(Number(process.exitCode ?? 0));
     }
 
     const sessionStartMessage = nonInteractiveConfig
@@ -1916,7 +1929,7 @@ export async function main() {
     }
     // Capture the exit code BEFORE cleanup so any cleanup task that mutates
     // process.exitCode can't silently turn an explicit failure into success.
-    process.exit(exitCode);
+    return exitAfterStdout(exitCode);
   }
 }
 

@@ -68,6 +68,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final long CLAIM_WAIT_MILLIS = 2_000;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
+    // As patient as a view without an attachment, see HostedHarnessClient.UNATTACHED_STATUS_TIMEOUT.
     private static final long RECOVERY_VIEW_SECONDS = 2;
     private static final long CONTRACT_LEASE_MILLIS = 60_000;
     private static final long CONTRACT_RENEW_INTERVAL_MILLIS = 15_000;
