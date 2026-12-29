@@ -49,6 +49,7 @@ const EXEMPT_PREFIXES = [
   'packages/sdk-java/',
   'packages/managed-agent-server/',
   'packages/cua-driver/',
+  'packages/harness/',
 ];
 
 const EXEMPT_SEGMENTS = ['/__snapshots__/', '/fixtures/', '/testdata/'];
@@ -58,8 +59,10 @@ const QWEN_COPYRIGHT_RE =
 const SPDX_APACHE_RE = /SPDX-License-Identifier:\s*Apache-2\.0\b/;
 const GOOGLE_COPYRIGHT_RE =
   /Copyright\s+(?:\(c\)\s*)?20\d\d(?:-20\d\d)?\s+Google\s+LLC\b/i;
+const OTHER_COPYRIGHT_RE =
+  /Copyright\s+(?:\(c\)\s*)?20\d\d(?:-20\d\d)?\s+[A-Z]/i;
 const THIRD_PARTY_PORT_RE =
-  /(?:Portions\s+Copyright|Adapted\s+from|Derived\s+from|Based\s+on|SPDX-FileCopyrightText)/i;
+  /(?:Portions\s+Copyright|Adapted\s+from|Derived\s+from|Ported\s+from|Origin\s+licen[cs]e|SPDX-FileCopyrightText)/i;
 
 const LEADING_PRAGMA_RE =
   /^(?:\/\/\s*@vitest-environment\b.*|#\s*-\*-\s*coding[:=].*|#\s*coding[:=].*)$/i;
@@ -129,6 +132,15 @@ export function checkContent(content) {
       fixable: false,
       message:
         'has Qwen copyright line but is missing SPDX-License-Identifier: Apache-2.0',
+    };
+  }
+  if (OTHER_COPYRIGHT_RE.test(header)) {
+    return {
+      ok: false,
+      code: 'other-holder-copyright',
+      fixable: false,
+      message:
+        'carries a copyright notice for another holder (keep it with a `Portions Copyright`/`Adapted from`/`Ported from` port attribution line, or replace it with the Qwen Team header for original code)',
     };
   }
   return {
@@ -249,7 +261,13 @@ function resolveAddedFilesFromBase(cwd, baseSha) {
     diffBase = runGit(cwd, ['merge-base', baseSha, 'HEAD']).trim();
   } catch {
     // Shallow CI checkouts may have baseSha without full merge-base ancestry.
-    runGit(cwd, ['cat-file', '-e', `${baseSha}^{commit}`]);
+    try {
+      runGit(cwd, ['cat-file', '-e', `${baseSha}^{commit}`]);
+    } catch {
+      throw new Error(
+        `Unable to resolve added-file license header base ${baseSha}: merge-base with HEAD failed and the commit is not available locally (fetch the base commit and retry)`,
+      );
+    }
     diffBase = baseSha;
   }
   return runGit(cwd, [

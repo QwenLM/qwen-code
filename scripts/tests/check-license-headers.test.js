@@ -92,6 +92,7 @@ describe('needsLicenseHeader', () => {
       false,
     );
     expect(needsLicenseHeader('third_party/lib/index.ts')).toBe(false);
+    expect(needsLicenseHeader('packages/harness/src/foo.ts')).toBe(false);
     expect(needsLicenseHeader('docs/guide.md')).toBe(false);
     expect(needsLicenseHeader('package.json')).toBe(false);
   });
@@ -119,6 +120,14 @@ describe('checkContent', () => {
         '/**\n * Portions Copyright 2024 Upstream Author\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const a = 1;\n',
       ).ok,
     ).toBe(true);
+    expect(
+      checkContent(
+        '/**\n * Ported from upstream v1.2\n * SPDX-License-Identifier: MIT\n */\nexport const a = 1;\n',
+      ).ok,
+    ).toBe(true);
+    expect(
+      checkContent('// Origin licence: MIT\nexport const a = 1;\n').ok,
+    ).toBe(true);
   });
 
   it('rejects missing headers, missing SPDX, and stray Google LLC headers', () => {
@@ -140,6 +149,22 @@ describe('checkContent', () => {
     expect(google.ok).toBe(false);
     expect(google.code).toBe('stray-google-copyright');
     expect(google.fixable).toBe(false);
+
+    const otherHolder = checkContent(
+      '/**\n * @license\n * Copyright 2026 Alibaba Group Holding Limited\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const a = 1;\n',
+    );
+    expect(otherHolder.ok).toBe(false);
+    expect(otherHolder.code).toBe('other-holder-copyright');
+    expect(otherHolder.fixable).toBe(false);
+  });
+
+  it('does not treat ordinary "Based on" prose as port attribution', () => {
+    const basedOn = checkContent(
+      '/**\n * Based on the ACP specification.\n */\nexport const a = 1;\n',
+    );
+    expect(basedOn.ok).toBe(false);
+    expect(basedOn.code).toBe('missing-header');
+    expect(basedOn.fixable).toBe(true);
   });
 });
 
@@ -188,6 +213,20 @@ describe('fixContent', () => {
     expect(fixed.changed).toBe(false);
     expect(fixed.content).toBe(original);
     expect(fixed.check.ok).toBe(false);
+  });
+
+  it('refuses to prepend a Qwen header above another holder copyright', () => {
+    const original =
+      '/**\n * @license\n * Copyright 2026 Alibaba Group Holding Limited\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const x = 1;\n';
+    const fixed = fixContent(
+      original,
+      'packages/qwen-live/src/memory/x.ts',
+      2026,
+    );
+    expect(fixed.changed).toBe(false);
+    expect(fixed.content).toBe(original);
+    expect(fixed.check.ok).toBe(false);
+    expect(fixed.check.code).toBe('other-holder-copyright');
   });
 });
 
