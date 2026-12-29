@@ -384,11 +384,8 @@ describe('LlmContentGenerator', () => {
     const got = await generator.generateContent(flashReq(), 'prompt-id');
 
     expect(toolCallArgumentsWereComplete(functionCall)).toBe(true);
-    expect(
-      toolCallArgumentsWereComplete(
-        got.candidates?.[0]?.content?.parts?.[0]?.functionCall!,
-      ),
-    ).toBe(true);
+    const gotCall = got.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(gotCall && toolCallArgumentsWereComplete(gotCall)).toBe(true);
   });
 
   it('marks parsed native function calls complete in streamed chunks', async () => {
@@ -415,11 +412,9 @@ describe('LlmContentGenerator', () => {
     );
     const first = await stream.next();
 
-    expect(
-      toolCallArgumentsWereComplete(
-        first.value?.candidates?.[0]?.content?.parts?.[0]?.functionCall!,
-      ),
-    ).toBe(true);
+    const streamCall =
+      first.value?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(streamCall && toolCallArgumentsWereComplete(streamCall)).toBe(true);
   });
 
   it('does not mark partial function-call arguments complete', async () => {
