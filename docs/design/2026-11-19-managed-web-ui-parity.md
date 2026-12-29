@@ -31,13 +31,14 @@ Each item states the current Managed difference in English and Simplified Chines
 
 - Memory uses #13396.
 - Agents, extension management, Hooks, Channels and scheduled tasks use #16546.
-- The other 29 groups use #15084, including mid-turn **send now**. The latter explains that queued guidance is consumed automatically at safe model boundaries while the need for a separate affordance remains tracked.
+- The other 29 groups use #15084. Mid-turn **send now** was tracked there as an open question and is now delivered: Managed exposes Send now / Send all now, which interrupts an open model stream and delivers queued guidance immediately instead of waiting for the next safe model boundary.
 
 All rows are **tracked**, not declarations of permanent exclusion. A maintainer can later move a row to a delivered or deliberately absent state in a separate reviewed decision. The inventory is client-side static data: it makes no daemon requests, creates no Sessions and does not infer product decisions from technical parity tags.
 
 ### Capability parity corrections
 
 - Change `session_btw`, `session_btw_stream` and `session_recap` to `managed`, citing `surface:SIDE_QUERY_CREATE` or `surface:SIDE_QUERY_STREAM`. Remove those two newly cited labels from `MANAGED_ONLY_REPORTED`.
+- Change `session_mid_turn_send_now` to `managed`, citing `surface:USER_MESSAGE_COMMAND`: Managed delivers Send now / Send all now, so queued guidance no longer waits for the next safe model boundary.
 - `managed` records the mounted-route standing, not full integrated acceptance. Integrated acceptance of BTW and recap remains pending; preserve the [existing BTW and recap design](2026-11-09-managed-btw-recap.md) and its delivery-and-validation boundary rather than treating the rows as completed acceptance evidence.
 - Keep `session_worktree_persistence_v1` absent: durable Managed Session worktrees do not satisfy the daemon's per-response `persisted-v1` attestation contract. Explain that distinction.
 - Keep `session_worktree_reset_v1` absent and explain that cleanup is not the daemon reset/ownership-transfer operation.

@@ -54,6 +54,7 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
+import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -185,6 +186,7 @@ import {
   type SessionAttachmentReference,
   type SessionAttachmentStore,
 } from './session/sessionAttachments.js';
+import { handleLlmRequestDispatchedNotification } from './session/prompt-dispatch-waiter.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -1156,6 +1158,11 @@ export class BridgeClient implements Client {
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
     private readonly onReasoningSelectionPersisted?: ReasoningSelectionPersistedHandler,
     private readonly resolveSessionAccess?: BridgeOptions['resolveSessionAccess'],
+    private readonly onLlmRequestDispatched?: (
+      sessionId: string,
+      promptId: string,
+      dispatchedAtMs: number,
+    ) => void,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1427,11 +1434,8 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (
-      entry?.restoreState &&
-      params.update.sessionUpdate === 'config_option_update'
-    ) {
-      entry.restoreState.configOptions = params.update.configOptions;
+    if (entry && params.update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, params.update);
     }
     const update = params.update;
     if (
@@ -3943,6 +3947,13 @@ export class BridgeClient implements Client {
       void _v;
       void _sid;
       this.publishExtNotification(sessionId, 'terminal_sequence', rest, true);
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.llmRequestDispatched) {
+      handleLlmRequestDispatchedNotification(
+        params,
+        this.onLlmRequestDispatched,
+      );
       return;
     }
     if (method === CHILD_NOTIFICATIONS.artifactEvent) {

@@ -25,6 +25,8 @@ import type { Config } from '../config/config.js';
 import { createDebugLogger } from './debugLogger.js';
 import { getErrorMessage, isAbortError, isNodeError } from './errors.js';
 import type { InputModalities } from '../core/contentGenerator.js';
+import type * as OmniModule from '../omni/index.js';
+import type { OmniTokenEstimate } from '../omni/estimation.js';
 import { detectEncodingFromBuffer } from './systemEncoding.js';
 import {
   base64ByteLength,
@@ -1090,7 +1092,7 @@ export interface ProcessedFileReadResult {
    * missing. No consumer reads it yet — surfaces (context accounting,
    * telemetry) land with the S4 limits slice.
    */
-  tokenEstimate?: import('../omni/estimation.js').OmniTokenEstimate;
+  tokenEstimate?: OmniTokenEstimate;
 }
 
 export interface PDFVisionBridgeFallback {
@@ -1508,7 +1510,7 @@ export async function processSingleFileContent(
     // `modalities` config the converter uses, so the omni path never
     // swallows a file the vision bridge would otherwise transcribe
     // (bridge only activates when modalities.image is false).
-    let omniModule: typeof import('../omni/index.js') | undefined;
+    let omniModule: typeof OmniModule | undefined;
     if (
       ((fileType === 'video' && modalities.video) ||
         (fileType === 'audio' && modalities.audio) ||
