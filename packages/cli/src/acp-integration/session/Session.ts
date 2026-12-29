@@ -19,6 +19,7 @@ import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/ty
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
+  buildAutoCompressionMeta,
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
@@ -118,6 +119,7 @@ import {
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
 import {
@@ -368,6 +370,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
@@ -430,6 +433,7 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { readChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
@@ -571,7 +575,10 @@ import {
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
-import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import {
+  buildSessionModelSwitchPayload,
+  recordDaemonSessionModel,
+} from '../session-model-persistence.js';
 import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
@@ -7258,6 +7265,25 @@ export class Session implements SessionContext {
                 ? getChannelWorkflowOrigin()?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
+            const channelAttendance = channelTurn
+              ? readChannelAttendance(
+                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY],
+                )
+              : undefined;
+            // The daemon reports acceptance before its queue dispatches.
+            if (
+              !getInvocationContext() &&
+              !delegatedPromptSource &&
+              modelPrompt === undefined &&
+              (channelTurn
+                ? isFreshUserTurn && channelAttendance !== undefined
+                : isNewUserPrompt)
+            ) {
+              recordMcpEventAttendance(
+                this.config,
+                channelAttendance === 'human' ? undefined : channelAttendance,
+              );
+            }
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt
@@ -8472,6 +8498,7 @@ export class Session implements SessionContext {
                     this.config.getModel(),
                   ),
                   `Failed to emit compression notification for prompt ${promptId}`,
+                  buildAutoCompressionMeta(event.value),
                 );
                 break;
               case LlmEventType.SessionTokenLimitExceeded:
@@ -9171,7 +9198,10 @@ export class Session implements SessionContext {
         payload,
         recording.finalAnswer.historyPromptId,
       );
-      if (state === 'cancelled') {
+      if (
+        state === 'cancelled' ||
+        recording.recordingService?.hasDeferredInitialWrite?.()
+      ) {
         await recording.recordingService?.flush();
       }
     } catch (recordError) {
@@ -9573,18 +9603,23 @@ export class Session implements SessionContext {
   async #emitAgentDiagnosticMessageSafely(
     text: string,
     failureContext: string,
+    meta?: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.#emitAgentDiagnosticMessage(text);
+      await this.#emitAgentDiagnosticMessage(text, meta);
     } catch (notifyError) {
       debugLogger.warn(`${failureContext}: ${this.#formatError(notifyError)}`);
     }
   }
 
-  async #emitAgentDiagnosticMessage(text: string): Promise<void> {
+  async #emitAgentDiagnosticMessage(
+    text: string,
+    meta?: Record<string, unknown>,
+  ): Promise<void> {
     await this.sendUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
+      ...(meta ? { _meta: meta } : {}),
     });
   }
 
@@ -11128,18 +11163,16 @@ export class Session implements SessionContext {
             .catch(() => {
               // Best-effort, matching the vendor notification below.
             });
-          void this.client
-            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
-              v: 1,
-              sessionId,
-              title: customTitle,
-              titleSource,
-              ...(explicitRename ? { explicitRename: true } : {}),
-            })
-            .catch(() => {
-              // Best-effort: a dropped notification only delays the title
-              // until the client's next session-list refresh.
-            });
+          void notifyDaemon(this.client, CHILD_NOTIFICATIONS.titleUpdate, {
+            v: 1,
+            sessionId,
+            title: customTitle,
+            titleSource,
+            ...(explicitRename ? { explicitRename: true } : {}),
+          }).catch(() => {
+            // Best-effort: a dropped notification only delays the title
+            // until the client's next session-list refresh.
+          });
         },
       );
 
@@ -12706,6 +12739,7 @@ export class Session implements SessionContext {
     const previousModelKey = this.config.getModelPreferenceKey?.({
       includeInactive: true,
     });
+    const previousReasoningEffort = this.effortPersistence.effectiveEffort;
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -12858,17 +12892,21 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
-    void recordDaemonSessionModel(this.config, {
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      modelId: isRuntime
-        ? (resolvedRoute?.modelId ?? parsed.modelId)
-        : effectiveModelId,
-      authType: effectiveAuthType,
-      ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
-        ? { baseUrl: resolvedRoute.baseUrl ?? '' }
-        : {}),
-      ...(isRuntime ? { isRuntime: true } : {}),
-    });
+    void recordDaemonSessionModel(
+      this.config,
+      buildSessionModelSwitchPayload({
+        reasoningEffort,
+        modelId: isRuntime
+          ? (resolvedRoute?.modelId ?? parsed.modelId)
+          : effectiveModelId,
+        authType: effectiveAuthType,
+        baseUrl: isRuntime ? undefined : resolvedRoute?.baseUrl,
+        isRuntime,
+        previousModelId,
+        previousReasoningEffort,
+        nextReasoningEffort: this.effortPersistence.effectiveEffort,
+      }),
+    );
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
       buildAcpModelOptions(this.config.getAllConfiguredModels()),
@@ -13034,8 +13072,12 @@ export class Session implements SessionContext {
 
   async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
+    transition?: {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort?: ReasoningSelection;
+    },
   ): Promise<void> {
-    await this.effortPersistence.setSelection(selection);
+    await this.effortPersistence.setSelection(selection, transition);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {

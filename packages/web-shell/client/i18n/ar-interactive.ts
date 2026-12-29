@@ -4013,14 +4013,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
-  'reasoning.effort': 'الجهد',
-  'reasoning.effort.none': 'إيقاف',
-  'reasoning.effort.default': 'تشغيل',
-  'reasoning.effort.low': 'منخفض',
-  'reasoning.effort.medium': 'متوسط',
-  'reasoning.effort.high': 'مرتفع',
-  'reasoning.effort.xhigh': 'فائق الارتفاع',
-  'reasoning.effort.max': 'الأقصى',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -5639,6 +5631,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.interrupted': 'تمت المقاطعة',
   'restartRecovery.dismiss': 'تجاهل',
   'restartRecovery.circuitBroken':
     'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',

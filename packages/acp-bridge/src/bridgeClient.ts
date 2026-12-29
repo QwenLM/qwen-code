@@ -54,6 +54,7 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
+import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -1097,8 +1098,10 @@ export class BridgeClient implements Client {
       event: BridgeWorkspaceGenerationNotificationEvent,
     ) => void,
     private readonly onChannelDelivery?: ChannelDeliveryHandler,
-    /** Permits pre-registration client-MCP discovery without trusting its id. */
-    private readonly hasSessionSpawnInFlight: () => boolean = () => false,
+    /** With an id, only matches a spawn for a still-unregistered session. */
+    private readonly hasSessionSpawnInFlight: (
+      unregisteredId?: string,
+    ) => boolean = () => false,
     private readonly getLiveScreenContextCaptureHandler: () =>
       | LiveScreenContextCaptureHandler
       | undefined = () => undefined,
@@ -1433,11 +1436,8 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (
-      entry?.restoreState &&
-      params.update.sessionUpdate === 'config_option_update'
-    ) {
-      entry.restoreState.configOptions = params.update.configOptions;
+    if (entry && params.update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, params.update);
     }
     const update = params.update;
     if (
@@ -1731,10 +1731,9 @@ export class BridgeClient implements Client {
   /**
    * Bounded early-event buffer. The map is scoped to this BridgeClient and
    * therefore to one channel; a stale channel cannot seed a fresh channel's
-   * future session. Frames are keyed by sessionId; each entry tracks its
-   * `expiresAt` for lazy TTL-based eviction in `bufferEarlyEvent`. Drained by
-   * `drainEarlyEvents` whenever the bridge registers a session with a matching
-   * id. See MAX_EARLY_EVENT_* constants for capacity bounds.
+   * future session. Unregistered sessions have a TTL. Startup Mod logs for a
+   * registered session stay buffered until prompt admission or teardown.
+   * See MAX_EARLY_EVENT_* constants for capacity bounds.
    */
   private readonly earlyEvents = new Map<
     string,
@@ -3881,9 +3880,12 @@ export class BridgeClient implements Client {
       const { sessionId, plugin, text } = params;
       if (
         typeof sessionId !== 'string' ||
+        sessionId.length === 0 ||
         typeof plugin !== 'string' ||
         typeof text !== 'string' ||
-        !this.ownsSession(sessionId)
+        (!this.ownsSession(sessionId) &&
+          !this.inFlightSessionRegistrationIds.has(sessionId) &&
+          !this.hasSessionSpawnInFlight(sessionId))
       )
         return;
       this.publishExtNotification(sessionId, 'mod_log', {
@@ -4173,6 +4175,7 @@ export class BridgeClient implements Client {
       return;
     }
     const entry = this.resolveEntry(sessionId);
+    if (entry && !this.ownsSession(sessionId)) return;
     const { promptId, ...originator } = currentTurnMetadata(entry);
     const frame: Omit<BridgeEvent, 'id' | 'v'> = {
       type,
@@ -4180,15 +4183,22 @@ export class BridgeClient implements Client {
       ...originator,
       ...(turnScoped && promptId ? { promptId } : {}),
     };
-    if (entry) {
+    this.publishOrBufferExtNotification(sessionId, frame, entry);
+  }
+
+  private publishOrBufferExtNotification(
+    sessionId: string,
+    frame: Omit<BridgeEvent, 'id' | 'v'>,
+    entry?: BridgeClientSessionEntry,
+  ): void {
+    if (
+      entry &&
+      (frame.type !== 'mod_log' || !entry.events.isPublishSuppressed)
+    ) {
       entry.events.publish(frame);
-      return;
+    } else {
+      this.bufferEarlyEvent(sessionId, frame, entry ? Infinity : undefined);
     }
-    // No entry yet — buffer for `drainEarlyEvents`. The bridge calls
-    // `drainEarlyEvents` immediately after `byId.set(sessionId, entry)`
-    // in `createSessionEntry`; if the session never registers (spawn
-    // failure), the event is GC'd by TTL after EARLY_EVENT_TTL_MS.
-    this.bufferEarlyEvent(sessionId, frame);
   }
 
   /**
@@ -4391,6 +4401,7 @@ export class BridgeClient implements Client {
   private bufferEarlyEvent(
     sessionId: string,
     frame: Omit<BridgeEvent, 'id' | 'v'>,
+    expiresAt?: number,
   ): void {
     if (this.abandonedRestoreIds.has(sessionId)) {
       return;
@@ -4440,6 +4451,7 @@ export class BridgeClient implements Client {
       );
       return;
     }
+    buf.expiresAt = expiresAt ?? buf.expiresAt;
     buf.frames.push(frame);
   }
 
@@ -4474,7 +4486,7 @@ export class BridgeClient implements Client {
     this.tombstonedSessionIds.set(sessionId, now + EARLY_EVENT_TTL_MS);
     // Purge any frames already buffered for this id — they're now
     // stale by definition (their session is dead).
-    this.earlyEvents.delete(sessionId);
+    this.discardEarlyEvents(sessionId);
   }
 
   /**
@@ -4501,6 +4513,8 @@ export class BridgeClient implements Client {
    */
   markSessionRegistrationInFlight(sessionId: string): void {
     this.clearAbandonedRestoreFence(sessionId);
+    // Frames buffered before this request belong to an earlier attempt.
+    this.discardEarlyEvents(sessionId);
     this.inFlightSessionRegistrationIds.add(sessionId);
   }
 
@@ -4536,6 +4550,10 @@ export class BridgeClient implements Client {
     this.inFlightRestoreIds.delete(sessionId);
     this.inFlightSessionRegistrationIds.delete(sessionId);
     this.abandonedRestoreIds.add(sessionId);
+    this.discardEarlyEvents(sessionId);
+  }
+
+  discardEarlyEvents(sessionId: string): void {
     this.earlyEvents.delete(sessionId);
   }
 
@@ -4544,8 +4562,8 @@ export class BridgeClient implements Client {
    * Bridge calls this immediately after `byId.set(sessionId, entry)`
    * in `createSessionEntry`. The frames were captured before the
    * entry existed (e.g. MCP discovery during the child's `newSession`
-   * handler), so draining them now lands them in the replay ring as
-   * the FIRST events of this session.
+   * handler). Mod logs still waiting for startup publication are kept
+   * for the drain at first prompt admission.
    *
    * Public so the bridge factory can call it directly. Idempotent on
    * unknown sessionIds.
@@ -4560,13 +4578,13 @@ export class BridgeClient implements Client {
     this.tombstonedSessionIds.delete(sessionId);
     const buf = this.earlyEvents.get(sessionId);
     if (!buf) return;
+    this.discardEarlyEvents(sessionId);
     for (const frame of buf.frames) {
       if (frame.type === 'session_recording_degraded') {
         entry.recordingDegraded = true;
       }
-      entry.events.publish(frame);
+      this.publishOrBufferExtNotification(sessionId, frame, entry);
     }
-    this.earlyEvents.delete(sessionId);
   }
 
   async writeTextFile(
