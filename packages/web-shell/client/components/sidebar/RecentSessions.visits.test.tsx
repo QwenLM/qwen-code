@@ -406,6 +406,35 @@ it('drops archived visits retained from a partial page', async () => {
   expect(isSessionCatalogArchived(client, '0', '/one')).toBe(false);
 });
 
+it('does not clear an archive mark when a targeted load refreshes only another workspace', async () => {
+  await render(one, false, true, {
+    includeStandalone: false,
+    liveStateEnabled: true,
+  });
+  await render(two);
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
+  let dirty: Set<string> | undefined = new Set(['/two']);
+  const consume = () => {
+    const result = dirty;
+    dirty = undefined;
+    return result;
+  };
+  list.mockClear();
+  list.mockImplementation(async (cwd: string) => ({
+    sessions: cwd === '/two' ? [session('0')] : [],
+  }));
+  await render(two, false, true, {
+    liveStateChangeToken: 1,
+    consumeLiveStateDirtyWorkspaces: consume,
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(list.mock.calls.map(([cwd]) => cwd)).toEqual(['/two']);
+  expect(isSessionCatalogArchived(client, '0', '/one')).toBe(true);
+  expect(container.textContent).not.toContain('/one:0');
+});
+
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {
   await render(one);
   await render(two);

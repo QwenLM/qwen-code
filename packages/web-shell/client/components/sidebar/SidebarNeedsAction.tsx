@@ -88,12 +88,7 @@ export function SidebarNeedsAction({
             ? 'sidebar.waitingForApprovalShort'
             : undefined;
       if (liveUnavailable) {
-        if (
-          !session.needsContinuation ||
-          hasSessionOngoingWork(session) ||
-          session.retryStatus
-        )
-          continue;
+        if (!session.needsContinuation) continue;
       } else if (!wait) {
         if (!session.needsContinuation || hasSessionOngoingWork(session))
           continue;

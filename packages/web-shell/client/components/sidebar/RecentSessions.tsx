@@ -936,6 +936,7 @@ export function RecentSessions({
         if (isCancelled(signal)) return;
 
         const cwdsToFetch: string[] = [];
+        const freshEntries: RecentSessionEntry[] = [];
         if (!targeted) partialScopes.clear();
         for (const { cwd, page } of storeChecks) {
           partialScopes.delete(cwd);
@@ -945,10 +946,12 @@ export function RecentSessions({
             (!page.nextCursor || hasEnoughRecentSessions(page.sessions))
           ) {
             if (page.nextCursor || page.truncated) partialScopes.add(cwd);
-            workspaceEntriesCache.set(
-              cwd,
-              page.sessions.map((session) => ({ session, workspaceCwd: cwd })),
-            );
+            const entries = page.sessions.map((session) => ({
+              session,
+              workspaceCwd: cwd,
+            }));
+            workspaceEntriesCache.set(cwd, entries);
+            freshEntries.push(...entries);
             continue;
           }
           cwdsToFetch.push(cwd);
@@ -1008,15 +1011,15 @@ export function RecentSessions({
               }
             } else {
               failedScopes.delete(cwd);
-              workspaceEntriesCache.set(
-                cwd,
-                batchResult.entriesByWorkspace.get(cwd) ?? [],
-              );
+              const entries = batchResult.entriesByWorkspace.get(cwd) ?? [];
+              workspaceEntriesCache.set(cwd, entries);
+              freshEntries.push(...entries);
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
             standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
+            freshEntries.push(...standaloneResult.value);
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
             standaloneCacheInvalid = true;
@@ -1043,6 +1046,7 @@ export function RecentSessions({
             if (res.ok) {
               failedScopes.delete(res.cwd);
               workspaceEntriesCache.set(res.cwd, res.value);
+              freshEntries.push(...res.value);
             } else {
               anyFailed = true;
               failedScopes.add(res.cwd);
@@ -1056,6 +1060,7 @@ export function RecentSessions({
           if (standaloneResult?.status === 'fulfilled') {
             standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
+            freshEntries.push(...standaloneResult.value);
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
             standaloneCacheInvalid = true;
@@ -1074,7 +1079,7 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
-        for (const entry of allEntries) {
+        for (const entry of freshEntries) {
           if (entry.session.isArchived !== true) {
             catalogStore.unmarkSessionsArchived(
               [entry.session.sessionId],
@@ -1371,15 +1376,15 @@ export function RecentSessions({
           `[data-focus-key="${focused.value}"]`,
         );
       } else {
-        target =
-          [
-            ...section.querySelectorAll<HTMLElement>('[role="button"],button'),
-          ].find(
-            (candidate) =>
-              candidate
-                .querySelector('[data-web-shell-session-title]')
-                ?.textContent?.trim() === focused.value,
-          ) ?? null;
+        const matches = [
+          ...section.querySelectorAll<HTMLElement>('[role="button"],button'),
+        ].filter(
+          (candidate) =>
+            candidate
+              .querySelector('[data-web-shell-session-title]')
+              ?.textContent?.trim() === focused.value,
+        );
+        target = matches.length === 1 ? matches[0] : null;
       }
       target ??=
         section.querySelector<HTMLElement>('[data-focus-key="toggle"]') ?? null;

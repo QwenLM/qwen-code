@@ -154,7 +154,7 @@ it('keeps persisted continuation when the live snapshot is missing or stale afte
   act(() => release());
 });
 
-it('does not surface continuation when the cached session already shows ongoing work or retry', () => {
+it('keeps persisted continuation when live errors leave live-derived fields on the cached session', () => {
   const cwd = '/tmp/project';
   const { store } = mount([
     makeSidebarSession('busy', {
@@ -174,7 +174,8 @@ it('does not surface continuation when the cached session already shows ongoing 
     release = store.retainWorkspaceLiveState(cwd);
   });
   act(() => store.recordLiveStateError(cwd, new Error('offline')));
-  expect(host.childElementCount).toBe(0);
+  expect(host.textContent).toContain('Continue');
+  expect(host.textContent).not.toContain('Approval');
   act(() => release());
 });
 
