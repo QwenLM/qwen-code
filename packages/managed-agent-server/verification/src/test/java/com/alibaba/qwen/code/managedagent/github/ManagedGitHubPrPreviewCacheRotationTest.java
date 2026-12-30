@@ -563,7 +563,7 @@ class ManagedGitHubPrPreviewCacheRotationTest {
                 r2Future = pool.submit(
                         () -> service.read("t", "actorR2", negotiated("ws", ".", "tab-r2", "refresh"), false));
                 assertThat(r2Entered.await(5, TimeUnit.SECONDS)).isTrue();
-                // Neither R1 nor R2 has bound currentCredentials yet; R1 fails against the newer store token.
+                // R2 has registered its newer credential but has not published a summary yet.
                 releaseR1.countDown();
                 r1Failure = failureOf(r1Future);
                 assertThat(r1ReleaseOk).isTrue();
@@ -585,6 +585,60 @@ class ManagedGitHubPrPreviewCacheRotationTest {
             cache.releaseTicket(observer);
         }
         assertThat(service.epochBucketCount()).isZero();
+    }
+
+    @Test
+    void expiredCleanupAfterSlowInitialReadPreservesNewerCredentialPending() throws Exception {
+        var old = new WorkspaceToken("tok-1", "1:hash1");
+        var fresh = new WorkspaceToken("tok-2", "2:hash2");
+        var snapshotTaken = new CountDownLatch(1);
+        var freshPending = new CountDownLatch(1);
+        var publish = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        var registeredFirst = new AtomicBoolean();
+        var released = new AtomicBoolean();
+        var observed = new AtomicReference<WorkspaceToken>();
+        when(credentials.workspaceToken(any(), any())).thenAnswer(call -> {
+            if (reads.incrementAndGet() == 1) {
+                snapshotTaken.countDown();
+                registeredFirst.set(freshPending.await(5, TimeUnit.SECONDS));
+                return old;
+            }
+            return fresh;
+        });
+        doAnswer(call -> {
+            Supplier<WorkspaceToken> source = call.getArgument(5);
+            var seed = source.get();
+            var scope = new PreviewScope("rev-1", GIT_A, seed.generation());
+            if (seed.equals(old)) {
+                observed.set(source.get());
+                clock.set(TimeUnit.SECONDS.toNanos(30));
+                throw new PreviewScopeChangedException(scope, false);
+            }
+            freshPending.countDown();
+            released.set(publish.await(5, TimeUnit.SECONDS));
+            return summaryResult(scope, "repo-1", "owner/repo", "PUBLIC", "Fresh");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var stale = pool.submit(() -> service.read("t", "a", negotiated("ws", ".", "old", "refresh"), false));
+            assertThat(snapshotTaken.await(5, TimeUnit.SECONDS)).isTrue();
+            clock.set(TimeUnit.SECONDS.toNanos(1));
+            var current = pool.submit(() -> service.read("t", "a", negotiated("ws", ".", "new", "refresh"), false));
+            try {
+                assertUnavailable(failureOf(stale));
+                assertThat(registeredFirst).isTrue();
+                assertThat(observed).hasValue(fresh);
+                assertThat(reads).hasValue(3);
+            } finally {
+                publish.countDown();
+            }
+            assertThat(current.get(5, TimeUnit.SECONDS)).containsEntry("fromCache", false).containsKey("previewId");
+            assertThat(released).isTrue();
+            assertThat(service.cacheSize()).isOne();
+            assertThat(service.activeHandles()).isOne();
+            assertThat(service.epochBucketCount()).isZero();
+        }
     }
 
     @Test
