@@ -40,12 +40,7 @@ export function mixedWorkspaceRows<T extends DaemonWorkspaceCapability>(
   return { ordered, rows };
 }
 
-/**
- * Rows to paint plus what a relative move can reach. A move may only step onto
- * a visible neighbour, so a direction is offered when that neighbour is local;
- * hiding it everywhere would take reordering from touch users, who have no drag
- * fallback.
- */
+/** Rows to paint, with local rows filled into their label positions. */
 export function mixedWorkspaceView<T extends DaemonWorkspaceCapability>(
   local: readonly T[],
   managed: readonly ManagedSidebarWorkspaceOption[] | undefined,
@@ -55,51 +50,26 @@ export function mixedWorkspaceView<T extends DaemonWorkspaceCapability>(
   const { ordered, rows } = mixedWorkspaceRows(local, managed, order);
   const visible =
     filter === 'all' ? rows : rows.filter((row): row is T => 'cwd' in row);
-  const movableUp = new Set<string>();
-  const movableDown = new Set<string>();
-  visible.forEach((row, index) => {
-    if (!('cwd' in row)) return;
-    const previous = visible[index - 1];
-    const next = visible[index + 1];
-    if (previous && 'cwd' in previous) movableUp.add(row.cwd);
-    if (next && 'cwd' in next) movableDown.add(row.cwd);
-  });
-  return { ordered, visible, movableUp, movableDown };
-}
-
-export function mixedWorkspaceRowNodes<T extends DaemonWorkspaceCapability>(
-  rows: readonly (T | ManagedSidebarWorkspaceOption)[],
-  register: (id: string, node: HTMLDivElement | null) => void,
-  renderLocal: (row: T) => ReactNode,
-): ReactNode[] {
-  return rows.map((row) =>
-    'cwd' in row ? (
-      <Fragment key={`local:${row.cwd}`}>{renderLocal(row)}</Fragment>
-    ) : (
-      <ManagedWorkspaceSlot
-        key={`managed:${row.workspaceId}`}
-        id={row.workspaceId}
-        register={register}
-      />
-    ),
-  );
+  return { ordered, visible };
 }
 
 /**
- * A relative move may only step onto a visible neighbour. Offering it where the
- * neighbour is managed would move the row two visual steps, and dropping it
- * everywhere would take reordering from touch users, who have no drag fallback.
+ * A relative move steps through the local sequence. A managed group between two
+ * local rows keeps its label position, so the row can visually skip it; that is
+ * the price of letting every input mode reorder, since touch has no drag.
  */
 export function workspaceMoveActions(
   cwd: string,
   canMove: boolean,
-  up: ReadonlySet<string>,
-  down: ReadonlySet<string>,
+  index: number,
+  total: number,
   move: (cwd: string, direction: -1 | 1) => void,
 ) {
   return {
-    ...(canMove && up.has(cwd) ? { moveUp: () => move(cwd, -1) } : {}),
-    ...(canMove && down.has(cwd) ? { moveDown: () => move(cwd, 1) } : {}),
+    ...(canMove && index > 0 ? { moveUp: () => move(cwd, -1) } : {}),
+    ...(canMove && index >= 0 && index < total - 1
+      ? { moveDown: () => move(cwd, 1) }
+      : {}),
   };
 }
 

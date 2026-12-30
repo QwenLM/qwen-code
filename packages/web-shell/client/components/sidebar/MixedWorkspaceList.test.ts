@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
-import { mixedWorkspaceRows } from './MixedWorkspaceList';
+import {
+  mixedWorkspaceRows,
+  mixedWorkspaceView,
+  workspaceMoveActions,
+} from './MixedWorkspaceList';
 
 function local(cwd: string, displayName?: string): DaemonWorkspaceCapability {
   return {
@@ -75,5 +79,52 @@ describe('mixedWorkspaceRows', () => {
       ordered.every((row) => 'cwd' in row && row.cwd !== alpha.workspaceId),
     ).toBe(true);
     expect(ordered.map((row) => row.cwd)).toEqual([zulu.cwd, middle.cwd]);
+  });
+});
+
+describe('mixedWorkspaceView', () => {
+  const alpha = local('/tmp/alpha');
+  const zulu = local('/tmp/zulu');
+  const managed = { workspaceId: 'ws-m', label: 'mike' };
+
+  it('hides managed rows under a local filter but keeps their label slots', () => {
+    const all = mixedWorkspaceView([alpha, zulu], [managed], [], 'all');
+    expect(names(all.visible)).toEqual([
+      alpha.cwd,
+      `managed:${managed.workspaceId}`,
+      zulu.cwd,
+    ]);
+    const filtered = mixedWorkspaceView(
+      [alpha, zulu],
+      [managed],
+      [],
+      'workspace:/tmp/zulu',
+    );
+    // Only the caller narrows to one workspace; the view drops managed rows.
+    expect(names(filtered.visible)).toEqual([alpha.cwd, zulu.cwd]);
+    expect(filtered.ordered).toEqual([alpha, zulu]);
+  });
+});
+
+describe('workspaceMoveActions', () => {
+  it('offers both directions inside the local sequence', () => {
+    const move = vi.fn();
+    expect(Object.keys(workspaceMoveActions('/a', true, 1, 3, move))).toEqual([
+      'moveUp',
+      'moveDown',
+    ]);
+    workspaceMoveActions('/a', true, 1, 3, move).moveDown();
+    expect(move).toHaveBeenCalledWith('/a', 1);
+  });
+
+  it('skips the ends and refuses when reordering is off', () => {
+    const move = vi.fn();
+    expect(workspaceMoveActions('/a', true, 0, 3, move)).toEqual({
+      moveDown: expect.any(Function),
+    });
+    expect(workspaceMoveActions('/a', true, 2, 3, move)).toEqual({
+      moveUp: expect.any(Function),
+    });
+    expect(workspaceMoveActions('/a', false, 1, 3, move)).toEqual({});
   });
 });

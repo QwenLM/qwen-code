@@ -251,56 +251,7 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(trigger()?.closest('[hidden]')).toBeNull();
   });
 
-  it('keeps a filtered managed host reachable while the list is collapsed', () => {
-    window.localStorage.setItem(
-      'qwen.web-shell.sidebar.workspace-expanded:projects',
-      'false',
-    );
-    window.localStorage.setItem(
-      `web-shell:workspace-filter:${window.location.origin}`,
-      'managed:ws-a',
-    );
-    renderSidebar({
-      managedWorkspaces: <nav data-testid="managed-host" />,
-      managedSidebarSnapshot: {
-        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
-        searchCandidates: [],
-      },
-      onManagedHostFiltersChange: vi.fn(),
-    });
-    const host = container.querySelector('[data-testid="managed-host"]');
-    expect(host).not.toBeNull();
-    expect(host?.closest('[hidden]')).toBeNull();
-  });
-
-  it('only offers a relative move when the neighbouring row is local', async () => {
-    connection.capabilities = {
-      ...capabilities,
-      workspaces: [
-        ...capabilities.workspaces,
-        { id: 'second', cwd: '/tmp/second', primary: false, trusted: true },
-      ],
-    };
-    workspace.capabilities = connection.capabilities;
-    renderSidebar({
-      managedWorkspaces: <nav />,
-      managedSidebarSnapshot: {
-        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
-        searchCandidates: [],
-      },
-      onManagedHostFiltersChange: vi.fn(),
-    });
-    await act(async () => {});
-    const menuLabels = () =>
-      Array.from(document.querySelectorAll('[role="menuitem"]')).map(
-        (item) => item.textContent,
-      );
-    // `alpha` sorts first, so `project` can only step down onto `second`.
-    await act(async () => click(workspaceAction('/tmp/project')!));
-    expect(menuLabels()).not.toContain('Move up');
-    expect(menuLabels()).toContain('Move down');
-    await act(async () => document.body.click());
-    // A managed neighbour is not a step the saved order can express.
+  it('still offers a relative move when a managed group separates the rows', async () => {
     connection.capabilities = {
       ...capabilities,
       workspaces: [
@@ -319,8 +270,11 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     });
     await act(async () => {});
     await act(async () => click(workspaceAction('/tmp/aaa')!));
-    expect(menuLabels()).not.toContain('Move down');
-    expect(menuLabels()).not.toContain('Move up');
+    const labels = Array.from(
+      document.querySelectorAll('[role="menuitem"]'),
+    ).map((item) => item.textContent);
+    // Touch has no drag fallback, so the capability must survive the split.
+    expect(labels).toContain('Move down');
   });
 
   it('renders the managed import trigger and workspace menu action', async () => {

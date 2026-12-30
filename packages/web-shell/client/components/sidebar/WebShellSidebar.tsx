@@ -1636,6 +1636,11 @@ export function WebShellSidebar({
   const changeWorkspaceFilter = (value: WorkspaceFilter) => {
     writeWorkspaceFilter(sortHost, value);
     setWorkspaceFilterPreference({ host: sortHost, value });
+    // A collapsed list would leave the selected group nowhere to render.
+    if (isManagedWorkspaceFilter(value) && !projectsExpanded) {
+      setProjectsExpanded(true);
+      writeWorkspaceExpanded('projects', true);
+    }
   };
   // Display-only ordering preference, scoped per daemon host so two hosts
   // never share one list. Workspaces the stored order does not mention (new
@@ -2880,12 +2885,6 @@ export function WebShellSidebar({
   const showManagedHost =
     Boolean(managedWorkspaces) && !channelView && !liveView;
   const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
-  // A managed filter leaves nothing local to collapse, so keep it reachable.
-  const workspacesCollapsed =
-    liveView ||
-    (!projectsExpanded &&
-      !activityDateMode &&
-      !isManagedWorkspaceFilter(workspaceFilter));
   const workspaceView = mixedWorkspaceView(
     projectWorkspaces,
     dualSource ? (managedSidebarSnapshot?.workspaces ?? []) : undefined,
@@ -10877,7 +10876,10 @@ export function WebShellSidebar({
                     )}
                 </div>
               )}
-              <div className="flex flex-col" hidden={workspacesCollapsed}>
+              <div
+                className="flex flex-col"
+                hidden={liveView || (!projectsExpanded && !activityDateMode)}
+              >
                 {/* Multi-daemon (#13727): the connected host occupies its
                     fixed origin rank instead of floating to the top, so a
                     focused switch keeps every host in place. The wrapper
@@ -11395,8 +11397,8 @@ export function WebShellSidebar({
                                       ...workspaceMoveActions(
                                         ws.cwd,
                                         canMoveWorkspace,
-                                        workspaceView.movableUp,
-                                        workspaceView.movableDown,
+                                        workspaceIndex,
+                                        workspaceView.ordered.length,
                                         moveWorkspaceInList,
                                       ),
                                       ...(canManage
