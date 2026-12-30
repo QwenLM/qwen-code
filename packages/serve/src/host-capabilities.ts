@@ -9,7 +9,7 @@ import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
 } from './local-path-open.js';
-import { isWorktreeArtifactReleaseSupported } from './routes/workspace-git-worktrees-artifact-release.js';
+import { isWorktreeArtifactReleaseSupported } from './worktree-artifact-release-platform.js';
 
 export type HostCapabilities = {
   nativeDirectoryPickerAvailable: boolean;

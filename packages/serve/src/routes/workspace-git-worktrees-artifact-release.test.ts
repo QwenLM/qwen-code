@@ -19,7 +19,7 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { isWorktreeArtifactReleaseSupported } from './workspace-git-worktrees-artifact-release.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './workspace-git-worktrees.js';
 
 const describeLinux = process.platform === 'linux' ? describe : describe.skip;

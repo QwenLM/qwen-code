@@ -15,7 +15,7 @@ import {
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
-import { isWorktreeArtifactReleaseSupported } from '../routes/workspace-git-worktrees-artifact-release.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.

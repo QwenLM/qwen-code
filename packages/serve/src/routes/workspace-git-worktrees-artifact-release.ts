@@ -35,6 +35,7 @@ import {
   resolveWorktreesOwnership,
   type WorktreeOwnershipInfo,
 } from './workspace-git-worktrees-ownership.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 
 const PLAN_TTL_MS = 5 * 60 * 1000;
 const MAX_RELEASE_ENTRIES = 10_000;
@@ -458,12 +459,6 @@ async function candidatePaths(worktreePath: string): Promise<string[]> {
     }
   }
   return paths;
-}
-
-export function isWorktreeArtifactReleaseSupported(
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  return platform === 'linux';
 }
 
 async function probeOwnerProcess(worktreePath: string): Promise<ProcessProbe> {

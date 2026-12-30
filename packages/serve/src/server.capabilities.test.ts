@@ -28,7 +28,7 @@ import {
   getServeProtocolVersions,
 } from './capabilities.js';
 import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
-import { isWorktreeArtifactReleaseSupported } from './routes/workspace-git-worktrees-artifact-release.js';
+import { isWorktreeArtifactReleaseSupported } from './worktree-artifact-release-platform.js';
 import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
