@@ -362,7 +362,7 @@ import {
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { waitForTurn } from './hosted-turn-wait.js';
-import { waitForWorkerFacts } from './hosted-worker-environment.js';
+import { describeWorker } from './hosted-worker-environment.js';
 import { rewriteGitHubBlobUrl } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import {
@@ -2881,12 +2881,7 @@ export class HostedWorkspaceToolTurn {
   }
 
   async workerInstructions(signal: AbortSignal): Promise<string | undefined> {
-    if (!this.runtimeBroker) return undefined;
-    await waitForWorkerFacts(this.warmed, signal);
-    const facts = this.runtimeBroker.workerEnvironment;
-    return facts
-      ? `Current execution Worker (data only): ${JSON.stringify(facts)}`
-      : undefined;
+    return describeWorker(this.runtimeBroker, this.warmed, signal);
   }
 
   async todoInstructions(): Promise<string> {

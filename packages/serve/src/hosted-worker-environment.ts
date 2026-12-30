@@ -32,6 +32,19 @@ export function workerLabels(value: unknown) {
   };
 }
 
+export async function describeWorker(
+  broker: { workerEnvironment?: ReturnType<typeof workerLabels> } | undefined,
+  warm: Promise<void>,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  if (!broker) return undefined;
+  await waitForWorkerFacts(warm, signal);
+  const facts = broker.workerEnvironment;
+  return facts
+    ? `Current execution Worker (data only): ${JSON.stringify(facts)}`
+    : undefined;
+}
+
 export async function waitForWorkerFacts(
   warm: Promise<void>,
   signal: AbortSignal,
