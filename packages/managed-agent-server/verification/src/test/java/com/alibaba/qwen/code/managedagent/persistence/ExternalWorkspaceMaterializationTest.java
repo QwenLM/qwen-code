@@ -37,6 +37,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -866,6 +867,7 @@ class ExternalWorkspaceMaterializationTest {
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
                     null, skills, packages, null, revisions, null, null);
+            context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
             context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                     sessions, digests, mock(HarnessCoordinator.class), harness, registry, rules));
             context.refresh();
@@ -1028,6 +1030,7 @@ class ExternalWorkspaceMaterializationTest {
                     .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
+            context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
             context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                     sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
             context.refresh();
@@ -1141,6 +1144,7 @@ class ExternalWorkspaceMaterializationTest {
         context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
         context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
         context.registerBean(ExtensionPackages.class, () -> packages);
+        context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
         context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                 sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
         context.refresh();
