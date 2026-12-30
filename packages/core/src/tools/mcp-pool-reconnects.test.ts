@@ -232,6 +232,72 @@ describe('McpPoolReconnects', () => {
       expect(own.at).toEqual([]);
     });
 
+    it('brings along a session that joins while another one follows', async () => {
+      const at: Record<string, number> = {};
+      const slowly = (name: string) => async (owner?: object) => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        at[name] = now();
+        await up(owner);
+      };
+      wait(slowly('leads'));
+      wait(slowly('follows'));
+      await vi.advanceTimersByTimeAsync(1_150);
+      expect(at).toEqual({ leads: 1.1 });
+      wait(slowly('joins'));
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(at).toEqual({ leads: 1.1, follows: 1.2, joins: 1.3 });
+    });
+
+    it('brings along a late session again after the next loss', async () => {
+      const owners = [{}, {}, {}];
+      for (const from of [0, 10]) {
+        const at: number[] = [];
+        const lose = (owner: object) =>
+          reconnects.add(
+            ID,
+            STDIO,
+            's',
+            async () => {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+              at.push(now());
+              await up(owner);
+            },
+            owner,
+          );
+        lose(owners[0]!);
+        lose(owners[1]!);
+        await vi.advanceTimersByTimeAsync(5_150);
+        lose(owners[2]!);
+        await vi.advanceTimersByTimeAsync(4_850);
+
+        expect(at).toEqual([from + 5.1, from + 5.2, from + 5.3]);
+        // Connects by itself while nobody waits.
+        reconnects.connected(ID, owners[2]);
+      }
+    });
+
+    it.each([
+      // Its turn is two seconds after the last follower ended.
+      ['waits for its turn when another follower connects', false, [1, 4]],
+      ['follows again when a session connects by itself', true, [1, 1.5, 4]],
+    ])('a session that failed to follow %s', async (_, byItself, at) => {
+      const failing = session(down);
+      wait(up);
+      wait(failing.connect);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await up(owner);
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      if (byItself) reconnects.connected(ID, {});
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(failing.at).toEqual(at);
+    });
+
     it('does not repeat an attempt at once because others in it succeeded', async () => {
       const failing = session(down);
       wait(up);
@@ -309,30 +375,36 @@ describe('McpPoolReconnects', () => {
       expect(at).toEqual([5, 11.5, 18]);
     });
 
-    it('keeps its distance to a server that drops several sessions in turn', async () => {
-      const at: number[] = [];
-      for (const owner of [{}, {}]) {
-        const lose = () =>
-          reconnects.add(
-            ID,
-            HTTP,
-            's',
-            async () => {
-              at.push(now());
-              await new Promise((resolve) => setTimeout(resolve, 10));
-              await up(owner);
-              setTimeout(lose, 1);
-            },
-            owner,
-          );
-        lose();
-      }
+    it.each([
+      [2, 8],
+      [3, 12],
+    ])(
+      'keeps its distance to a server that drops %i sessions in turn',
+      async (count, asked) => {
+        const at: number[] = [];
+        for (const owner of Array.from({ length: count }, () => ({}))) {
+          const lose = () =>
+            reconnects.add(
+              ID,
+              HTTP,
+              's',
+              async () => {
+                at.push(now());
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                await up(owner);
+                setTimeout(lose, 1);
+              },
+              owner,
+            );
+          lose();
+        }
 
-      await vi.advanceTimersByTimeAsync(20_000);
+        await vi.advanceTimersByTimeAsync(20_000);
 
-      // Both sessions, after 1, 2, 4 and 8 seconds.
-      expect(at).toHaveLength(8);
-    });
+        // Every session, after 1, 2, 4 and 8 seconds.
+        expect(at).toHaveLength(asked);
+      },
+    );
 
     it('does not count the time a slow server needs to start', async () => {
       const at = flapping(STDIO, 1_500, SETTLED_AFTER_MS);

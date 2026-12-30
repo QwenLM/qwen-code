@@ -41,6 +41,8 @@ interface LostConnection {
   /** In the order in which they lead an attempt. */
   readonly waiters: Set<Waiter>;
   readonly followers: Set<Waiter>;
+  /** Owners that connected or were asked to while attempts are running. */
+  readonly served: Set<object>;
   attempts: number;
   lastAttemptAt: number;
   leader?: Waiter;
@@ -74,6 +76,7 @@ export class McpPoolReconnects {
         backoff,
         waiters: new Set(),
         followers: new Set(),
+        served: new Set(),
         attempts: 0,
         lastAttemptAt: 0,
         reached: false,
@@ -100,24 +103,24 @@ export class McpPoolReconnects {
   connected(id: ConnectionId, owner?: object): void {
     const lost = this.lost.get(id);
     if (!lost) return;
-    // A follower is already using the confirmation that started it.
-    if (
-      [...lost.followers].some(
-        (waiter) => waiter.owner === owner && lost.waiters.has(waiter),
-      )
-    )
-      return;
-
     lost.reached = true;
+    // A follower only passes the confirmation on that started it. A session
+    // that had it before waits for the next attempt: a server that drops one
+    // session after the other would be asked again and again without a pause.
+    const passedOn = [...lost.followers].some(
+      (waiter) => waiter.owner === owner && lost.waiters.has(waiter),
+    );
     for (const waiter of [...lost.waiters]) {
       if (
         waiter !== lost.leader &&
         waiter.owner !== owner &&
-        !lost.followers.has(waiter)
+        !lost.followers.has(waiter) &&
+        !(passedOn && lost.served.has(waiter.owner))
       ) {
         this.follow(id, lost, waiter);
       }
     }
+    if (owner && (lost.leader || lost.followers.size)) lost.served.add(owner);
   }
 
   cancel(id: ConnectionId): void {
@@ -214,6 +217,7 @@ export class McpPoolReconnects {
   private follow(id: ConnectionId, lost: LostConnection, waiter: Waiter): void {
     this.clearTimer(lost);
     lost.followers.add(waiter);
+    lost.served.add(waiter.owner);
     void this.connect(id, lost, waiter).then(() => {
       lost.followers.delete(waiter);
       this.finish(id, lost);
@@ -239,6 +243,7 @@ export class McpPoolReconnects {
 
   private finish(id: ConnectionId, lost: LostConnection): void {
     if (lost.leader || lost.followers.size) return;
+    lost.served.clear();
     lost.lastAttemptAt = Date.now();
     this.schedule(id, lost);
   }
