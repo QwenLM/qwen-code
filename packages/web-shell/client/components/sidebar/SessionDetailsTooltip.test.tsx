@@ -974,6 +974,7 @@ describe('SessionDetailsTooltip', () => {
                 </div>
               </SessionDetailsTooltip>
               <SessionDetailsTooltip
+                sidebarRow
                 session={{
                   sessionId: 'row-b',
                   workspaceCwd: '/workspace',
@@ -1082,12 +1083,116 @@ describe('SessionDetailsTooltip', () => {
           }),
         );
       });
-      expect(document.activeElement).toBe(
-        rowADialog()?.querySelector('[data-web-shell-session-pr-group] a'),
+      const focusedLink = rowADialog()?.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-group] a',
       );
+      expect(document.activeElement).toBe(focusedLink);
+      expect(focusedLink?.matches(':focus-visible')).toBe(true);
+
+      act(() => {
+        titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      expect(rowADialog()).not.toBeNull();
+      expect(document.activeElement).toBe(focusedLink);
+
+      act(() => {
+        focusedLink!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badgeA);
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps a focused terminal PR link visible when an active PR arrives', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const mergedPr = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged' as const,
+    };
+    const openPr = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open' as const,
+    };
+    const render = (prs: Array<typeof mergedPr | typeof openPr>) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{
+                sessionId: 'terminal-focus-refresh',
+                workspaceCwd: '/workspace',
+                prs,
+              }}
+              label="Refresh focus"
+              time=""
+              completedUnread={false}
+            >
+              <div>
+                <span data-test-title="">Refresh focus</span>
+                <SessionPrBadge
+                  sessionId="terminal-focus-refresh"
+                  prs={prs}
+                  compact
+                />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      render([mergedPr]);
+      const badge = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        badge.focus();
+      });
+      const link = document.querySelector<HTMLAnchorElement>(
+        '[role="dialog"] [data-web-shell-session-pr-group="101"] a',
+      )!;
+      expect(link).not.toBeNull();
+      act(() => {
+        link.focus();
+      });
+      expect(document.activeElement).toBe(link);
+
+      render([mergedPr, openPr]);
+      expect(
+        document.querySelector('[data-web-shell-session-pr-group="101"] a'),
+      ).toBe(link);
+      expect(
+        document.querySelector('[data-web-shell-session-pr-group="102"] a'),
+      ).not.toBeNull();
+      expect(document.activeElement).toBe(link);
+
+      act(() => {
+        link.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badge);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
     }
   });
 

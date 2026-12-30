@@ -757,27 +757,34 @@ export function SessionDetailsContent({
   }, [newestFirstEntries]);
   const isSheet = variant === 'sheet';
   const sidebarPreview = variant === 'sidebar' && newestFirstEntries.length > 0;
-  // Don't unmount a visible PR (and its focused control) on a live merge.
+  const initialPinnedUrls = [
+    ...activeEntries.map(({ catalogPr }) => catalogPr.url),
+    ...(activeEntries.length === 0 && terminalEntries.length > 0
+      ? [terminalEntries[0].catalogPr.url]
+      : []),
+  ];
+  // Don't unmount a visible PR (and its focused control) on a live update.
   const [preview, setPreview] = useState({
     sessionId: session.sessionId,
     resetSignal,
-    activeEntries,
+    pinnedUrls: initialPinnedUrls,
   });
   if (
     preview.sessionId !== session.sessionId ||
     preview.resetSignal !== resetSignal
   ) {
-    setPreview({ sessionId: session.sessionId, resetSignal, activeEntries });
+    setPreview({
+      sessionId: session.sessionId,
+      resetSignal,
+      pinnedUrls: initialPinnedUrls,
+    });
   }
   const visible = [...activeEntries];
   const history: typeof terminalEntries = [];
   for (const entry of terminalEntries) {
     const inline = !sidebarPreview
       ? !activeEntries.length || terminalEntries.length < 2
-      : !visible.length ||
-        preview.activeEntries.some(
-          ({ catalogPr }) => catalogPr.url === entry.catalogPr.url,
-        );
+      : preview.pinnedUrls.includes(entry.catalogPr.url);
     (inline ? visible : history).push(entry);
   }
   useSyncExternalStore(
@@ -1409,13 +1416,21 @@ export function SessionDetailsTooltip({
       while (activeElement?.shadowRoot?.activeElement) {
         activeElement = activeElement.shadowRoot.activeElement;
       }
-      // Move focus before replacing its owner so the new hover stays open.
-      if (
-        activeElement?.closest(
-          `[data-web-shell-session-details-content="${detailsOwner}"]`,
-        )
-      ) {
-        anchor?.focus({ preventScroll: true });
+      const focusedDetails = activeElement?.closest(
+        '[data-web-shell-session-details-content]',
+      );
+      if (focusedDetails) {
+        if (
+          focusedDetails.getAttribute(
+            'data-web-shell-session-details-content',
+          ) === detailsOwner
+        ) {
+          // Move focus before replacing its owner so the new hover stays open.
+          anchor?.focus({ preventScroll: true });
+        } else if (sidebarRow && activeElement?.matches(':focus-visible')) {
+          // Hovering another sidebar row must not cover a keyboard-focused preview.
+          return;
+        }
       }
       dismissPrBadgeTooltips();
       setOpen(true);

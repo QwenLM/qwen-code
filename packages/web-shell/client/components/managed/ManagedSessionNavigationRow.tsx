@@ -6,7 +6,7 @@ import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
-import { SessionPrBadge } from '../SessionPrBadge';
+import { PrConsoleOpenerContext, SessionPrBadge } from '../SessionPrBadge';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -50,7 +50,7 @@ export function ManagedSessionNavigationRow({
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
     : t('sidebar.noWorkspace');
-  return (
+  const content = (
     <SessionDetailsTooltip
       // Mirror the row's own dot predicate verbatim so the hover popover
       // agrees with the row for every phase (including admitted/cancelling,
@@ -124,5 +124,10 @@ export function ManagedSessionNavigationRow({
         </div>
       </SessionRow>
     </SessionDetailsTooltip>
+  );
+  return (
+    <PrConsoleOpenerContext.Provider value={undefined}>
+      {content}
+    </PrConsoleOpenerContext.Provider>
   );
 }
