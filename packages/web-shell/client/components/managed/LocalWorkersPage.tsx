@@ -105,16 +105,18 @@ export function useLocalWorkersNavigation(
     page: open && available ? <LocalWorkersPage close={dismiss} /> : null,
     entry: available && (
       <Button
+        type="button"
         variant="ghost"
-        className="w-full justify-start"
+        className="justify-start"
+        data-managed-primary-nav-item="local-workers"
         aria-current={open ? 'page' : undefined}
         onClick={() => {
           closeSidebar();
           setOpen(true);
         }}
       >
-        <ServerIcon />
-        {workerLabels(language)[0]}
+        <ServerIcon aria-hidden="true" />
+        <span className="truncate">{workerLabels(language)[0]}</span>
       </Button>
     ),
   };
@@ -176,8 +178,8 @@ function Workers({
           <Button
             variant="outline"
             size="sm"
-            onClick={refresh}
-            disabled={loading}
+            onClick={loading ? undefined : refresh}
+            aria-disabled={loading}
           >
             <RefreshCwIcon />
             {t(
