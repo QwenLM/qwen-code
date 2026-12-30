@@ -113,7 +113,8 @@ export async function managerFixture(t) {
         return '';
       }
       if (listFailure) throw listFailure();
-      return JSON.stringify(runner ? [runner, ...extraRunners] : extraRunners);
+      const runners = runner ? [runner, ...extraRunners] : extraRunners;
+      return JSON.stringify({ runners, total_count: runners.length });
     }
     if (args[0] === 'inspect') {
       if (args.includes('{{json .State}}'))

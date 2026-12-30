@@ -32,6 +32,21 @@ export interface ComputeNodesMessages {
   drainingAction: string;
   runnerDesired: (enabled: boolean) => string;
   runnerReported: Record<'running' | 'stopped' | 'draining' | 'stale', string>;
+  fleetSummary: (current: number, total: number) => string;
+  fleetUsage: (
+    cpu: string,
+    used: string,
+    available: string,
+    disk: string,
+  ) => string;
+  slotCounts: (
+    busy: number | string,
+    idle: number | string,
+    failed: number | string,
+    unknown: number,
+    draining: number | string,
+  ) => string;
+  idleHint: string;
   runnerCapacity: (
     cpu: number,
     ram: string,
@@ -122,11 +137,19 @@ export interface ComputeNodesMessages {
   workspaceBindTitle: (nodeName: string) => string;
   workspaceBindDescription: string;
   workspaceAllowedRootsHint: string;
+  workspacePathHint: string;
   workspacePathLabel: string;
   workspacePathPlaceholder: string;
   workspaceDisplayNameLabel: string;
   workspaceDisplayNamePlaceholder: string;
   workspaceIsolationLabel: string;
+  workspaceIsolationSessionHint: string;
+  workspaceIsolationWorkspaceHint: string;
+  workspaceCreateSummary: (
+    nodeName: string,
+    path: string,
+    isolationLabel: string,
+  ) => string;
   workspaceProbe: string;
   workspaceProbing: string;
   workspaceCreate: string;
@@ -168,6 +191,8 @@ export interface ComputeNodesMessages {
   errManagementUnauthorized: string;
   errActorRequired: string;
   errNetwork: string;
+  errGatewayRequestFailed: string;
+  errTimeout: string;
 }
 
 export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
@@ -206,6 +231,13 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} CPU · ${ram} RAM · ${disk} free disk · Slots: ${slots}`,
+  fleetSummary: (current, total) =>
+    `Fleet totals · Current reports: ${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU usage: ${cpu} · RAM used: ${used} · Available: ${available} · Disk total: ${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `Busy: ${busy} · Idle: ${idle} · Failed: ${failed} · Unknown: ${unknown} · Draining (overlapping): ${draining}`,
+  idleHint: 'Idle slots may not be schedulable. — means unknown.',
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
   enable: 'Enable',
@@ -307,13 +339,21 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   enrollmentCopyCommand: 'Copy command',
   workspaceBindTitle: (nodeName) => `Bind workspace on ${nodeName}`,
   workspaceBindDescription:
-    'Probe a host directory on the remote worker, then materialize it as an external workspace.',
+    'Create a workspace from an existing directory on the remote worker.',
   workspaceAllowedRootsHint: 'Allowed roots (tap to fill):',
+  workspacePathHint:
+    'Enter a path under an allowed root. Probe to verify it; Create re-checks the directory before materializing.',
   workspacePathLabel: 'Remote directory path',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: 'Workspace display name (optional)',
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: 'Isolation class',
+  workspaceIsolationSessionHint:
+    'Session isolation allows file operations. Foreground Shell requires worker support, server enablement and approval.',
+  workspaceIsolationWorkspaceHint:
+    'Workspace isolation supports file operations only, without foreground Shell.',
+  workspaceCreateSummary: (nodeName, path, isolationLabel) =>
+    `Will create on ${nodeName}: ${path} (${isolationLabel})`,
   workspaceProbe: 'Probe directory',
   workspaceProbing: 'Probing…',
   workspaceCreate: 'Create workspace',
@@ -322,7 +362,33 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     canonicalPath
       ? `Directory verified and allowed: ${canonicalPath}`
       : 'Directory verified and allowed.',
-  workspaceProbeBlocked: (reason) => `Directory unavailable: ${reason}`,
+  workspaceProbeBlocked: (reason) => {
+    switch (reason) {
+      case 'outside_allowed_roots':
+        return 'This path is outside the worker’s allowed roots. Choose an allowed root or one of its subdirectories.';
+      case 'not_found':
+      case 'path_not_found':
+        return 'Directory not found. Check the path and try again.';
+      case 'not_a_directory':
+        return 'This path is not a directory. Choose a folder.';
+      case 'invalid_path':
+        return 'Enter an absolute path to a directory on this worker.';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'The worker cannot read this path. Check its permissions.';
+      case 'no_allowed_roots_configured':
+        return 'This worker has no allowed roots configured.';
+      case 'path_unsupported':
+        return 'This path type is not supported, or the directory path exceeds 1024 characters.';
+      case 'local_policy_denied':
+        return 'The worker’s local policy does not allow access to this directory.';
+      case 'path_too_long':
+      case 'path_exceeds_1024_characters':
+        return 'The directory path must be 1024 characters or fewer.';
+      default:
+        return `Directory unavailable: ${reason}`;
+    }
+  },
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `Workspace created: ${workspaceId} (${mountRoot})`,
   locationLabel: 'Location',
@@ -365,6 +431,9 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'Management authentication is required for this worker gateway.',
   errActorRequired: 'Tenant or actor identity headers are missing.',
   errNetwork: 'Could not reach the worker gateway.',
+  errGatewayRequestFailed:
+    'The worker gateway could not complete the request. Please try again.',
+  errTimeout: 'The worker gateway request timed out. Please try again.',
 };
 
 export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
@@ -402,6 +471,12 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} 核 CPU · ${ram} 内存 · ${disk} 可用磁盘 · ${slots} 个槽位`,
+  fleetSummary: (current, total) => `资源汇总 · 有效报告：${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU 使用率：${cpu} · 已用内存：${used} · 可用内存：${available} · 磁盘总量：${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）：${draining}`,
+  idleHint: '空闲不代表可调度。— 表示未知。',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
   enable: '启用',
@@ -498,14 +573,21 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   enrollmentCopyToken: '复制令牌',
   enrollmentCopyCommand: '复制命令',
   workspaceBindTitle: (nodeName) => `在 ${nodeName} 上绑定工作区`,
-  workspaceBindDescription:
-    '先探测远端主机目录是否可用，再将其物化为外部托管工作区。',
+  workspaceBindDescription: '使用远程 Worker 上已有的目录创建工作区。',
   workspaceAllowedRootsHint: '允许的根目录（点击填入）：',
+  workspacePathHint:
+    '请输入允许根目录下的路径。可先探测校验；创建时会再次校验目录。',
   workspacePathLabel: '远端目录路径',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: '工作区名称（可选）',
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔离级别',
+  workspaceIsolationSessionHint:
+    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
+  workspaceIsolationWorkspaceHint:
+    '工作区隔离仅支持文件操作，不支持前台 Shell。',
+  workspaceCreateSummary: (nodeName, path, isolationLabel) =>
+    `将在 ${nodeName} 的 ${path} 创建工作区（${isolationLabel}）`,
   workspaceProbe: '探测目录',
   workspaceProbing: '探测中…',
   workspaceCreate: '创建外部工作区',
@@ -514,7 +596,33 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     canonicalPath
       ? `目录校验通过且策略允许：${canonicalPath}`
       : '目录校验通过且策略允许。',
-  workspaceProbeBlocked: (reason) => `目录不可用：${reason}`,
+  workspaceProbeBlocked: (reason) => {
+    switch (reason) {
+      case 'outside_allowed_roots':
+        return '该目录超出 Worker 允许的范围，请选择允许的根目录或其子目录。';
+      case 'not_found':
+      case 'path_not_found':
+        return '目录不存在，请检查路径。';
+      case 'not_a_directory':
+        return '该路径不是目录，请选择文件夹。';
+      case 'invalid_path':
+        return '请输入该 Worker 上的绝对目录路径。';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'Worker 无法读取该路径，请检查权限。';
+      case 'no_allowed_roots_configured':
+        return '该 Worker 未配置允许的根目录。';
+      case 'path_unsupported':
+        return '暂不支持该路径类型，或目录路径超过 1024 个字符。';
+      case 'local_policy_denied':
+        return 'Worker 的本地策略不允许访问该目录。';
+      case 'path_too_long':
+      case 'path_exceeds_1024_characters':
+        return '目录路径不能超过 1024 个字符。';
+      default:
+        return `目录不可用：${reason}`;
+    }
+  },
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `外部工作区已创建：${workspaceId}（${mountRoot}）`,
   locationLabel: '执行位置',
@@ -553,6 +661,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errManagementUnauthorized: '访问 Worker 网关管理接口需要有效的管理凭据。',
   errActorRequired: '缺少租户或操作者身份请求头。',
   errNetwork: '无法连接到 Worker 网关。',
+  errGatewayRequestFailed: 'Worker 网关未能完成请求，请重试。',
+  errTimeout: 'Worker 网关请求超时，请重试。',
 };
 
 export function getComputeNodesMessages(
@@ -604,6 +714,10 @@ export function formatWorkerGatewayError(
         return copy.errActorRequired;
       case 'network_error':
         return `${copy.errNetwork} (${error.message})`;
+      case 'worker_gateway_timeout':
+        return copy.errTimeout;
+      case 'worker_gateway_request_failed':
+        return copy.errGatewayRequestFailed;
       default:
         return error.message || fallback || copy.loadFailed;
     }

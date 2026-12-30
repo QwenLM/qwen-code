@@ -22,6 +22,41 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+// GitHub's primary window resets hourly; ignore implausible future deadlines.
+const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
+const MAX_RUNNER_PAGES = 1000;
+
+function githubResponse(output) {
+  const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
+    output,
+  );
+  if (!head) return { body: output };
+  const headers = new Map(
+    head[2].split(/\r?\n/).map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+    }),
+  );
+  const number = (key) => {
+    const value = headers.get(key);
+    if (/^\d{1,12}$/.test(value)) return Number(value);
+  };
+  let retry = number('retry-after');
+  if (retry === undefined) {
+    const date = Date.parse(headers.get('retry-after') ?? '');
+    if (Number.isFinite(date))
+      retry = Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  }
+  return {
+    status: Number(head[1]),
+    remaining: number('x-ratelimit-remaining'),
+    reset: number('x-ratelimit-reset'),
+    retry,
+    next: /rel="next"/.test(headers.get('link')),
+    body: output.slice(head[0].length),
+  };
+}
+
 export function command(
   program,
   args,
@@ -60,13 +95,26 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const status = Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
+        const response =
+          program === 'gh'
+            ? githubResponse(Buffer.concat(output).toString())
+            : null;
+        const status =
+          response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
           `${program} failed (exit ${code}${status ? `, HTTP ${status}` : ''})`,
         );
         error.status = status;
         error.exitCode = code;
-        error.stderr = stderr.slice(0, 8192);
+        if (response) {
+          error.remaining = response.remaining;
+          error.reset = response.reset;
+          error.retry = response.retry;
+          error.limitMessage =
+            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+              `${response.body}\n${stderr}`,
+            );
+        } else error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
     });
@@ -112,7 +160,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -215,6 +263,7 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const removeEntry = dependencies.rm ?? rm;
   const remoteSsh = config.dockerHost
     ? parseSshDockerHost(config.dockerHost)
     : null;
@@ -335,19 +384,59 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (ms) => {
+  const interruptibleWait = async (slot, ms) => {
+    observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     while (!stopping && remaining > 0) {
       const chunk = Math.min(1000, remaining);
       await wait(chunk);
       remaining -= chunk;
     }
+    observations.delete(slot);
   };
   // Draining is a shutdown-only cost, so a five-second poll per slot is
   // cheap. Two consecutive idle observations keep a runner that is about to
   // receive a queued job from being killed in the gap between the check and
   // the stop.
   const drainPollMs = 5000;
+  const observations = new Map();
+  function slotUsage() {
+    const counts = {
+      busy: 0,
+      idle: 0,
+      failed: 0,
+      unknown: config.slots,
+      draining: stopping ? config.slots : 0,
+    };
+    if (!lostOwnership) {
+      for (const sample of observations.values()) {
+        if (!sample.kind || performance.now() >= sample.until) continue;
+        counts[sample.kind]++;
+        counts.unknown--;
+      }
+    }
+    return counts;
+  }
+
+  async function observeSlot(slot, id, signal) {
+    const sample = { until: performance.now() + 12_000 };
+    observations.set(slot, sample);
+    try {
+      const names = (
+        await run('docker', ['top', id, '-eo', 'pid,comm'], {
+          timeout: 2000,
+          signal,
+        })
+      )
+        .split('\n')
+        .map((line) => line.trim().match(/^\d+\s+(\S+)$/)?.[1]);
+      if (names.includes('Runner.Worker')) sample.kind = 'busy';
+      else if (names.includes('Runner.Listener')) sample.kind = 'idle';
+    } catch {
+      // Process visibility is advisory and must never delay shutdown or renewal.
+    }
+  }
+
   const containerHasWorker = async (id) => {
     try {
       return /\bRunner\.Worker\b/.test(await run('docker', ['top', id]));
@@ -365,11 +454,137 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
+  const quota = dependencies.quota ?? {};
+  const reserve = 2 * config.slots;
+  let listing;
+
+  function expireWindow(now) {
+    if (quota.resetAt !== undefined && quota.resetAt <= now) {
+      quota.left = undefined;
+      quota.resetAt = undefined;
+      quota.resetSynthetic = false;
+      quota.generation = (quota.generation ?? 0) + 1;
+    }
+  }
+
+  function observe(
+    response,
+    requestGeneration = quota.generation ?? 0,
+    requestStartedAt = Date.now(),
+  ) {
+    const { status, remaining, reset, retry, limitMessage } = response;
+    const now = Date.now();
+    expireWindow(now);
+    if (requestGeneration !== (quota.generation ?? 0)) return;
+    const limited =
+      status === 429 ||
+      (status === 403 &&
+        (remaining === 0 || retry !== undefined || limitMessage));
+    const exhausted = remaining === 0;
+    const rawResetAt = reset * 1000;
+    const resetAt =
+      rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
+        ? rawResetAt
+        : 0;
+    if (
+      reset !== undefined &&
+      rawResetAt > 0 &&
+      rawResetAt <= now &&
+      requestStartedAt < rawResetAt
+    )
+      return;
+    const replacesReset =
+      resetAt > 0 &&
+      (quota.resetAt === undefined ||
+        quota.resetSynthetic === true ||
+        resetAt > quota.resetAt);
+    const staleReset =
+      resetAt > 0 &&
+      quota.resetAt !== undefined &&
+      !replacesReset &&
+      resetAt < quota.resetAt;
+    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
+    const retryDelayMs =
+      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
+        ? retry * 1000
+        : 0;
+    if (limited || (exhausted && !staleReset)) {
+      const deadline = Math.max(
+        exhausted && !staleReset ? knownResetAt : 0,
+        retryDelayMs ? now + retryDelayMs : 0,
+      );
+      quota.failures = (quota.failures ?? 0) + 1;
+      quota.until = Math.max(
+        quota.until ?? 0,
+        deadline || now + backoffDelay(quota.failures, true),
+      );
+      response.retryAt = quota.until;
+    } else if (status >= 200 && status < 300) quota.failures = 0;
+    if (replacesReset) {
+      quota.left =
+        remaining !== undefined
+          ? remaining
+          : quota.resetSynthetic === true
+            ? undefined
+            : quota.left;
+      quota.resetAt = resetAt;
+      quota.resetSynthetic = false;
+    } else if (
+      !staleReset &&
+      remaining !== undefined &&
+      (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
+    ) {
+      // Clamp concurrent responses only within the same budget window.
+      if (quota.resetAt === undefined) {
+        quota.left = remaining;
+        quota.resetAt = resetAt || now + 30000;
+        quota.resetSynthetic = !resetAt;
+      } else {
+        quota.left = Math.min(quota.left ?? Infinity, remaining);
+      }
+    }
+    if (limited || remaining <= reserve)
+      log(
+        `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
+      );
+  }
+
+  async function api(args, input, optional = false) {
+    const now = Date.now();
+    expireWindow(now);
+    const retryAt = Math.max(
+      quota.until ?? 0,
+      quota.left <= (optional ? reserve : 0) ? quota.resetAt : 0,
+    );
+    if (retryAt > now)
+      throw Object.assign(new Error('GitHub budget paused'), { retryAt });
+    if (quota.left !== undefined) quota.left--;
+    const requestGeneration = quota.generation ?? 0;
+    const requestStartedAt = Date.now();
+    const mutation = args.includes('-X');
+    if (mutation) listing = undefined;
+    try {
+      const output = await run(
+        'gh',
+        ['api', '--include', ...args, ...(input ? ['--input', '-'] : [])],
+        {
+          env: process.env,
+          input: input && JSON.stringify(input),
+        },
+      );
+      const response = githubResponse(output);
+      observe(response, requestGeneration, requestStartedAt);
+      return response;
+    } catch (error) {
+      observe(error, requestGeneration, requestStartedAt);
+      throw error;
+    } finally {
+      if (mutation) listing = undefined;
+    }
+  }
+
   async function gh(args, input) {
-    return run('gh', ['api', ...args, ...(input ? ['--input', '-'] : [])], {
-      env: process.env,
-      input: input && JSON.stringify(input),
-    });
+    return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
   async function writeState(path, state) {
@@ -411,6 +626,7 @@ export function createManager(config, dependencies = {}) {
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
+        (state.rejected !== undefined && state.rejected !== true) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -537,28 +753,61 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function listRunners() {
-    const output = await gh([
-      '--paginate',
-      '--jq',
-      '.runners | @json',
-      `/repos/${config.repo}/actions/runners?per_page=100`,
-    ]);
-    const pages = output.trim().split('\n').map(parseJson);
-    if (
-      !pages.every(
-        (runners) =>
-          Array.isArray(runners) &&
-          runners.every(
-            (runner) =>
-              typeof runner?.name === 'string' &&
-              Number.isSafeInteger(runner.id) &&
-              runner.id > 0,
-          ),
+  async function scanRunners() {
+    const all = [];
+    const ids = new Set();
+    let expected;
+    for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
+      if (page > 1 && stopping && Date.now() >= stopAt)
+        throw new Error('Manager shutdown deadline elapsed');
+      await assertStillOwner();
+      const { body, next } = await api([
+        `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
+      ]);
+      const { runners, total_count: total } = parseJson(body) ?? {};
+      if (
+        !Array.isArray(runners) ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (next && !runners.length)
       )
-    )
-      throw new Error('Invalid GitHub runner list');
-    return pages.flat();
+        throw new Error('Invalid GitHub runner list');
+      expected ??= total;
+      if (total !== expected || all.length > total)
+        throw new Error('Invalid GitHub runner list');
+      for (const runner of runners) {
+        if (
+          typeof runner?.name !== 'string' ||
+          !Number.isSafeInteger(runner.id) ||
+          runner.id < 1 ||
+          ids.has(runner.id)
+        )
+          throw new Error('Invalid GitHub runner list');
+        ids.add(runner.id);
+        all.push({
+          id: runner.id,
+          name: runner.name,
+          status: runner.status,
+        });
+      }
+      if (all.length > total) throw new Error('Invalid GitHub runner list');
+      if (!next) {
+        if (total !== all.length)
+          throw new Error('Incomplete GitHub runner list');
+        return all;
+      }
+    }
+    throw new Error('Invalid GitHub runner list');
+  }
+
+  function listRunners() {
+    if (!listing) {
+      const pending = scanRunners().finally(() => {
+        if (listing === pending) listing = undefined;
+      });
+      listing = pending;
+    }
+    return listing;
   }
 
   async function pruneLogs() {
@@ -664,6 +913,10 @@ export function createManager(config, dependencies = {}) {
               { cause: error },
             );
             rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
         }
@@ -710,7 +963,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error(
           'Ambiguous runner identity; manual reconciliation required',
         );
-      if (state.uncertain && !runners.length)
+      if (state.uncertain && !state.rejected && !runners.length)
         throw new Error(
           'JIT response was lost; runner not found, manual reconciliation required',
         );
@@ -751,6 +1004,10 @@ export function createManager(config, dependencies = {}) {
             { cause: error },
           );
           rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
       }
@@ -923,8 +1180,22 @@ export function createManager(config, dependencies = {}) {
       await assertStillOwner();
     } finally {
       // No JIT request was sent. Never unlink a successor's slot record.
-      if (stopping && (await load(slot))?.name === state.name)
-        await rm(slotPath(slot), { force: true });
+      if (stopping && (await load(slot))?.name === state.name) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark preflight intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove preflight intent (${cleanupError.code})`,
+          );
+        }
+      }
     }
     if (stopping) return;
     let result;
@@ -946,27 +1217,49 @@ export function createManager(config, dependencies = {}) {
       );
     } catch (error) {
       await assertStillOwner();
-      // A rejected JIT request ends the cycle, but cleanup can fail as well —
-      // during a rate-limit storm that is the expected second failure. The
-      // escaped error is what the retry loop reads its backoff ladder from, so
-      // a cleanup failure must not downgrade a rate-limited request to the
-      // ordinary ladder.
-      const rateLimited = error.status === 403 || error.status === 429;
-      try {
-        if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-          // The request was definitively rejected, so it created no runner, but a
-          // registration left by an earlier failed cleanup still owns this display
-          // name and would reject every retry. Reconcile it instead of dropping
-          // the only state that can still delete it.
-          await cleanup(slot, { ...state, uncertain: false });
-        } else {
-          await cleanup(slot, state);
+      // No registration was created. A list request during cooldown would
+      // strand the preflight intent as an ambiguous lost JIT response.
+      if (
+        error.status === 403 ||
+        error.status === 429 ||
+        (!error.status && error.retryAt)
+      ) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark JIT intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove JIT intent (${cleanupError.code})`,
+          );
         }
-      } catch (cleanupError) {
-        if (!rateLimited) throw cleanupError;
-        log(
-          `slot ${slot}: cleanup after a rate-limited JIT failure also failed (${cleanupError.message}); keeping the rate-limit backoff`,
-        );
+      } else if (
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+      ) {
+        state.rejected = true;
+        await save(slot, state);
+        try {
+          await cleanup(slot, { ...state, uncertain: false });
+        } catch (cleanupError) {
+          if (cleanupError.ownershipLost) throw cleanupError;
+          const failure = new Error(cleanupError.message, { cause: error });
+          failure.status = cleanupError.status;
+          if (cleanupError.limitMessage) failure.limitMessage = true;
+          if (cleanupError.remaining !== undefined)
+            failure.remaining = cleanupError.remaining;
+          if (cleanupError.retryAt !== undefined)
+            failure.retryAt = cleanupError.retryAt;
+          throw failure;
+        }
+      } else {
+        await cleanup(slot, state);
       }
       throw error;
     }
@@ -1132,9 +1425,18 @@ export function createManager(config, dependencies = {}) {
           );
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
+        let nextObservation = 0;
         try {
           while (Date.now() < stopAt) {
             await assertStillOwner();
+            if (
+              dependencies.observeSlots &&
+              !remoteSsh &&
+              Date.now() >= nextObservation
+            ) {
+              nextObservation = Date.now() + 5000;
+              void observeSlot(slot, id, controller.signal);
+            }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
                 nextStateCheck = Date.now() + remotePollMs;
@@ -1234,11 +1536,7 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                // Do not hammer the API at the poll cadence when GitHub is
-                // already rate-limiting this credential; reuse the same
-                // backoff ladder as the rest of the manager.
-                if (refusal.status === 403 || refusal.status === 429)
-                  nextDrainCheck = Date.now() + backoffDelay(1, true);
+                if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
               }
             }
             if (remoteSsh && Date.now() < stopAt) {
@@ -1246,6 +1544,7 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          observations.delete(slot);
           controller.abort();
         }
         if (
@@ -1516,7 +1815,7 @@ export function createManager(config, dependencies = {}) {
               stallAlerted = false;
               if (result?.earlyExit && !stopping) {
                 log(`slot ${slot}: backing off 60 s before replenishing`);
-                await interruptibleWait(60000);
+                await interruptibleWait(slot, 60000);
               }
             } catch (error) {
               // Ownership loss is fatal, not a retryable slot failure: let it
@@ -1534,9 +1833,17 @@ export function createManager(config, dependencies = {}) {
               // sizes the backoff, so a slot whose error text keeps changing
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
-              const isRateLimited =
-                error.status === 403 || error.status === 429;
-              const delay = backoffDelay(consecutiveFailures, isRateLimited);
+              const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const rateLimited =
+                error.status === 429 ||
+                error.limitMessage ||
+                error.remaining === 0 ||
+                error.cause?.limitMessage ||
+                error.cause?.remaining === 0;
+              const delay =
+                retryAt > Date.now()
+                  ? retryAt - Date.now()
+                  : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(
@@ -1547,7 +1854,7 @@ export function createManager(config, dependencies = {}) {
                 log(
                   `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
                 );
-              await interruptibleWait(delay);
+              await interruptibleWait(slot, delay);
             }
           }
         }),
@@ -1588,7 +1895,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup };
+  return { start, stop, cycle, cleanup, slotUsage };
 }
 
 if (

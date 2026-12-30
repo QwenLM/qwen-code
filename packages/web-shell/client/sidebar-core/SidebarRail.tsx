@@ -106,10 +106,11 @@ export interface SidebarRailProps {
   aboveFooter?: ReactNode;
   expandedFooter?: ExpandedSidebarFooter;
   theme?: WebShellTheme;
+  disconnected?: boolean;
   statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
   /** Custom content for the single collapsed bottom-left menu trigger. */
   railFooterSlot?: ReactNode;
-  /** Compact vertical resource headroom block rendered above the collapsed bottom trigger. */
+  /** Resource shortcut above Settings in the desktop rail. */
   collapsedHeadroom?: ReactNode;
   settingsActive: boolean;
   home: SidebarRailHome;
@@ -336,6 +337,7 @@ export function SidebarRail({
   aboveFooter,
   expandedFooter,
   theme = WebShellThemeId.Dark,
+  disconnected,
   statusLevel = 'normal',
   railFooterSlot,
   collapsedHeadroom,
@@ -350,6 +352,7 @@ export function SidebarRail({
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
+  onSettingsClick,
   moreContent,
   moreExtras,
   collapseControl,
@@ -358,7 +361,21 @@ export function SidebarRail({
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
-  const hasPinnedReadings = !expandedFooter && Boolean(collapsedHeadroom);
+  const hasRailControls =
+    Boolean(collapsedHeadroom) || (!expandedFooter && settingsVisible);
+  const settings = settingsVisible && (
+    <button
+      type="button"
+      className={styles.collapseButton}
+      data-web-shell-settings-shortcut
+      title={expandedFooter ? t('sidebar.settings') : undefined}
+      aria-label={t('sidebar.settings')}
+      aria-current={settingsActive ? 'page' : undefined}
+      onClick={onSettingsClick}
+    >
+      <SettingsIcon size={17} strokeWidth={1.8} aria-hidden="true" />
+    </button>
+  );
   const hasHealthStrips = railStripCount > 0 && Boolean(healthStrips);
   const [railNavVisibleCount, setRailNavVisibleCount] = useState(
     entries.length,
@@ -368,7 +385,7 @@ export function SidebarRail({
     const primary = primaryRef.current;
     if (!primary) return;
     const rail = primary.parentElement!;
-    const readings = hasPinnedReadings ? primary.nextElementSibling : null;
+    const readings = hasRailControls ? primary.nextElementSibling : null;
     const homeButton = primary.querySelector<HTMLElement>(
       '[data-web-shell-home-trigger]',
     )!;
@@ -409,18 +426,21 @@ export function SidebarRail({
     entries.length,
     hasOverflow,
     hasHealthStrips,
-    hasPinnedReadings,
+    hasRailControls,
     railStripCount,
   ]);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
+  const [hintLabel, setHintLabel] = useState<string | null>(null);
   const railHintDisabled = Boolean(mobileOpen);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- must re-check every render: the hinted button can unmount while deps stay unchanged
-  useEffect(() => {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a poll can relabel or remove the same button during commit
+  useLayoutEffect(() => {
     if (navigationHint === null) return;
     if (railHintDisabled || !navigationHint.isConnected) {
       setNavigationHint(null);
+      return;
     }
+    setHintLabel(navigationHint.getAttribute('aria-label'));
   });
 
   const visibleRailNavEntries = entries.slice(0, railNavVisibleCount);
@@ -447,8 +467,14 @@ export function SidebarRail({
       <nav
         onPointerOver={(event) => {
           const button = (event.target as Element).closest('button');
+          const resourcePopoverOpen = Boolean(
+            event.currentTarget.querySelector(
+              '[data-web-shell-resource-trigger][aria-expanded="true"]',
+            ),
+          );
           const suppressed =
             moreOpen ||
+            resourcePopoverOpen ||
             Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
@@ -484,8 +510,14 @@ export function SidebarRail({
         }}
         onFocusCapture={(event) => {
           const button = event.target.closest('button');
+          const resourcePopoverOpen = Boolean(
+            event.currentTarget.querySelector(
+              '[data-web-shell-resource-trigger][aria-expanded="true"]',
+            ),
+          );
           const suppressed =
             moreOpen ||
+            resourcePopoverOpen ||
             Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(
               home.previewAvailable &&
@@ -577,12 +609,13 @@ export function SidebarRail({
           )}
           {railStripCount > 0 && healthStrips}
         </div>
-        {hasPinnedReadings && (
+        {hasRailControls && (
           <div
             className={styles.railCollapsedHeadroom}
-            data-web-shell-rail-headroom
+            data-web-shell-rail-headroom={collapsedHeadroom ? '' : undefined}
           >
             {collapsedHeadroom}
+            {!expandedFooter && settings}
           </div>
         )}
       </nav>
@@ -590,10 +623,14 @@ export function SidebarRail({
         above={aboveFooter}
         expanded={expandedFooter}
         theme={theme}
+        mobileOpen={mobileOpen}
+        disconnected={disconnected}
         railFooterSlot={railFooterSlot}
         statusLevel={statusLevel}
+        showStatusRing={!(collapsedHeadroom && statusLevel !== 'normal')}
         moreVisible={finalMoreVisible}
-        moreActive={hasActiveOverflowNav || moreActive || settingsActive}
+        moreActive={hasActiveOverflowNav || moreActive}
+        settings={settings}
         moreOpen={moreOpen}
         onMoreOpenChange={onMoreOpenChange}
         moreContent={showMenu && moreContent}
@@ -615,9 +652,17 @@ export function SidebarRail({
         sideOffset={8}
         className="pointer-events-none w-auto bg-black px-3 py-1.5 text-xs text-white duration-0 data-open:animate-none data-closed:animate-none"
         onOpenAutoFocus={(event) => event.preventDefault()}
+        onFocusOutside={(event) => {
+          // Radix sees Tab between virtual anchors as leaving the previous hint.
+          const path = event.detail.originalEvent.composedPath();
+          const rail = primaryRef.current?.parentElement;
+          if ((rail && path.includes(rail)) || path[0] === navigationHint) {
+            event.preventDefault();
+          }
+        }}
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
-        {navigationHint?.getAttribute('aria-label')}
+        {hintLabel}
       </PopoverContent>
     </Popover>
   );

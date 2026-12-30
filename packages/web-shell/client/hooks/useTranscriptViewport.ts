@@ -13,13 +13,17 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { useDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import {
+  useDaemonConnection,
+  useDaemonHistoryNavigationStore,
+} from '../daemon/session/DaemonSessionProvider';
 import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
 import {
   transcriptBlocksToLocalizedMessages,
   type Translator,
 } from '../adapters/localizedMessages';
 import type { Message } from '../adapters/types';
+import { enrichModelChangeLabels } from '../utils/timeline-dividers';
 import type {
   ConversationSearchHit,
   ConversationSearchMatch,
@@ -27,6 +31,7 @@ import type {
 
 export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const store = useDaemonHistoryNavigationStore();
+  const { models } = useDaemonConnection();
   const state = useSyncExternalStore(
     store.subscribe,
     store.getViewportSnapshot,
@@ -88,9 +93,16 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
       range?.pageIds.flatMap((id) => state.pages.get(id)?.blocks ?? []) ?? [],
     [range?.pageIds, state.pages],
   );
+  const assumePriorConversation = range !== undefined;
   const messages = useMemo(
-    () => transcriptBlocksToLocalizedMessages(blocks, t),
-    [blocks, t],
+    () =>
+      enrichModelChangeLabels(
+        transcriptBlocksToLocalizedMessages(blocks, t, false, {
+          assumePriorConversation,
+        }),
+        models,
+      ),
+    [assumePriorConversation, blocks, models, t],
   );
   const toolSources = useMemo(() => {
     const sources = new Map<string, string>();
