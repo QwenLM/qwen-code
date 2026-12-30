@@ -313,7 +313,7 @@ describe('DefaultAppLayout', () => {
       </UIActionsContext.Provider>,
     );
     expect(measureElement(controls.current!).height).toBeGreaterThanOrEqual(
-      closedHeight,
+      composerMockState.lineCount,
     );
   });
 
@@ -480,12 +480,10 @@ describe('DefaultAppLayout', () => {
     const top = lines.findIndex((line) => line.includes('DialogManager 1'));
     const bottom = lines.findIndex((line) => line.includes('DialogManager 3'));
     expect(bottom - top).toBe(2);
-    // Centered within the canvas above the 5-row anchored inactive composer.
+    // Centered within the canvas above the anchored bottom composer.
     const overlayHeight = lines.length - 5;
     expect(Math.abs(top - (overlayHeight - bottom - 1))).toBeLessThanOrEqual(1);
-    expect(lines.slice(20).join('\n')).not.toContain('>');
-    expect(lines.slice(20).join('\n')).toContain('›');
-    expect(lastFrame()).not.toContain('Composer');
+    expect(lines.slice(20).join('\n')).toContain('Composer');
   });
 
   it('does not cap a tall dialog when height constraints are disabled', () => {

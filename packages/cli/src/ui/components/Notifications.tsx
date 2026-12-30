@@ -76,12 +76,11 @@ function WarningNoticeRow({ warning }: { warning: string }) {
 
 export const Notifications = () => {
   const { startupWarnings } = useAppContext();
-  const { initError, streamingState, updateInfo, dialogsVisible } =
-    useUIState();
+  const { initError, streamingState, updateInfo } = useUIState();
   const [initDismissed, setInitDismissed] = useState(false);
 
   const showStartupWarnings = startupWarnings.length > 0;
-  const showUpdateNotice = !dialogsVisible && Boolean(updateInfo);
+  const showUpdateNotice = Boolean(updateInfo);
   const showInitError =
     Boolean(initError) &&
     !initDismissed &&
