@@ -17,6 +17,39 @@ export const PrDependencyContext = createContext<{
   sendPrompt: DaemonSessionActions['sendPrompt'];
 } | null>(null);
 
+export function appDependencyScope({
+  managedMode,
+  mainView,
+  isDisabled,
+  sessionHasActivePrompt,
+  activeWorkspaceTrusted,
+  activeWorkspaceCwd,
+  connection,
+  session,
+  sendPrompt,
+}: {
+  managedMode: boolean;
+  mainView: string;
+  isDisabled: boolean;
+  sessionHasActivePrompt: boolean;
+  activeWorkspaceTrusted: boolean | undefined;
+  activeWorkspaceCwd: string | null | undefined;
+  connection: DaemonConnectionState;
+  session: DaemonSessionSummary | undefined;
+  sendPrompt: DaemonSessionActions['sendPrompt'];
+}) {
+  if (
+    managedMode ||
+    mainView !== 'chat' ||
+    isDisabled ||
+    sessionHasActivePrompt ||
+    !activeWorkspaceTrusted ||
+    activeWorkspaceCwd !== connection.workspaceCwd
+  )
+    return null;
+  return dependencyScope(connection, session, sendPrompt);
+}
+
 export function dependencyScope(
   connection: DaemonConnectionState,
   session: DaemonSessionSummary | undefined,

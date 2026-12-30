@@ -593,6 +593,7 @@ export function PrPanelView({
     () => new Set(),
   );
 
+  const summaryTabRef = useRef<HTMLButtonElement>(null);
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
   const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
@@ -2265,6 +2266,7 @@ export function PrPanelView({
           aria-label={t('prPanel.tabs.ariaLabel')}
         >
           <button
+            ref={summaryTabRef}
             type="button"
             role="tab"
             aria-selected={activeSection === 'summary'}
@@ -2895,7 +2897,14 @@ export function PrPanelView({
           decision.headSha === discussion.headSha &&
           (decision.state === 'open' || decision.state === 'draft') && (
             <PrDependencyCandidate
-              {...{ discussion, workspaceCwd, prUrl, prNumber, repo }}
+              {...{
+                discussion,
+                workspaceCwd,
+                prUrl,
+                prNumber,
+                repo,
+                onUnmountFocus: () => summaryTabRef.current?.focus(),
+              }}
             />
           )}
         {(discussionSupported || decision !== undefined) && (

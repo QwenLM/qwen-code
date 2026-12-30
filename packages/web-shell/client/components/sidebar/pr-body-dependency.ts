@@ -8,9 +8,13 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
 const markdown = unified().use(remarkParse);
-const declaration = /^(?:draft,\s+)?(?:depends|stacked)\s+on(?:\s*:\s*|\s+)/i;
-const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
-const mergeOrderNote = /^[*_\s]*(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
+const declaration =
+  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*[*_]*\s*|\s+)/i;
+const declarationHeader =
+  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*)?[*_\s]*$/i;
+const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_\s]*/i;
+const mergeOrderNote =
+  /^[*_\s]*(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_\s]*/i;
 const reference =
   /^(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/)([1-9]\d*)$/i;
 
@@ -21,9 +25,50 @@ function stripLeadingEmphasis(text: string): {
   const match = /^([*_]+)/.exec(text);
   if (!match) return { line: text };
   const rest = text.slice(match[0].length).trimStart();
-  if (!/^(?:draft,|depends\b|stacked\b|merge\s+order:|order:)/i.test(rest))
+  if (
+    !/^(?:draft,|depends\b|stacked\b|merge\s+order[*_\s]*:|order[*_\s]*:)/i.test(
+      rest,
+    )
+  )
     return { line: text };
   return { line: rest, marker: match[1][0] };
+}
+
+function stripWrappedEmphasis(text: string): string {
+  let result = text.trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const marker of ['**', '__', '*', '_']) {
+      if (
+        result.length > marker.length * 2 &&
+        result.startsWith(marker) &&
+        result.endsWith(marker)
+      ) {
+        result = result.slice(marker.length, -marker.length).trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function unwrapLeadingEmphasis(text: string): string {
+  const leading = /^(\*+|_+)/.exec(text);
+  if (!leading) return text;
+  const marker = leading[1].length >= 2 ? leading[1].slice(0, 2) : leading[1];
+  const close = text.indexOf(marker, marker.length);
+  if (close < 0) return text;
+  return (
+    text.slice(marker.length, close) + text.slice(close + marker.length)
+  ).trim();
+}
+
+function stripTargetEmphasis(text: string, marker: string | undefined): string {
+  let target = stripWrappedEmphasis(text);
+  target = stripClosingEmphasis(target, marker);
+  return target.trim();
 }
 
 function stripClosingEmphasis(
@@ -71,9 +116,8 @@ function splitSentences(text: string): string[] {
 }
 
 function orderClauseText(text: string): string | undefined {
-  const chain = mergeOrderNote.exec(text);
-  if (chain) return text.slice(chain[0].length).trim();
-  const matcher = /order:/gi;
+  const matcher =
+    /(?:(?:stacked\s+[—–-]\s+)?merge\s+order|order)[*_\s]*:[*_\s]*/gi;
   let match: RegExpExecArray | null;
   while ((match = matcher.exec(text)) !== null) {
     let end = match.index;
@@ -96,8 +140,51 @@ function orderClauseText(text: string): string | undefined {
 function firstOrderTarget(text: string): string | undefined {
   const clause = orderClauseText(text);
   if (clause === undefined) return undefined;
-  const [target] = splitSentences(clause);
-  return stripTrailingOrderMarkup(target.trim());
+  const [target] = splitSentences(unwrapLeadingEmphasis(clause));
+  return stripTrailingOrderMarkup(
+    stripTargetEmphasis(target.trim(), undefined),
+  );
+}
+
+function isDependencyDeclarationNote(note: string): boolean {
+  const stripped = note.trim().replace(/^[*_\s]+/, '');
+  return /^(?:draft,\s+)?(?:depends|stacked)\s+on\b/i.test(stripped);
+}
+
+function isAmbiguousContinuationLine(line: string): boolean {
+  if (
+    !/^(?:[,&+]|(?:and|or|plus)\b|https?:\/\/|#\d|[\w.-]+\/[\w.-]+#)/i.test(
+      line,
+    )
+  )
+    return false;
+  return /(?:#\d|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|\b[\w.-]+\/[\w.-]+#\d)/i.test(
+    line,
+  );
+}
+
+function isOrderChildTail(
+  last: string,
+  baseRepository: string,
+  childNumber: number,
+): boolean {
+  const token = stripTargetEmphasis(last, undefined);
+  if (token === `#${childNumber}` || /^this PR$/i.test(token)) return true;
+  const ref = reference.exec(token);
+  if (ref) {
+    const repo = ref[1] ?? ref[2] ?? baseRepository;
+    return (
+      repo.toLowerCase() === baseRepository.toLowerCase() &&
+      Number(ref[3]) === childNumber
+    );
+  }
+  const label = /^(.*?)\s*\(this PR\)$/i.exec(token);
+  if (!label) return false;
+  const name = label[1].trim();
+  if (!name) return false;
+  const numeric = /^(?:#\s*|PR\s*#?\s*)?(\d+)$/i.exec(name);
+  if (numeric) return Number(numeric[1]) === childNumber;
+  return /^[\w.-]+$/.test(name);
 }
 const excludedInlineTypes = new Set([
   'inlineCode',
@@ -155,6 +242,9 @@ export function prBodyDependencyCandidate(
     let excludedThrough = -Infinity;
     const { start, end } = block.position;
     const lines = body.slice(start.offset, end.offset).split(/\r\n?|\n/);
+    let pendingDeclaration: string | undefined;
+    let pendingMarker: string | undefined;
+    let blockSawDeclaration = false;
     for (const [index, raw] of lines.entries()) {
       const row = start.line + index;
       while (
@@ -171,16 +261,27 @@ export function prBodyDependencyCandidate(
       let line = raw.trim();
       if (index < lines.length - 1 && line.endsWith('\\'))
         line = line.slice(0, -1).trim();
-      const emphasized = stripLeadingEmphasis(line);
+      let emphasized = stripLeadingEmphasis(line);
       line = emphasized.line;
+      if (pendingDeclaration !== undefined) {
+        line = `${pendingDeclaration} ${line}`.trim();
+        emphasized = { line, marker: pendingMarker ?? emphasized.marker };
+        pendingDeclaration = undefined;
+        pendingMarker = undefined;
+      } else if (declarationHeader.test(line)) {
+        pendingDeclaration = line.replace(/[*_\s]+$/, '').trim();
+        pendingMarker = emphasized.marker;
+        continue;
+      }
       const order = mergeOrder.exec(line);
       const prefix = order ?? declaration.exec(line);
       if (!prefix) {
         const clause = orderClauseText(line);
         if (clause !== undefined) {
-          const [target, ...notes] = splitSentences(clause);
-          if (notes.some((note) => /(?:depends\s+on|stacked\s+on)/i.test(note)))
-            return undefined;
+          const [target, ...notes] = splitSentences(
+            unwrapLeadingEmphasis(clause),
+          );
+          if (notes.some(isDependencyDeclarationNote)) return undefined;
           const predecessor = directParent(
             stripTrailingOrderMarkup(target.trim()),
             true,
@@ -206,15 +307,18 @@ export function prBodyDependencyCandidate(
           )
             return undefined;
           orderConstraint = predecessor;
+          blockSawDeclaration = true;
+          continue;
         }
+        if (blockSawDeclaration && isAmbiguousContinuationLine(line))
+          return undefined;
         continue;
       }
       const [rawTarget, ...notes] = splitSentences(
-        line.slice(prefix[0].length),
+        unwrapLeadingEmphasis(line.slice(prefix[0].length)),
       );
-      const target = stripClosingEmphasis(rawTarget.trim(), emphasized.marker);
-      if (notes.some((note) => /(?:depends\s+on|stacked\s+on)/i.test(note)))
-        return undefined;
+      const target = stripTargetEmphasis(rawTarget.trim(), emphasized.marker);
+      if (notes.some(isDependencyDeclarationNote)) return undefined;
       const predecessor = directParent(
         target,
         !!order,
@@ -240,7 +344,9 @@ export function prBodyDependencyCandidate(
           return undefined;
       }
       candidate = predecessor;
+      blockSawDeclaration = true;
     }
+    if (pendingDeclaration !== undefined) return undefined;
   }
   if (
     candidate !== undefined &&
@@ -265,15 +371,14 @@ function directParent(
     if (
       !refs.length ||
       !last ||
-      (last !== `#${childNumber}` &&
-        !/^(?:this PR|[\w.-]+ \(this PR\))$/i.test(last))
+      !isOrderChildTail(last, baseRepository, childNumber)
     )
       return undefined;
   }
   const seen = new Set([childNumber]);
   let predecessor: number | undefined;
   for (const ref of refs) {
-    const match = reference.exec(ref);
+    const match = reference.exec(stripTargetEmphasis(ref, undefined));
     if (!match) return undefined;
     const repo = match[1] ?? match[2] ?? baseRepository;
     const number = Number(match[3]);

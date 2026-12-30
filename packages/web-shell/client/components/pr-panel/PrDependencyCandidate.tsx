@@ -21,12 +21,14 @@ export function PrDependencyCandidate({
   prUrl,
   prNumber,
   repo,
+  onUnmountFocus,
 }: {
   discussion: PrDiscussionData;
   workspaceCwd: string;
   prUrl: string;
   prNumber: number;
   repo?: string;
+  onUnmountFocus?: () => void;
 }) {
   const scope = useContext(PrDependencyContext);
   const target = parseGitHubPrUrl(prUrl);
@@ -90,6 +92,7 @@ export function PrDependencyCandidate({
       ])}
       discussion={discussion}
       upstream={upstream}
+      onUnmountFocus={onUnmountFocus}
     />
   );
 }
@@ -97,9 +100,11 @@ export function PrDependencyCandidate({
 function ConfirmDependency({
   discussion,
   upstream,
+  onUnmountFocus,
 }: {
   discussion: PrDiscussionData;
   upstream: number;
+  onUnmountFocus?: () => void;
 }) {
   const { client } = useWorkspace();
   const { t } = useI18n();
@@ -112,13 +117,43 @@ function ConfirmDependency({
   const offerRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const statusRef = useRef<HTMLSpanElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const focusInside = useRef(false);
+  const focusFallback = useRef(onUnmountFocus);
+  focusFallback.current = onUnmountFocus;
   useLayoutEffect(
     () => () => pending.current?.abort(),
     [client, discussion.body],
   );
   useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    const handleFocus = () => {
+      focusInside.current = true;
+    };
+    const handleBlur = (event: FocusEvent) => {
+      if (!row.contains(event.relatedTarget as Node | null))
+        focusInside.current = false;
+    };
+    row.addEventListener('focusin', handleFocus);
+    row.addEventListener('focusout', handleBlur);
+    return () => {
+      row.removeEventListener('focusin', handleFocus);
+      row.removeEventListener('focusout', handleBlur);
+      if (focusInside.current || row.contains(document.activeElement)) {
+        focusInside.current = false;
+        focusFallback.current?.();
+      }
+    };
+  }, []);
+  useLayoutEffect(() => {
     if (step === 'confirm') confirmRef.current?.focus();
-    else if (step === 'offer' && previousStep.current === 'confirm')
+    else if (
+      step === 'offer' &&
+      (previousStep.current === 'confirm' ||
+        previousStep.current === 'checking' ||
+        previousStep.current === 'failed')
+    )
       offerRef.current?.focus();
     else if (step === 'checking' || step === 'sent' || step === 'failed')
       statusRef.current?.focus();
@@ -127,12 +162,18 @@ function ConfirmDependency({
   const target = parseGitHubPrUrl(discussion.url)!;
   const parent = `https://${target.repoSlug}/pull/${upstream}`;
   const cwd = session.workspaceCwd!;
+  function cancel() {
+    pending.current?.abort();
+    pending.current = null;
+    setStep('offer');
+  }
   async function confirm() {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
     setStep('checking');
+    const startedAt = Date.now();
     try {
       const [child, base] = await Promise.all(
         [target.number, upstream].map((number) =>
@@ -144,10 +185,9 @@ function ConfirmDependency({
         ),
       );
       signal.throwIfAborted();
-      const receivedAt = Date.now();
       const current = child.discussion;
       const isFresh = () =>
-        Math.abs(Date.now() - receivedAt) <= 60_000 &&
+        Math.abs(Date.now() - startedAt) <= 60_000 &&
         [child, base].every(
           (response) =>
             response.workspaceCwd === cwd &&
@@ -165,6 +205,7 @@ function ConfirmDependency({
         base.discussion.number !== upstream ||
         base.discussion.url.toLowerCase() !== parent.toLowerCase()
       ) {
+        pending.current = null;
         setStep('failed');
         return;
       }
@@ -178,11 +219,14 @@ function ConfirmDependency({
       });
       setStep('sent');
     } catch {
+      if (pending.current === controller) pending.current = null;
+      if (signal.aborted) return;
       setStep('failed');
     }
   }
   return (
     <div
+      ref={rowRef}
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm"
       role="group"
     >
@@ -204,17 +248,27 @@ function ConfirmDependency({
       )}
       {step === 'confirm' && (
         <>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setStep('offer')}
-          >
+          <Button type="button" variant="outline" onClick={cancel}>
             {t('common.cancel')}
           </Button>
           <Button ref={confirmRef} type="button" onClick={() => void confirm()}>
             {t('prPanel.dependency.confirm')}
           </Button>
         </>
+      )}
+      {step === 'checking' && (
+        <Button type="button" variant="outline" onClick={cancel}>
+          {t('common.cancel')}
+        </Button>
+      )}
+      {step === 'failed' && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setStep('offer')}
+        >
+          {t('prPanel.discussion.retry')}
+        </Button>
       )}
       <span ref={statusRef} role="status" tabIndex={-1}>
         {step === 'failed'

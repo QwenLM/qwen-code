@@ -127,6 +127,24 @@ describe('PR dependency sidecar', () => {
         ifEmpty: true,
       }),
     );
+    expect(await readSessionPrs(path)).toBeNull();
+    expect((await readSessionPrsDetailed(path)).status).toBe('absent');
+  });
+
+  it('refuses a matching dependency whose sanitized timestamp was dropped', async () => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        prs: [
+          {
+            ...delivery,
+            dependsOnPrs: [sibling],
+            dependsOnPrsUpdatedAt: 123,
+          },
+        ],
+      }),
+    );
+    expect((await confirm()).status).toBe('unreadable');
   });
 
   it('edits only the selected binding and clears without rebinding', async () => {

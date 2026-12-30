@@ -671,7 +671,7 @@ import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDia
 import * as prPanel from './components/pr-panel/use-pr-panel-integration';
 import {
   PrDependencyContext,
-  dependencyScope,
+  appDependencyScope,
 } from './components/pr-panel/pr-dependency-context';
 import {
   AutofixPrContext,
@@ -29177,7 +29177,17 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
-          <PrDependencyContext.Provider value={!managedMode && mainView === 'chat' && !isDisabled && !sessionHasActivePrompt && activeWorkspaceTrusted && activeWorkspaceCwd === connection.workspaceCwd ? dependencyScope(connection, currentSessionSummary, sessionActions.sendPrompt) : null}>
+          <PrDependencyContext.Provider value={appDependencyScope({
+            managedMode,
+            mainView,
+            isDisabled,
+            sessionHasActivePrompt,
+            activeWorkspaceTrusted,
+            activeWorkspaceCwd,
+            connection,
+            session: currentSessionSummary,
+            sendPrompt: sessionActions.sendPrompt,
+          })}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>

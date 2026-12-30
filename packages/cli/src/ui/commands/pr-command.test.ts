@@ -267,6 +267,30 @@ describe('prCommand', () => {
     expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
   });
 
+  it('emits a bound event for a successful guarded dependency write', async () => {
+    const { context, sessionService } = createContext();
+    const upstream = { number: 3, url: 'https://github.com/o/r/pull/3' };
+    mocks.setSessionPrDependency.mockResolvedValueOnce({
+      status: 'ok',
+      pr: { ...RESOLVED, dependsOnPrs: [upstream] },
+    });
+    const result = await prCommand.action?.(
+      context,
+      `depends ${RESOLVED.url} ${upstream.url} --if-empty`,
+    );
+    expect(result).toMatchObject({ messageType: 'info' });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      PR_PATH,
+      RESOLVED.url,
+      upstream.url,
+      { ifEmpty: true },
+    );
+    expect(sessionService.emitSessionPrBound).toHaveBeenCalledWith(SESSION_ID, {
+      number: RESOLVED.number,
+      url: RESOLVED.url,
+    });
+  });
+
   it('asks for a refresh on conflict without retrying unguarded', async () => {
     const { context, sessionService } = createContext();
     mocks.setSessionPrDependency.mockResolvedValueOnce({ status: 'conflict' });
