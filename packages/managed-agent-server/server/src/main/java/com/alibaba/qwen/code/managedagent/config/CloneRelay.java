@@ -86,7 +86,7 @@ final class CloneRelay {
         return true;
     }
 
-    private boolean live() {
+    boolean live() {
         return binding != null && lease.githubOnly(binding.tenant(), binding.actor(), binding.version(),
                 binding.socket(), binding.identity());
     }
