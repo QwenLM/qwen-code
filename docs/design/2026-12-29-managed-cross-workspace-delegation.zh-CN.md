@@ -1,0 +1,329 @@
+# Managed Agent：跨 Workspace 任务委托与会话跟进设计
+
+[English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
+
+状态：方案设计中（日期：2026-12-29）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
+基线：`main` @ `5cfafb5fa2e5`。本文档描述的设计尚未实现。
+
+本文完整规定 Slice 1，即委托到一个新建的 Session；对 Slice 2，即跟进已有 Session，只写方向。文中 **A** 指发起委托的 Workspace 和 Session，**B** 指目标。
+
+## 问题背景与现状
+
+在 Managed Agent 部署中，每个注册的 Workspace 都有自己的目录、指令、Skills、扩展包、工具、Runtime 和访问策略。A 中的 Session 目前无法把工作交给 B，原因有四个：
+
+1. **没有工具能指定目标。** Hosted `agent` 工具（`packages/serve/src/hosted-workspace-tool-turn.ts`）不接收 Workspace 或 Session。daemon 的 `create_sub_session` 工具只在 `qwen serve` 下存在。
+2. **子 Session 复制父级的 Workspace。** `ChildSessionAdmissions.insertChildSession` 用 `SELECT ... FROM ma_session` 从父行插入子行，子 Session 拿到的是 A 的绑定、工具 profile 和审批模式，不会走解析 B 配置的标准创建路径。
+3. **`parent_session_id` 不能跨 Workspace。** `WorkspaceAttachmentAuthorizer.inheritedExecutionActor` 会拒绝 Workspace 与父级不同的 Session。
+4. **子任务的生命周期会毁掉目标。** `ChildResultRelay` 在结果被接受后关闭子 Session；取消任务和关闭父 Session 都会取消子 Session 最新的 Turn 并关闭它。而 B 必须在委托结束后继续存在。
+
+[子代理设计](2026-10-04-managed-child-agents.zh-CN.md) 把跨 Workspace 子会话留给了后续切片。需要对齐的 daemon 行为见 [跨 Workspace 子会话设计](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)。
+
+## 目标与范围边界
+
+### Slice 1 的目标
+
+- A 中的 Session 按 Workspace ID 把一段 prompt 委托给 B。工作在 B 的一个新 Session 中执行，使用 B 的 Runtime、目录、指令、Skills 和工具。A 的绑定不变。
+- `first-turn`（默认）等待并返回它启动的那个 Turn 的结果。`sent` 立即返回，结果稍后以通知形式送到 A 并唤醒 A。
+- 工具结果和任务视图给出任务 ID、目标 Workspace ID、目标 Session ID 和目标 Turn ID。
+- 每次派发都检查访问权限和审批兼容性。拒绝时绝不回退到 A，也绝不透露调用方看不到的 Workspace。
+- 取消委托只停止它启动的那个 Turn。重试、崩溃和重连都不会启动第二个 Turn，也不会重复投递结果。
+- `agent` 工具的行为不变。
+
+### 非目标
+
+- 由模型发起、对已有 Session 的跟进（Slice 2）。从 Slice 1 起，有 B 权限的人就可以打开新 Session 继续对话。
+- 从一个本身由委托创建的 Session 再次委托。
+- 以个人（`owner_only`）Session 作为发起方。
+- 从循环、监视器或其他唤醒启动的 Turn 中委托。唯一的例外是由委托自身结果触发的唤醒。
+- 跨 Workspace 的 worktree 或 snapshot 隔离、`@agent` 绑定（#17419）、关联 daemon（#20137、#21471）。
+- 在 A 的 Action 列表里显示 B 的待处理 Action。
+
+### 与 Issue 的对应关系
+
+| #22906 的验收标准                              | Slice                                  |
+| ---------------------------------------------- | -------------------------------------- |
+| 1. 使用 B 的配置执行，A 不变                   | 1                                      |
+| 2. 两种完成模式，以及关联 ID                   | 1                                      |
+| 3. 按 Session ID 跟进并保留上下文              | 2                                      |
+| 4. 访问和审批检查、不回退、Action 留在归属会话 | 新建在 1，跟进在 2                     |
+| 5. 取消不影响 B 的其他工作，不产生重复 Turn    | 新建在 1，跟进在 2；两者的故障门禁在 3 |
+
+Slice 2 完成后才能关闭该 Issue。
+
+## 核心设计决策
+
+1. **B 是一个普通 Session。** 它由标准 Workspace 创建路径创建，不带 `parent_session_id`。委托永远不会关闭它，它出现在 B 的 Session 列表里，有 B 权限的人都能继续使用它。它不是子 Session，所以上一节的子任务规则都不适用。
+2. **一次委托就是一个 Turn。** A 的记录只指向一个确定的目标 Turn。中继只观察、取消和读取这个 Turn。
+3. **派发是同步且幂等的。** Harness 调用一个内部端点，一步完成权限检查和创建 B。两种完成模式下，A 都能立即拿到目标 ID 或拒绝原因。没有预检调用，也没有队列。
+4. **每次委托由一行账本裁定。** 这一行与 B 的 Session 和 Turn 在同一个事务里提交。拒绝或提前取消会用同一个唯一键写入同一行，只是不带目标。谁先提交谁生效，因此不会出现 A 显示委托已取消、而它仍在 B 中运行的情况。
+5. **不需要数据库迁移。** 账本行是 `ma_operation` 中已有种类 `CHILD_SESSION_START` 的一行，`ma_session_record.task_kind` 也没有闭集 CHECK。其余都是现有列中的新取值。
+6. **这次调用背后的两个人都要有 B 的权限。** 即 A 的 Session 所有者，以及当前 Turn 的提交人（§4.5）。
+7. **收紧后的审批模式写在 B 的 Session 上。** 它在创建时设定，B 之后的每个 Turn、唤醒和子代理都自然遵守，不需要特殊处理。
+8. **使用独立的中继。** `ChildResultRelay` 围绕关闭子 Session、合并 worktree、Session 消息和血缘查询构建，这些在这里都用不上。新中继只需要四个步骤，并复用读取 Turn 结果文本、向 A 提交操作的存储层辅助方法。
+
+## 分层详细设计
+
+### 4.1 A 侧的工具与审批
+
+新的 Hosted 工具名为 `create_sub_session`，与 daemon 中的对应工具同名：
+
+| 参数         | 规则                                                                            |
+| ------------ | ------------------------------------------------------------------------------- |
+| `workspace`  | 必填。目标 Workspace ID。填写 A 自己的 Workspace 会被拒绝，并提示使用 `agent`。 |
+| `prompt`     | 必填。新 Session 的首个 prompt。                                                |
+| `completion` | `first-turn`（默认）或 `sent`。                                                 |
+| `name`       | 可选。新 Session 的标题。                                                       |
+
+由控制面决定某个 Session 是否提供该工具，并在创建和加载 Session 的请求中告知 Harness。以下条件必须全部满足，派发时会再检查一次：
+
+- 配置项 `qwen.managed-agent.harness.cross-workspace-delegation-enabled` 已打开（默认 `false`），且 Harness 声明了 `cross-workspace-delegation/1`；
+- Session 处于 `ACTIVE`，绑定了 Workspace，使用公共 Shell profile，且不是 `owner_only`；
+- Session 没有父 Session，也不是由委托创建的。
+
+调用走 A 的普通权限流程：`default` 和 `auto-edit` 每次调用询问一次，`auto` 使用分类器，`yolo` 直接执行。deny 和 ask 规则照常生效，Plan 模式拒绝。审批提示显示目标和 prompt 内容，同时说明：结果会被所有能读 A 的 Session 的人看到，以及目标的访问权限在批准之后才检查。
+
+委托计入 Session 现有的子任务启动限额：同时 4 个、整个生命周期 64 个、启动信封 32 KiB、结果 64 KiB。
+
+### 4.2 记录契约
+
+`managed-child_run` schema version 1 在 `shell`、`child_agent` 和 `workflow` 之外增加第四种记录体 `kind: "session_delegation"`。键为闭集，可空键存 `null`：
+
+| 键                   | 规则                                                  | 变化                     |
+| -------------------- | ----------------------------------------------------- | ------------------------ |
+| `kind`               | `"session_delegation"`                                | 不变                     |
+| `childRunId`         | 记录 ID，由 prompt ID 和调用 ID 派生，最长 128 个字符 | 不变                     |
+| `ownerScopeId`       | A 的 Session ID                                       | 不变                     |
+| `completion`         | `"tool"`（`first-turn`）或 `"sent"`                   | 不变                     |
+| `targetWorkspaceId`  | B 的 Workspace ID                                     | 不变                     |
+| `inputRef`           | 启动信封，由 A 持有                                   | 不变                     |
+| `targetSessionId`    | B 存在之前为 `null`                                   | 只设置一次               |
+| `targetTurnId`       | B 存在之前为 `null`；需要先有 `targetSessionId`       | 只设置一次               |
+| `resultVersion`      | `1`                                                   | 不变                     |
+| `resultRef`          | A 持有的结果副本                                      | 运行 settled 时设置      |
+| `terminalReceiptRef` | A 持有的终态回执副本                                  | 运行 settled 时设置      |
+| `stopReason`         | 闭集原因，见下文                                      | 进入终态时设置           |
+| `stopRequested`      | 开始时为 `false`                                      | 只能从 `false` 到 `true` |
+| `run`                | 共用的运行块；`delivery.target` 为 `"session"`        | 只能向前推进             |
+
+`run.runtime` 和 `run.definition` 始终为 `null`，因为 A 在这项工作上两者都不持有。启动信封为 `{ schemaVersion, sourcePromptId, targetWorkspaceId, name, prompt }`。`childRunId` 和 `ownerScopeId` 沿用接受记录现有校验所用的名字。
+
+| 事件                                  | `run.state` | `run.execution`      | `stopReason`                     |
+| ------------------------------------- | ----------- | -------------------- | -------------------------------- |
+| A 提交意图                            | `admitted`  | `intent`             |                                  |
+| 开始派发                              | `admitted`  | `dispatch_started`   |                                  |
+| B 已存在                              | `running`   | `running_attached`   |                                  |
+| 结果已复制                            | `settled`   | `settled`            | `completed`                      |
+| 被拒绝                                | `failed`    | `not_started_proven` | `target_refused`                 |
+| 目标 Turn 未正常完成，或失去 B 的权限 | `failed`    | `settled`            | `target_failed`                  |
+| 结果超过上限                          | `failed`    | `settled`            | `quota_exceeded`（`byte_limit`） |
+| B 存在之前被取消                      | `cancelled` | `not_started_proven` | `stop_requested`                 |
+| B 运行期间被取消                      | `cancelled` | `settled`            | `stop_requested`                 |
+
+`managed-child_acceptance` 的 schema 不变。它对所引用运行的校验在两种语言中都接受新种类。
+
+`isChildSessionRun` 对新种类返回 `false`，因此默认不适用任何子任务规则。新种类需要在以下位置显式登记：
+
+| 位置                                                                                                  | 原因                  |
+| ----------------------------------------------------------------------------------------------------- | --------------------- |
+| `parseChildRun`、Java 的 `ManagedExtensionRecords`，以及共享 fixtures                                 | 校验记录体            |
+| `MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS`                                                             | 允许 A 的写入方提交它 |
+| `CHILD_NOTIFICATION_SOURCES` 和 `JdbcWakeRecoveryStore.SOURCES`                                       | 投递通知并唤醒 A      |
+| `MANAGED_TASK_KINDS`，以及 `ManagedExtensionProjection` 中的 `TASK_KINDS` 和 `CANCELLABLE_TASK_KINDS` | 投影出任务并允许取消  |
+| OpenAPI 文档中的 `TaskKind`，以及 Web Shell 的两处种类列表                                            | 显示任务              |
+
+### 4.3 派发
+
+端点为 `POST /internal/managed-session-store/v1/sessions/{sessionId}/delegations:dispatch`。它和 `automations:create` 一样由 writer token 认证，所以已经失去 A 的 Harness 无法调用。请求体只带 writer 身份和 `childRunId`。目标、prompt 和来源 prompt 都由服务从 A 已提交的记录中读取，而不是取自请求。
+
+1. A 批准之后，Harness 先提交意图，再提交 `dispatch_started`。
+2. Harness 调用端点。
+3. 服务查找账本行。如果已存在，就按该行回答，不再做其他事。
+4. 服务检查 §4.1 的条件、是否已请求停止、操作人（§4.5）和审批模式（§4.6）。
+5. 服务调用标准 Workspace 创建：以操作人为创建者，使用内置 `qwen-code` Agent（Workspace 没有自己的 Agent），目标 Workspace 取根目录，传入 `name`、`prompt`、生效的审批模式，以及由 A 的 Session ID 和 `childRunId` 派生的幂等键。B 的默认 Skill pins、平台包、模型和指令按普通新 Session 的方式解析。
+6. 创建事务还会检查另一个人的权限，并插入账本行。两者都在该事务的第一个 Workspace 锁之后执行，从而遵守 `insertWorkspaceSessionCommand` 中说明的 InnoDB 读视图规则。
+7. 端点返回目标 Session ID 和 Turn ID，Harness 把它们提交到 A 的记录。`sent` 带着任务 ID 和目标 ID 返回给模型，`first-turn` 开始等待。
+
+除此之外没有任何内容从 A 带到 B。特别是 A 的 Agent 定义、模型、权限规则、Session Skills 和 [Shell 环境变量](https://github.com/QwenLM/qwen-code/pull/22813) 都留在 A。
+
+**拒绝。** 没有权限、审批模式不兼容、租户限流（`429`）以及创建路径上的其他永久性拒绝，都会让委托以 `target_refused` 结束，模型在工具结果中看到原因。不做排队。模型可以再次调用工具，那是一次新的委托。
+
+**结果未知。** 遇到超时或临时错误时，Harness 重复同一调用。如果仍无结论，记录停在 `dispatch_started`，由中继完成剩余工作（§4.7）。此时 `sent` 返回任务 ID，并说明目标 ID 稍后会出现在任务上。
+
+### 4.4 账本行
+
+| 列                           | 取值                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `operation_ref`（唯一）      | 由租户、A 的 Session ID 和 `childRunId` 派生                                      |
+| `operation_kind`             | `CHILD_SESSION_START`                                                             |
+| `session_id`、`operation_id` | A 的 Session ID、`childRunId`                                                     |
+| `target_kind`、`target_id`   | `DELEGATED_SESSION` 和 B 的 Session ID；没有目标时为 `DELEGATION` 和 `childRunId` |
+| `actor_id`                   | 操作人                                                                            |
+| `state`                      | `watching`、`delivering`，之后为 `done`、`orphaned` 或 `unknown`                  |
+| `completed_at`               | 与终态同时设置                                                                    |
+| `result_json`                | 目标 Turn ID                                                                      |
+| `failure_code`               | 拒绝原因，或提前取消                                                              |
+
+所有写入方都遵守两条规则：
+
+- **B 和它的账本行一起提交。** 该行是创建事务的最后一次插入。如果键已被占用，整个事务回滚，B 从未存在过。
+- **在写入不带目标的账本行之前，谁都不能在 A 中记录"从未开始"。** 拒绝、提前取消和放弃都先插入这一行，并直接写成 `done`。如果键已被占用，调用方以已有的行为准：带目标说明 B 已存在，需要观察或取消；不带目标说明委托已经结束。
+
+子 Session 创建为同一目的对 A 的记录加行锁，这里用上述规则代替。没有任何事务同时锁住两个 Session 的行，写入无目标行的事务也不碰其他内容，所以 A 到 B 与 B 到 A 不会互相死锁。
+
+创建服务目前把任何唯一键冲突都当成自身回执的重放，需要改为把账本键被占用作为单独的结果返回。遇到这种结果，或并发调用导致的幂等冲突时，服务重新读取账本并据此回答。
+
+终态取值和 `completed_at` 遵循该种类现有读取方的约定：只要 A 还有未结束的行，Session 资源回收、外部 Workspace 退役和 Session worktree 移除都会暂缓。A 的新 Turn 不会被挡住，因为 `hasOpenExecutionOperation` 只检查其他种类。`ChildResultRelay` 只关联 `child_agent` 和 `workflow` 记录，不会看到新行。
+
+如果存在一行 `target_id` 等于某个 Session 的 ID 且 `target_kind = 'DELEGATED_SESSION'`，该 Session 就是由委托创建的。`idx_ma_operation_target` 支持这一查询。
+
+### 4.5 操作人
+
+Workspace 的 operator 可以向别人拥有的共享 Session 提交 Turn。只检查所有者，A 的 operator 就能借所有者的权限访问 B；只检查提交人，B 的结果就会写进一个无权访问 B 的所有者的 Session。因此两人都必须在 B 上拥有 `OPERATOR` 或 `OWNER`。
+
+| A 的当前 Turn                | 除 Session 所有者外还要检查的人 |
+| ---------------------------- | ------------------------------- |
+| Session 的首个 Turn          | Session 创建者                  |
+| 之后的 Turn                  | 该 Turn 命令回执上的操作者      |
+| 以上任一，且运行中注入了消息 | 还包括每条注入消息的作者        |
+| 由某次委托的结果唤醒         | 那次委托的操作人，取自其账本行  |
+| 由其他来源唤醒               | 无法确定是谁，因此拒绝调用      |
+
+这些人都由服务从 A 已提交的记录中得出，无法确定就拒绝。**操作人**是该 Turn 的提交人，并成为 B 的 Session 的创建者，与其本人手工创建完全一样。
+
+目标不存在、属于其他租户、不是 active，或对两人中任何一人不开放，都返回同一个拒绝 `delegation_target_unavailable`，文案不说明是哪一种，也不像 daemon 那样列出调用方可用的 Workspace，因为所有能读 A 的人都会看到这些名称。模型从用户或 A 的指令中得到 Workspace ID。审批模式不兼容等其他拒绝，只有在两人都通过权限检查后才会报告。
+
+`owner_only` Session 被排除在外，因为它的上下文必须留在同一所有者的私有 Session 中（`ManagedSessionMessageRoutes.requirePrivateRoute`），而 B 是普通 Session。
+
+### 4.6 B 的审批模式
+
+调用方模式取派发时 A 的生效模式，目标模式取 B 中新建 Session 的默认模式。结果沿用 daemon 的 `delegatedApprovalMode` 矩阵：
+
+| A \ B           | `default` | `auto-edit` | `auto` | `yolo`      |
+| --------------- | --------- | ----------- | ------ | ----------- |
+| **`default`**   | `default` | `default`   | 拒绝   | `default`   |
+| **`auto-edit`** | `default` | `auto-edit` | 拒绝   | `auto-edit` |
+| **`auto`**      | `default` | 拒绝        | `auto` | `auto`      |
+| **`yolo`**      | `default` | `auto-edit` | `auto` | `yolo`      |
+
+Plan 模式与 daemon 不同：daemon 的函数可能返回 Plan；这里从 Plan 模式发起的委托会被拒绝，新 Session 也不会以 Plan 模式启动。
+
+结果作为创建时请求的审批模式传入。创建路径本来就会按 B 的 profile 提供的模式校验它，并存为新 Session 的初始模式。有 B 权限的人之后可以修改该模式，与 B 中其他 Session 一样。
+
+### 4.7 中继与结果投递
+
+`SessionDelegationRelay` 扫描 A 的 `session_delegation` 记录及其账本行，并用与子任务中继相同的 claim 列认领已有的行：
+
+| A 的记录                           | 账本行       | 动作                                                 |
+| ---------------------------------- | ------------ | ---------------------------------------------------- |
+| 未派发，超过 60 秒                 | 无           | 重新执行 §4.3 的派发。                               |
+| 未派发，超过 10 分钟，或已请求停止 | 无           | 插入不带目标的行。                                   |
+| 未到终态                           | 不带目标     | 把 A 的记录结算为拒绝或取消。                        |
+| `dispatch_started`                 | `watching`   | 把目标 ID 提交到 A。                                 |
+| `running`                          | `watching`   | 读取目标 Turn。如已请求停止，则取消该 Turn（§4.8）。 |
+| 结果已提交                         | `delivering` | 提交接受记录，再把该行标为 `done`。                  |
+
+账本行出现之前不需要认领，因为唯一键保证重复派发无害。两个时长为建议常量。
+
+目标 Turn 完成后，中继再检查一次权限：A 的 Session 所有者和操作人都必须仍能读 B。这里有 `READER` 即可，因为这样的人本来就能在 B 中打开结果。只要有一人不能读，B 的任何文本都不会送到 A，委托以 `target_failed` 结束，提示只说明结果不可用。
+
+否则，中继把该 Turn 最新的 assistant 消息和一份回执复制到 A。`sent` 模式下，同一个 journal 事务提交接受记录和唤醒 A 的通知输入；`first-turn` 模式下，等待中的工具调用读取已接受的结果，不唤醒 A。每次委托只有一条接受记录，重复投递不会改变任何内容。结果到达时如果 A 正在关闭或已关闭，则标为 `orphaned`。
+
+Turn 完成但没有文本时，投递一句说明这一情况的固定文案。Turn 失败、被 B 中其他人取消，或 Session 被删除，都让委托以 `target_failed` 结束。处于 `RECOVERY_BLOCKED` 的 Turn 尚未结束，中继会继续观察。
+
+`first-turn` 的等待使用与 `agent` 工具相同的子任务等待计数，因此等待中的 Turn 不占 Turn 名额（[Turn 名额设计](2026-12-06-managed-harness-turn-slots.zh-CN.md) §4.5）。那里的论证假设链条只有一层；这里 A 可能等待 B，而 B 又在等待自己的子代理，但链条仍然有限，因为由委托创建的 Session 不能再委托。Harness 重启后，这一等待与前台子任务的等待以同样方式恢复，并受 A 的 Turn 截止时间约束。
+
+### 4.8 取消与关闭
+
+| 触发                                   | 效果                                                                    |
+| -------------------------------------- | ----------------------------------------------------------------------- |
+| 在 A 上取消任务                        | 在 A 中记录停止请求，中继取消目标 Turn。                                |
+| `first-turn` 等待期间 A 的 Turn 被取消 | 与取消任务相同。                                                        |
+| `sent` 返回之后 A 的 Turn 被取消       | 无影响，委托继续。这与会随之停止的后台子代理不同。                      |
+| A 的 Session 关闭                      | 对每个未结束的委托执行与取消任务相同的操作，记录全部到终态后 A 才关闭。 |
+
+如果 B 尚不存在，停止操作插入不带目标的行，不会有任何 Turn 启动。如果 B 已存在，只用普通的 Turn 取消操作取消记录中的目标 Turn。如果该 Turn 已经结束，B 中不发生任何变化，保留其真实结果。任何路径都不会关闭 B 的 Session，也不会触碰其中其他 Turn 或排队消息。
+
+关闭级联目前只查找 `child_agent` 和 `workflow` 记录，因此需要为委托增加单独的分支。
+
+### 4.9 任务视图
+
+- `PublicTask` 增加 `target_workspace_id`、`target_session_id` 和 `target_turn_id`，`WebShellTask` 增加对应的驼峰字段，只在这一种类上出现。`child_session_id` 保持缺省，因为它的契约保证能读任务的人也都能读那个 Session。打开目标需要 B 的权限。
+- `waiting` 状态在读取任务时计算：目标 Turn 有未处理的 Action 时，运行中的任务显示为 `waiting`。不写 A 的 journal，因此不会为它发出 `state_changed` 事件。这里读取的是未处理的 Action 本身，而不是 Turn 的停放标记，所以也覆盖没有启用停放的部署。
+- Action 留在 B 的 Session 上，只有有 B 权限的人能看到并回答。
+- Web Shell 显示新种类，并链接到目标 Session。
+
+## 备选方案
+
+| 备选方案                          | 不采用的原因                                                                     |
+| --------------------------------- | -------------------------------------------------------------------------------- |
+| 扩展 `agent` 工具和 `child_agent` | 每条子任务规则（复制绑定、出结果后关闭、只有一个 Turn）都要开例外。              |
+| 新建账本表，并按目标 Session 排队 | 新 Session 不会忙，Slice 1 没有需要排队的内容。未标记的迁移还会阻止服务端回滚。  |
+| 由中继在后台创建 B                | `sent` 无法返回目标 ID，拒绝也只能稍后以通知形式到达。                           |
+| 审批之前先调用预检                | 同样的检查要多一处实现，而且派发时预检结果可能已经过期。                         |
+| 在 `ma_turn` 上用列记录委托深度   | 唤醒 Turn 没有 `ma_turn` 行。只要知道 Session 是否由委托创建就够了，且已有记录。 |
+| 为单个 Turn 锁定审批模式          | 只有在自带模式的 Session 中执行委托时才需要，Slice 1 不会出现。                  |
+| 把 B 的等待状态写入 A 的 journal  | 只为改一个标签就要在 Harness 上加载 A 的 Session。                               |
+
+## 约束与风险
+
+- **批准之后仍可能被拒绝。** 权限在 A 批准之后才检查，所以有人可能批准了一次随后被拒绝的调用。
+- **工具调用的耗时等于在 B 中创建一个 Session 的耗时**，包括扩展包解析。
+- **结果会跨越权限边界。** 能读 A 的 Session 的人都能读到结果，能读 B 的 Session 的人都能读到 prompt。审批提示会说明结果的这一点。
+- **B 中的 Session 会累积。** 没有机制自动关闭它们。§4.1 的启动限额约束了一个 Session 能创建的数量。
+- **升级顺序。** 所有 Java 服务端和 Harness 都升级到新版本之后才能打开配置项。关闭配置项只停止新的委托，未结束的委托仍会完成。旧 Harness 无法解析新的记录种类，因此打不开含有该记录的 Session。回滚 Harness 会让这些 Session 无法使用，直到再次升级。
+- **增加一次扫描。** 中继在每个扫描周期、每个服务端副本上增加一次走索引的查询，与子任务中继相同。
+- **自动化受限。** 由循环或监视器等唤醒启动的 Turn 不能委托（§4.5），只有委托自身结果触发的唤醒可以。
+- **类大小限制。** 若干持久层类已达到 `ClassSizeRatchetTest` 上限，新逻辑放在新类中。
+
+## 分片实施计划
+
+| Slice                    | 内容                                                          | 退出条件                                                       |
+| ------------------------ | ------------------------------------------------------------- | -------------------------------------------------------------- |
+| 0                        | 本文档                                                        | 维护者确认操作人规则（§4.5）、账本行（§4.4）和工具形态         |
+| 1a. 契约                 | 两种语言的记录种类、§4.2 中除启用列表外的登记项，以及任务字段 | 共享 fixtures 在 TypeScript 和 Java 中通过；尚无代码创建新种类 |
+| 1b. 控制面               | 派发端点、账本行、中继、取消，以及关闭级联分支                | 验证计划第 2 至 4 项在 H2 和 MySQL 上通过                      |
+| 1c. Harness 与 Web Shell | 启用新种类、工具、审批、等待、通知和任务链接                  | 两种模式下从 A 到 B 的真实进程运行通过；配置项默认保持关闭     |
+| 2. 跟进                  | 见下一节                                                      | 编码之前先评审一次简短的设计更新                               |
+| 3. 加固                  | 在每两次提交之间的每一步注入故障，以及一次完整的端到端运行    | 配置项可以默认打开                                             |
+
+## 跟进功能的方向（Slice 2）
+
+Slice 2 为工具增加 `sessionId`。以下是当前方向，不是规格：
+
+- 跟进是已有 Session 中的一个普通 Turn，通过 `insertTurnCommand` 准入，账本行在同一事务中写入。
+- `turn_active`、`user_message_queue_pending` 和 `session_context_busy` 表示"稍后重试"。委托在 A 中等待，由中继重复派发。prompt 绝不放进 B 的用户消息队列，否则会被注入到别人正在运行的 Turn 中。
+- 记录不需要新的键：跟进记录在开始时就已设置 `targetSessionId`。
+- 保留 §4.5 的权限检查，并且 B 的 Session 也必须对两人可见。已关闭、不存在或属于其他 Workspace 的 Session 会被拒绝，绝不用新 Session 代替。
+- **只拒绝，不收紧。** 已有 Session 自带审批模式。§4.6 得出的生效模式与它不同时，跟进会被拒绝，因此任何 Turn 都不需要自己的模式。与 Slice 1 一样，有 B 权限的人仍可在 Turn 运行期间修改该 Session 的模式，Turn 随之变化。
+- 递归需要按 Turn 判断，而不能只按 Session 判断：跟进的目标可能是一个本身允许委托的 Session。
+- 如果最终确实需要队列或新列，迁移属于这一 Slice。
+
+## 验证计划
+
+1. **契约。** 共享 fixtures 覆盖合法记录体、每一种错误的键和每一个被禁止的步骤，并由两种语言分别重放。
+2. **账本顺序（MySQL）。** 派发与提前取消并发、派发与派发并发，分别让每一方先提交：恰好只有一行，只有该行指明 B 时 B 才存在，且 A 的记录与之一致。同时进行的 A 到 B 与 B 到 A 派发能够完成且不死锁。对按目标查询做一次执行计划检查。
+3. **权限。** 覆盖 §4.5 表格的每一行，并依次让每个人缺少权限。所有不可见的目标产生相同的拒绝。运行期间任何一人失去 B 的读权限时，B 的文本都不会送到 A。审批矩阵逐格测试，并覆盖 Plan 模式和 `owner_only` 发起方。
+4. **现有读取方。** 存在未结束的行时，资源回收、外部 Workspace 退役和 worktree 移除暂缓；进入终态后继续。
+5. **真实进程端到端。** A 和 B 有不同的指令、Skills 和文件。两种模式都返回正确的结果和 ID。B 中的 Action 让 A 的任务显示 `waiting`，并在 B 中回答。运行期间取消不影响 B 的 Workspace 中的另一个 Turn，且 B 的 Session 保持 `ACTIVE`。Turn 名额上限为 1 时，同一 Harness 上的 `first-turn` 委托能够完成。
+6. **故障。** Slice 1 中丢弃端点的应答，并在运行期间重启 Java 和两个 Harness。Slice 3 中在每两次提交之间的每一步停止。
+7. **不变的路径。** 现有的 `agent`、workflow 和关闭测试套件在不修改断言的情况下通过。
+
+## 验收标准
+
+配置项打开时以下各条全部成立，Slice 1 才算完成：
+
+- 来自 A 的委托在 B 中执行，使用 B 的目录、指令、Skills 和工具，A 的绑定不变。
+- `first-turn` 返回它启动的 Turn 的结果。`sent` 立即返回任务 ID 和目标 ID，其结果之后恰好唤醒 A 一次。
+- 如果 A 的 Session 所有者或该 Turn 的提交人没有 B 的权限，调用得到的拒绝与目标 Workspace 不存在时相同，且不创建任何内容。
+- 如果 Turn 结束时两人中有任何一人已不能读 B，A 得不到 B 的任何文本。
+- B 的 Session 启动时的审批模式绝不比 A 的更宽。
+- 经历任意一次崩溃、应答丢失或重试之后，只有一个目标 Turn 和一次结果投递。
+- 任意时刻取消，结果要么是 B 中没有 Session，要么是 B 的目标 Turn 已被取消或早已结束，且 B 的 Session 保持打开。
+- 配置项关闭时，没有 Session 提供该工具，现有行为不变。
+
+## 延后的工作
+
+Slice 1 没有未决问题。以下两项扩展等有具体需求时再做：
+
+- **从唤醒中委托。** 循环和监视器可以用设置者的身份委托，但要先在唤醒上记录设置者。
+- **收紧单个 Turn。** Slice 2 改为拒绝。若要收紧，需要在 Turn 和 Harness 中都有一个不会被实时审批更新放宽的模式。
