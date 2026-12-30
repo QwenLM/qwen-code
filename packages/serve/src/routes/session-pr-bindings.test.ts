@@ -315,6 +315,7 @@ describe('GET /workspaces/:workspace/pr-links', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toEqual({
       partial: false,
+      bindingsPartial: false,
       links: [
         {
           sessionId: SESSION_A,

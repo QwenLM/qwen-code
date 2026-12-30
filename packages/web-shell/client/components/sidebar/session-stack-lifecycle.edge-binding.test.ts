@@ -1993,4 +1993,77 @@ describe('explicit PR dependency', () => {
       expect(lifecycle?.blockedReasons).toEqual([]);
     }
   });
+
+  it('treats conflicting duplicate owner bindings in branch inference as ambiguous', () => {
+    const first = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'passing',
+      },
+    });
+    const second = {
+      ...first,
+      activity: { ...first.activity!, headSha: OTHER_SHA },
+    };
+    const targetPr = pr(21, {
+      source: 'create',
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+    for (const prs of [
+      [first, second],
+      [second, first],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        baseCommit: EDGE_SHA,
+        prs: [targetPr],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+      expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    }
+  });
+
+  it('suppresses conflicting duplicate target declarations in lifecycle and stacks', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declared = pr(21, {
+      source: 'create',
+      headRefName: 'feat/down',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const cleared = {
+      ...declared,
+      baseRefName: 'feat/up',
+      dependsOnPrs: undefined,
+      dependsOnPrsUpdatedAt: OBSERVED_AT,
+    };
+    for (const prs of [
+      [declared, cleared],
+      [cleared, declared],
+    ]) {
+      const target = session('down', {
+        baseCommit: OTHER_SHA,
+        prs,
+      });
+      expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+      expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    }
+  });
 });

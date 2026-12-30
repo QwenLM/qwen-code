@@ -290,6 +290,73 @@ function isActivePrState(pr: DaemonSessionPrInfo): boolean {
   return state === undefined || state === 'open' || state === 'draft';
 }
 
+function declarationSnapshotKey(pr: DaemonSessionPrInfo): string {
+  const declared = exactDeclaredDependency(pr);
+  if (declared) return `exact:${declared.ownKey}->${declared.refKey}`;
+  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
+    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
+  }`;
+}
+
+function normalizedSnapshotBranch(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed ? trimmed.replace(/^origin\//, '') : '';
+}
+
+function sameDeliverySnapshot(
+  first: DaemonSessionPrInfo,
+  second: DaemonSessionPrInfo,
+): boolean {
+  if (
+    first.url !== second.url ||
+    first.source !== second.source ||
+    declarationSnapshotKey(first) !== declarationSnapshotKey(second) ||
+    (first.state ?? 'open') !== (second.state ?? 'open') ||
+    normalizedSnapshotBranch(first.headRefName) !==
+      normalizedSnapshotBranch(second.headRefName) ||
+    normalizedSnapshotBranch(first.baseRefName) !==
+      normalizedSnapshotBranch(second.baseRefName)
+  ) {
+    return false;
+  }
+  const firstActivity = first.activity;
+  const secondActivity = second.activity;
+  if (!firstActivity && !secondActivity) return true;
+  if (!firstActivity || !secondActivity) return false;
+  const firstSha =
+    typeof firstActivity.headSha === 'string'
+      ? firstActivity.headSha.trim().toLowerCase()
+      : '';
+  const secondSha =
+    typeof secondActivity.headSha === 'string'
+      ? secondActivity.headSha.trim().toLowerCase()
+      : '';
+  return (
+    firstSha === secondSha &&
+    firstActivity.checks === secondActivity.checks &&
+    firstActivity.reviewDecision === secondActivity.reviewDecision &&
+    firstActivity.mergeable === secondActivity.mergeable
+  );
+}
+
+function hasConflictingDeliverySnapshots(
+  session: DaemonSessionSummary,
+): boolean {
+  const byIdentity = new Map<string, DaemonSessionPrInfo[]>();
+  for (const pr of sessionPrs(session).filter(isDelivery)) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  for (const list of byIdentity.values()) {
+    const first = list[0]!;
+    if (list.some((pr) => !sameDeliverySnapshot(first, pr))) return true;
+  }
+  return false;
+}
+
 function explicitDeclarationPlan(
   session: DaemonSessionSummary,
   hasOwner: (refKey: string) => boolean,
@@ -297,6 +364,9 @@ function explicitDeclarationPlan(
   suppressBranch: boolean;
   validPrs: DaemonSessionPrInfo[];
 } {
+  if (hasConflictingDeliverySnapshots(session)) {
+    return { suppressBranch: true, validPrs: [] };
+  }
   const declaring = sessionPrs(session).filter(
     (pr) =>
       isDelivery(pr) &&

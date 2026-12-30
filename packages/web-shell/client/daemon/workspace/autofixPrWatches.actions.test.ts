@@ -467,5 +467,18 @@ describe('autofix-pr watch workspace actions', () => {
       partial: true,
       bindingsPartial: true,
     });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        links: [],
+        partial: true,
+        bindingsPartial: false,
+      }),
+    });
+    expect(await actions.listPrLinks!('/primary')).toMatchObject({
+      partial: true,
+      bindingsPartial: false,
+    });
   });
 });

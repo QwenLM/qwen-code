@@ -165,6 +165,48 @@ function branchBaseMatches(
   );
 }
 
+interface MatchedBinding {
+  pr?: StackPrInfo;
+  ambiguous: boolean;
+}
+
+function selectMatchedBinding(matched: StackPrInfo[]): MatchedBinding {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  for (const pr of matched) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  const candidates: StackPrInfo[] = [];
+  for (const list of byIdentity.values()) {
+    const first = list[0]!;
+    if (list.some((pr) => !samePrSnapshot(first, pr))) {
+      return { ambiguous: true };
+    }
+    candidates.push(first);
+  }
+  return {
+    pr: candidates.find(isActivePr) ?? candidates[0],
+    ambiguous: false,
+  };
+}
+
+function hasConflictingDeliverySnapshots(session: StackSession): boolean {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  for (const pr of deliveryPrs(session)) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  for (const list of byIdentity.values()) {
+    const first = list[0]!;
+    if (list.some((pr) => !samePrSnapshot(first, pr))) return true;
+  }
+  return false;
+}
+
 /**
  * The delivered binding of `candidate` whose head branch is `targetBase`. A
  * session may hold several delivered PRs — a merged one plus a newer open one —
@@ -176,9 +218,9 @@ function matchingUpstreamPr(
   candidate: StackSession,
   targetBase: string,
   targetRepo: string,
-): StackPrInfo | undefined {
+): MatchedBinding {
   const prs = sessionPrs(candidate);
-  let fallback: StackPrInfo | undefined;
+  const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
@@ -186,10 +228,9 @@ function matchingUpstreamPr(
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (prRepoKey(pr) !== targetRepo) continue;
-    if (isActivePr(pr)) return pr;
-    fallback ??= pr;
+    matched.push(pr);
   }
-  return fallback;
+  return selectMatchedBinding(matched);
 }
 
 interface UpstreamEdge {
@@ -260,20 +301,17 @@ function dependencyPr(
 function bindingForBranch(
   session: StackSession,
   branch: string,
-): StackPrInfo | undefined {
+): MatchedBinding {
   const prs = sessionPrs(session);
-  let fallback: StackPrInfo | undefined;
+  const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
     const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
-    if (shortBranchName(head) === branch) {
-      if (isActivePr(pr)) return pr;
-      fallback ??= pr;
-    }
+    if (shortBranchName(head) === branch) matched.push(pr);
   }
-  return fallback;
+  return selectMatchedBinding(matched);
 }
 
 /**
@@ -364,6 +402,7 @@ function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
 ): UpstreamEdge | null | undefined {
+  if (hasConflictingDeliverySnapshots(target)) return null;
   const allDeclaring = deliveryPrs(target).filter(
     (pr) =>
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
@@ -509,15 +548,22 @@ function resolveUpstreamEdge(
   ) {
     const shortBase = shortBranchName(targetBase);
     const byRef = candidates
-      .map((session) => ({
-        upstream: session,
-        matchedPr: matchingUpstreamPr(session, shortBase, targetRepo),
-      }))
-      .filter((edge) => edge.matchedPr !== undefined);
+      .map((session) => {
+        const match = matchingUpstreamPr(session, shortBase, targetRepo);
+        return {
+          upstream: session,
+          matchedPr: match.pr,
+          ambiguous: match.ambiguous,
+        };
+      })
+      .filter((edge) => edge.matchedPr !== undefined || edge.ambiguous);
     if (byRef.length > 0) {
-      return byRef.reduce((best, edge) =>
+      const selected = byRef.reduce((best, edge) =>
         edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
       );
+      return selected.ambiguous
+        ? { upstream: selected.upstream, dependencyAmbiguous: true }
+        : { upstream: selected.upstream, matchedPr: selected.matchedPr };
     }
   }
 
@@ -532,12 +578,12 @@ function resolveUpstreamEdge(
       // verdict degrades to `unknown` rather than borrowing the upstream's newest
       // open PR, which may sit on unrelated work.
       const base = baseBranch(target);
-      return {
-        upstream,
-        matchedPr: base
-          ? bindingForBranch(upstream, shortBranchName(base))
-          : undefined,
-      };
+      const match: MatchedBinding = base
+        ? bindingForBranch(upstream, shortBranchName(base))
+        : { ambiguous: false };
+      return match.ambiguous
+        ? { upstream, dependencyAmbiguous: true }
+        : { upstream, matchedPr: match.pr };
     }
   }
 
