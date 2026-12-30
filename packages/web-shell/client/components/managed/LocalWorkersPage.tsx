@@ -94,6 +94,7 @@ export function useLocalWorkersNavigation(
   return {
     close,
     leave,
+    open,
     page: open && available ? <LocalWorkersPage close={dismiss} /> : null,
     entry: available && (
       <Button
