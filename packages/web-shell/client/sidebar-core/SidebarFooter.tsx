@@ -50,7 +50,8 @@ export function useSidebarMoreExtra(content: ReactNode) {
   return {
     slot:
       container && visible ? <div className="contents" ref={attach} /> : null,
-    portal: container && createPortal(content, container),
+    // React treats a bare 0 as empty when updating a portal.
+    portal: container && createPortal(<>{content}</>, container),
   };
 }
 

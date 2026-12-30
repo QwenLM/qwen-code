@@ -469,6 +469,24 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     ).toBeNull();
   });
 
+  it('shows More and its zero count when moreExtra is the only content', async () => {
+    const { container } = mountSidebar({
+      canOpenSettings: true,
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: { items: ['settings'], slots: { moreExtra: () => 0 } },
+    });
+    await flushSidebar();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger!.click());
+    expect(
+      document.querySelector('[data-web-shell-more-section="extra"]')
+        ?.textContent,
+    ).toBe('0');
+  });
+
   it('tracks an optional host action as the only content of More', async () => {
     let setAllowed: (value: boolean) => void;
     function HostAction() {
