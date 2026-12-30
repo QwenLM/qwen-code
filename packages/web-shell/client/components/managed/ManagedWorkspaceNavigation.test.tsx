@@ -1107,13 +1107,12 @@ describe('Managed workspace navigation', () => {
     await render();
     await choose('Remove workspace');
     await act(async () => submit().click());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
     const removed = Array.from(document.querySelectorAll('button')).find(
       (element) => element.textContent === 'Removed workspaces',
     );
-    expect(document.activeElement).toBe(removed);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(removed);
+    });
   });
 
   it('scopes expansion preferences to the provider even for the same workspace ID', async () => {
