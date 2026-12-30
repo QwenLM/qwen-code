@@ -8109,6 +8109,7 @@ describe('loadCliConfig interactive', () => {
 
 describe('loadCliConfig approval mode', () => {
   const originalArgv = process.argv;
+  const originalIsTTY = process.stdin.isTTY;
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -8123,6 +8124,7 @@ describe('loadCliConfig approval mode', () => {
 
   afterEach(() => {
     process.argv = originalArgv;
+    process.stdin.isTTY = originalIsTTY;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -8133,6 +8135,33 @@ describe('loadCliConfig approval mode', () => {
     const config = await loadCliConfig({}, argv, undefined, []);
     expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
   });
+
+  it.each([
+    { name: 'piped stdin', sdkDefault: true },
+    { name: 'terminal stdin', tty: true },
+    { name: 'ACP', flag: '--acp' },
+    { name: 'a flag', flag: '--approval-mode=auto' },
+    { name: 'settings', fromSettings: true },
+  ])(
+    'preserves the CLI mode and eligibility for an SDK default with $name',
+    async ({ sdkDefault = false, tty = false, flag, fromSettings }) => {
+      process.stdin.isTTY = tty;
+      process.argv = [
+        'node',
+        'script.js',
+        '--input-format=stream-json',
+        '--output-format=stream-json',
+        ...(flag ? [flag] : []),
+      ];
+      const argv = await parseArguments();
+      const settings = fromSettings
+        ? { tools: { approvalMode: ApprovalMode.AUTO } }
+        : {};
+      const config = await loadCliConfig(settings, argv, undefined, []);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
+      expect(config.sdkMayChooseApprovalDefault).toBe(sdkDefault);
+    },
+  );
 
   it('should set PLAN approval mode when --approval-mode=plan', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'plan'];
