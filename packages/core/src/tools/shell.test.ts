@@ -492,16 +492,40 @@ describe('ShellTool', () => {
     );
   });
 
-  describe('internal runtime sandbox routing', () => {
+  describe.each(['sandbox', 'config', 'env'])('isolated via %s', (source) => {
+    const sandbox = source === 'sandbox';
+    const backend = sandbox ? mockExecuteSandbox : mockShellExecutionService;
+    const otherBackend = sandbox
+      ? mockShellExecutionService
+      : mockExecuteSandbox;
+
     beforeEach(() => {
-      mockConfig.getShellExecutionSandbox = vi.fn().mockReturnValue({
-        workspace: '/test/dir',
-        installation: '/install',
-        state: '/state',
-        filesystem: 'workspace-write',
-        network: 'closed',
+      if (source === 'env') {
+        vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const executionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: [],
+        failClosed: true,
+      } as const;
+      mockConfig.getShellExecutionConfig = () => ({
+        sessionRoot: '/test/session',
+        executionPolicy: source === 'config' ? executionPolicy : undefined,
       });
-      mockExecuteSandbox.mockResolvedValue({
+      if (sandbox) {
+        mockConfig.getShellExecutionSandbox = vi.fn().mockReturnValue({
+          workspace: '/test/dir',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        });
+      }
+      backend.mockResolvedValue({
         pid: 12345,
         result: Promise.resolve({
           ...shellResult({ output: 'confined' }),
@@ -510,7 +534,7 @@ describe('ShellTool', () => {
       });
     });
 
-    it('rejects a directory the sandbox will not admit at build time', () => {
+    it.runIf(sandbox)('rejects a directory outside the sandbox', () => {
       vi.mocked(assertShellSandboxCwd).mockImplementationOnce(() => {
         throw new Error('outside');
       });
@@ -530,10 +554,10 @@ describe('ShellTool', () => {
           .type,
       ).toBe('exec');
       await invocation.execute(new AbortController().signal);
-      expect(mockExecuteSandbox).toHaveBeenCalledOnce();
+      expect(backend).toHaveBeenCalledOnce();
       expect(mockFileSystemService.readTextFile).not.toHaveBeenCalled();
       expect(mockFileSystemService.writeTextFile).not.toHaveBeenCalled();
-      expect(mockShellExecutionService).not.toHaveBeenCalled();
+      expectNotCalled(otherBackend);
     });
 
     it('keeps Git/PR metadata subprocesses off the host', async () => {
@@ -554,13 +578,19 @@ describe('ShellTool', () => {
           new AbortController().signal,
         );
       }
-      expect(mockExecuteSandbox).toHaveBeenCalledTimes(3);
-      commands.forEach((command, i) =>
-        expect(mockExecuteSandbox.mock.calls[i][1].args).toEqual([
-          '-c',
-          command,
-        ]),
-      );
+      const { calls } = backend.mock;
+      expect(calls).toHaveLength(3);
+      commands.forEach((command, i) => {
+        if (sandbox) {
+          expect(calls[i][1].args).toEqual(['-c', command]);
+        } else {
+          expect(calls[i][0]).toBe(command);
+          expect(calls[i][5]).toMatchObject({
+            sessionRoot: '/test/session',
+            executionPolicy: { enabled: true },
+          });
+        }
+      });
       expectNotCalled(gitSpy, mockExecFile, fetchCurrentBranchPullRequest);
     });
 
@@ -570,15 +600,13 @@ describe('ShellTool', () => {
         on: vi.fn(),
         destroy,
       } as unknown as fs.WriteStream);
-      mockExecuteSandbox.mockRejectedValueOnce(
-        new Error('sandbox setup failed'),
-      );
+      backend.mockRejectedValueOnce(new Error('sandbox setup failed'));
       await expect(
         build('echo test', { is_background: true }).execute(
           new AbortController().signal,
         ),
       ).rejects.toThrow('sandbox setup failed');
-      expect(mockExecuteSandbox.mock.calls[0][4]).toBe(false);
+      expect(backend.mock.calls[0][4]).toBe(false);
       expect(destroy).toHaveBeenCalledOnce();
       expect(fs.rmSync).toHaveBeenCalledWith(
         expect.stringMatching(/\.output$/),
@@ -586,7 +614,7 @@ describe('ShellTool', () => {
           force: true,
         },
       );
-      expectNotCalled(registry.register, mockShellExecutionService);
+      expectNotCalled(registry.register, otherBackend);
     });
 
     it('uses a conservative permission default without host git probes', async () => {

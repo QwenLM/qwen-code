@@ -17,7 +17,7 @@ The T0.1 MySQL baseline on 8.4.6 measured the current `findArmed` query with 100
 
 ## 2. Design
 
-Add nullable `next_fire_at BIGINT UNSIGNED` to the V23 schedule projection and include it in the schedule scan index. It stores the next canonical UTC minute slot after the scanner's covered watermark, not business state. `NULL` means the hint has not been initialized or must be recomputed.
+Add nullable `next_fire_at BIGINT UNSIGNED` to the V24 schedule projection and include it in the schedule scan index. It stores the next canonical UTC minute slot after the scanner's covered watermark, not business state. `NULL` means the hint has not been initialized or must be recomputed.
 
 `findArmed(now, limit)` admits a row when its hint is null or no later than `now`, while retaining the existing live/enabled/unblocked/lease predicates. `findFiringSchedules` remains independent so disabled or retired definitions with an unresolved firing occurrence continue recovery.
 
@@ -52,7 +52,7 @@ The search covers a full 400-year Gregorian cycle, with one extra day for UTC of
 
 ## 5. Files and tests
 
-Production changes are limited to the V23 schema, schema projection, ledger contract/row mapper/query/store, `CronSlots`, and `AutomationScanner`. The public automation models and routes do not expose the internal hint.
+Production changes are limited to the V24 schema, schema projection, ledger contract/row mapper/query/store, `CronSlots`, and `AutomationScanner`. The public automation models and routes do not expose the internal hint.
 
 Add focused tests for:
 
@@ -66,7 +66,7 @@ Add focused tests for:
 
 ## 6. Schema policy
 
-Apply the additive V23 migration before enabling the updated scanner. V1 and its digest remain frozen. Existing rows start with a null hint and are initialized on scan. Drain old writers before enabling new scanners: old writers cannot invalidate a computed hint when a definition changes.
+Apply the additive V24 migration before enabling the updated scanner. V1 and its digest remain frozen. Existing rows start with a null hint and are initialized on scan. Drain old writers before enabling new scanners: old writers cannot invalidate a computed hint when a definition changes.
 
 ## 7. Acceptance criteria
 
