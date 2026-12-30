@@ -5569,6 +5569,8 @@ ${v?.facts ?? ''}`,
   'tool.status.failed': '失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': actionCount('ツール', '実行 '),
+  'toolGroup.issue.first': '最初の問題に移動',
+  'toolGroup.issue.timeout': (v) => `タイムアウト ${v?.count} 件`,
   'toolGroup.summary.nonShellFailed': (v) => `シェル以外の失敗: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
     `${v?.prefix ?? ''}${v?.count} ファイルで成功`,

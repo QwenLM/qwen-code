@@ -4563,6 +4563,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'tools.updating': 'جارٍ التحديث...',
   'tool.collapse': '▲ طي',
   'toolGroup.moreKinds': (v) => ` +${v?.['count'] ?? 0}`,
+  'toolGroup.issue.first': 'الانتقال إلى أول مشكلة',
+  'toolGroup.issue.timeout': (v) => `انتهت المهلة: ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `فشل خارج Shell: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
     `عدد الملفات الناجحة: ${v?.prefix ?? ''}${v?.count}`,

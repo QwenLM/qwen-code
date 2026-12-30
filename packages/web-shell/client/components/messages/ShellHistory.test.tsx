@@ -331,6 +331,24 @@ it('shows only failures until expanded and hides zero outcomes', () => {
   expect(outcomes()).toEqual(['1 failed']);
 });
 
+it('owns shell timeouts without duplicating the group action', () => {
+  const timedOut = { rawOutput: { ...result, outcome: 'timed_out' } };
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('a', 'test', timedOut),
+          shell('b', 'test', { status: 'failed' }),
+        ]}
+      />
+    </I18nProvider>,
+  );
+  expect(
+    div.querySelector('[aria-label*="first failed command"]')?.textContent,
+  ).toBe('1 failed · 1 timed out');
+  expect(div.textContent).not.toContain('Go to first issue');
+});
+
 it('pauses list follow before revealing the first failure', () => {
   const tools = [
     shell('a', 'sleep 10'),

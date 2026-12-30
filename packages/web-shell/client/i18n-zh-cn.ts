@@ -5349,6 +5349,8 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'toolGroup.issue.first': '定位首个异常',
+        'toolGroup.issue.timeout': (v) => `超时 ${v?.count}`,
         'toolGroup.summary.nonShellFailed': (v) =>
           `非 Shell 工具失败 ${v?.count}`,
         'toolGroup.summary.successfulFiles': (v) =>

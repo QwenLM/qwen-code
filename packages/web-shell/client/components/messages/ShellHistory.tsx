@@ -1,20 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ACPToolCall, ToolGroupMessage } from '../../adapters/types';
 import { useI18n } from '../../i18n';
-import { useToolRevealFollowPause } from '../../toolRevealContext';
 import { isShellResultDisplay } from '../../utils/shell-result-display';
 import { isShellToolName } from './toolFormatting';
 import styles from './ShellHistory.module.css';
 
-function outcome(tool: ACPToolCall) {
+export function shellOutcome(tool: ACPToolCall) {
   const result = isShellResultDisplay(tool.rawOutput)
     ? tool.rawOutput
     : undefined;
   if (tool.wasCancelled || result?.outcome === 'cancelled') return 'cancelled';
+  if (result?.outcome === 'timed_out') return 'timed_out';
   if (
     tool.status === 'failed' ||
     result?.outcome === 'failed' ||
-    result?.outcome === 'timed_out' ||
     result?.error ||
     result?.signal ||
     (result?.exitCode != null && result.exitCode !== 0)
@@ -93,6 +92,7 @@ export function projectShellHistory(
 ) {
   const counts = { succeeded: 0, failed: 0, cancelled: 0, unknown: 0 };
   let firstFailure: string | undefined;
+  let timedOut = 0;
   const breaks = new Set(thoughts?.map((thought) => thought.beforeToolCallId));
   const runs = new Map<number, Run>();
   const waits = new Map<number, Run>();
@@ -102,7 +102,9 @@ export function projectShellHistory(
       run = undefined;
       return;
     }
-    const state = outcome(tool);
+    const outcome = shellOutcome(tool);
+    if (outcome === 'timed_out') timedOut++;
+    const state = outcome === 'timed_out' ? 'failed' : outcome;
     counts[state]++;
     if (state === 'failed') firstFailure ??= tool.callId;
     const candidate = state === 'succeeded' && poll(tool);
@@ -151,7 +153,13 @@ export function projectShellHistory(
     });
   }
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
-  return { counts, firstFailure, renderRows, mixed: total !== tools.length };
+  return {
+    counts,
+    timedOut,
+    firstFailure,
+    renderRows,
+    mixed: total !== tools.length,
+  };
 }
 
 type History = ReturnType<typeof projectShellHistory>;
@@ -179,12 +187,20 @@ export function ShellHistory({
   reveal: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const pauseFollow = useToolRevealFollowPause();
   const { counts, firstFailure } = history;
   const total =
     counts.succeeded + counts.failed + counts.cancelled + counts.unknown;
   if (total < 2 || (!expanded && !counts.failed)) return null;
-  const failed = t('runningCommands.history.failed', { count: counts.failed });
+  const failed = [
+    counts.failed > history.timedOut &&
+      t('runningCommands.history.failed', {
+        count: counts.failed - history.timedOut,
+      }),
+    history.timedOut > 0 &&
+      t('toolGroup.issue.timeout', { count: history.timedOut }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <div className={expanded ? styles.summary : styles.compact}>
       {expanded && history.mixed && <span>{t('tasks.kind.shell')}</span>}
@@ -198,24 +214,7 @@ export function ShellHistory({
           type="button"
           className={styles.failure}
           aria-label={`${failed} · ${t('runningCommands.history.first')}`}
-          onClick={(event) => {
-            const group = event.currentTarget.parentElement?.parentElement;
-            pauseFollow?.();
-            reveal(firstFailure);
-            requestAnimationFrame(() => {
-              const target = Array.from(
-                group?.querySelectorAll<HTMLElement>(
-                  '[data-transcript-tool-call-id]',
-                ) ?? [],
-              ).find(
-                (row) => row.dataset.transcriptToolCallId === firstFailure,
-              );
-              target
-                ?.querySelector<HTMLElement>('[role="button"]')
-                ?.focus({ preventScroll: true });
-              target?.scrollIntoView({ block: 'center' });
-            });
-          }}
+          onClick={() => reveal(firstFailure)}
         >
           {failed}
         </button>

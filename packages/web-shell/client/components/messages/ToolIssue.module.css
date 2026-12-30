@@ -1,0 +1,24 @@
+.action {
+  display: block;
+  max-width: 100%;
+  min-height: 28px;
+  padding-inline-start: 22px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font-size: var(--web-shell-text-sm, 13px);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.action:hover,
+.action:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .action {
+    min-height: 44px;
+  }
+}
