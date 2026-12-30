@@ -282,15 +282,29 @@ function parsedUrlHasCredentials(url: string): boolean | undefined {
   }
 }
 
+function extractEmbeddedAuthorityUserinfo(suffix: string): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  const match = /^[\\/][\x00\t\r\n]*[\\/]([^\\/?#]*)@/.exec(suffix);
+  if (!match) return undefined;
+  const userinfo = match[1] ?? '';
+  return userinfo.length > 0 && userinfo !== ':' ? userinfo : undefined;
+}
+
 export function hasUrlCredentials(url: string): boolean {
   if (typeof url !== 'string') return false;
   const parsed = parsedUrlHasCredentials(url);
   if (parsed !== undefined) return parsed;
-  const [, , authority = ''] = URL_AUTHORITY_RE.exec(url) ?? [];
+  const [, prefix = '', authority = ''] = URL_AUTHORITY_RE.exec(url) ?? [];
   const at = authority.lastIndexOf('@');
-  if (at < 0) return false;
-  const userinfo = authority.slice(0, at);
-  return userinfo.length > 0 && userinfo !== ':';
+  if (at >= 0) {
+    const userinfo = authority.slice(0, at);
+    return userinfo.length > 0 && userinfo !== ':';
+  }
+  return (
+    extractEmbeddedAuthorityUserinfo(
+      url.slice(prefix.length + authority.length),
+    ) !== undefined
+  );
 }
 
 export function redactHookUrl(
@@ -350,8 +364,36 @@ export function redactHookUrl(
     return url;
   }
   if (at < 0) {
-    if (!hasCredentials) return url;
     const suffix = url.slice(prefix.length + authority.length);
+    if (hasCredentials === undefined) {
+      // When neither URL parser can decide, still fail closed if a malformed
+      // scheme/quoted wrapper hides an authority carrying literal userinfo.
+      const embeddedUserinfo = extractEmbeddedAuthorityUserinfo(suffix);
+      if (
+        embeddedUserinfo !== undefined &&
+        !URL_PLACEHOLDER_USERINFO_RE.test(embeddedUserinfo)
+      ) {
+        return REDACTED_URL_CREDENTIAL;
+      }
+      return url;
+    }
+    if (!hasCredentials) return url;
+    // A placeholder prefix that already supplies scheme and userinfo leaves
+    // `authority` as the literal host, with no literal credentials in `url`.
+    if (
+      url === config.url &&
+      hasEnvVarReferences(prefix) &&
+      !hasEnvVarReferences(authority) &&
+      !suffix.includes('@')
+    ) {
+      const expandedPrefix = interpolateHookUrl(prefix, allowedEnvVars);
+      if (
+        expandedPrefix.includes('@') &&
+        parsedUrlHasCredentials(`${expandedPrefix}h.invalid`) === true
+      ) {
+        return url;
+      }
+    }
     // Expansion can supply the separators, leaving no reliable userinfo span.
     if (suffix.includes('@') || hasEnvVarReferences(suffix)) {
       return REDACTED_URL_CREDENTIAL;
@@ -555,9 +597,7 @@ export function projectHookEntries(
       const originalMatcher =
         getHookOriginalText(entry, 'matcher') ??
         getHookOriginalText(entry.config, 'matcher');
-      const matcherExpanded =
-        originalMatcher !== undefined ||
-        (entry.matcher !== undefined && typeof entry.matcher !== 'string');
+      const matcherExpanded = originalMatcher !== undefined;
       const matcher =
         originalMatcher ??
         (typeof entry.matcher === 'string' && entry.matcher.length > 0

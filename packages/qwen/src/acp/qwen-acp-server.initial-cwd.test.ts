@@ -26,10 +26,16 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { AcpServer } from '@qwen-code/cli/acp';
 import {
+  Config,
+  getCwd,
+  getOriginalCwd,
   getSessionTranscriptPath,
   listSameRepoTranscriptSessions,
+  ModelTransportManager,
   resolveSameRepoTranscriptSession,
+  runWithShellSession,
 } from '@qwen-code/core';
+import { LoadedSettings, type MergedSettings } from '@qwen-code/resource';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   disposeCreatedQwenAcpServers,
@@ -218,11 +224,78 @@ describe('QwenAcpServer initialCwd (#22626)', () => {
     expect(liveConfig.storage.getProjectRoot()).toBe(workspaceDir);
     expect(liveConfig.getSessionArtifactProjectRoot()).toBe(workspaceDir);
     expect(liveConfig.refreshRuntimeWorkspaceServices).toHaveBeenCalledTimes(1);
+    expect(liveConfig.getFileHistoryManager().rebaseCwd).toHaveBeenCalledWith(
+      subDir,
+    );
     expect(response.sessionId).toBe(SESSION_ID);
     expect(response._meta).toEqual({
       existingKey: true,
       [SESSION_INITIAL_CWD_META_KEY]: subDir,
     });
+  });
+
+  it('relocates isolated shell cwd on a real Harness Config while keeping storage anchored to workspaceDir', async () => {
+    const emptyFile = () => ({ path: '', settings: {}, originalSettings: {} });
+    const loadedSettings = new LoadedSettings(
+      {
+        merge: (user, project, trusted, local, flag) =>
+          ({
+            ...user,
+            ...(trusted ? project : {}),
+            ...(trusted ? local : {}),
+            ...flag,
+          }) as MergedSettings,
+        runtimeValues: (value) => value,
+        normalizeOriginal: () => {},
+        resolveEnvironment: (value) => value,
+        normalizeDisplaySettings: () => {},
+        readFile: () => ({ settings: {}, originalSettings: {} }),
+      },
+      emptyFile(),
+      emptyFile(),
+      emptyFile(),
+      false,
+    );
+    const realConfig = new Config({
+      modelTransportManager: new ModelTransportManager([]),
+      loadedSettings,
+      cwd: workspaceDir,
+      embeddingModel: 'test-embedding',
+      targetDir: workspaceDir,
+      debugMode: false,
+      question: '',
+      userMemory: '',
+      sessionId: SESSION_ID,
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      acpMode: true,
+    });
+
+    const { server } = await initTrustedServer({
+      getLiveConfig: (id) => (id === SESSION_ID ? realConfig : undefined),
+    });
+    vi.spyOn(AcpServer.prototype, 'newSession').mockResolvedValue({
+      sessionId: SESSION_ID,
+    });
+
+    const response = await server.newSession({
+      cwd: workspaceDir,
+      mcpServers: [],
+      _meta: {
+        [SESSION_INITIAL_CWD_META_KEY]: {
+          path: subDir,
+          allowedRoots: [workspaceDir],
+        },
+      },
+    });
+
+    expect(response._meta?.[SESSION_INITIAL_CWD_META_KEY]).toBe(subDir);
+    expect(realConfig.getWorkingDir()).toBe(subDir);
+    expect(realConfig.getTargetDir()).toBe(subDir);
+    expect(runWithShellSession(realConfig, getCwd)).toBe(subDir);
+    expect(runWithShellSession(realConfig, getOriginalCwd)).toBe(subDir);
+    expect(realConfig.storage.getProjectRoot()).toBe(workspaceDir);
+    expect(realConfig.getSessionArtifactProjectRoot()).toBe(workspaceDir);
   });
 
   it('keeps transcripts restorable and listable in a non-git workspace after cold load without initialCwd', async () => {
@@ -367,6 +440,9 @@ describe('QwenAcpServer initialCwd (#22626)', () => {
     );
     expect(liveConfig.getWorkingDir()).toBe(subDir);
     expect(liveConfig.getSessionArtifactProjectRoot()).toBe(workspaceDir);
+    expect(liveConfig.getFileHistoryManager().rebaseCwd).toHaveBeenCalledWith(
+      subDir,
+    );
     expect(loadRes._meta?.[SESSION_INITIAL_CWD_META_KEY]).toBe(subDir);
 
     liveConfig = makeFakeLiveConfig(workspaceDir);
@@ -387,6 +463,9 @@ describe('QwenAcpServer initialCwd (#22626)', () => {
     );
     expect(liveConfig.getWorkingDir()).toBe(subDir);
     expect(liveConfig.getSessionArtifactProjectRoot()).toBe(workspaceDir);
+    expect(liveConfig.getFileHistoryManager().rebaseCwd).toHaveBeenCalledWith(
+      subDir,
+    );
     expect(resumeRes._meta?.[SESSION_INITIAL_CWD_META_KEY]).toBe(subDir);
   });
 
@@ -620,6 +699,54 @@ describe('QwenAcpServer initialCwd (#22626)', () => {
         data: { errorKind: 'containment_violation', path: outsideDir },
       });
     }
+  });
+
+  it('skips containment when allowedRoots is omitted while still enforcing folder trust', async () => {
+    const liveConfig = makeFakeLiveConfig(workspaceDir);
+    const { server } = await initTrustedServer({
+      getLiveConfig: (id) => (id === SESSION_ID ? liveConfig : undefined),
+    });
+    vi.spyOn(AcpServer.prototype, 'newSession').mockResolvedValue({
+      sessionId: SESSION_ID,
+    });
+
+    // Folder trust disabled by default -> omitting allowedRoots allows outsideDir.
+    const accepted = await server.newSession({
+      cwd: workspaceDir,
+      mcpServers: [],
+      _meta: {
+        [SESSION_INITIAL_CWD_META_KEY]: { path: outsideDir },
+      },
+    });
+    expect(liveConfig.getWorkingDir()).toBe(outsideDir);
+    expect(accepted._meta?.[SESSION_INITIAL_CWD_META_KEY]).toBe(outsideDir);
+
+    // Enabling folder trust with outsideDir untrusted rejects even without allowedRoots.
+    const qwenDir = path.join(process.env['HOME']!, '.qwen');
+    await mkdir(qwenDir, { recursive: true });
+    await writeFile(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+      'utf8',
+    );
+    await writeFile(
+      path.join(qwenDir, 'trustedFolders.json'),
+      JSON.stringify({ [outsideDir]: 'DO_NOT_TRUST' }),
+      'utf8',
+    );
+
+    await expect(
+      server.newSession({
+        cwd: workspaceDir,
+        mcpServers: [],
+        _meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: { path: outsideDir },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: -32001,
+      data: { errorKind: 'directory_not_trusted', path: outsideDir },
+    });
   });
 
   it('rejects untrusted target directories with directory_not_trusted (-32001) when folder trust is enabled', async () => {
