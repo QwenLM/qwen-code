@@ -2429,7 +2429,7 @@ describe('HookRunner', () => {
             failClosed: true,
           },
         }),
-      } as unknown as Config;
+      } as unknown as ConstructorParameters<typeof HookRunner>[1];
 
       const runner = new HookRunner([], mockConfig);
       mockSpawn.mockClear();

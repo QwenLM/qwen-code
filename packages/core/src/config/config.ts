@@ -8080,6 +8080,18 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    if (
+      this.shellExecutionConfig.executionPolicy?.sessionRoot &&
+      this.shellExecutionConfig.executionPolicy.sessionRoot === oldDir
+    ) {
+      this.shellExecutionConfig = {
+        ...this.shellExecutionConfig,
+        executionPolicy: Object.freeze({
+          ...this.shellExecutionConfig.executionPolicy,
+          sessionRoot: expected,
+        }),
+      };
+    }
     const recorder = this.chatRecordingService;
     if (
       recorder &&
