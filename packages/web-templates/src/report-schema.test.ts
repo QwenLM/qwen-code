@@ -160,7 +160,7 @@ describe('analysis report', () => {
         { ...text, text: payload },
         {
           ...table,
-          scope: { ...table.scope, selection: payload },
+          scope: { ...table.scope, sourceType: payload, selection: payload },
           columns: [{ key: 'a', label: payload }, table.columns[1]],
           rows: [[payload, null]],
         },
@@ -169,7 +169,7 @@ describe('analysis report', () => {
       description: payload,
       title: payload,
     });
-    expect(html.split('&lt;script&gt;&amp;&quot;&#39;')).toHaveLength(10);
+    expect(html.split('&lt;script&gt;&amp;&quot;&#39;')).toHaveLength(11);
     expect(html).not.toContain('<script');
     for (const rule of [
       "default-src 'none'",
@@ -224,6 +224,32 @@ describe('analysis report', () => {
     reject({ ...report(), blocks: [{ ...chart(), scope: null }] });
   });
 
+  it('requires a visible label for every column', () => {
+    const columns = [{ key: 'private-key', label: ' ' }, table.columns[1]];
+    reject(report([{ ...table, columns }]));
+  });
+
+  it('requires alternative text for charts', () => {
+    reject(report([{ ...chart(), alt: ' ' }]));
+  });
+
+  it('locates oversized cells by block, row and column', () => {
+    const rows = [
+      ['a', 'b'],
+      ['c', 'd'],
+      ['界'.repeat(4000), 'e'],
+    ];
+    const doc = report([text, { ...grid(3, 2), rows }]);
+    expect(renderReportHtml(doc)).toContain(`<td>${rows[2][0]}</td>`);
+    rows[2][0] += 'x';
+    expect(() => renderReportHtml(doc)).toThrowError(
+      expect.objectContaining({
+        code: 'capacity-exceeded',
+        message: expect.stringContaining('block 2, row 3, column 1'),
+      }),
+    );
+  });
+
   it('counts Unicode code points and accepts exactly 30 blocks', () => {
     const blocks = Array.from({ length: 30 }, (_, i) => ({
       ...text,
@@ -259,6 +285,27 @@ describe('analysis report', () => {
     expect(renderReportHtml(report([chart(valid)]))).toContain('<img');
     for (const gap of [palette, chunk('tEXt', Buffer.from('Title\0test'))]) {
       const bad = Buffer.concat([signature, header, empty, gap, data, end]);
+      reject(report([chart(bad)]), 'invalid-image');
+    }
+  });
+
+  it('requires a palette for indexed PNGs', () => {
+    const [signature, header, , end] = pngParts();
+    const fields = header.subarray(8, -4);
+    fields[9] = 3;
+    const indexed = chunk('IHDR', fields);
+    const palette = chunk('PLTE', Buffer.alloc(3));
+    const data = chunk('IDAT', deflateSync(Buffer.alloc(2)));
+    const valid = Buffer.concat([signature, indexed, palette, data, end]);
+    expect(renderReportHtml(report([chart(valid)]))).toContain('<img');
+    const bad = Buffer.concat([signature, indexed, data, end]);
+    reject(report([chart(bad)]), 'invalid-image');
+  });
+
+  it('rejects animation chunks even with valid CRCs', () => {
+    const [signature, header, data, end] = pngParts();
+    for (const name of ['acTL', 'fcTL', 'fdAT']) {
+      const bad = Buffer.concat([signature, header, chunk(name), data, end]);
       reject(report([chart(bad)]), 'invalid-image');
     }
   });

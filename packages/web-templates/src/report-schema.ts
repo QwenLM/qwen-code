@@ -291,7 +291,10 @@ function validatePng(uri: unknown): void {
   invalidImage();
 }
 
-function validateTable(block: Record<string, unknown>): void {
+function validateTable(
+  block: Record<string, unknown>,
+  blockNumber: number,
+): void {
   const { columns, rows, scope } = block;
   validateScope(scope);
   if (!Array.isArray(columns) || !columns.length || !Array.isArray(rows))
@@ -308,15 +311,20 @@ function validateTable(block: Record<string, unknown>): void {
     if (!isRecord(column) || !exactKeys(column, ['key', 'label']))
       invalid('column');
     text(column.key, 'column.key', true);
-    text(column.label, 'column.label');
+    text(column.label, 'column.label', true);
     if (keys.has(column.key)) invalid('duplicate column key');
     keys.add(column.key);
   }
-  for (const row of rows) {
+  for (const [rowIndex, row] of rows.entries()) {
     if (!Array.isArray(row) || row.length !== columns.length)
       invalid('row width');
-    for (const cell of row) {
-      if (cell !== null && !Number.isFinite(cell)) text(cell, 'cell');
+    for (const [columnIndex, cell] of row.entries()) {
+      if (cell !== null && !Number.isFinite(cell)) {
+        text(
+          cell,
+          `block ${blockNumber}, row ${rowIndex + 1}, column ${columnIndex + 1}`,
+        );
+      }
     }
   }
 }
@@ -365,7 +373,7 @@ export function assertReportDocument(value: unknown): ReportDocumentV1 {
     'draft bytes',
   );
   const ids = new Set<string>();
-  for (const block of value.blocks) {
+  for (const [blockIndex, block] of value.blocks.entries()) {
     if (
       !isRecord(block) ||
       !('id' in block) ||
@@ -387,7 +395,7 @@ export function assertReportDocument(value: unknown): ReportDocumentV1 {
       case 'table':
         if (!exactKeys(block, [...base, 'scope', 'columns', 'rows']))
           invalid('table');
-        validateTable(block);
+        validateTable(block, blockIndex + 1);
         break;
       case 'chart':
         if (
@@ -398,7 +406,7 @@ export function assertReportDocument(value: unknown): ReportDocumentV1 {
         )
           invalid('chart');
         validateScope(block.scope);
-        text(block.alt, 'alt');
+        text(block.alt, 'alt', true);
         validatePng(block.image.dataUri);
         break;
       default:

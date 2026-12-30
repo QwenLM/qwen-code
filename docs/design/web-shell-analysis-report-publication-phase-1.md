@@ -26,7 +26,9 @@ Keep one `schemaVersion: 1` draft per session with `id`, `revision`, title, desc
 
 Record source kind, selection or filter scope, capture time, captured dimensions, known available dimensions, sampling and truncation per data block. Show scope on each block, mark unknown totals and never present returned results or samples as the full dataset.
 
-Proposed limits: 30 blocks, 100 rows × 20 columns per table, 4,000 characters per text block, 512 KiB per image, 5 MiB per draft and 8 MiB per HTML document. Respect lower host limits. Reject excess explicitly rather than silently clipping.
+Require a nonblank display label for each column and nonblank alternative text for each chart. Keep column keys out of the HTML. Display missing cells as `∅ NULL` and leave empty strings blank.
+
+Limit each report to 30 blocks, each table to 100 rows × 20 columns and each text field to 4,000 Unicode code points, including individual string cells and metadata. PNG images have a separate 512 KiB limit per image before base64 encoding. Limit drafts to 5 MiB and rendered HTML to 8 MiB. Respect lower host limits. Reject excess explicitly without clipping. For an oversized cell, identify the block, row and column, counting each from 1.
 
 ## Session API and isolation
 
