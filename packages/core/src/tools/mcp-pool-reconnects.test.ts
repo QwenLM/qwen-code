@@ -25,6 +25,21 @@ import type { ConnectionId } from './mcp-pool-events.js';
 import { McpPoolReconnects, SETTLED_AFTER_MS } from './mcp-pool-reconnects.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 
+const warnReconnect = vi.hoisted(() => vi.fn());
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return tag === 'McpPool:Reconnects'
+        ? { ...logger, warn: warnReconnect }
+        : logger;
+    },
+  };
+});
+
 const ID = 'srv::1' as ConnectionId;
 const HTTP = defaultPoolEntryOptions('http');
 const STDIO = defaultPoolEntryOptions('stdio');
@@ -89,6 +104,45 @@ describe('McpPoolReconnects', () => {
     expect(at).toEqual([5, 10, 15]);
     expect(pending.waiting).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops trying a local server when a late connection fails during its last timed attempt', async () => {
+    warnReconnect.mockClear();
+    const recovering = session(async (owner) => {
+      if (now() < 11) return down();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await up(owner);
+    });
+    wait(recovering.connect, 'recovering', STDIO);
+    await vi.advanceTimersByTimeAsync(11_000);
+
+    reconnects.connected(ID);
+    const late = session(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      await down();
+    });
+    const latePending = wait(late.connect, 'late', STDIO);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const leader = session(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await down();
+    });
+    const leaderPending = wait(leader.connect, 'leader', STDIO);
+    const other = session(down);
+    const otherPending = wait(other.connect, 'other', STDIO);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(recovering.at).toEqual([5, 10, 11]);
+    expect(late.at).toEqual([12]);
+    expect(leader.at).toEqual([17]);
+    expect(other.at).toEqual([]);
+    expect(latePending.waiting).toBe(false);
+    expect(leaderPending.waiting).toBe(false);
+    expect(otherPending.waiting).toBe(false);
+    expect(warnReconnect.mock.calls).toEqual([
+      [`Gave up on ${ID} after 3 attempts.`],
+    ]);
   });
 
   it('lets one session try while the server is down, and the others follow at once', async () => {

@@ -248,6 +248,12 @@ export class McpPoolReconnects {
     waiter: Waiter,
     kind: 'original' | 'late' | 'retry',
   ): void {
+    if (
+      kind === 'retry' &&
+      lost.attempts >= lost.backoff.maxReconnectAttempts
+    ) {
+      return;
+    }
     const joinedDuring = kind === 'original' ? null : lost.attempts;
     if (joinedDuring === null) this.clearTimer(lost);
     lost.followers.set(waiter, kind === 'retry' ? kind : joinedDuring);
