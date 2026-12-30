@@ -296,10 +296,11 @@ class RuntimeStageStoreTest {
         // Reserved terminal slot ALWAYS admits terminal even above the Session hard cap!
         StageOutcome terminalAtCap = stageStore.stageBatch(new StageBatchRequest(
                 claim, TENANT, WORKSPACE, session, callId,
-                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "cancelled", true))));
+                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "error", true))));
         assertThat(terminalAtCap.stagedThrough()).isEqualTo(3L);
         assertThat(terminalAtCap.terminalSettled()).isTrue();
-        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("cancelled");
+        // A requested stop keeps the status that the Worker wrote to the output manifest.
+        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("error");
     }
 
     @Test

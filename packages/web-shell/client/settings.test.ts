@@ -339,6 +339,7 @@ describe('settings presentation aliases', () => {
       'setting:scheduled-tasks': 'experimental.cron',
       'setting:session-writer-lease': 'experimental.sessionWriterLease',
       'setting:agent-team': 'experimental.agentTeam',
+      'setting:swarm': 'experimental.swarm',
       'setting:agent-collaboration': 'experimental.agentCollaboration',
       'setting:omni-media-delivery': 'omni.enabled',
       'setting:artifacts': 'experimental.artifact',

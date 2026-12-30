@@ -171,7 +171,10 @@ export async function runFleet(
           error?.message,
         );
       else if (!error.pending)
-        console.error('fleet: cleanup deferred by budget cooldown');
+        console.error(
+          'fleet: cleanup deferred by budget cooldown',
+          error?.message,
+        );
       manager = newManager();
     } finally {
       signal.removeEventListener('abort', stopCleanup);

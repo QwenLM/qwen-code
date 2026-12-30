@@ -627,6 +627,43 @@ test('a stalled health check does not let a required layer sample expire', async
   await cycle;
 });
 
+test('a backward wall-clock step does not suppress the layer scan cadence', async (t) => {
+  const f = await fixture(t, 'soft');
+  let storageTime = 1000;
+  let wall = 1_000_000;
+  let layerTick;
+  t.mock.method(Date, 'now', () => wall);
+  const scanned = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => storageTime,
+    layerTimer(callback) {
+      layerTick = callback;
+      return () => {};
+    },
+    async command(program, args, options) {
+      if (program === 'du') scanned.resolve();
+      return f.deps.command(program, args, options);
+    },
+    sleep: () => new Promise(() => {}),
+  });
+  const cycle = manager.cycle(1);
+  await scanned.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  wall -= 20000;
+  storageTime += 11001;
+  layerTick();
+  await new Promise((resolve) => setImmediate(resolve));
+  storageTime += 5000;
+  layerTick();
+  const report = await manager.storageReport();
+  assert.equal(report.risk, 'none');
+  assert.equal(f.deps.storage.blocked, undefined);
+  f.probe.exit.resolve('0');
+  await cycle;
+});
+
 test('first required sample in validity is unknown; expiry latches sampling and blocks replenishment', async (t) => {
   const f = await fixture(t, 'soft');
   f.config.slots = 2;
