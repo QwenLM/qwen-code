@@ -1120,14 +1120,26 @@ export async function evaluateAutoMode(
     return { via: 'fallback', reason: input.skipClassifierReason };
   }
 
-  const result: ClassifierResult = await classifyAction({
-    toolName: input.ctx.toolName,
-    toolParams: input.toolParams,
-    messages: input.messages,
-    trustedUserAnswers: input.trustedUserAnswers,
-    config: input.config,
-    signal: input.signal,
-  });
+  input.signal.throwIfAborted();
+  const classify = () =>
+    classifyAction({
+      toolName: input.ctx.toolName,
+      toolParams: input.toolParams,
+      messages: input.messages,
+      trustedUserAnswers: input.trustedUserAnswers,
+      config: input.config,
+      signal: input.signal,
+    });
+  const health = input.config.getClassifierHealth?.();
+  const result = await (health ? health.review(classify) : classify());
+  input.signal.throwIfAborted();
+  if (!result) {
+    return {
+      via: 'fallback',
+      reason: 'classifier_unavailable',
+      message: formatAutoModeMessage('classifier_unavailable'),
+    };
+  }
 
   return {
     via: 'classifier',

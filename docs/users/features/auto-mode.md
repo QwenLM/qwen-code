@@ -277,14 +277,18 @@ Auto Mode protects you from getting stuck:
   falls back to the standard manual-approval prompt. This catches the case
   where the agent keeps trying minor variants of a forbidden command, or keeps
   re-issuing a command the destructive guard refuses.
-- After **2 consecutive unavailable** results (classifier API failures),
-  later calls skip the known-broken classifier and go directly to manual
-  approval. The first unavailable result already asks; the threshold avoids
-  repeatedly waiting for classifier retries.
+- After **two consecutive classifier service failures**, actions that need the
+  classifier go straight to manual approval for **30 seconds**, even if you
+  choose **Allow once** each time. Cancellation, oversized conversations and
+  local prompt errors don't count as service failures.
+- After the pause, the next eligible action uses the normal classifier. Other
+  actions needing classification still ask while that review runs. A valid
+  decision (including a block) restores normal reviews. Another service failure
+  doubles the pause up to five minutes. There are no background checks.
 
-The session stays in Auto Mode unless you explicitly select the switch option.
-Only the fallback call goes through manual approval. The counters reset when
-you approve the fallback call or switch modes.
+The pause applies only to the current session and model configuration. Switching
+approval modes resets it. Existing manual approval rules and denial limits still
+apply; the pause never authorizes an action.
 
 If you find yourself constantly hitting fallback, the most likely causes
 are an outage on the classifier API or hints that need tuning. Switch to
@@ -326,9 +330,8 @@ While diagnosing, switch back to Default Mode: `/approval-mode default`.
 
 **"Falling back to manual approval"**
 
-You've hit either the 3-consecutive-block or 2-consecutive-unavailable
-guard. Approve or reject the prompt as you normally would. After one
-approved fallback the consecutive counter resets.
+Approve or reject the prompt as you normally would. Approving a fallback
+resets the consecutive denial counters, but doesn't end a service pause.
 
 **The classifier sees sensitive data in my prompts**
 
