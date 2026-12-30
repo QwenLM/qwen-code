@@ -22,7 +22,10 @@ import {
 import { acquireMcpOAuthRefreshLock } from './oauth-file-lock.js';
 import { MCPOAuthProvider } from './oauth-provider.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
-import { SilentMcpOAuthClientProvider } from './silent-oauth-client-provider.js';
+import {
+  McpOAuthRefreshUnavailableError,
+  SilentMcpOAuthClientProvider,
+} from './silent-oauth-client-provider.js';
 
 describe('MCPOAuthProvider refresh credential safety and lock degradation', () => {
   let tempQwenHome: string;
@@ -162,7 +165,7 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     expect(await storage.getCredentials('revoked-server')).toBeNull();
   });
 
-  it('degrades to null when the lock directory is unusable instead of rejecting', async () => {
+  it('keeps the login retryable when the lock directory is unusable', async () => {
     const storage = new MCPOAuthTokenStorage();
     const tokenServer = await startHttpServer(async (req, res) => {
       await readBody(req);
@@ -197,20 +200,19 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
       provider.getValidToken('locked-out-server', { clientId: 'lo-client' }),
     ]);
     expect(results).toEqual([null, null]);
-    // Credentials must survive an infrastructure problem.
-    expect(
-      (await storage.getCredentials('locked-out-server'))?.token.refreshToken,
-    ).toBe('rt-keep');
-
-    // The runtime provider must see "no token", not a raw filesystem rejection.
     const silent = new SilentMcpOAuthClientProvider({
       serverName: 'locked-out-server',
       mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
       tokenStorage: storage,
       oauthProvider: provider,
     });
-    await expect(silent.tokens()).resolves.toBeUndefined();
-    await expect(silent.token()).resolves.toBeUndefined();
+    await expect(silent.tokens()).rejects.toBeInstanceOf(
+      McpOAuthRefreshUnavailableError,
+    );
+    await expect(silent.token()).rejects.toMatchObject({ retryable: true });
+    expect(
+      (await storage.getCredentials('locked-out-server'))?.token.refreshToken,
+    ).toBe('rt-keep');
   });
 
   it('returns a peer token written during lock contention instead of throwing', async () => {
