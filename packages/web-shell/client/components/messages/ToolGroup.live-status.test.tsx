@@ -84,8 +84,48 @@ it.each([undefined, NaN, Infinity, -1, 0, 20_000])(
     const button = render([{ ...read, startTime }]);
     expect(button.textContent).toContain('Running');
     expect(button.querySelector('time')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it.each([
+  { wasCancelled: true },
+  { endTime: 9000 },
+  { toolName: 'Shell', args: { run_in_background: true } },
+  { executionMode: 'background' },
+] as Partial<ACPToolCall>[])(
+  'keeps the sole foreground timer beside %o',
+  (override) => {
+    const button = render(
+      [{ ...read, callId: 'other', ...override }, read],
+      true,
+    );
+    expect(button.textContent).toContain('Running ReadFile');
+    expect(button.querySelector('time')?.textContent).toBe('8s');
+  },
+);
+
+it.each(['Shell', 'ask_user_question_async'])(
+  'does not claim pending %s is running',
+  (toolName) => {
+    const button = render([{ ...read, toolName, status: 'pending' }], true);
+    expect(button.textContent).toContain('Waiting');
+    expect(button.textContent).not.toContain('Running');
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it('labels an all-pending group without timing it', () => {
+  const pending = { ...read, status: 'pending' as const };
+  const button = render([
+    pending,
+    { ...pending, callId: 'b', args: { file_path: 'b.ts' } },
+  ]);
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).toContain('sample.ts');
+  expect(button.textContent).toContain('b.ts');
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it.each([
   { wasCancelled: true },
@@ -115,6 +155,10 @@ it('keeps the semantic MCP verb once and stops summary timing on expansion', () 
   const button = render([{ ...tool, status: 'pending' }]);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).not.toContain('Clicking');
+  expect(button.textContent).toContain('browser.click');
+  expect(button.textContent).not.toContain('mcp__');
+  render([{ ...tool, status: 'pending', args: { title: 'Select item' } }]);
+  expect(button.textContent).toContain('Select item');
   render([tool]);
   expect(button.textContent).toContain('Clicking page element');
   expect(button.textContent).not.toContain('Running');

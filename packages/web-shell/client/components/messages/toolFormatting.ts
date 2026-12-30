@@ -476,6 +476,18 @@ function getMcpToolPhase(tool: ACPToolCall): McpToolPhase {
   return 'completed';
 }
 
+export function pendingMcpAction(tool: ACPToolCall): string | undefined {
+  if (tool.toolName === GENERATED_UI_TOOL_NAME) return undefined;
+  const parsed = parseMcpToolName(tool.toolName);
+  if (!parsed) return undefined;
+  const { title, description } = tool.args ?? {};
+  return (
+    (typeof title === 'string' && normalizeSingleLine(title)) ||
+    (typeof description === 'string' && normalizeSingleLine(description)) ||
+    extractServerAndToolLabel(tool, parsed)
+  );
+}
+
 export function formatMcpToolSummary(
   tool: ACPToolCall,
   t: (key: string, vars?: Record<string, string | number>) => string,

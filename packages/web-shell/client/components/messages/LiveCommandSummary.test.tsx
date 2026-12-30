@@ -292,9 +292,9 @@ it('preserves mixed tools, pending approval and background launchers', () => {
   });
   expect(mixed.textContent).toContain('index.ts');
   expect(mixed.textContent).not.toContain('Waiting');
-  expect(render({ ...wait, status: 'pending' }).textContent).not.toContain(
-    'Waiting',
-  );
+  const pending = render({ ...wait, status: 'pending' });
+  expect(pending.textContent).toContain('Waiting');
+  expect(pending.querySelector('time')).toBeNull();
   expect(
     render({ ...wait, args: { ...wait.args, is_background: true } })
       .textContent,

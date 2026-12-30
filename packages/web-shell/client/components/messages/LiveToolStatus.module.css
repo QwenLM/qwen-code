@@ -8,6 +8,12 @@
   flex: none;
 }
 
+.actions {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .elapsed {
   flex: none;
   font-size: var(--web-shell-text-sm, 13px);
