@@ -32,19 +32,19 @@ describe('createTranscriptPageReader', () => {
     return shouldFinalizeDangling!();
   }
 
-  it('does not finalize while the child reports an active turn', async () => {
-    expect(await sampleFinalize({ hasActiveTurn: true })).toBe(false);
-  });
-
-  it('does not finalize while a prompt or background turn is active', async () => {
+  // The bridge summary carries promptActive / goalTurnActive / backgroundTurn
+  // only; it has no Session-level hasActiveTurn field, so that signal cannot
+  // suppress finalize on this path.
+  it('does not finalize while a prompt, goal or background turn is active', async () => {
     expect(await sampleFinalize({ promptActive: true })).toBe(false);
+    expect(await sampleFinalize({ goalTurnActive: true })).toBe(false);
     expect(await sampleFinalize({ backgroundTurn: { turnId: 't' } })).toBe(
       false,
     );
   });
 
   it('finalizes when no turn source is active', async () => {
-    expect(await sampleFinalize({ hasActiveTurn: false })).toBe(true);
+    expect(await sampleFinalize({})).toBe(true);
     expect(await sampleFinalize(undefined)).toBe(true);
   });
 });
