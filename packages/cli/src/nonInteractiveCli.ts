@@ -3695,7 +3695,13 @@ export async function runNonInteractive(
                 );
               });
             await new Promise<void>((resolve, reject) => {
-              let queuePoll: ReturnType<typeof setInterval> | undefined;
+              // Background work can end long before the next job fires.
+              // Monitor events alone still wait for it.
+              const queuePoll = setInterval(() => {
+                if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
+                  drainLocalQueue().then(checkCronDone, onDrainError);
+                }
+              }, 100);
               const stopScheduler = () => {
                 clearInterval(queuePoll);
                 scheduler.setJobCancelledListener?.(null);
@@ -3771,13 +3777,6 @@ export async function runNonInteractive(
                 }
                 checkCronDone();
               });
-              // Background work can end long before the next job fires.
-              // Monitor events alone still wait for it.
-              queuePoll = setInterval(() => {
-                if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
-                  drainLocalQueue().then(checkCronDone, onDrainError);
-                }
-              }, 100);
               scheduler.start((job: CronJob) => {
                 // A bare loop sentinel can't expand in a headless run, so the
                 // tick is skipped. skipHeadlessLoopSentinel also deletes a
