@@ -21,6 +21,7 @@ import {
   useSubagentDetailHost,
   type SubagentResolutionMetrics,
 } from './SubagentOverviewBar';
+import { agentSkillCalls } from '../../adapters/agentSkillCalls';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
@@ -159,7 +160,19 @@ function SubagentDetailContent({
   onOpenSubagent?: OpenSubagentDetails;
   onError?: (error: unknown, fallback: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const requestedSkills = useMemo(
+    () => [...new Set(agentSkillCalls(rootTool).map(({ skill }) => skill))],
+    [rootTool],
+  );
+  const requestsLabel = {
+    en: 'Recorded skill requests',
+    'zh-CN': '已记录的技能调用请求',
+    'zh-TW': '已記錄的技能呼叫請求',
+    ja: '記録されたスキル呼び出しリクエスト',
+    ru: 'Записанные запросы на вызов навыков',
+    ar: 'طلبات استدعاء المهارات المسجلة',
+  }[language];
   const connection = useConnection();
   const actions = useActions();
   const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot();
@@ -344,6 +357,17 @@ function SubagentDetailContent({
             )}
           </TaskStatusActions>
         </div>
+        {requestedSkills.length > 0 && (
+          <section className={styles.skillRequests} aria-label={requestsLabel}>
+            {requestsLabel}:{' '}
+            {requestedSkills.map((skill, index) => (
+              <span key={skill}>
+                {index > 0 && ' · '}
+                <bdi>{skill}</bdi>
+              </span>
+            ))}
+          </section>
+        )}
         {stopError && <div className={styles.stopError}>{stopError}</div>}
       </div>
       <SubagentOverviewBar
