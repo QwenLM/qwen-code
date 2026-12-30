@@ -223,6 +223,28 @@ describe('diagnoseAutoModeConfig', () => {
     ]);
   });
 
+  it('sanitizes endpoint-pinned configuredModel baseUrls before returning diagnostics', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        authType: AuthType.USE_OPENAI,
+        autoMode: {
+          classifier: {
+            stage1Model:
+              'openai:local-fast\0https://user:secret@pin.example.com/v1?api_key=leak#frag',
+          },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1.configuredModel).toBe(
+      'openai:local-fast\0https://pin.example.com/v1',
+    );
+    expect(JSON.stringify(report)).not.toContain('secret');
+    expect(JSON.stringify(report)).not.toContain('leak');
+  });
+
   it('warns when stage 1 resolves to the main model so timeout fallback is disabled', () => {
     const config = makeMockConfig({
       model: 'qwen-max',

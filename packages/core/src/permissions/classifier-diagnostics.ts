@@ -350,7 +350,7 @@ function resolveRouteSummary(
     return {
       summary: {
         ...(selection.configuredModel !== undefined && {
-          configuredModel: selection.configuredModel,
+          configuredModel: sanitizeConfiguredModel(selection.configuredModel),
         }),
         effectiveModel: selection.effectiveModel,
         source: selection.source,
@@ -427,7 +427,7 @@ function resolveRouteSummary(
   return {
     summary: {
       ...(selection.configuredModel !== undefined && {
-        configuredModel: selection.configuredModel,
+        configuredModel: sanitizeConfiguredModel(selection.configuredModel),
       }),
       effectiveModel: selection.effectiveModel,
       modelId,
@@ -1044,6 +1044,15 @@ function getSpelledAuthType(modelPart: string): AuthType | undefined {
   if (colonIndex === -1) return undefined;
   const candidate = modelPart.slice(0, colonIndex).trim();
   return KNOWN_AUTH_TYPES.has(candidate) ? (candidate as AuthType) : undefined;
+}
+
+function sanitizeConfiguredModel(raw: string): string {
+  const { model, baseUrl } = splitModelEndpointPin(raw);
+  if (baseUrl !== undefined) {
+    const sanitizedBaseUrl = sanitizeBaseUrl(baseUrl);
+    return sanitizedBaseUrl ? `${model}\0${sanitizedBaseUrl}` : model;
+  }
+  return raw.includes('\0') ? model : raw;
 }
 
 function sanitizeBaseUrl(raw: string | undefined): string | undefined {
