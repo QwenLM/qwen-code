@@ -6,7 +6,7 @@
 
 Unix 套接字监听不能证明上游策略。server 配置包下的 `CloneEgressLease` 实现 `ManagedGitCloneConfiguration.CloneEgress`，不注册 Bean。原有授权仍需独立容量和 supervisor 检查。不改公共 API、配置项或默认路由。
 
-只有可信部署适配器可向此对象提供证明，且因类型及其记录为包私有，适配器必须位于 server 的同一 config 包。独立于证明固定受保护的启动基线：租户、actor、Worker 版本与 SHA-256、规范套接字路径与十进制 dev:ino、本机及启动 ID（来源与 supervisor 一致）、唯一服务实例、获批策略 SHA-256 和正数授权代次。本类只交叉核对冻结的 `git-clone-sha256`，其余绑定字段仅与交付的证明比较，从不读取 supervisor。本类规范化套接字路径并检查十进制形状，规范路径与无符号 dev:ino 由 supervisor 复核。宿主、启动、套接字与策略身份须由适配器从受保护来源取得。supervisor 独立核验实际不可变 Worker、宿主、挂载及监听者。五参不能证明其余身份。
+只有可信部署适配器可向此对象提供证明，且因类型及其记录为包私有，适配器必须位于 `server` 的同一 config 包。独立于证明固定受保护的启动基线：租户、actor、Worker 版本与 SHA-256、规范套接字路径与十进制 dev:ino、本机及启动 ID（来源与 supervisor 一致）、唯一服务实例、获批策略 SHA-256 和正数授权代次。本类只交叉核对冻结的 `git-clone-sha256`，其余绑定字段仅与交付的证明比较，从不读取 supervisor。租约要求套接字路径是已规范化的绝对路径，并检查 `dev:ino` 的十进制格式。supervisor 复核规范路径和 `dev:ino` 的无符号数值。宿主、启动、套接字与策略身份须由适配器从受保护来源取得。supervisor 独立核验实际不可变 Worker、宿主、挂载及监听者。五参不能证明其余身份。
 
 ## 生命周期
 
