@@ -69,6 +69,7 @@ export function ManagedWorkspaceNavigation({
   onSelectWorkspace,
   onSelectSession,
   onWorkspacesChange,
+  onArtifactLibraryChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
   onInvalidatePrPreview,
@@ -94,6 +95,7 @@ export function ManagedWorkspaceNavigation({
     workspaces: ManagedAgentWorkspace[],
     canCreateWorkspace: boolean,
   ) => void;
+  onArtifactLibraryChange?: (available: boolean) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -105,6 +107,7 @@ export function ManagedWorkspaceNavigation({
     cwdRelative?: string,
     previewTrigger?: HTMLButtonElement,
     githubPrListCache?: boolean,
+    githubPrPreviewCache?: boolean,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -117,11 +120,20 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
-  const artifactLibrary = workspacePage?.artifactLibrary === true;
+  const canOpenLibrary = Boolean(
+    workspacePage?.artifactLibrary === true &&
+      provider.workspaceArtifacts &&
+      provider.toolResults &&
+      onOpenArtifactLibrary,
+  );
+  useEffect(() => {
+    onArtifactLibraryChange?.(canOpenLibrary);
+  }, [canOpenLibrary, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
     preview: boolean;
+    previewCache: boolean;
     cache: boolean;
   }>();
   const currentScope =
@@ -130,11 +142,16 @@ export function ManagedWorkspaceNavigation({
       : undefined;
   const canPreview =
     currentScope?.preview === true && Boolean(provider.githubPrs?.preview);
+  const canPreviewCache = canPreview && currentScope?.previewCache === true;
   const canCache = currentScope?.cache === true;
   useLayoutEffect(
-    () => (canPreview || canCache ? onInvalidatePrPreview : undefined),
+    () =>
+      canPreview || canPreviewCache || canCache
+        ? onInvalidatePrPreview
+        : undefined,
     [
       canPreview,
+      canPreviewCache,
       canCache,
       onInvalidatePrPreview,
       workspaceFilterId,
@@ -179,6 +196,10 @@ export function ManagedWorkspaceNavigation({
           provider,
           clientId,
           preview: page.supported && page.githubPrCiPreview === true,
+          previewCache:
+            page.supported &&
+            page.githubPrCiPreview === true &&
+            page.githubPrPreviewCache === true,
           cache: page.supported && page.githubPrListCache === true,
         });
         setLoading(false);
@@ -237,6 +258,10 @@ export function ManagedWorkspaceNavigation({
         provider,
         clientId,
         preview: page.supported && page.githubPrCiPreview === true,
+        previewCache:
+          page.supported &&
+          page.githubPrCiPreview === true &&
+          page.githubPrPreviewCache === true,
         cache: page.supported && page.githubPrListCache === true,
       });
     } catch (failure) {
@@ -319,15 +344,12 @@ export function ManagedWorkspaceNavigation({
             searchActive={Boolean(query)}
             canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
-            canOpenLibrary={
-              artifactLibrary &&
-              Boolean(provider.workspaceArtifacts) &&
-              Boolean(provider.toolResults)
-            }
             cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
-            onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenArtifactLibrary={
+              canOpenLibrary ? onOpenArtifactLibrary : undefined
+            }
             gitScope={
               provider.gitDiscovery && group.workspace?.state === 'active'
                 ? gitWorkspace
@@ -338,9 +360,25 @@ export function ManagedWorkspaceNavigation({
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
-                : canCache && group.workspace && onOpenGitHubPrs
-                  ? (id, name, cwd, trigger) =>
-                      onOpenGitHubPrs(id, name, cwd, trigger, true)
+                : (canCache || (canPreviewCache && !workerMeta)) &&
+                    group.workspace &&
+                    onOpenGitHubPrs
+                  ? (id, name, cwd, trigger) => {
+                      if (trigger && canPreviewCache && !workerMeta) {
+                        onOpenGitHubPrs(
+                          id,
+                          name,
+                          cwd,
+                          trigger,
+                          canCache ? true : undefined,
+                          true,
+                        );
+                      } else if (canCache) {
+                        onOpenGitHubPrs(id, name, cwd, trigger, true);
+                      } else {
+                        onOpenGitHubPrs(id, name, cwd);
+                      }
+                    }
                   : onOpenGitHubPrs
             }
             renderSessionActions={renderSessionActions}
@@ -377,7 +415,6 @@ function ManagedWorkspaceGroup({
   searchActive,
   canCreate,
   canPreview,
-  canOpenLibrary,
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
@@ -399,7 +436,6 @@ function ManagedWorkspaceGroup({
   searchActive: boolean;
   canCreate: boolean;
   canPreview: boolean;
-  canOpenLibrary: boolean;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
@@ -490,7 +526,7 @@ function ManagedWorkspaceGroup({
         (onSelectWorkspace ||
           showGitMenu ||
           onOpenGitHubPrs ||
-          (onOpenArtifactLibrary && canOpenLibrary)) ? (
+          onOpenArtifactLibrary) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
             data-workspace-actions=""
@@ -580,7 +616,7 @@ function ManagedWorkspaceGroup({
                 <EyeIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
-            {onOpenArtifactLibrary && canOpenLibrary && (
+            {onOpenArtifactLibrary && (
               <button
                 type="button"
                 className={sidebarStyles.workspaceHeaderAction}

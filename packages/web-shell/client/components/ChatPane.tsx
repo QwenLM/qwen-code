@@ -156,6 +156,7 @@ import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
+  isBuiltinPrCommand,
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
@@ -1521,7 +1522,20 @@ export function ChatPane({
       if (
         prCommandMatch &&
         Boolean(connectionRef.current.sessionId) &&
+        isBuiltinPrCommand(connectionRef.current.commands) &&
+        ((images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0)
+      ) {
+        const message = t('prCommand.attachmentsUnsupported');
+        reportError(new Error(message), message);
+        return false;
+      }
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
         canRunDirectPrCommand({
+          rawArgs: prCommandMatch[1],
           sessionContextKind: connectionRef.current.sessionContext?.kind,
           workspaceCwd: connectionRef.current.workspaceCwd,
           commands: connectionRef.current.commands,
@@ -1533,15 +1547,6 @@ export function ChatPane({
             hasSession: Boolean(connectionRef.current.sessionId),
           })
         ) {
-          return false;
-        }
-        if (
-          (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0 ||
-          (metadata?.inputAnnotations?.length ?? 0) > 0
-        ) {
-          const message = t('prCommand.attachmentsUnsupported');
-          reportError(new Error(message), message);
           return false;
         }
         const targetSessionId = connectionRef.current.sessionId;
