@@ -280,6 +280,7 @@ it.each(['sleep 6', 'sleep 2m', 'sleep 2h'])(
   (command) => {
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).not.toContain(command);
+    expect(button.querySelector('.lucide-clock')).not.toBeNull();
     expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
     act(() => button.click());
     expect(container.textContent).toContain(command);
@@ -298,8 +299,17 @@ it('fills only the wait interval and caps progress at expiry', () => {
     vi.advanceTimersByTime(3000);
   });
   expect(fill.style.width).toBe('100%');
-  render({ ...wait, args: { command: 'sleep 0' } });
-  expect(fill.style.width).toBe('100%');
+});
+
+it('shows a full bar immediately for a zero-duration wait', () => {
+  const button = render({
+    ...wait,
+    startTime: Date.now(),
+    args: { command: 'sleep 0' },
+  });
+  const fill = button.querySelector<HTMLElement>('[class*="track"] > span');
+  expect(fill?.style.width).toBe('100%');
+  expect(button.textContent).toContain('0:00 left');
 });
 
 it('rounds remaining fractions up, but does not invent a start time', () => {

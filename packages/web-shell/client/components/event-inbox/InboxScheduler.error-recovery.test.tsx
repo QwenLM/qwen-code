@@ -24,6 +24,7 @@ import {
   deferred,
   makeCase,
   makeClient,
+  makeSettingsDirty,
   openCase,
   renderScheduler,
   settings,
@@ -105,6 +106,7 @@ describe('InboxScheduler error recovery', () => {
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
     getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    makeSettingsDirty();
     fireEvent.click(button('Save settings'));
     expect(
       await screen.findByText(
@@ -148,6 +150,7 @@ describe('InboxScheduler error recovery', () => {
     expect(await screen.findByText('Running task')).toBeTruthy();
     fireEvent.click(button('Settings'));
     listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    makeSettingsDirty();
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText('Settings saved')).toBeTruthy();
     expect(
@@ -217,6 +220,7 @@ describe('InboxScheduler error recovery', () => {
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
     getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    makeSettingsDirty();
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText('Settings saved')).toBeTruthy();
     expect(
@@ -276,6 +280,7 @@ describe('InboxScheduler error recovery', () => {
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
     getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    makeSettingsDirty();
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText('Settings saved')).toBeTruthy();
     expect(
