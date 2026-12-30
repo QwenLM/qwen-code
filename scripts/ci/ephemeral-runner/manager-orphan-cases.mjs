@@ -125,6 +125,30 @@ test('anchored cleanup fails when a container survives a successful rm', async (
   assert.equal(f.networkIds().length, 2);
 });
 
+test('a malformed legacy prefix label still sweeps its offline registration', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer({
+    ...labels,
+    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+  });
+  f.setRunner({
+    id: 77,
+    name: 'ecs-qwen-trial-01-deadbeef',
+    status: 'offline',
+  });
+  const manager = createManager(f.config, { command: f.command });
+  await manager.cycle(1);
+  assert.ok(
+    f.calls.some(
+      (c) =>
+        c.program === 'gh' &&
+        c.args.includes('DELETE') &&
+        c.args.includes('/repos/owner/repo/actions/runners/77'),
+    ),
+    'offline registration under the slot prefix is swept',
+  );
+});
+
 test('blocked orphan sweep keeps labelled networks as retry anchors', async (t) => {
   const f = await managerFixture(t);
   f.addOrphanContainer({

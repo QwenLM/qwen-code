@@ -563,16 +563,19 @@ removing any orphan containers or networks. A single surviving network
 may carry only one of several identities needed to finish cleanup.
 With no slot state, every leftover in the slot's namespace
 is an orphan. Registrations are swept by the slot's naming scheme only when
-every leftover `qwen.instance` label is this slot's full 36-character UUID
-identity and GitHub reports each match offline; this relies on each host
-having a unique `poolId`, so the prefix cannot name another host's runners.
-When labels disagree but are all identifiable, the whole pile is removed;
-online or unknown-status matches keep one labelled network anchor per
-identity until the registrations settle offline, without deleting them early.
-A foreign, missing, or legacy eight-character identity label is not accepted
-for identity-less sweeping. The manager skips registration cleanup, reports
-that manual reconciliation is required, removes the orphan containers and
-keeps any existing networks. The label carries the instance name, not
+every leftover `qwen.instance` label starts with this slot's
+`qwen-<pool>-<slot>-` prefix and GitHub reports each match offline; this
+relies on each host having a unique `poolId`, so the prefix cannot name
+another host's runners. A complete 36-character UUID is required to recover a
+single identity and name its diagnostics; a malformed, truncated, or legacy
+eight-character label is still treated as this slot's orphan (diagnostics use
+the `-orphan-` name) and does not block sweeping. When labels disagree but all
+carry this slot's prefix, the whole pile is removed; online or unknown-status
+matches keep one labelled network anchor per identity until the registrations
+settle offline, without deleting them early. A foreign or missing identity
+label is not accepted for identity-less sweeping. The manager skips
+registration cleanup, reports that manual reconciliation is required, removes
+the orphan containers and keeps any existing networks. The label carries the instance name, not
 the registration's display name, so
 recovery matches registrations under both the bare display name written by
 older versions and the current suffixed one; an ambiguous match still blocks
