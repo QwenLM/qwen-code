@@ -8,11 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import {
-  collectStackCandidates,
-  isStackDeliveryPr,
-  prRepoKey,
-} from './session-stack';
+import { collectStackCandidates, isDelivery, prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -103,11 +99,11 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (isStackDeliveryPr(pr) && isActivePr(pr)) return pr;
+    if (isDelivery(pr) && isActivePr(pr)) return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (isStackDeliveryPr(pr)) return pr;
+    if (isDelivery(pr)) return pr;
   }
   return undefined;
 }
@@ -176,7 +172,7 @@ function matchingUpstreamPr(
   const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isStackDeliveryPr(pr)) continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
@@ -198,9 +194,7 @@ function isActivePr(pr: StackPrInfo): boolean {
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(
-    isStackDeliveryPr,
-  );
+  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(isDelivery);
 }
 
 function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
@@ -243,7 +237,7 @@ function bindingForBranch(
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isStackDeliveryPr(pr)) continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
@@ -262,7 +256,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isStackDeliveryPr(pr)) continue;
+    if (!isDelivery(pr)) continue;
     if (!pr.baseRefName?.trim()) continue;
     if (!prRepoKey(pr)) return undefined;
     return pr;

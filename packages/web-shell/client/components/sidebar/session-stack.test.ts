@@ -43,6 +43,112 @@ function session(
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
 
+describe('exact PR dependencies', () => {
+  const upstream = { ...pr(3), source: 'worktree' as const };
+  const downstream = {
+    ...pr(2),
+    source: 'create' as const,
+    dependsOnPrs: [pr(3, { repo: 'https://github.com/O/R' })],
+  };
+  const child = session('child', {
+    prs: [downstream, { ...pr(9), source: 'create' }],
+    dependsOnSessionIds: ['legacy'],
+  });
+  it('matches the exact owner independently of binding order and legacy edges', () => {
+    const stacks = deriveSessionStacks([
+      child,
+      session('legacy'),
+      session('parent', { prs: [upstream, pr(7)] }),
+      session('other', {
+        prs: [{ ...upstream, url: 'https://github.com/o/s/pull/3' }],
+      }),
+      session('review', { prs: [{ ...upstream, source: 'review' }] }),
+      session('verify', { prs: [{ ...upstream, role: 'verify' }] }),
+      session('remote', { workspaceCwd: '/other', prs: [upstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual([
+      'legacy',
+      'parent',
+    ]);
+  });
+  it('matches an owner binding stored with an equivalent URL variant', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [{ ...upstream, url: `${upstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it.each([
+    'http://github.com/o/r/pull/3',
+    'https://github.com/o/r/PULL/3/files',
+    'https://github.com/o/r/pull/3.DIFF',
+  ])('matches an owner binding stored with URL variant %s', (url) => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', { prs: [{ ...upstream, url }] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('keeps stack edges across duplicate records inside one workspace', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    const childStack = stacks.get('child');
+    expect(childStack).toMatchObject({
+      upstreamSessionIds: ['parent'],
+      stackChain: ['parent', 'child'],
+      stackSize: 2,
+      stackPosition: 2,
+    });
+    expect(childStack?.stackMembers.map((member) => member.sessionId)).toEqual([
+      'parent',
+      'child',
+    ]);
+    const siblings = [
+      session('child', { prs: [downstream] }),
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+    ];
+    expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
+  });
+  it('matches a legacy owner binding without source provenance', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [pr(3)] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('counts duplicate bindings from the same owner once', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [upstream, { ...upstream, url: `${upstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('ignores ambiguous owners and non-delivery children', () => {
+    const parent = session('parent', { prs: [upstream] });
+    expect(
+      deriveSessionStacks([
+        child,
+        parent,
+        session('duplicate', { prs: [upstream] }),
+      ]).size,
+    ).toBe(0);
+    expect(
+      deriveSessionStacks([
+        parent,
+        session('review', { prs: [{ ...downstream, role: 'review' }] }),
+      ]).size,
+    ).toBe(0);
+  });
+});
+
 describe('deriveSessionStacks — PR branch evidence', () => {
   it.each(['review', 'verify'] as const)(
     'ignores %s bindings at either end of a PR edge',
@@ -118,6 +224,22 @@ describe('deriveSessionStacks — PR branch evidence', () => {
           }),
         ],
       }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('matches branch evidence for uppercase PULL URL spellings', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/a' }),
+            url: 'https://github.com/o/r/PULL/101',
+          },
+        ],
+      }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
     ]);
 
     expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);

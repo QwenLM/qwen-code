@@ -39,7 +39,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { isStackDeliveryPr, type SessionStackInfo } from './session-stack';
+import { isDelivery, type SessionStackInfo } from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
@@ -666,7 +666,7 @@ export function sessionStackEntryLabel(
   const prs = session.prs;
   for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
     const pr = prs![i]!;
-    if (!isStackDeliveryPr(pr)) continue;
+    if (!isDelivery(pr)) continue;
     return `#${pr.number}`;
   }
   return (

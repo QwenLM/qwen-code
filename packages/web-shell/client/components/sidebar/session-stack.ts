@@ -8,9 +8,20 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
 
-export function isStackDeliveryPr(pr: DaemonSessionPrInfo): boolean {
+export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
+function dependencyKey(
+  session: DaemonSessionSummary,
+  pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
+): string | undefined {
+  if (!session.workspaceCwd || typeof pr?.url !== 'string') return undefined;
+  const identity = canonicalDependencyBindingUrl(pr.url);
+  if (!identity || !identity.endsWith(`/pull/${pr.number}`)) return undefined;
+  return `${session.workspaceCwd}\u0000${identity}`;
 }
 
 /**
@@ -86,7 +97,7 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/.exec(
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
       path,
     );
   if (!match || Number(match[3]) !== pr.number) return undefined;
@@ -140,7 +151,7 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isStackDeliveryPr(pr)) continue;
+    if (!isDelivery(pr)) continue;
     const base = pr.baseRefName?.trim();
     if (!isBranchName(base)) continue;
     const repo = prRepoKey(pr);
@@ -225,10 +236,23 @@ function topologicalOrder(
 export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
 ) {
-  const byId = new Map<string, DaemonSessionSummary>();
-  for (const session of sessions) byId.set(session.sessionId, session);
+  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
+  // that belongs to different workspaces.
+  const byId = new Map<string, DaemonSessionSummary | undefined>();
+  for (const session of sessions) {
+    const id = session.sessionId;
+    if (!byId.has(id)) {
+      byId.set(id, session);
+    } else {
+      const existing = byId.get(id);
+      if (existing && existing.workspaceCwd !== session.workspaceCwd) {
+        byId.set(id, undefined);
+      }
+    }
+  }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
+  const prOwners = new Map<string, string[]>();
   const headRefOwners = new Map<string, string[]>();
   const branchOwners = new Map<string, string[]>();
   const index = (
@@ -237,8 +261,8 @@ export function collectStackCandidates(
     sessionId: string,
   ): void => {
     const owners = map.get(key);
-    if (owners) owners.push(sessionId);
-    else map.set(key, [sessionId]);
+    if (!owners) map.set(key, [sessionId]);
+    else if (!owners.includes(sessionId)) owners.push(sessionId);
   };
   for (const session of sessions) {
     const branch = sessionBranchName(session);
@@ -259,7 +283,7 @@ export function collectStackCandidates(
       );
     }
     for (const pr of session.prs ?? []) {
-      if (!isStackDeliveryPr(pr)) continue;
+      if (!isDelivery(pr)) continue;
       const head = pr.headRefName?.trim();
       if (!isBranchName(head)) continue;
       const repo = prRepoKey(pr);
@@ -271,10 +295,17 @@ export function collectStackCandidates(
       );
     }
   }
+  for (const session of sessions) {
+    for (const pr of session.prs ?? []) {
+      if (!isDelivery(pr)) continue;
+      const key = dependencyKey(session, pr);
+      if (key) index(prOwners, key, session.sessionId);
+    }
+  }
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
+    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (
@@ -306,6 +337,19 @@ export function collectStackCandidates(
       ) ?? []) {
         offer({ upstream, downstream, source: 'worktree-branch' });
       }
+    }
+    for (const pr of session.prs ?? []) {
+      if (
+        !isDelivery(pr) ||
+        !Array.isArray(pr.dependsOnPrs) ||
+        pr.dependsOnPrs.length !== 1 ||
+        !dependencyKey(session, pr)
+      )
+        continue;
+      const key = dependencyKey(session, pr.dependsOnPrs[0]!);
+      const owners = key && prOwners.get(key);
+      if (owners && owners.length === 1)
+        offer({ upstream: owners[0]!, downstream, source: 'explicit' });
     }
     for (const upstream of explicitUpstreamIds(session)) {
       // A declared dependency is only a stack edge inside one workspace, the
@@ -399,9 +443,13 @@ export function deriveSessionStacks(
     // Restore the page order so the tie-break inside the topological sort is
     // the sidebar's own, not the traversal's.
     const memberSet = new Set(members);
-    const ordered = sessions
-      .filter((s) => memberSet.has(s.sessionId))
-      .map((s) => s.sessionId);
+    const ordered: string[] = [];
+    const orderedIds = new Set<string>();
+    for (const s of sessions) {
+      if (!memberSet.has(s.sessionId) || orderedIds.has(s.sessionId)) continue;
+      orderedIds.add(s.sessionId);
+      ordered.push(s.sessionId);
+    }
     const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
     const stackMembers = chain.map((id) => byId.get(id)!);
     chain.forEach((id, position) => {
@@ -427,7 +475,11 @@ export function sortSessionStackSiblings(
   siblings: readonly DaemonSessionSummary[],
   stacks: ReadonlyMap<string, SessionStackInfo>,
 ): readonly DaemonSessionSummary[] {
-  const present = new Set(siblings.map((s) => s.sessionId));
+  const present = new Set<string>();
+  for (const sibling of siblings) {
+    if (present.has(sibling.sessionId)) return siblings;
+    present.add(sibling.sessionId);
+  }
   const upstreamOf = new Map<string, readonly string[]>();
   const downstreamOf = new Map<string, string[]>();
   const slots: number[] = [];

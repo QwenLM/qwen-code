@@ -12,7 +12,7 @@ import {
   indexSessionCardsBySessionId,
   type SessionCard,
 } from './overview-model';
-import { isStackDeliveryPr, stackDeliveryUrl } from '../sidebar/session-stack';
+import { isDelivery, stackDeliveryUrl } from '../sidebar/session-stack';
 import { supervisorNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
@@ -21,7 +21,7 @@ function groupDeliveries(members: readonly SessionCard[]) {
   const repositories = new Map<number, Set<string>>();
   const rows = members.map((card) =>
     (card.prs ?? []).flatMap((pr) => {
-      if (!isStackDeliveryPr(pr)) return [];
+      if (!isDelivery(pr)) return [];
       const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
       if (!parsed || parsed.number !== pr.number) return [];
       const repos = repositories.get(pr.number) ?? new Set<string>();
