@@ -107,6 +107,7 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           timeout: hookFiniteNumber(config.timeout),
           async: hookBoolean(config.async),
           shell: hookShell(config.shell),
+          requiresCheckout: hookBoolean(config.requiresCheckout),
           statusMessage: displayHookText(
             config,
             'statusMessage',

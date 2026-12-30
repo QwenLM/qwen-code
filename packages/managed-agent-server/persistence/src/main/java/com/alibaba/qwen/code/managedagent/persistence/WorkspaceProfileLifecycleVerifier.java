@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionStopProof;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,7 +50,7 @@ public class WorkspaceProfileLifecycleVerifier {
 
     void verifyExecutions(OperationRecord operation) {
         for (ToolExecutionRecord execution : executions(operation)) {
-            if (!hold(execution) && !execution.isSettled()) {
+            if (!hold(execution) && !stopped(execution)) {
                 throw WorkspaceLifecycleStore.blocked("workspace_close_execution_unsettled");
             }
         }
@@ -73,7 +74,7 @@ public class WorkspaceProfileLifecycleVerifier {
     void verifyPublications(OperationRecord operation) {
         var backgroundCalls = backgroundCalls(operation);
         for (ToolExecutionRecord execution : executions(operation)) {
-            if (execution.getReference().get("publicationId") == null) {
+            if (execution.getReference().get("publicationId") == null || givenUp(execution)) {
                 continue;
             }
             if (notStarted(execution)) {
@@ -151,8 +152,11 @@ public class WorkspaceProfileLifecycleVerifier {
                 .collect(Collectors.groupingBy(JdbcManagedToolResultStore.Source::executionCallId));
         var inlineInputs = nativeInlineInputs(operation, confined);
         for (ToolExecutionRecord execution : executions.values()) {
-            if (!execution.isSettled()) {
+            if (!stopped(execution)) {
                 unsettled();
+            }
+            if (givenUp(execution)) {
+                continue;
             }
             if (confined) {
                 if (hold(execution) || !execution.getReference().keySet().equals(
@@ -334,6 +338,15 @@ public class WorkspaceProfileLifecycleVerifier {
     private List<ToolExecutionRecord> executions(OperationRecord operation) {
         return jdbc.execute((ConnectionCallback<List<ToolExecutionRecord>>) connection ->
                 JdbcToolExecutionRepository.findHarnessExecutions(connection, operation.tenantId(), operation.sessionId()));
+    }
+
+    private boolean stopped(ToolExecutionRecord execution) {
+        return jdbc.execute((ConnectionCallback<Boolean>) connection -> ToolExecutionStopProof.holds(connection, execution));
+    }
+
+    /** Its outcome and output are lost for good, so it owes neither a result nor a receipt. */
+    private static boolean givenUp(ToolExecutionRecord execution) {
+        return execution.getState() == ToolExecutionRecord.State.ABANDONED;
     }
 
     private static boolean notStarted(ToolExecutionRecord execution) {

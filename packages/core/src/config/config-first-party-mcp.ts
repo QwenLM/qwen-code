@@ -35,11 +35,77 @@ export function isFirstPartyRuntimeMcpServer(
 export function isMcpServerExcludedByConfig(
   config: Config,
   name: string,
+  excludedPatterns: string[] | undefined = config.getExcludedMcpServers(),
 ): boolean {
-  const excluded = config.getExcludedMcpServers();
   return !config.isSafeMode() && config.isFirstPartyRuntimeMcpServer(name)
-    ? isMcpServerExcluded(name, excluded)
-    : matchesAnyServerPattern(name, excluded);
+    ? isMcpServerExcluded(name, excludedPatterns)
+    : matchesAnyServerPattern(name, excludedPatterns);
+}
+
+export function isMcpServerDisabledForDiscovery(
+  config: Config,
+  name: string,
+  excludedPatterns: string[] | undefined = config.getExcludedMcpServers(),
+  settingsServers:
+    | Record<string, MCPServerConfig>
+    | undefined = config.getSettingsMcpServers(),
+): boolean {
+  if (isMcpServerExcludedByConfig(config, name, excludedPatterns)) return true;
+  // Extension-bundled servers can be disabled individually via extension
+  // preferences. Only the extension that actually contributed the server is
+  // consulted, so a same-named server from another source (e.g. a shadowing
+  // user config) is never affected. The owner lookup mirrors the
+  // getMcpServers() merge (user/project config wins, then first active
+  // extension) without rebuilding the merged map — this predicate runs per
+  // server in discovery loops and on every resource read.
+  if (settingsServers?.[name]) return false;
+  for (const extension of config.getActiveExtensions()) {
+    if (extension.config.mcpServers?.[name]) {
+      return (
+        config
+          .getExtensionManager()
+          ?.getDisabledMcpServers(extension.config.name)
+          .includes(name) ?? false
+      );
+    }
+  }
+  return false;
+}
+
+export function isMcpServerPendingApprovalWith(
+  config: Config,
+  name: string,
+  pendingServers: string[] | undefined,
+): boolean {
+  if (config.isFirstPartyRuntimeMcpServer(name)) return false;
+  return pendingServers?.includes(name) ?? false;
+}
+
+/**
+ * Drop servers discovery would skip (excluded or pending-approval) from the
+ * map evaluated for lazy-worktree checkout. Passing the prospective gating
+ * lists keeps hot-reload's pre-update materialization decision aligned with
+ * the admission lists that will be installed.
+ */
+export function filterMcpServersForDiscovery(
+  config: Config,
+  servers: Record<string, MCPServerConfig> | undefined,
+  settingsServers: Record<string, MCPServerConfig> | undefined,
+  excludedPatterns: string[] | undefined,
+  pendingServers: string[] | undefined,
+): Record<string, MCPServerConfig> | undefined {
+  if (!servers) return servers;
+  return Object.fromEntries(
+    Object.entries(servers).filter(
+      ([name]) =>
+        !isMcpServerDisabledForDiscovery(
+          config,
+          name,
+          excludedPatterns ?? [],
+          settingsServers ?? {},
+        ) && !isMcpServerPendingApprovalWith(config, name, pendingServers),
+    ),
+  );
 }
 
 export function getMcpServerUnavailableReason(

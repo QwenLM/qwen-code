@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
@@ -63,8 +64,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Focused unit regressions for RuntimeTermination ownership scoping, session eviction, rate-limit expiry and polling. */
@@ -373,6 +376,32 @@ class RuntimeTerminationTest {
             assertEquals(ToolExecutionRecord.State.ABANDONED,
                     executions.findByExecutionCallId(prepared.getExecutionCallId()).getState());
         }
+    }
+
+    @Test
+    void evidenceRefusalDoesNotProbeTerminatedWorker() {
+        var bindings = mock(RuntimeBindingRepository.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, "workspace");
+        var binding = mock(RuntimeBindingRecord.class);
+        when(binding.isActive()).thenReturn(true);
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getRequest()).thenReturn(request);
+        when(bindings.findById("binding-1")).thenReturn(binding);
+        var provisioner = mock(RuntimeProvisioner.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var termination = new RuntimeTermination(bindings, mock(RuntimeBindingRegistry.class),
+                mock(RuntimeBindingProvisioning.class), provisioner, scheduler);
+        var refusal = RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
+                "Current Runtime deployment evidence is required", new DeploymentEvidence.AdmissionDenied());
+        var failure = refusal(termination.orLost(
+                CompletableFuture.failedFuture(new CompletionException(refusal)),
+                () -> CompletableFuture.completedFuture(binding)));
+        assertEquals("runtime_deployment_evidence_required", failure.getCode());
+        verify(bindings, never()).findById(any());
+        verifyNoInteractions(provisioner, scheduler);
     }
 
     private static RuntimeObservation terminatedObservation(RuntimeProvisionRequest request,

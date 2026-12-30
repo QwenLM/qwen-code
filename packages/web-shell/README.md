@@ -685,6 +685,34 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 该设置不在浏览器设置编辑器显示，请编辑配置文件；设置加载前使用默认列表，
 独立会话无法读取工作区设置时可使用宿主 Prop。
 
+## 隐藏斜杠命令
+
+`hiddenSlashCommands` 按名称过滤主会话、分屏和侧边会话的命令与技能补全，以及主会话本地
+`/help` 中的命令列表。宿主更新名单后，已打开的会话也会生效。托管会话（Managed）的输入框
+使用独立的补全列表，不读取此配置。
+
+匹配时忽略大小写、首尾空白和开头的 `/`。默认情况下，命令和技能共用同一份名单。例如，宿主为隐藏
+内置命令 `/diff` 而传入 `hiddenSlashCommands={['diff']}` 时，同名的用户或工作区技能也会
+从 `/skills` 补全、技能菜单和传给 `renderFooter` 的 `skills` 列表中隐藏。
+
+如果宿主只想隐藏不支持的内置命令，可以像 VS Code 插件一样同时传入
+`hiddenSlashCommandScope="builtins"`。这样会保留同名技能和自定义命令。
+该选项只影响补全和帮助信息，不改变手动输入的处理方式。
+
+只传 `allowedApprovalModes={[]}` 会禁用审批模式下拉入口，命令补全仍可显示
+`/approval-mode`。要同时隐藏该命令，可以组合使用这两个配置。
+
+```tsx
+<WebShellWithProviders
+  allowedApprovalModes={[]}
+  hiddenSlashCommands={['approval-mode']}
+/>
+```
+
+隐藏命令不提供权限控制。手动输入的命令仍可由宿主、面板或后端处理。例如，隐藏 `plan`
+后，在会话空闲、支持计划模式且宿主未接管命令时，主输入框会将手动输入的 `/plan on`
+作为提示词原样发送给 daemon，分屏和侧边会话则会在当前面板开启计划模式。
+
 ## Props
 
 ### WebShellWithProviders
