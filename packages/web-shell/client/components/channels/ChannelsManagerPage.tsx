@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -26,8 +27,8 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from 'lucide-react';
-import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type {
+  DaemonChannelEvent,
   DaemonChannelInstanceSnapshot,
   DaemonChannelRuntimeState,
   DaemonChannelTypeDescriptor,
@@ -57,6 +58,12 @@ import {
 } from '../ui/alert-dialog';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import {
+  ambiguousJournalNames,
+  ChannelSessionNavigation,
+  ChannelSessionButton,
+  unlocatableJournalNames,
+} from './ChannelSessionNavigation';
 import {
   Dialog,
   DialogContent,
@@ -243,6 +250,7 @@ export function ChannelsManagerPage({
   const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
+  const navigation = useContext(ChannelSessionNavigation);
   // WeChat login is process-global, so it uses the root client rather than the
   // workspace-scoped one the channel management calls go through.
   const weixinLogin = useMemo<WeixinLoginApi>(() => {
@@ -277,17 +285,26 @@ export function ChannelsManagerPage({
     const listed = (workspace.capabilities?.workspaces ?? []).filter(
       (entry) => entry.kind !== 'live',
     );
-    if (listed.length > 0) return listed;
-    if (!workspace.workspaceCwd) return [];
-    return [
-      {
-        id: 'primary',
-        cwd: workspace.workspaceCwd,
-        primary: true,
-        trusted: true,
-      },
-    ];
-  }, [workspace.capabilities?.workspaces, workspace.workspaceCwd]);
+    const available =
+      listed.length > 0
+        ? listed
+        : workspace.workspaceCwd
+          ? [
+              {
+                id: 'primary',
+                cwd: workspace.workspaceCwd,
+                primary: true,
+                trusted: true,
+              },
+            ]
+          : [];
+    if (navigation && !navigation.legacyPrimary) {
+      return available.filter((entry) =>
+        navigation.workspaces.includes(entry.cwd),
+      );
+    }
+    return available;
+  }, [navigation, workspace.capabilities?.workspaces, workspace.workspaceCwd]);
   const defaultWorkspace =
     registeredWorkspaces.find((entry) => entry.primary) ??
     registeredWorkspaces.find((entry) => entry.trusted) ??
@@ -300,7 +317,10 @@ export function ChannelsManagerPage({
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
       (entry) => entry.cwd === effectiveManagementWorkspaceCwd,
-    ) ?? defaultWorkspace;
+    ) ??
+    (effectiveManagementWorkspaceCwd === undefined
+      ? defaultWorkspace
+      : undefined);
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
       setManagementWorkspaceCwd(cwd);
@@ -356,6 +376,10 @@ export function ChannelsManagerPage({
   const activeWorkspace = registeredWorkspaces.find(
     (entry) => entry.cwd === activeWorkspaceCwd,
   );
+  const activeWorkspaceReady =
+    supportsManagement &&
+    Boolean(activeWorkspaceCwd) &&
+    activeWorkspace?.trusted === true;
   const {
     catalog,
     snapshot,
@@ -372,8 +396,8 @@ export function ChannelsManagerPage({
     pairing,
     qrLogin,
   } = useChannels({
-    autoLoad: supportsManagement,
-    enabled: supportsManagement,
+    autoLoad: activeWorkspaceReady,
+    enabled: activeWorkspaceReady,
     workspaceCwd: activeWorkspaceCwd,
     // A cleared session can retain its client ID. Only its live workspace
     // bridge can attribute a QR login to this tab.
@@ -605,39 +629,79 @@ export function ChannelsManagerPage({
     instances.length > 0;
   const {
     data: journal,
+    activity: restoredActivity,
     error: journalError,
     loading: journalLoading,
   } = useChannelEvents({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
-    types: ACTIVITY_TYPES,
-    limit: 200,
+    types: [...ACTIVITY_TYPES, 'task'],
+    // A bound delivery can occupy three rows. Use the daemon's full shared window.
+    limit: 500,
+    activityLimit: 200,
   });
-  const ambiguousNames = useMemo(() => {
-    const names = new Set<string>();
-    // Match the journal writer, including channels the picker cannot manage.
-    for (const name of Object.keys(channels)) {
-      const label = sanitizeLogText(name, 255);
-      if (label !== name) {
-        names.add(name);
-        names.add(label);
-      }
-    }
-    return names;
-  }, [channels]);
-  const activity = useMemo(() => {
-    const byChannel = new Map<string, Map<ActivityType, number>>();
-    for (const { channel, type, at, outcome } of journal?.events ?? []) {
+  const ambiguousNames = useMemo(
+    () => ambiguousJournalNames(channels),
+    [channels],
+  );
+  const unlocatableNames = useMemo(
+    () => unlocatableJournalNames(channels),
+    [channels],
+  );
+  const activityJournal = useMemo(() => {
+    if (restoredActivity === null) return undefined;
+    return journal && restoredActivity
+      ? { ...journal, events: restoredActivity }
+      : journal;
+  }, [journal, restoredActivity]);
+  const { activity, recentSessions } = useMemo(() => {
+    const activity = new Map<string, Map<ActivityType, number>>();
+    const recentSessions = new Map<
+      string,
+      { time: number; event: DaemonChannelEvent }
+    >();
+    // Older activity can supply timestamps, not links: a more recent delivery
+    // might have fallen outside the shared window.
+    const events = journal?.events ?? [];
+    for (const event of restoredActivity ?? events) {
+      const { channel, type, at, outcome } = event;
       if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
         continue;
       const time = activityTime(at);
       if (time === undefined) continue;
-      const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
+      const latest = activity.get(channel) ?? new Map<ActivityType, number>();
       latest.set(type, Math.max(time, latest.get(type) ?? time));
-      byChannel.set(channel, latest);
+      activity.set(channel, latest);
     }
-    return byChannel;
-  }, [journal]);
+    for (const event of events) {
+      const { channel, type, at, outcome } = event;
+      const time = activityTime(at);
+      if (time === undefined) continue;
+      if (type === 'task') {
+        // Bound deliveries are journaled as tasks, without a public reply.
+        if (outcome !== 'delivered') continue;
+      } else if (
+        !isActivityType(type) ||
+        type === 'poll' ||
+        !ACTIVITY_OUTCOMES[type].includes(outcome)
+      )
+        continue;
+      const owner = event.sessionWorkspaceCwd;
+      if (
+        event.sessionId &&
+        event.sessionId.trim() === event.sessionId &&
+        owner &&
+        (!navigation ||
+          (activeWorkspaceCwd &&
+            navigation.workspaces.includes(owner) &&
+            navigation.workspaces.includes(activeWorkspaceCwd))) &&
+        time >= (recentSessions.get(channel)?.time ?? -Infinity)
+      ) {
+        recentSessions.set(channel, { time, event });
+      }
+    }
+    return { activity, recentSessions };
+  }, [activeWorkspaceCwd, journal, navigation, restoredActivity]);
   const formatter = useMemo(
     () =>
       new Intl.DateTimeFormat(language, {
@@ -811,7 +875,8 @@ export function ChannelsManagerPage({
             void runAction(channel, 'start', () => start(channel.name))
           }
         >
-          {busy?.workspaceCwd === activeWorkspaceCwd &&
+          {busy !== null &&
+          busy.workspaceCwd === activeWorkspaceCwd &&
           busy.name === channel.name &&
           busy.action === 'start' ? (
             <Spinner />
@@ -829,7 +894,8 @@ export function ChannelsManagerPage({
             void runAction(channel, 'restart', () => restart(channel.name))
           }
         >
-          {busy?.workspaceCwd === activeWorkspaceCwd &&
+          {busy !== null &&
+          busy.workspaceCwd === activeWorkspaceCwd &&
           busy.name === channel.name &&
           busy.action === 'restart' ? (
             <Spinner />
@@ -847,7 +913,8 @@ export function ChannelsManagerPage({
           void runAction(channel, 'stop', () => stop(channel.name))
         }
       >
-        {busy?.workspaceCwd === activeWorkspaceCwd &&
+        {busy !== null &&
+        busy.workspaceCwd === activeWorkspaceCwd &&
         busy.name === channel.name &&
         busy.action === 'stop' ? (
           <Spinner />
@@ -856,6 +923,45 @@ export function ChannelsManagerPage({
       </Button>
     );
   };
+
+  if (navigation && !navigation.legacyPrimary && !activeWorkspace?.trusted) {
+    return (
+      <div
+        className={
+          embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+        }
+      >
+        <div className={styles.pageBody}>
+          <Alert role="alert">
+            <AlertCircleIcon />
+            <AlertTitle>
+              {t('capacityChoice.blocked.runtime_unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {navigation.workspaces.length > 0 ? (
+                <div className="flex flex-col items-start gap-2">
+                  {navigation.workspaces.map((cwd) => (
+                    <Button
+                      key={cwd}
+                      variant="outline"
+                      className="max-w-full"
+                      onClick={() => handleSelectWorkspace(cwd)}
+                    >
+                      <span className="truncate" dir="auto">
+                        {cwd}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                t('channels.workspace.noneAvailable')
+              )}
+            </AlertDescription>
+          </Alert>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -997,7 +1103,7 @@ export function ChannelsManagerPage({
             ambiguous={ambiguousNames.has(saved.name)}
             fallbackFocus={configuredHeading}
             state={error ? undefined : savedInstance?.runtime.state}
-            journal={journal}
+            journal={activityJournal}
             activityTime={activityTime}
             journalLoading={journalLoading}
             unavailable={Boolean(journalError || error || !savedInstance)}
@@ -1105,10 +1211,18 @@ export function ChannelsManagerPage({
                   ) : null,
                 )}
               </div>
+              {showActivity && journal?.truncated ? (
+                <p className="text-sm text-muted-foreground">
+                  {t('channelEvents.truncated')}
+                </p>
+              ) : null}
               {instances.map((channel, index) => {
                 if (activeFilter && channel.runtime.state !== activeFilter)
                   return null;
                 const recent = activity.get(channel.name);
+                const sessionEvent = unlocatableNames.has(channel.name)
+                  ? undefined
+                  : recentSessions.get(channel.name)?.event;
                 const descriptor = descriptorFor(channel);
                 const runtimeError =
                   actionErrors[
@@ -1221,6 +1335,13 @@ export function ChannelsManagerPage({
                             {t('channels.action.viewLogs')}
                           </Button>
                         ) : null}
+                        {showActivity && sessionEvent ? (
+                          <ChannelSessionButton
+                            recent
+                            event={sessionEvent}
+                            workspaceCwd={activeWorkspaceCwd}
+                          />
+                        ) : null}
                         {descriptor ? (
                           <Button
                             size="sm"
@@ -1258,7 +1379,8 @@ export function ChannelsManagerPage({
                                 name: channel.name,
                               })}
                             >
-                              {busy?.workspaceCwd === activeWorkspaceCwd &&
+                              {busy !== null &&
+                              busy.workspaceCwd === activeWorkspaceCwd &&
                               busy.name === channel.name &&
                               busy.action === 'restart' ? (
                                 <Spinner />
