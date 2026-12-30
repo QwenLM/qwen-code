@@ -201,7 +201,7 @@ import {
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useComposerCommands } from './hooks/useComposerCommands';
-import { computePrependSkillTransaction } from './components/composer/prependSkillInvocation';
+import { useSkillPrefill } from './hooks/use-skill-prefill';
 import {
   availableSessionSkillInfos,
   availableSkillInfos,
@@ -12263,49 +12263,21 @@ export function App({
     workspaceCwd: skillComposerBlocked ? undefined : composerWorkspaceCwd,
     activity: toolActivityMessages,
   };
-  const pendingSkill = useRef<{
-    name: string;
-    scope: string;
-    sessionId?: string;
-    client: typeof workspace.client;
-  } | null>(null);
-  const handleUseSkill = (name: string) => {
-    pendingSkill.current = {
-      name,
+  const queueSkillPrefill = useSkillPrefill(
+    editorRef,
+    {
       scope: composerMenuScopeKey,
       sessionId: connection.sessionId,
       client: workspace.client,
-    };
+    },
+    chatActive,
+    skillComposerBlocked,
+  );
+  const handleUseSkill = (name: string) => {
+    queueSkillPrefill(name);
     returnToChat();
     expandMobileComposerIfCollapsed();
   };
-  useEffect(() => {
-    const pending = pendingSkill.current;
-    if (!pending) return;
-    pendingSkill.current = null;
-    const editor = editorRef.current;
-    if (
-      !chatActive ||
-      !editor ||
-      skillComposerBlocked ||
-      pending.sessionId !== connection.sessionId ||
-      pending.scope !== composerMenuScopeKey ||
-      pending.client !== workspace.client
-    )
-      return;
-    const spec = computePrependSkillTransaction(
-      editor.getText(),
-      `/${pending.name}`,
-    );
-    if (spec) editor.insertText(spec.changes.insert, { position: 'start' });
-    editor.focus();
-  }, [
-    chatActive,
-    composerMenuScopeKey,
-    connection.sessionId,
-    skillComposerBlocked,
-    workspace.client,
-  ]);
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
