@@ -224,3 +224,84 @@ it('retries loading removed workspaces in place and formats error messages clean
     await act(async () => root.unmount());
   }
 });
+
+it('closes cleanly when a retry finds zero removed matches and imports directly', async () => {
+  const localPath = '/Users/local/project';
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Lookup failed'))
+      .mockResolvedValueOnce({ data: [] }),
+    restoreWorkspace: vi.fn(),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi.fn().mockResolvedValue(undefined);
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={`${localPath}/`}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    await clickButton('Try again');
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(binding.restoreWorkspace).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('does not show a list-retry button when the restore action itself fails', async () => {
+  const localPath = '/Users/local/project';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+    restoreWorkspace: vi.fn().mockRejectedValue(new Error('Restore busy')),
+  };
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={`${localPath}/`}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={vi.fn()}
+      onRestored={vi.fn()}
+      onAdd={vi.fn()}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    await clickButton('Restore workspace');
+    expect(document.body.textContent).toContain('Restore busy');
+    const labels = Array.from(document.querySelectorAll('button')).map(
+      (el) => el.textContent,
+    );
+    expect(labels).not.toContain('Try again');
+    expect(labels).toContain('Restore workspace');
+    expect(binding.listRemovedWorkspaces).toHaveBeenCalledTimes(1);
+    expect(binding.restoreWorkspace).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

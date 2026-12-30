@@ -55,7 +55,7 @@ export function ManagedDirectoryImport({
   ...props
 }: RestoreProps &
   ComponentProps<typeof AddWorkspaceDialog> & { canRestore: boolean }) {
-  const [handoff, setHandoff] = useState<Handoff>();
+  const [handoff, setHandoff] = useState<Handoff | null>();
   const pendingAdd = useRef<
     { path: string; persist: boolean; name?: string } | undefined
   >(undefined);
@@ -68,7 +68,7 @@ export function ManagedDirectoryImport({
     [binding, clientId],
   );
 
-  async function runLookup() {
+  async function runLookup(fromForm: boolean) {
     const add = pendingAdd.current;
     if (!add) return;
     const abort = new AbortController();
@@ -84,11 +84,15 @@ export function ManagedDirectoryImport({
         )
       ).data;
     } catch (err) {
-      if (abort.signal.aborted) return;
-      // AddWorkspaceDialog closes after a resolved submit; keep this handoff mounted.
-      restoring.current = true;
-      setHandoff({ kind: 'lookup-error', message: formatError(err) });
-      return;
+      if (fromForm) {
+        if (!abort.signal.aborted) {
+          // AddWorkspaceDialog closes after a resolved submit; keep this handoff mounted.
+          restoring.current = true;
+          setHandoff({ kind: 'lookup-error', message: formatError(err) });
+        }
+        return;
+      }
+      throw err;
     }
     if (abort.signal.aborted) return;
     if (data.length) {
@@ -96,9 +100,17 @@ export function ManagedDirectoryImport({
       setHandoff({ kind: 'match', localPath, data });
       return;
     }
-    restoring.current = false;
-    setHandoff(undefined);
     await onAdd(add.path, add.persist, add.name);
+    if (fromForm) {
+      // Normal form submission: AddWorkspaceDialog closes on resolved onAdd.
+      restoring.current = false;
+      setHandoff(undefined);
+    } else {
+      // Retry invoked from the lookup-error dialog: clear the handoff and close explicitly.
+      restoring.current = false;
+      setHandoff(null);
+      props.onClose();
+    }
   }
 
   async function createAnyway() {
@@ -107,8 +119,11 @@ export function ManagedDirectoryImport({
     restoring.current = false;
     lookup.current?.abort();
     await onAdd(add.path, add.persist, add.name);
+    setHandoff(null);
     props.onClose();
   }
+
+  if (handoff === null) return null;
 
   if (handoff) {
     return (
@@ -130,7 +145,9 @@ export function ManagedDirectoryImport({
           handoff.kind === 'lookup-error' ? handoff.message : undefined
         }
         onCreateAnyway={createAnyway}
-        onRetryLookup={handoff.kind === 'lookup-error' ? runLookup : undefined}
+        onRetryLookup={
+          handoff.kind === 'lookup-error' ? () => runLookup(false) : undefined
+        }
       />
     );
   }
@@ -144,7 +161,7 @@ export function ManagedDirectoryImport({
       }}
       onAdd={(path, persist, name) => {
         pendingAdd.current = { path, persist, name };
-        return runLookup();
+        return runLookup(true);
       }}
     />
   );
@@ -172,13 +189,14 @@ export function ManagedWorkspaceRestore({
     match?.data.length === 1 ? match.data[0] : undefined,
   );
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
+  const [actionError, setActionError] = useState<string>();
   const [retryRevision, setRetryRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
-    setError(undefined);
+    setLoadError(undefined);
     if (!match && !lookupError)
       void binding.listRemovedWorkspaces!(
         {},
@@ -188,7 +206,7 @@ export function ManagedWorkspaceRestore({
           if (!abort.signal.aborted) setItems(data);
         },
         (err: unknown) => {
-          if (!abort.signal.aborted) setError(formatError(err));
+          if (!abort.signal.aborted) setLoadError(formatError(err));
         },
       );
     return () => abort.abort();
@@ -198,7 +216,7 @@ export function ManagedWorkspaceRestore({
     const abort = lifetime.current;
     if (!selected || pending || !abort || abort.signal.aborted) return;
     setPending(true);
-    setError(undefined);
+    setActionError(undefined);
     try {
       const item = await binding.restoreWorkspace!(
         {
@@ -209,7 +227,7 @@ export function ManagedWorkspaceRestore({
       );
       if (!abort.signal.aborted) onRestored(item);
     } catch (err) {
-      setError(formatError(err));
+      setActionError(formatError(err));
       setPending(false);
     }
   }
@@ -227,7 +245,8 @@ export function ManagedWorkspaceRestore({
     [previouslyFocused],
   );
 
-  const displayError = error ?? lookupError;
+  const displayError = actionError ?? loadError ?? lookupError;
+  const canRetryLookup = Boolean(lookupError || (!match && loadError));
   const createAnywayButton =
     onCreateAnyway && (match || lookupError) ? (
       <Button
@@ -236,9 +255,9 @@ export function ManagedWorkspaceRestore({
         disabled={pending}
         onClick={() => {
           setPending(true);
-          setError(undefined);
+          setActionError(undefined);
           void onCreateAnyway().catch((err: unknown) => {
-            setError(formatError(err));
+            setActionError(formatError(err));
             setPending(false);
           });
         }}
@@ -306,24 +325,25 @@ export function ManagedWorkspaceRestore({
           <Button variant="outline" disabled={pending} onClick={onClose}>
             {t('sidebar.addWorkspaceCancel')}
           </Button>
-          {displayError && !pending && (
+          {canRetryLookup && !pending && (
             <Button
               type="button"
               variant="outline"
               disabled={pending}
               onClick={() => {
-                if (onRetryLookup) {
+                if (lookupError && onRetryLookup) {
                   setPending(true);
-                  setError(undefined);
+                  setActionError(undefined);
                   void onRetryLookup().then(
                     () => setPending(false),
                     (err: unknown) => {
-                      setError(formatError(err));
+                      setActionError(formatError(err));
                       setPending(false);
                     },
                   );
                 } else {
                   setItems(undefined);
+                  setLoadError(undefined);
                   setRetryRevision((value) => value + 1);
                 }
               }}
