@@ -6,6 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { hasEnvVarReferences } from '@qwen-code/qwen-code-core/hooks/envInterpolator.js';
 import { buildHooksListing } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
 import {
   IDLE_HOOK_EVENTS,
@@ -19,7 +20,7 @@ import {
   type SessionHooksResult,
   type WorkspaceHooksResult,
 } from '@qwen-code/acp-protocol/child/families/hooks.js';
-import { serializeHookConfig } from './hooks-wire.js';
+import { hasUrlCredentials, serializeHookConfig } from './hooks-wire.js';
 import {
   getHookOriginalText,
   HOOK_ORIGINAL_VALUES,
@@ -48,7 +49,11 @@ function mayContainExpandedHookSecrets(config: HookConfig): boolean {
         config.command.includes('$') ||
         hasMapEntries(config.env))) ||
     (config.type === 'http' &&
-      ('urlForDisplay' in config || hasMapEntries(config.headers))) ||
+      ('urlForDisplay' in config ||
+        hasMapEntries(config.headers) ||
+        // The refused request can echo the URL after runtime interpolation.
+        hasEnvVarReferences(config.url) ||
+        hasUrlCredentials(config.url))) ||
     (config.type === 'prompt' && 'promptForDisplay' in config)
   );
 }
