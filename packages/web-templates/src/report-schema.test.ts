@@ -53,17 +53,22 @@ function chunk(name: string, data: Buffer = Buffer.alloc(0)) {
   return result;
 }
 
-function png(width = 1, height = 1, bytes?: number) {
+function pngParts(width = 1, height = 1) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
   header[8] = 8;
-  const parts = [
+  header[9] = 2; // RGB permits an optional palette before the first IDAT.
+  return [
     Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', header),
-    chunk('IDAT', deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk('IDAT', deflateSync(Buffer.alloc((3 * width + 1) * height))),
     chunk('IEND'),
   ];
+}
+
+function png(width = 1, height = 1, bytes?: number) {
+  const parts = pngParts(width, height);
   if (bytes)
     parts.splice(
       2,
@@ -137,6 +142,15 @@ describe('analysis report', () => {
     );
     expect(trend).toContain(chart().image.dataUri);
     expect(html).not.toMatch(/private-key|complete|full data/i);
+  });
+
+  it('distinguishes missing cells from empty text, literal NULL and zero', () => {
+    const html = renderReportHtml(
+      report([{ ...grid(1, 4), rows: [[null, '', 'NULL', 0]] }]),
+    );
+    expect(html).toContain(
+      '<tr><td><i>∅ NULL</i></td><td></td><td>NULL</td><td>0</td></tr>',
+    );
   });
 
   it('escapes every visible source and keeps the document offline', () => {
@@ -218,6 +232,7 @@ describe('analysis report', () => {
     }));
     expect(assertReportDocument(report(blocks)).blocks).toHaveLength(30);
     reject(report([...blocks, text]), 'capacity-exceeded');
+    reject(report([{ ...text, text: 'a'.repeat(4001) }]), 'capacity-exceeded');
     reject(
       report([{ ...text, text: blocks[0].text + 'a' }]),
       'capacity-exceeded',
@@ -236,10 +251,43 @@ describe('analysis report', () => {
     );
   });
 
+  it('requires consecutive IDAT chunks even if the first one is empty', () => {
+    const [signature, header, data, end] = pngParts();
+    const empty = chunk('IDAT');
+    const palette = chunk('PLTE', Buffer.alloc(3));
+    const valid = Buffer.concat([signature, header, palette, empty, data, end]);
+    expect(renderReportHtml(report([chart(valid)]))).toContain('<img');
+    for (const gap of [palette, chunk('tEXt', Buffer.from('Title\0test'))]) {
+      const bad = Buffer.concat([signature, header, empty, gap, data, end]);
+      reject(report([chart(bad)]), 'invalid-image');
+    }
+  });
+
+  it.each([
+    ['compression method', 0x77, 0x09],
+    ['window size', 0x88, 0x1c],
+    ['preset dictionary', 0x78, 0x20],
+    ['check bits', 0x78, 0x00],
+  ] as const)(
+    'rejects an invalid zlib %s with a valid chunk CRC',
+    (_, cmf, flags) => {
+      const [signature, header, data, end] = pngParts();
+      const payload = data.subarray(8, -4);
+      payload.set([cmf, flags]);
+      const bad = Buffer.concat([
+        signature,
+        header,
+        chunk('IDAT', payload),
+        end,
+      ]);
+      reject(report([chart(bad)]), 'invalid-image');
+    },
+  );
+
   it('checks chunk framing, CRC, required image data, dimensions and termination', () => {
     const bytes = png();
     const corrupted = Buffer.from(bytes);
-    corrupted[41] ^= 1;
+    corrupted[corrupted.length - 1] ^= 1;
     for (const bad of [
       corrupted,
       bytes.subarray(0, -1),

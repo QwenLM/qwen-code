@@ -209,6 +209,7 @@ function validatePng(uri: unknown): void {
   const view = new DataView(bytes.buffer);
   let palette = false;
   let dataBytes = 0;
+  let dataStarted = false;
   let dataEnded = false;
   let zlibHeader = '';
   for (let offset = 8; offset + 12 <= bytes.length; ) {
@@ -244,7 +245,7 @@ function validatePng(uri: unknown): void {
     } else if (type === 'PLTE') {
       if (
         palette ||
-        dataBytes ||
+        dataStarted ||
         color === 0 ||
         color === 4 ||
         !size ||
@@ -256,6 +257,7 @@ function validatePng(uri: unknown): void {
       palette = true;
     } else if (type === 'IDAT') {
       if (dataEnded || (color === 3 && !palette)) invalidImage();
+      dataStarted = true;
       dataBytes += size;
       if (zlibHeader.length < 2)
         zlibHeader += raw.slice(
@@ -282,7 +284,7 @@ function validatePng(uri: unknown): void {
         ['acTL', 'fcTL', 'fdAT'].includes(type)
       )
         invalidImage();
-      if (dataBytes) dataEnded = true;
+      if (dataStarted) dataEnded = true;
     }
     offset = end + 4;
   }

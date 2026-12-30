@@ -48,10 +48,14 @@ function renderBlock(block: ReportBlock): string {
         .map((column) => `<th scope="col">${escapeHtml(column.label)}</th>`)
         .join('');
       const rows = block.rows
-        .map(
-          (row) =>
-            `<tr>${row.map((cell) => `<td>${escapeHtml(String(cell ?? ''))}</td>`).join('')}</tr>`,
-        )
+        .map((row) => {
+          const cells = row.map((cell) =>
+            cell === null
+              ? '<td><i>∅ NULL</i></td>'
+              : `<td>${escapeHtml(String(cell))}</td>`,
+          );
+          return `<tr>${cells.join('')}</tr>`;
+        })
         .join('');
       return `<section>${heading}${renderScope(block.scope)}<div class="table"><table><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
     }
