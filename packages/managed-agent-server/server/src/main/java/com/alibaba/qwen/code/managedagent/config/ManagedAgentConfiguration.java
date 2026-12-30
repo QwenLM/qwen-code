@@ -87,7 +87,9 @@ import java.util.Optional;
     SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
     ManagedMemoryConfiguration.class,
-    ManagedGitHubPrConfiguration.class
+    ManagedGitHubPrConfiguration.class,
+    ManagedLocalGitConfiguration.class,
+    ManagedWorkspaceGitConfiguration.class
 })
 @ComponentScan(
         basePackages = {

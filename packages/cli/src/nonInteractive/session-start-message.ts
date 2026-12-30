@@ -16,6 +16,7 @@ import type { ResultOptions } from './io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
 import { subscribeToHeadlessChatRecordingFailures } from './chat-recording-failure.js';
+import type { CLIMessage, CLISystemMessage } from './types.js';
 
 /** The id of the turn after `promptId`, in the `<session>########<turn>` form. */
 export function nextPromptId(promptId: string): string {
@@ -25,6 +26,14 @@ export function nextPromptId(promptId: string): string {
 
 // Text and JSON print the last turn's answer; an earlier turn shows only a failure.
 class EarlierTurnOutputAdapter extends JsonOutputAdapter {
+  readonly modLogs: CLISystemMessage[] = [];
+
+  protected override emitMessageImpl(message: CLIMessage): void {
+    super.emitMessageImpl(message);
+    if (message.type === 'system' && message.subtype === 'ui_log')
+      this.modLogs.push(message);
+  }
+
   override emitResult(options: ResultOptions): void {
     if (options.isError) super.emitResult(options);
   }
@@ -56,14 +65,23 @@ export async function runWithSessionStartMessage(
   const stopListeningForSignals = listenForHeadlessSignals(
     handoff.abortController,
   );
+  const reported = new Map<string, Set<string>>();
   const unsubscribe = subscribeToHeadlessChatRecordingFailures(config, adapter);
   try {
     const exitCode = await run(config, settings, message, promptId, {
       adapter,
+      modDiagnostics: { reported },
       shellHandoff: { ...handoff, phase: 'startup' },
     }).finally(unsubscribe);
     if (exitCode !== 0) return exitCode;
     return await run(config, settings, input, nextPromptId(promptId), {
+      modDiagnostics: {
+        reported,
+        earlierLogs:
+          adapter instanceof EarlierTurnOutputAdapter
+            ? adapter.modLogs
+            : undefined,
+      },
       shellHandoff: { ...handoff, phase: 'prompt' },
     });
   } finally {

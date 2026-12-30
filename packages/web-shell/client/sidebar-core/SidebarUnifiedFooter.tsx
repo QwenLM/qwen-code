@@ -5,7 +5,7 @@
  */
 
 import { useRef, type ReactNode } from 'react';
-import { ChevronUpIcon } from 'lucide-react';
+import { ChevronUpIcon, MoreHorizontal } from 'lucide-react';
 import { useBrandName } from '../brandContext';
 import { useI18n } from '../i18n';
 import {
@@ -39,8 +39,12 @@ export interface SidebarUnifiedFooterProps {
   above?: ReactNode;
   expanded?: ExpandedSidebarFooter;
   theme: WebShellTheme;
+  mobileOpen?: boolean;
+  disconnected?: boolean;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
+  showStatusRing?: boolean;
+  settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
   moreOpen: boolean;
@@ -53,8 +57,12 @@ export function SidebarUnifiedFooter({
   above,
   expanded,
   theme,
+  mobileOpen,
+  disconnected,
   railFooterSlot,
   statusLevel = 'normal',
+  showStatusRing = true,
+  settings,
   moreVisible,
   moreActive,
   moreOpen,
@@ -66,17 +74,23 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasRow = Boolean(moreVisible || primary || actions);
+  const hasRow = Boolean(
+    moreVisible || primary || actions || (expanded && settings),
+  );
   if (!waterline && !above && !hasRow) return null;
 
+  const useEllipsis = !expanded && !mobileOpen && railFooterSlot == null;
+  const showDisconnect = useEllipsis && disconnected;
   const label = expanded ? (
     (primary ?? (
       <>
-        <span
-          className={styles.dockStatusDot}
-          data-level={statusLevel}
-          aria-hidden="true"
-        />
+        {showStatusRing && (
+          <span
+            className={styles.dockStatusDot}
+            data-level={statusLevel}
+            aria-hidden="true"
+          />
+        )}
         <span className={styles.dockPrimaryLabel}>{brandName}</span>
         {versionLabel && (
           <span className={styles.dockVersion}>{versionLabel}</span>
@@ -90,14 +104,21 @@ export function SidebarUnifiedFooter({
     ))
   ) : (
     <>
-      {railFooterSlot ?? (
-        <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
+      {useEllipsis ? (
+        <MoreHorizontal size={17} strokeWidth={1.8} aria-hidden="true" />
+      ) : (
+        (railFooterSlot ?? (
+          <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
+        ))
       )}
-      <span
-        className={styles.railStatusRing}
-        data-level={statusLevel}
-        aria-hidden="true"
-      />
+      {(useEllipsis ? disconnected : showStatusRing) && (
+        <span
+          className={styles.railStatusRing}
+          data-web-shell-status-ring
+          data-level={showDisconnect ? 'critical' : statusLevel}
+          aria-hidden="true"
+        />
+      )}
     </>
   );
 
@@ -128,9 +149,14 @@ export function SidebarUnifiedFooter({
                   className={
                     expanded
                       ? styles.unifiedPrimaryTrigger
-                      : styles.railBrandButton
+                      : useEllipsis
+                        ? `${styles.collapseButton} ${styles.railMoreButton}`
+                        : styles.railBrandButton
                   }
                   aria-label={t('sidebar.more')}
+                  aria-description={
+                    showDisconnect ? t('status.disconnected') : undefined
+                  }
                   title={expanded ? undefined : t('sidebar.more')}
                   aria-current={moreActive ? 'page' : undefined}
                   data-web-shell-rail-more-trigger
@@ -174,6 +200,7 @@ export function SidebarUnifiedFooter({
           ) : (
             primary
           )}
+          {expanded && settings}
           {actions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}

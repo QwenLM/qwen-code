@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import { shellObserver } from '../services/shell-root-samples.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import {
   shellOwnerIdentity,
@@ -89,6 +90,7 @@ import {
 } from '../services/shellExecutionService.js';
 import {
   statusFilePathFor,
+  type BackgroundShellRegistry,
   type ShellTaskRegistration,
 } from '../services/backgroundShellRegistry.js';
 import stripAnsi from 'strip-ansi';
@@ -2280,30 +2282,25 @@ const OUTPUT_FLUSH_TIMEOUT_MS = 10_000;
  * whichever lands first, `settle` runs exactly once.
  */
 function endStreamThenSettle(
+  registry: BackgroundShellRegistry,
   stream: fs.WriteStream,
   origin: 'promote' | 'background',
-  entry: ShellTaskRegistration,
+  shellId: string,
   settle: () => void,
 ): Promise<void> {
-  const { shellId } = entry;
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
     finish = resolve;
   });
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  const runOnce = () => {
-    if (!entry.settlePendingExit) return;
-    delete entry.settlePendingExit;
-    delete entry.getPendingExit;
+  const runOnce = registry.registerPendingExitSettler(shellId, () => {
     if (flushTimer !== null) clearTimeout(flushTimer);
     try {
       settle();
     } finally {
       finish();
     }
-  };
-  entry.settlePendingExit = runOnce;
-  entry.getPendingExit = () => finished;
+  });
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -4015,6 +4012,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         rawCapture ? false : this.config.getShouldUseNodePtyShell(),
         {
           ...shellExecutionConfig,
+          ...shellObserver(this.config, this.callId),
           ...(rawCapture ? { maxBufferedOutputBytes: 64 * 1024 } : {}),
         },
         { postPromote, ...(rawCapture ? { rawCapture } : {}) },
@@ -5221,7 +5219,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         transitionRegistry(info);
         return;
       }
-      endStreamThenSettle(stream, 'promote', entry, () =>
+      endStreamThenSettle(registry, stream, 'promote', shellId, () =>
         transitionRegistry(info),
       );
     };
@@ -5439,7 +5437,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         // attach a PTY to, no human to type at it. Force the child_process
         // path so we don't pull in node-pty for fire-and-forget commands.
         false,
-        shellExecutionConfig ?? {},
+        { ...shellExecutionConfig, ...shellObserver(this.config, this.callId) },
         // Stream stdout/stderr through to the output file as chunks arrive.
         // Default child_process mode buffers until exit, which would leave
         // dev-server / watcher output files empty until the process dies.
@@ -5472,9 +5470,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       (result) => {
         const endTime = Date.now();
         return endStreamThenSettle(
+          registry,
           outputStream,
           'background',
-          registration,
+          shellId,
           () => {
             if (entryAc.signal.aborted) {
               if (registry.get(shellId)?.status === 'running') {
@@ -5507,20 +5506,20 @@ export class ShellToolInvocation extends BaseToolInvocation<
       (err) => {
         const endTime = Date.now();
         return endStreamThenSettle(
+          registry,
           outputStream,
           'background',
-          registration,
+          shellId,
           () => registry.fail(shellId, getErrorMessage(err), endTime),
         );
       },
     );
-    registration.getPendingExit = () =>
-      executionHandle.hasObservedExit?.() ? settlement : undefined;
-
     // A shutdown can race registration. Install the settlement handler
     // first so the registry can preserve an exit already observed above.
     try {
-      registry.register(registration);
+      registry.register(registration, () =>
+        executionHandle.hasObservedExit?.() ? settlement : undefined,
+      );
     } catch (e) {
       debugLogger.warn(
         `background shell ${shellId} register threw (pid=${pid}) — aborting orphan child: ${

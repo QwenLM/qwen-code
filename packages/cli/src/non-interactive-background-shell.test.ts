@@ -71,22 +71,28 @@ describe('background shells of a one-shot run', () => {
   });
 
   /** A shell that settles when it is stopped, as a killed process does. */
-  function startShell(shellId: string) {
+  function startShell(
+    shellId: string,
+    observeExit?: () => Promise<void> | undefined,
+  ) {
     const { backgroundShellRegistry: shells } = fixture;
     const abortController = new AbortController();
     abortController.signal.addEventListener('abort', () => {
       setTimeout(() => shells.cancel(shellId, Date.now()), 200);
     });
-    shells.register({
-      shellId,
-      command: `run ${shellId}`,
-      cwd: dir,
-      status: 'running',
-      startTime: Date.now(),
-      outputPath: join(dir, `${shellId}.output`),
-      toolUseId: `call_${shellId}`,
-      abortController,
-    });
+    shells.register(
+      {
+        shellId,
+        command: `run ${shellId}`,
+        cwd: dir,
+        status: 'running',
+        startTime: Date.now(),
+        outputPath: join(dir, `${shellId}.output`),
+        toolUseId: `call_${shellId}`,
+        abortController,
+      },
+      observeExit,
+    );
   }
 
   function run(options = {}) {
@@ -198,7 +204,7 @@ describe('background shells of a one-shot run', () => {
     mockLlmClient.sendMessageStream.mockImplementation(
       (parts, _, __, options) => {
         const request = mockLlmClient.sendMessageStream.mock.calls.length;
-        if (request === 1) running.forEach(startShell);
+        if (request === 1) running.forEach((id) => startShell(id));
         // Completion can arrive while the tool-result request is being prepared.
         if (request % 2 === 0) exit();
         modelRequests.push(
@@ -464,7 +470,8 @@ describe('background shells of a one-shot run', () => {
       vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
         OutputFormat.STREAM_JSON,
       );
-      onAnswer = () => startShell('bg_1');
+      let drained: Promise<void> | undefined;
+      onAnswer = () => startShell('bg_1', () => drained);
       const exitCode = run();
       await until(() => stdout().includes('The answer.'));
       await pass(10 * MINUTE - 100);
@@ -473,7 +480,6 @@ describe('background shells of a one-shot run', () => {
       } else {
         const entry = shells.get('bg_1')!;
         const fail = () => {
-          delete entry.settlePendingExit;
           writeFileSync(entry.outputPath, 'last line\n');
           shells.fail('bg_1', 'exited with code 7', Date.now(), {
             exitCode: 7,
@@ -482,18 +488,16 @@ describe('background shells of a one-shot run', () => {
         };
         if (cause === 'pipe drain') {
           let finishDrain!: () => void;
-          const drained = new Promise<void>((resolve) => {
+          drained = new Promise<void>((resolve) => {
             finishDrain = resolve;
           });
-          entry.getPendingExit = () => drained;
           setTimeout(() => {
-            entry.settlePendingExit = fail;
+            const settle = shells.registerPendingExitSettler('bg_1', fail);
             finishDrain();
-            setTimeout(fail, 100);
+            setTimeout(settle, 100);
           }, 300);
         } else {
-          entry.settlePendingExit = fail;
-          setTimeout(fail, 300);
+          setTimeout(shells.registerPendingExitSettler('bg_1', fail), 300);
         }
       }
       await until(() => exitCode() !== undefined, 100);
@@ -924,15 +928,14 @@ describe('background shells of a one-shot run', () => {
       const flushed = new Promise<void>((resolve) => {
         finishFlush = resolve;
       });
+      let settle!: () => void;
       mockLlmClient.sendMessageStream.mockImplementation(() => {
         startShell('bg_1');
-        startShell('bg_2');
-        const exited = shells.get('bg_2')!;
-        exited.getPendingExit = () => flushed;
-        exited.settlePendingExit = () => {
+        startShell('bg_2', () => flushed);
+        settle = shells.registerPendingExitSettler('bg_2', () => {
           shells.complete('bg_2', 0, Date.now());
           finishFlush();
-        };
+        });
         if (ending === 'model error') throw new Error('broken');
         if (ending === 'loop')
           return createStreamFromEvents([{ type: LlmEventType.LoopDetected }]);
@@ -957,7 +960,7 @@ describe('background shells of a one-shot run', () => {
       expect(ended).toBe(false);
       expect(shells.get('bg_1')?.abortController.signal.aborted).toBe(true);
       expect(shells.get('bg_2')?.status).toBe('running');
-      shells.get('bg_2')!.settlePendingExit!();
+      settle();
       await until(() => ended, 100);
       await expect(result).rejects.toThrow(error);
       expect(taskFrames()).toEqual([

@@ -93,14 +93,13 @@ describe('runWithSessionStartMessage', () => {
     ]);
     const abortController = run.mock.calls[0][4]?.shellHandoff?.abortController;
     expect(abortController).toBeInstanceOf(AbortController);
-    expect(run.mock.calls[1][4]).toEqual({
-      shellHandoff: {
-        phase: 'prompt',
-        abortController,
-        events: [],
-        notifications: [],
-      },
+    expect(run.mock.calls[1][4]?.shellHandoff).toEqual({
+      phase: 'prompt',
+      abortController,
+      events: [],
+      notifications: [],
     });
+    expect(run.mock.calls[1][4]?.adapter).toBeUndefined();
     expect(process.stdout.write).not.toHaveBeenCalled();
   });
 

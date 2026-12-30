@@ -57,17 +57,19 @@ describe('one-shot Shell shutdown', () => {
   const answer = () =>
     createStreamFromEvents([{ type: LlmEventType.Content, value: 'Reply.' }]);
 
-  function registerShell(getPendingExit?: () => Promise<void>) {
-    fixture.backgroundShellRegistry.register({
-      shellId: 'bg_check',
-      command: 'run the check',
-      cwd: directory,
-      outputPath: join(directory, 'shell.output'),
-      status: 'running',
-      startTime: Date.now(),
-      abortController: new AbortController(),
-      getPendingExit,
-    });
+  function registerShell(observeExit?: () => Promise<void>) {
+    fixture.backgroundShellRegistry.register(
+      {
+        shellId: 'bg_check',
+        command: 'run the check',
+        cwd: directory,
+        outputPath: join(directory, 'shell.output'),
+        status: 'running',
+        startTime: Date.now(),
+        abortController: new AbortController(),
+      },
+      observeExit,
+    );
   }
 
   function frames(

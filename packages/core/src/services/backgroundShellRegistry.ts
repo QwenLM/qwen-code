@@ -210,10 +210,6 @@ export interface ShellTask extends TaskBase {
   pid?: number;
   status: BackgroundShellStatus;
   interruptedBy?: 'daemon_shutdown' | 'session_dispose';
-  /** Once an exit is observed, waits for its result and output to settle. */
-  getPendingExit?: () => Promise<void> | undefined;
-  /** The child exited, but its output stream has not finished flushing. */
-  settlePendingExit?: () => void;
   /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
   signal?: string | number;
@@ -271,6 +267,16 @@ export function statusFilePathFor(outputFile: string): string {
     : `${outputFile}.status`;
 }
 
+export const SIDECAR_IDENTITY_FIELDS = [
+  'ownerCallId',
+  'toolUseId',
+  'ownerPromptId',
+  'ownerAgentId',
+  'ownerRecordUuid',
+] as const;
+
+export type SidecarIdentityField = (typeof SIDECAR_IDENTITY_FIELDS)[number];
+
 export interface PersistedShellTaskSidecar {
   id: string;
   status: Exclude<BackgroundShellStatus, 'running'>;
@@ -289,6 +295,8 @@ export interface PersistedShellTaskSidecar {
   ownerPromptId?: string;
   ownerCallId?: string;
   ownerRecordUuid?: string;
+  /** Identity fields shortened to keep the sidecar within the 64 KiB cap. */
+  truncatedIds?: SidecarIdentityField[];
   outputFile: string;
 }
 
@@ -297,6 +305,14 @@ const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
 const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
 const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
 const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+const SIDECAR_DISPLAY_FIELDS = [
+  'command',
+  'description',
+  'error',
+  'cwd',
+  'signal',
+] as const;
+const SIDECAR_IDENTITY_FIELD_SET = new Set<string>(SIDECAR_IDENTITY_FIELDS);
 
 function truncateSidecarField(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -305,26 +321,42 @@ function truncateSidecarField(text: string, maxChars: number): string {
     .replace(/[\uD800-\uDBFF]$/, '')}${SIDECAR_TRUNCATION_SUFFIX}`;
 }
 
-function serializeBoundedSidecar(payload: Record<string, unknown>): string {
-  let json = JSON.stringify(payload, null, 2);
-  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
-
-  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
-  // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
-  // large string fields in priority order by binary search so every sidecar
-  // written here stays readable by `readEvictedShellTaskFromDisk`.
-  for (const key of ['command', 'description', 'error'] as const) {
+function shrinkSidecarKeys(
+  payload: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  const truncatedIds: SidecarIdentityField[] = [];
+  for (const key of keys) {
     const raw = payload[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;
+    const isIdKey = SIDECAR_IDENTITY_FIELD_SET.has(key);
+    const beforeBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    const prevTruncatedCount = truncatedIds.length;
+    if (isIdKey) {
+      truncatedIds.push(key as SidecarIdentityField);
+      payload['truncatedIds'] = truncatedIds;
+    }
     payload[key] = SIDECAR_TRUNCATION_SUFFIX;
-    if (
-      Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') >
-      MAX_STATUS_SIDECAR_BYTES
-    ) {
+    const minBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    if (minBytes >= beforeBytes) {
+      payload[key] = raw;
+      if (isIdKey) {
+        truncatedIds.length = prevTruncatedCount;
+        if (truncatedIds.length === 0) delete payload['truncatedIds'];
+      }
+      continue;
+    }
+    if (minBytes > MAX_STATUS_SIDECAR_BYTES) {
       continue;
     }
     let lo = 0;
-    let hi = raw.length;
+    let hi = raw.length - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
       payload[key] = truncateSidecarField(raw, mid);
@@ -338,11 +370,44 @@ function serializeBoundedSidecar(payload: Record<string, unknown>): string {
       }
     }
     payload[key] = truncateSidecarField(raw, lo);
-    json = JSON.stringify(payload, null, 2);
-    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES)
+    const json = JSON.stringify(payload, null, 2);
+    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) {
       return json;
+    }
   }
-  return JSON.stringify(payload, null, 2);
+  return null;
+}
+
+function serializeBoundedSidecar(payload: Record<string, unknown>): string {
+  const json = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
+
+  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
+  // control chars) can exceed 64 KiB even below the UTF-16 char cap. First try
+  // shrinking display/metadata fields largest-first on a copy so exact
+  // recovery IDs remain intact whenever display trimming suffices. If an
+  // oversized identity field still pushes the payload past 64 KiB, restart
+  // from the original payload and shrink all fields largest-first so ordinary
+  // commands or descriptions are never destroyed before an oversized ID.
+  const encodedLen = (value: unknown): number =>
+    typeof value === 'string'
+      ? Buffer.byteLength(JSON.stringify(value), 'utf8')
+      : 0;
+  const sortByEncodedSize = (keys: readonly string[]): string[] =>
+    [...keys].sort((a, b) => encodedLen(payload[b]) - encodedLen(payload[a]));
+
+  const displayResult = shrinkSidecarKeys(
+    { ...payload },
+    sortByEncodedSize(SIDECAR_DISPLAY_FIELDS),
+  );
+  if (displayResult !== null) return displayResult;
+
+  const combined = { ...payload };
+  const combinedResult = shrinkSidecarKeys(
+    combined,
+    sortByEncodedSize([...SIDECAR_DISPLAY_FIELDS, ...SIDECAR_IDENTITY_FIELDS]),
+  );
+  return combinedResult ?? JSON.stringify(combined, null, 2);
 }
 
 function parseSidecarTimestamp(value: unknown): number | undefined {
@@ -465,6 +530,20 @@ export function readEvictedShellTaskFromDisk(
       parsed['ownerRecordUuid']
         ? { ownerRecordUuid: parsed['ownerRecordUuid'] }
         : {}),
+      ...(() => {
+        const rawTruncated = parsed['truncatedIds'];
+        if (!Array.isArray(rawTruncated)) return {};
+        const valid = Array.from(
+          new Set(
+            rawTruncated.filter(
+              (item): item is SidecarIdentityField =>
+                typeof item === 'string' &&
+                SIDECAR_IDENTITY_FIELD_SET.has(item),
+            ),
+          ),
+        );
+        return valid.length > 0 ? { truncatedIds: valid } : {};
+      })(),
       outputFile,
     };
   } catch {
@@ -505,8 +584,13 @@ export type BackgroundShellNotificationCallback = (
  */
 export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 
+/** Once the child has exited, waits until its outcome is in the registry. */
+export type ObserveShellExit = () => Promise<void> | undefined;
+
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
+  private readonly pendingExitSettlers = new WeakMap<ShellTask, () => void>();
+  private readonly exitObservers = new WeakMap<ShellTask, ObserveShellExit>();
   private readonly closingExits = new Set<Promise<void>>();
   private closed = false;
 
@@ -579,7 +663,10 @@ export class BackgroundShellRegistry {
     }
   }
 
-  register(registration: ShellTaskRegistration): ShellTask {
+  register(
+    registration: ShellTaskRegistration,
+    observeExit?: ObserveShellExit,
+  ): ShellTask {
     // Mutate the registration in place to graduate it to a `ShellTask`.
     // Returning the same reference keeps the existing call sites that
     // mutate the entry post-register (e.g. shell.ts's `entry.pid = pid`)
@@ -602,6 +689,7 @@ export class BackgroundShellRegistry {
     entry.sourceTurnId =
       getInvocationContext()?.promptId ?? promptIdContext.getStore();
     this.entries.set(entry.shellId, entry);
+    if (observeExit) this.exitObservers.set(entry, observeExit);
     this.writeStatusFile(entry);
     this.fireRegister(entry);
     if (this.closed && entry.status === 'running') {
@@ -647,6 +735,7 @@ export class BackgroundShellRegistry {
   complete(shellId: string, exitCode: number, endTime: number): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'completed';
     entry.exitCode = exitCode;
     entry.endTime = endTime;
@@ -667,6 +756,7 @@ export class BackgroundShellRegistry {
   ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'failed';
     entry.error = error;
     if (outcome?.exitCode != null) entry.exitCode = outcome.exitCode;
@@ -702,6 +792,7 @@ export class BackgroundShellRegistry {
     entry: BackgroundShellEntry,
     endTime: number,
   ): boolean {
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'cancelled';
     entry.endTime = endTime;
     // Written here rather than in `cancel()` so the `abortAll()` batch
@@ -952,7 +1043,12 @@ export class BackgroundShellRegistry {
     ) {
       return false;
     }
-    if (entry.getPendingExit?.() || entry.settlePendingExit) {
+    if (
+      this.pendingExitSettlers.has(entry) ||
+      this.exitObservers.get(entry)?.()
+    ) {
+      // The child already exited. Keep the observed outcome instead of
+      // aborting into a cancelled status.
       return false;
     }
     if (interruptedBy) {
@@ -962,6 +1058,28 @@ export class BackgroundShellRegistry {
     }
     entry.abortController.abort(reason);
     return true;
+  }
+
+  /**
+   * Register a one-shot exit settler while a finished child's output stream is
+   * still flushing. Kept outside `ShellTask` so public task records stay pure
+   * data.
+   */
+  registerPendingExitSettler(shellId: string, settle: () => void): () => void {
+    const entry = this.entries.get(shellId);
+    let settled = false;
+    const runOnce = () => {
+      if (settled) return;
+      settled = true;
+      if (entry && this.pendingExitSettlers.get(entry) === runOnce) {
+        this.pendingExitSettlers.delete(entry);
+      }
+      settle();
+    };
+    if (entry && entry.status === 'running') {
+      this.pendingExitSettlers.set(entry, runOnce);
+    }
+    return runOnce;
   }
 
   /**
@@ -985,7 +1103,7 @@ export class BackgroundShellRegistry {
    */
   settlePendingExits(): void {
     for (const entry of Array.from(this.entries.values())) {
-      entry.settlePendingExit?.();
+      this.pendingExitSettlers.get(entry)?.();
     }
   }
 
@@ -1001,9 +1119,10 @@ export class BackgroundShellRegistry {
 
   private closeEntry(entry: ShellTask, endTime: number): void {
     if (entry.status !== 'running') return;
-    const exit = entry.getPendingExit?.();
+    const exit = this.exitObservers.get(entry)?.();
     if (!exit) {
-      if (entry.settlePendingExit) entry.settlePendingExit();
+      const settlePendingExit = this.pendingExitSettlers.get(entry);
+      if (settlePendingExit) settlePendingExit();
       else this.cancel(entry.shellId, endTime);
       return;
     }
@@ -1040,8 +1159,9 @@ export class BackgroundShellRegistry {
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
-      if (entry.settlePendingExit) {
-        entry.settlePendingExit();
+      const settlePendingExit = this.pendingExitSettlers.get(entry);
+      if (settlePendingExit) {
+        settlePendingExit();
         continue;
       }
       if (reason && !entry.abortController.signal.aborted) {

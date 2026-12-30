@@ -30,6 +30,7 @@ import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { stopLeftovers } from '../utils/stop-leftovers.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
+import { withManagedShellEnvironment } from '../managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -313,6 +314,7 @@ function createPreSpawnAbortedHandle(): ShellExecutionHandle {
 }
 
 export interface ShellExecutionConfig {
+  observeShell?: (pid: number) => (() => void) | undefined;
   /** Emit buffered output snapshots while a non-PTY command is running. */
   streamBufferedOutput?: boolean;
   terminalWidth?: number;
@@ -987,6 +989,7 @@ export class ShellExecutionService {
       options.postPromote,
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
+      shellExecutionConfig.observeShell,
     );
   }
 
@@ -1002,6 +1005,7 @@ export class ShellExecutionService {
     postPromote?: ShellPostPromoteHandlers,
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
+    observeShell?: ShellExecutionConfig['observeShell'],
   ): ShellExecutionHandle {
     try {
       const isWindows = os.platform() === 'win32';
@@ -1037,7 +1041,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(pager, {
@@ -1962,6 +1968,8 @@ export class ShellExecutionService {
 
         if (child.pid) {
           this.activeChildProcesses.add(child.pid);
+          const release = observeShell?.(child.pid);
+          if (release) child.once('exit', release);
         }
 
         child.on('exit', exitHandler);
@@ -2093,7 +2101,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(shellExecutionConfig.pager, {
@@ -2150,6 +2160,8 @@ export class ShellExecutionService {
           : null;
 
         this.activePtys.set(ptyProcess.pid, { ptyProcess, headlessTerminal });
+        const release = shellExecutionConfig.observeShell?.(ptyProcess.pid);
+        if (release) ptyProcess.onExit(release);
 
         let processingChain = Promise.resolve();
         let decoder: TextDecoder | null = null;

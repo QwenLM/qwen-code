@@ -828,7 +828,8 @@ describe('BackgroundShellRegistry', () => {
       const settle = vi.fn(() => {
         reg.complete('a', 0, 2000);
       });
-      reg.get('a')!.settlePendingExit = settle;
+      reg.registerPendingExitSettler('a', settle);
+      expect('settlePendingExit' in reg.get('a')!).toBe(false);
       reg.requestCancel('a', 'session_dispose');
       const e = reg.get('a')!;
       expect(ac.signal.aborted).toBe(false);
@@ -847,12 +848,14 @@ describe('BackgroundShellRegistry', () => {
       const settle = vi.fn(() => {
         reg.complete('a', 0, 2000);
       });
-      reg.get('a')!.settlePendingExit = settle;
+      const runOnce = reg.registerPendingExitSettler('a', settle);
       reg.requestCancel('a');
       expect(ac.signal.aborted).toBe(false);
       expect(reg.get('a')!.notified).toBe(false);
       expect(settle).not.toHaveBeenCalled();
-      settle();
+      runOnce();
+      runOnce();
+      expect(settle).toHaveBeenCalledOnce();
       expect(reg.get('a')!.status).toBe('completed');
     });
     it('is a no-op on a terminal entry', () => {
@@ -876,19 +879,17 @@ describe('BackgroundShellRegistry', () => {
       const pending = new Promise<void>((resolve) => {
         finish = resolve;
       });
-      const entry = reg.register(
-        makeEntry({ shellId, getPendingExit: () => pending }),
-      );
-      entry.settlePendingExit = () => {
+      const entry = reg.register(makeEntry({ shellId }), () => pending);
+      const settle = reg.registerPendingExitSettler(shellId, () => {
         reg.fail(shellId, 'exited with code 7', 2000, {
           exitCode: 7,
           signal: null,
         });
         finish();
-      };
-      return entry;
+      });
+      return { entry, settle };
     };
-    const exited = observeExit('exited');
+    const { entry: exited, settle: settleExited } = observeExit('exited');
     const running = reg.register(makeEntry({ shellId: 'running' }));
 
     expect(reg.requestCancel(exited.shellId)).toBe(false);
@@ -897,7 +898,7 @@ describe('BackgroundShellRegistry', () => {
     const closed = reg.waitForClosingExits().then(() => {
       done = true;
     });
-    const late = observeExit('late');
+    const { entry: late, settle: settleLate } = observeExit('late');
     reg.abortAll();
     expect(running.status).toBe('cancelled');
     expect(running.abortController.signal.aborted).toBe(true);
@@ -906,10 +907,10 @@ describe('BackgroundShellRegistry', () => {
 
     expect(exited.status).toBe('running');
     expect(late.status).toBe('running');
-    exited.settlePendingExit!();
+    settleExited();
     await new Promise((resolve) => setImmediate(resolve));
     expect(done).toBe(false);
-    late.settlePendingExit!();
+    settleLate();
     await closed;
     expect(exited).toMatchObject({ status: 'failed', exitCode: 7 });
     expect(late).toMatchObject({ status: 'failed', exitCode: 7 });
@@ -971,6 +972,21 @@ describe('BackgroundShellRegistry', () => {
       reg.abortAll();
 
       expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('settles a pending-exit entry via its settler instead of cancelling it', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.registerPendingExitSettler('a', settle);
+
+      reg.abortAll('daemon_shutdown');
+
+      expect(settle).toHaveBeenCalledOnce();
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
   });
 

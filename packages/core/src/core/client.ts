@@ -588,6 +588,7 @@ export interface SendMessageOptions {
    */
   retractToolCallsOnRetry?: boolean;
   onChannelSample?: LlmChatSendOptions['onChannelSample'];
+  reportAllHttpRetries?: boolean;
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -2483,7 +2484,9 @@ export class LlmClient {
           markApiHistoryDirectoryContext(context),
           markApiHistoryDirectoryContext(directoryContext),
         );
-        chat.setHistory(history, chat.getCompletedToolCallIds());
+        chat.setHistory(history, chat.getCompletedToolCallIds(), {
+          preserveCountedPrompt: true,
+        });
       } else {
         chat.addHistory(markApiHistoryDirectoryContext(context));
         chat.addHistory(markApiHistoryDirectoryContext(directoryContext));
@@ -2597,6 +2600,7 @@ export class LlmClient {
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
+      { preserveCountedPrompt: true },
     );
   }
 
@@ -5439,6 +5443,7 @@ export class LlmClient {
         messageType === SendMessageType.Notification ||
           messageType === SendMessageType.Teammate,
         options?.onChannelSample,
+        options?.reportAllHttpRetries,
       );
 
       // Assemble the outgoing request. IDE context is merged into the
@@ -6855,6 +6860,7 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
+    singleAttempt = false,
   ): Promise<
     GenerateContentResponse & { providerCompletion?: ProviderCompletion }
   > {
@@ -6913,6 +6919,7 @@ export class LlmClient {
         );
       };
       const result = await retryWithBackoff(apiCall, {
+        singleAttempt,
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: isUnattendedMode(),
@@ -6943,7 +6950,7 @@ export class LlmClient {
       });
       return result;
     } catch (error: unknown) {
-      if (abortSignal.aborted) {
+      if (abortSignal.aborted || singleAttempt) {
         throw error;
       }
       await reportError(
