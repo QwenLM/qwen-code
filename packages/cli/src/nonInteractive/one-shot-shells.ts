@@ -95,6 +95,8 @@ export class OneShotShells {
   stopAll(): void {
     this.registry.settlePendingExits();
     for (const { shellId } of this.registry.getAll()) {
+      // Stop the full process group while its wrapper is still running.
+      this.registry.requestCancel(shellId, undefined, FORCE_STOP_SHELL);
       this.registry.cancel(shellId, Date.now());
     }
   }

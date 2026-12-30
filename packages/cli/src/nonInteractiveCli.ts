@@ -752,8 +752,14 @@ export async function runNonInteractive(
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
+      const handingOff = options.promptFollows && !result.isError;
       try {
         await settleBeforeTerminalOutput();
+        if (handingOff) {
+          // If the memory wait is aborted, this turn still owns its shell events.
+          await drainPendingMemoryTasks(true);
+          abortController.signal.throwIfAborted();
+        }
         closeShellOutput(!result.isError);
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
@@ -764,10 +770,9 @@ export async function runNonInteractive(
         options.onResultEmitted?.();
         await modSession?.flushOutput();
       } finally {
-        // Write the result first, but keep the invocation alive for memory
-        // writes — unbounded on a success terminal, as in the base; an
-        // error terminal keeps the bounded failure window below.
-        await drainPendingMemoryTasks(!result.isError);
+        // Final results stay visible while memory writes drain, with a
+        // bounded wait on error.
+        if (!handingOff) await drainPendingMemoryTasks(!result.isError);
       }
     };
 

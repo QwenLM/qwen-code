@@ -21,6 +21,7 @@ import {
   OutputFormat,
   ToolNames,
 } from '@qwen-code/qwen-code-core';
+import { FORCE_STOP_SHELL } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
 import { runNonInteractive } from './nonInteractiveCli.js';
@@ -430,6 +431,65 @@ describe('background shells of a one-shot run', () => {
       33,
     );
     expect(frames.at(-1)).toBe('result');
+  });
+
+  it('reports the hook shell if the run budget ends the memory wait', async () => {
+    const { mockConfig, mockLlmClient } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
+    vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
+    mockLlmClient.getPendingMemoryTaskPromises.mockReturnValueOnce([
+      new Promise<never>(() => {}),
+    ]);
+    onAnswer = () => startShell('bg_hook');
+
+    const run = runWithSessionStartMessage(
+      runNonInteractive,
+      mockConfig,
+      fixture.mockSettings,
+      'Hook message',
+      'Prompt',
+      'startup#0',
+    ).catch(() => undefined);
+    await until(
+      () => mockLlmClient.getPendingMemoryTaskPromises.mock.calls.length > 0,
+    );
+    await pass(1_000);
+    await run;
+
+    expect(process.exit).toHaveBeenCalledWith(55);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+    expect(taskFrames()).toEqual([
+      ['task_started', undefined],
+      ['task_notification', 'cancelled'],
+      ['result', undefined],
+    ]);
+    expect(stdout()).toContain('"terminal_reason":"budget_exceeded"');
+  });
+
+  it('force-stops inherited shells when a prompt returns locally', async () => {
+    const { mockConfig, mockLlmClient, backgroundShellRegistry } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    mockLlmClient.getChat.mockReturnValue({
+      getHistory: () => [],
+      getHistoryShallow: () => [],
+    });
+    startShell('bg_hook');
+
+    const exitCode = await runNonInteractive(
+      mockConfig,
+      fixture.mockSettings,
+      'Prompt',
+      'startup#1',
+      { continueInterrupted: true },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(mockLlmClient.sendMessageStream).not.toHaveBeenCalled();
+    expect(
+      backgroundShellRegistry.get('bg_hook')?.abortController.signal.reason,
+    ).toBe(FORCE_STOP_SHELL);
   });
 
   it('keeps shell tracking after the hook submits structured output', async () => {
