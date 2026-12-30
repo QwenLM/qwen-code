@@ -162,30 +162,34 @@
           }
         },
         "eventInbox": {
-          "description": "Persistent Event Inbox automation settings.",
+          "description": "Persistent Event Inbox automation settings. Honored from user, system, and system-defaults settings only — a workspace settings file must not map repositories to workspaces or enable PR task processing.",
           "type": "object",
           "properties": {
             "githubPrTasks": {
+              "description": "Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable PR task processing or map repositories to workspaces.",
               "type": "object",
               "properties": {
                 "enabled": {
+                  "description": "Enable GitHub pull request tasks. Defaults to false and is honored from operator settings only.",
                   "type": "boolean",
                   "default": false
                 },
                 "maxConcurrentTasks": {
+                  "description": "Maximum number of GitHub pull request tasks that may run concurrently (integer 1-16, default 1).",
                   "type": "integer",
+                  "default": 1,
                   "minimum": 1,
-                  "maximum": 16,
-                  "default": 1
+                  "maximum": 16
                 },
                 "queuePolicy": {
-                  "type": "string",
+                  "description": "Queue policy for repeated pull request head events. Only latest-head-wins is currently supported. Options: latest-head-wins",
                   "enum": [
                     "latest-head-wins"
                   ],
                   "default": "latest-head-wins"
                 },
                 "actions": {
+                  "description": "Action-specific settings for review and verify-pr tasks. Both actions are disabled by default.",
                   "type": "object",
                   "properties": {
                     "review": {
@@ -221,10 +225,10 @@
                   "additionalProperties": {
                     "type": "string",
                     "minLength": 1
-                  }
+                  },
+                  "description": "Maps each GitHub repository name (host/owner/repository, for example github.com/qwenlm/qwen-code) to its served workspaceId."
                 }
-              },
-              "description": "Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency."
+              }
             }
           }
         },

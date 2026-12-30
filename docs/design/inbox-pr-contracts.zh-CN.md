@@ -8,4 +8,4 @@
 
 ## 快照与验证
 
-`pr_push`、`pr_closed`、`pr_reopened` 必须携带投递 ID、仓库、PR 编号、头提交 SHA、匹配的工作区和动作，无需工作会话。派生 `host/owner/repo#number:action`，让投递和头提交变化不影响任务身份。拒绝错放的载荷。验证配置边界和生成的 schema，再验证快照往返保留可见性、已发布编号和历史。既有注意力与 Agent 事件规则不变。
+`pr_push`、`pr_closed`、`pr_reopened` 必须携带投递 ID、仓库、PR 编号、头提交 SHA、匹配的工作区和动作，无需工作会话。仓库拼写先统一转小写并移除 `www.`、URL 协议、尾部斜杠和 `.git`，再派生 `host/owner/repo#number:action`，让投递和头提交变化不改变任务身份。拒绝错放的载荷以及携带工作会话的 PR 记录。这些运营任务事件不得进入 Inbox Agent 的分诊候选。验证配置边界和生成的 schema，再验证快照往返保留可见性、已发布编号和历史。既有注意力与 Agent 事件规则不变。

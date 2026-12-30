@@ -39,7 +39,7 @@ describe('GitHub PR task contracts', () => {
       'pr_closed',
       'pr_reopened',
     ]);
-    const repository = ' HTTPS://GitHub.com/QwenLM/qwen-code/ ';
+    const repository = ' HTTPS://www.GitHub.com/QwenLM/qwen-code.git/ ';
     expect(
       normalizeGitHubPrTask({
         ...payload,
@@ -53,6 +53,11 @@ describe('GitHub PR task contracts', () => {
     expect(githubPrTaskKey(repository, 42, 'review')).toBe(
       'github.com/qwenlm/qwen-code#42:review',
     );
+    expect(
+      githubPrTaskKey('github.com/qwenlm/qwen-code.git', 42, 'review'),
+    ).toBe(
+      githubPrTaskKey('https://www.github.com/qwenlm/qwen-code', 42, 'review'),
+    );
   });
 
   it.each(GITHUB_PR_EVENT_KINDS)(
@@ -62,6 +67,7 @@ describe('GitHub PR task contracts', () => {
       expect(inbox.current(visible, 0)[0]).not.toHaveProperty('eventNumber');
       expect(inbox.current(new Set(), 1)).toEqual([]);
       expect(inbox.livePrAttention()).toEqual([]);
+      expect(inbox.current(visible, 1)[0]?.summary).toContain('#42');
       const restored = new InboxEvents(JSON.parse(inbox.serialize()));
       expect(restored.current(visible, 1)).toMatchObject([
         { kind, taskKey, payload, sessionId: undefined, eventNumber: 1 },
@@ -78,8 +84,11 @@ describe('GitHub PR task contracts', () => {
   );
 
   it('preserves the payload in scoped history and keeps legacy rows payload-free', () => {
-    const inbox = new InboxEvents([{ ...row, sessionId: 's' }]);
-    inbox.removeSession('a', 's');
+    const inbox = new InboxEvents({
+      highWater: 1,
+      rows: [],
+      history: [{ ...row, eventNumber: 1 }],
+    });
     const restored = new InboxEvents(JSON.parse(inbox.serialize()));
     expect(restored.lookup(1, visible)).toMatchObject({
       payload,
@@ -120,6 +129,8 @@ describe('GitHub PR task contracts', () => {
     for (const patch of [
       { payload: undefined },
       { workspaceId: 'b' },
+      { sessionId: 's' },
+      { issue: 'overloaded' },
       { kind: 'turn_completed', sessionId: 's' },
       { kind: 'daemon_issue', workspaceId: undefined, issue: 'overloaded' },
     ]) {

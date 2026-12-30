@@ -27,7 +27,13 @@ const repositoryName = z
   .string()
   .trim()
   .toLowerCase()
-  .transform((name) => name.replace(/^https?:\/\//, '').replace(/\/+$/, ''))
+  .transform((name) =>
+    name
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .replace(/\/+$/, '')
+      .replace(/\.git$/, ''),
+  )
   .pipe(
     z
       .string()
@@ -133,7 +139,12 @@ const record = z
   })
   .refine((r) => {
     if (GITHUB_PR_EVENT_KINDS.some((kind) => kind === r.kind)) {
-      return !!r.payload && r.payload.workspaceId === r.workspaceId && !r.issue;
+      return (
+        !!r.payload &&
+        r.payload.workspaceId === r.workspaceId &&
+        !r.sessionId &&
+        !r.issue
+      );
     }
     if (r.payload) return false;
     return r.kind === 'daemon_issue'
@@ -178,7 +189,13 @@ function project(row: Row, published: number): InboxEvent {
         row.payload.action,
       ),
     }),
-    summary: labels[kind] + (issue ? `: ${issue}` : pr ? ` #${pr}` : ''),
+    summary:
+      labels[kind] +
+      (issue
+        ? `: ${issue}`
+        : (row.payload?.prNumber ?? pr) !== undefined
+          ? ` #${row.payload?.prNumber ?? pr}`
+          : ''),
   };
 }
 

@@ -39,6 +39,10 @@ import {
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
 } from '@qwen-code/serve/create-sub-session.js';
+import {
+  githubPrTaskKey,
+  normalizeGitHubPrTask,
+} from '@qwen-code/serve/inbox/events.js';
 
 describe('SettingsSchema', () => {
   it('restricts GitHub PR tasks to operator settings and bounds their options', () => {
@@ -50,7 +54,22 @@ describe('SettingsSchema', () => {
       section: 'serve',
       key: 'eventInbox',
     });
+    const eventInbox = getSettingsSchema().serve.properties.eventInbox;
+    expect(eventInbox.requiresRestart).toBe(true);
+    expect(eventInbox.description).toContain(
+      'user, system, and system-defaults settings only',
+    );
     expect(tasks).toMatchObject({ requiresRestart: true, default: {} });
+    expect(tasks.description).toContain(
+      'user, system, and system-defaults settings only',
+    );
+    expect(actions.requiresRestart).toBe(true);
+    expect(repositories.requiresRestart).toBe(true);
+    expect(enabled.requiresRestart).toBe(true);
+    expect(repositories.description).toContain('host/owner/repository');
+    for (const action of ['review', 'verify-pr'] as const) {
+      expect(actions.properties[action].requiresRestart).toBe(true);
+    }
     expect(enabled.default).toBe(false);
     expect(maxConcurrentTasks.default).toBe(1);
     for (const n of [1, 16])
@@ -70,12 +89,32 @@ describe('SettingsSchema', () => {
       ).toBeUndefined();
       expect(validateSettingValue(fields.modelServiceId, '')).toBeDefined();
     }
+    const normalized = normalizeGitHubPrTask({
+      kind: 'pr_push',
+      deliveryId: 'delivery-1',
+      repository: 'https://www.github.com/qwenlm/qwen-code.git/',
+      prNumber: 42,
+      headSha: 'abc123',
+      workspaceId: 'ws',
+      action: 'review',
+    });
+    expect(normalized.payload.repository).toBe('github.com/qwenlm/qwen-code');
+    expect(githubPrTaskKey(normalized.payload.repository, 42, 'review')).toBe(
+      normalized.taskKey,
+    );
     expect(
-      validateSettingValue(repositories, { 'owner/repo': 'ws' }),
+      validateSettingValue(repositories, {
+        [normalized.payload.repository]: 'ws',
+      }),
     ).toBeUndefined();
+    expect(validateSettingValue(repositories, { 'owner/repo': 'ws' })).toBe(
+      'Repository keys must use canonical host/owner/repository format',
+    );
     for (const id of ['', 42])
       expect(
-        validateSettingValue(repositories, { 'owner/repo': id }),
+        validateSettingValue(repositories, {
+          [normalized.payload.repository]: id,
+        }),
       ).toBeDefined();
     type Tasks = NonNullable<
       NonNullable<NonNullable<Settings['serve']>['eventInbox']>['githubPrTasks']

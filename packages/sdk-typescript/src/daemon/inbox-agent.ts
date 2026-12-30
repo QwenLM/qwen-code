@@ -94,6 +94,15 @@ export interface DaemonInboxAgentState {
   autopilot?: DaemonInboxAutopilotStatus;
 }
 
+export interface DaemonInboxEventPayload {
+  deliveryId: string;
+  repository: string;
+  prNumber: number;
+  headSha: string;
+  workspaceId: string;
+  action: 'review' | 'verify-pr';
+}
+
 export interface DaemonInboxEvent {
   eventNumber?: number;
   id: string;
@@ -103,6 +112,8 @@ export interface DaemonInboxEvent {
   sessionId?: string;
   summary: string;
   occurredAt: number;
+  payload?: DaemonInboxEventPayload;
+  taskKey?: string;
 }
 
 export interface DaemonInboxAnalysis {
