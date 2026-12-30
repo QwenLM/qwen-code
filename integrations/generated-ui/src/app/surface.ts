@@ -248,6 +248,7 @@ export class ViewSurface {
       }
     };
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    let tabListsAtAnimationEnd: Set<Element> | undefined;
     const checkTabVisibility = (event: Event) => {
       if (event.type === 'scroll') {
         clearTimeout(scrollTimer);
@@ -259,6 +260,15 @@ export class ViewSurface {
       const target = event.target as Element;
       if (event.type === 'animationend') {
         const animatedBar = target.closest(TAB_BAR);
+        // End events in the same frame can outlive a role removed by fitting.
+        if (!tabListsAtAnimationEnd && bars.length) {
+          tabListsAtAnimationEnd = new Set(
+            bars.filter((bar) => bar.matches('[role=tablist]')),
+          );
+          doc.defaultView?.requestAnimationFrame(() => {
+            tabListsAtAnimationEnd = undefined;
+          });
+        }
         if (animatedBar?.matches('[role=tablist]')) {
           const selected = selectedTab(animatedBar);
           if (!selected || canUseTabBar(selected) !== true) {
@@ -268,6 +278,14 @@ export class ViewSurface {
               this.tabBarRetries.delete(animatedBar);
             return;
           }
+        } else if (animatedBar && tabListsAtAnimationEnd?.has(animatedBar)) {
+          // Other groups may still benefit from the space freed by this effect.
+          const previousTabLists = tabListsAtAnimationEnd;
+          const retryBars = new Set(
+            inactiveBars.filter((bar) => !previousTabLists.has(bar)),
+          );
+          if (retryBars.size) this.fit({ retryBars });
+          return;
         }
         // Other effects can make an expanded group's buttons reachable again.
         if (inactiveBars.length) {

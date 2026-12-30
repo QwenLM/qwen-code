@@ -819,7 +819,6 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
              .gu-tabs > div { max-height: 44px; overflow: hidden }
              .gu-tabs > div > button { flex: none; width: 120px; height: 44px }
              .gu-tabs > [role=tablist] { animation: narrow 600ms both }
-             #bar[role=tablist] { animation-duration: 200ms }
            }
            @keyframes narrow { from { width: 480px } to { width: 200px } }`
         : `@media (max-width:420px) {
