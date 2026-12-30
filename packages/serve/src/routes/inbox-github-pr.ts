@@ -14,8 +14,21 @@ import {
   parseGitHubPrWebhook,
   type GitHubPrObservation,
 } from '../inbox/github-pr-ingress.js';
+import type { RateLimiterInstance } from '../rate-limit.js';
+import {
+  checkWebhookRateLimit,
+  createWebhookRateLimitMiddleware,
+} from './channel-webhooks.js';
 
 export const githubPrWebhookPath = '/channels/github/webhooks/pull_request';
+
+export function checkInboxGitHubPrRateLimit(
+  rateLimiter: Pick<RateLimiterInstance, 'checkRate'> | undefined,
+  req: Request,
+  res: Response,
+): boolean {
+  return checkWebhookRateLimit(rateLimiter, req, res);
+}
 
 const rawBody = express.raw({
   type: 'application/json',
@@ -55,23 +68,32 @@ export function registerInboxGitHubPrRoutes(
   {
     secret,
     webhook,
+    rateLimiter,
   }: {
     secret: string;
     webhook: (event: GitHubPrObservation) => Promise<boolean>;
+    rateLimiter?: Pick<RateLimiterInstance, 'checkRate'>;
   },
 ): void {
   if (!secret.trim()) throw new Error('GitHub webhook secret required');
-  app.post(githubPrWebhookPath, async (req: Request, res: Response) => {
-    if (!(await authenticatePrWebhook(req, res, secret))) return;
-    const raw: Buffer = req.body;
-    if (req.get('X-GitHub-Event') !== 'pull_request')
-      return res.sendStatus(400);
-    const event = parseGitHubPrWebhook(raw, req.get('X-GitHub-Delivery') ?? '');
-    if (!event) return res.sendStatus(400);
-    try {
-      return res.sendStatus((await webhook(event)) ? 202 : 403);
-    } catch {
-      return res.sendStatus(503);
-    }
-  });
+  app.post(
+    githubPrWebhookPath,
+    ...(rateLimiter ? [createWebhookRateLimitMiddleware({ rateLimiter })] : []),
+    async (req: Request, res: Response) => {
+      if (!(await authenticatePrWebhook(req, res, secret))) return;
+      const raw: Buffer = req.body;
+      if (req.get('X-GitHub-Event') !== 'pull_request')
+        return res.sendStatus(400);
+      const event = parseGitHubPrWebhook(
+        raw,
+        req.get('X-GitHub-Delivery') ?? '',
+      );
+      if (!event) return res.sendStatus(400);
+      try {
+        return res.sendStatus((await webhook(event)) ? 202 : 403);
+      } catch {
+        return res.sendStatus(503);
+      }
+    },
+  );
 }

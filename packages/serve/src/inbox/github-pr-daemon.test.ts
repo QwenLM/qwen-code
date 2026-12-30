@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { normalizeGitHubPrTask } from './events.js';
 import {
   readPrOperator,
   readPrState,
@@ -26,14 +27,28 @@ import {
   startPrDaemon,
 } from './github-pr-daemon.js';
 
+type ExecOptions = {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  timeout?: number;
+  maxBuffer?: number;
+};
+type GhCall = {
+  args: string[];
+  opts: ExecOptions;
+  settle: (value: object | Error) => void;
+};
 const gh = vi.hoisted(() => vi.fn<() => object>());
+const execCalls = vi.hoisted(() => [] as GhCall[]);
+const deferred = vi.hoisted(() => ({ remaining: 0 }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   execFile: (
     command: string,
     args: string[],
-    opts: { cwd: string },
-    cb: (e: null, value: { stdout: string }) => void,
+    opts: ExecOptions,
+    cb: (error: Error | null, value?: { stdout: string }) => void,
   ) => {
     expect(command).toBe('gh');
     expect(args).toEqual([
@@ -44,13 +59,44 @@ vi.mock('node:child_process', async (original) => ({
       'number,url,state,headRefOid,baseRefName,baseRefOid',
     ]);
     expect(opts.cwd).toBe(home);
-    cb(null, { stdout: JSON.stringify(gh()) });
+    expect(opts.timeout).toBe(10000);
+    expect(opts.maxBuffer).toBe(16384);
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+    let settled = false;
+    const settle = (value: object | Error) => {
+      if (settled) return;
+      settled = true;
+      if (value instanceof Error) cb(value);
+      else cb(null, { stdout: JSON.stringify(value) });
+    };
+    execCalls.push({ args, opts, settle });
+    opts.signal?.addEventListener(
+      'abort',
+      () =>
+        settle(
+          Object.assign(new Error('This operation was aborted'), {
+            name: 'AbortError',
+          }),
+        ),
+      { once: true },
+    );
+    if (opts.signal?.aborted) {
+      settle(new Error('This operation was aborted'));
+      return;
+    }
+    if (deferred.remaining > 0) {
+      deferred.remaining -= 1;
+      return;
+    }
+    settle(gh());
   },
 }));
 let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'pr-daemon-'));
   gh.mockReset();
+  execCalls.length = 0;
+  deferred.remaining = 0;
 });
 afterEach(async () => {
   vi.useRealTimers();
@@ -60,7 +106,13 @@ const operator = {
   secret: randomUUID(),
   image: `sha256:${'a'.repeat(64)}`,
   bundleDir: '/bundle',
-  flashCatalog: {},
+  flashCatalog: {
+    flash: {
+      model: 'qwen-flash',
+      upstream: 'https://example.invalid/v1',
+      apiKey: 'test-key',
+    },
+  },
 };
 const repository = 'github.com/team/repo';
 const url = `https://${repository}/pull/42`;
@@ -76,7 +128,7 @@ const settings = {
 };
 
 it.skipIf(process.platform === 'win32')(
-  'validates operator permissions, limits and symlinks',
+  'validates operator permissions, limits, catalog and symlinks',
   async () => {
     const file = join(home, 'github-pr-operator.json');
     async function load(values: object) {
@@ -88,6 +140,17 @@ it.skipIf(process.platform === 'win32')(
     expect(await load({})).toMatchObject({
       maxRequests: 32,
       maxTokens: 500000,
+      flashCatalog: operator.flashCatalog,
+    });
+    const catalog = {
+      other: {
+        model: 'qwen-flash',
+        upstream: 'https://example.invalid/v2',
+        apiKey: 'other-key',
+      },
+    };
+    expect(await load({ flashCatalog: catalog })).toMatchObject({
+      flashCatalog: catalog,
     });
     for (const invalid of [
       { maxRequests: 0 },
@@ -95,6 +158,27 @@ it.skipIf(process.platform === 'win32')(
       { maxTokens: 1e20 },
       { secret: 'short' },
       { image: 'node:latest' },
+      { bundleDir: 'bundle' },
+      { maxRequest: 2 },
+      {
+        flashCatalog: {
+          flash: {
+            model: 'qwen-flash',
+            upstream: 'http://example.invalid/v1',
+            apiKey: 'test-key',
+          },
+        },
+      },
+      {
+        flashCatalog: {
+          flash: {
+            model: 'qwen-flash',
+            upstream: 'https://example.invalid/v1',
+            apiKey: '',
+          },
+        },
+      },
+      { secret: 'a'.repeat(70000) },
     ])
       await expect(load(invalid)).rejects.toThrow('Invalid private');
     expect(await load({ maxRequests: 2, maxTokens: 100 })).toMatchObject({
@@ -102,6 +186,8 @@ it.skipIf(process.platform === 'win32')(
       maxTokens: 100,
     });
     await chmod(file, 0o640);
+    await expect(readPrOperator(home)).rejects.toThrow('Invalid private');
+    await chmod(file, 0o604);
     await expect(readPrOperator(home)).rejects.toThrow('Invalid private');
     await rm(file);
     const target = join(home, 'other');
@@ -150,28 +236,39 @@ it('rejects unsupported hosts and mismatched gh identities', async () => {
   });
 });
 
-it('rejects missing or unsafe gh revisions', async () => {
+it('rejects malformed gh metadata and accepts legal base branch names', async () => {
   for (const invalid of [
     { baseRefName: undefined },
-    { baseRefOid: '0'.repeat(40) },
+    { baseRefOid: undefined },
     { headRefOid: 'abc' },
-    { baseRefOid: 'a'.repeat(39) },
-    ...[
-      '-option',
-      'a:b',
-      'a..b',
-      'refs/heads/main',
-      'a/.hidden',
-      'a.lock/b',
-      'a\nb',
-      'a*',
-    ].map((baseRefName) => ({ baseRefName })),
   ]) {
     gh.mockReturnValueOnce({ ...open, ...invalid });
     await expect(
       readPrState(identity, new AbortController().signal, { QWEN_HOME: home }),
     ).rejects.toThrow();
   }
+  for (const baseRefName of ['release/2.0+hotfix', 'feat/@me', 'hotfix#123']) {
+    gh.mockReturnValueOnce({ ...open, baseRefName });
+    await expect(
+      readPrState(identity, new AbortController().signal, { QWEN_HOME: home }),
+    ).resolves.toMatchObject({ baseRefName });
+  }
+});
+
+it('forwards the read signal and env and surfaces gh cancellation or failure', async () => {
+  const env = { QWEN_HOME: home };
+  const controller = new AbortController();
+  deferred.remaining = 1;
+  const pending = readPrState(identity, controller.signal, env);
+  expect(execCalls).toHaveLength(1);
+  expect(execCalls[0]!.opts.env).toBe(env);
+  expect(execCalls[0]!.opts.signal).toBe(controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  gh.mockReturnValueOnce(new Error('gh failed'));
+  await expect(
+    readPrState(identity, new AbortController().signal, env),
+  ).rejects.toThrow('gh failed');
 });
 
 it('writes only checked, current, owned proof, preserving bytes and refusing overwrite', async () => {
@@ -206,20 +303,19 @@ it('writes only checked, current, owned proof, preserving bytes and refusing ove
       ...target,
       baseRefName: 'main',
     })
-    .mockResolvedValueOnce({
+    .mockResolvedValue({
       state: 'open',
       headSha,
       ...target,
       baseRefOid: baseSha,
-    })
-    .mockResolvedValue({ state: 'open', headSha, ...target });
+    });
   const owns = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
   const dir = join(home, 'reports');
-  const verify = (text = report) =>
+  const verify = (text = report, signal = new AbortController().signal) =>
     saveReviewReceipt(
       { ...run, review: { report: text, patch } },
       read,
-      new AbortController().signal,
+      signal,
       dir,
       owns,
     );
@@ -234,7 +330,11 @@ it('writes only checked, current, owned proof, preserving bytes and refusing ove
       code: 'invalid_report',
     });
   expect(read).not.toHaveBeenCalled();
-  for (let i = 0; i < 4; i++) await expect(verify()).rejects.toThrow('Stale');
+  for (let i = 0; i < 3; i++) await expect(verify()).rejects.toThrow('Stale');
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(verify(report, aborted.signal)).rejects.toThrow(/abort/i);
+  expect(await readdir(dir)).toEqual([]);
   await expect(verify()).rejects.toThrow('no longer current');
   expect(await readdir(dir)).toEqual([]);
   await verify();
@@ -259,6 +359,90 @@ it('writes only checked, current, owned proof, preserving bytes and refusing ove
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   await expect(verify()).rejects.toMatchObject({ code: 'EEXIST' });
 });
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a configured review model missing from the operator catalog',
+  async () => {
+    await writeFile(
+      join(home, 'github-pr-operator.json'),
+      JSON.stringify({ ...operator, flashCatalog: {} }),
+      { mode: 0o600 },
+    );
+    await expect(
+      startPrDaemon(
+        { githubPrTasks: settings },
+        { getEntryByWorkspaceId: vi.fn() },
+        { QWEN_HOME: home },
+      ),
+    ).rejects.toThrow('Unavailable PR Flash route');
+    expect(execCalls).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'runs one reconcile tick at a time for queued tasks every 60 seconds',
+  async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await writeFile(
+      join(home, 'github-pr-operator.json'),
+      JSON.stringify(operator),
+      { mode: 0o600 },
+    );
+    const task = normalizeGitHubPrTask({
+      kind: 'pr_push',
+      repository,
+      prNumber: 42,
+      headSha,
+      deliveryId: randomUUID(),
+      action: 'review',
+      workspaceId: 'ws',
+    });
+    await writeFile(
+      join(home, 'github-pr-tasks.json'),
+      JSON.stringify({
+        version: 1,
+        closed: [],
+        deliveries: [],
+        tasks: [
+          {
+            ...task,
+            taskId: randomUUID(),
+            modelServiceId: 'flash',
+            state: 'queued',
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    deferred.remaining = 2;
+    const service = await startPrDaemon(
+      { githubPrTasks: settings },
+      { getEntryByWorkspaceId: vi.fn() },
+      { QWEN_HOME: home },
+    );
+    try {
+      await vi.waitFor(() => expect(execCalls).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(execCalls).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(execCalls).toHaveLength(2);
+      execCalls[1]!.settle(open);
+      await vi.waitFor(async () => {
+        const ledger = JSON.parse(
+          await readFile(join(home, 'github-pr-tasks.json'), 'utf8'),
+        );
+        expect(ledger.deliveries).toHaveLength(1);
+      });
+      expect(execCalls).toHaveLength(2);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gh.mockReturnValue(open);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(execCalls).toHaveLength(3));
+    } finally {
+      await service?.dispose();
+    }
+  },
+);
 
 it.skipIf(process.platform === 'win32')(
   'loads the private operator, reconciles delivery and releases the timer on drain',

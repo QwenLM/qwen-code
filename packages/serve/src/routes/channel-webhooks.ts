@@ -181,24 +181,28 @@ export function registerChannelWebhookRoutes(
   );
 }
 
-function createWebhookRateLimitMiddleware(
+export function checkWebhookRateLimit(
+  rateLimiter: Pick<RateLimiterInstance, 'checkRate'> | undefined,
+  req: Request,
+  res: Response,
+): boolean {
+  if (!rateLimiter) return true;
+  if (
+    rateLimiter.checkRate(
+      `webhook:preauth:${readRequestAddress(req)}`,
+      'mutation',
+    )
+  )
+    return true;
+  sendWebhookRateLimitExceeded(res);
+  return false;
+}
+
+export function createWebhookRateLimitMiddleware(
   deps: Pick<ChannelWebhookRouteDeps, 'rateLimiter'>,
 ): RequestHandler {
   return (req, res, next) => {
-    if (!deps.rateLimiter) {
-      next();
-      return;
-    }
-    if (
-      deps.rateLimiter.checkRate(
-        `webhook:preauth:${readRequestAddress(req)}`,
-        'mutation',
-      )
-    ) {
-      next();
-      return;
-    }
-    sendWebhookRateLimitExceeded(res);
+    if (checkWebhookRateLimit(deps.rateLimiter, req, res)) next();
   };
 }
 

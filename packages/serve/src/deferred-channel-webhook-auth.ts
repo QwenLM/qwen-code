@@ -9,6 +9,7 @@ import type { Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
+import type { RateLimiterInstance } from './rate-limit.js';
 import type { ChannelWebhookConfigSource } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
@@ -52,18 +53,35 @@ export function createDeferredChannelWebhookAuth(
   resolveSource: (channelName: string) => ChannelWebhookConfigSource,
   loadRuntime: () => Promise<ChannelWebhookConfigRuntime>,
   daemonLog: Pick<DaemonLogger, 'warn'>,
-  inbox?: { settings: unknown; env: Readonly<NodeJS.ProcessEnv> },
+  inbox?: {
+    settings: unknown;
+    env: Readonly<NodeJS.ProcessEnv>;
+    rateLimiter?: Pick<RateLimiterInstance, 'checkRate'>;
+  },
 ): DeferredChannelWebhookAuthenticator {
   return async (req, res) => {
     if (inbox && inbox.settings !== undefined) {
-      const { authenticatePrWebhook, githubPrWebhookPath } = await import(
-        './routes/inbox-github-pr.js'
-      );
+      const {
+        authenticatePrWebhook,
+        checkInboxGitHubPrRateLimit,
+        githubPrWebhookPath,
+      } = await import('./routes/inbox-github-pr.js');
       if (req.path.replace(/\/$/, '') === githubPrWebhookPath) {
-        const { readPrWebhookSecret } = await import(
-          './inbox/github-pr-daemon.js'
-        );
-        const secret = await readPrWebhookSecret(inbox.settings, inbox.env);
+        if (!checkInboxGitHubPrRateLimit(inbox.rateLimiter, req, res))
+          return false;
+        let secret: string | undefined;
+        try {
+          const { readPrWebhookSecret } = await import(
+            './inbox/github-pr-daemon.js'
+          );
+          secret = await readPrWebhookSecret(inbox.settings, inbox.env);
+        } catch {
+          daemonLog.warn('deferred webhook auth failed', {
+            channelName: 'github',
+            source: 'pull_request',
+            reason: 'PR operator file unavailable',
+          });
+        }
         if (secret) return authenticatePrWebhook(req, res, secret);
       }
     }

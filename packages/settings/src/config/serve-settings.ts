@@ -188,7 +188,7 @@ export const SERVE_GITHUB_PR_TASKS_SETTINGS = {
         additionalProperties: { type: 'string', minLength: 1 },
       },
       description:
-        'Maps each GitHub repository name (owner/repository) to its served workspaceId.',
+        'Maps each GitHub repository name (github.com/owner/repo) to its served workspaceId.',
       showInDialog: false,
     },
   },

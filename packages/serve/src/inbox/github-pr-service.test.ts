@@ -94,6 +94,15 @@ it('rejects unsupported actions, ambiguous names and missing isolation', async (
       },
     }),
   ).rejects.toThrow('mapping');
+  await expect(
+    startGitHubPrService({
+      ...deps,
+      settings: {
+        ...settings,
+        repositories: { 'owner/repo': 'ws' },
+      },
+    }),
+  ).rejects.toThrow('mapping');
   expect(run).not.toHaveBeenCalled();
 });
 
@@ -183,6 +192,36 @@ it('persists a merge even after a close at the same head', async () => {
   expect(service!.snapshot().tasks).toEqual([]);
 });
 
+it('recovers a running review after restart instead of blocking its prior session', async () => {
+  const { deps } = fixture();
+  let calls = 0;
+  run.mockImplementation(async (_, signal, onSession) => {
+    calls += 1;
+    if (calls === 1) {
+      await onSession('prior');
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    }
+  });
+  service = await startGitHubPrService(deps);
+  await service!.webhook(event);
+  await vi.waitFor(() =>
+    expect(service!.snapshot().tasks[0]).toMatchObject({
+      state: 'running',
+      sessionId: 'prior',
+    }),
+  );
+  await service!.dispose();
+  expect(run).toHaveBeenCalledOnce();
+  service = await startGitHubPrService(deps);
+  await vi.waitFor(() =>
+    expect(service!.snapshot().tasks[0]?.state).toBe('succeeded'),
+  );
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
 it('fences trust, generation and task ownership and drains the exiting worker', async () => {
   const { deps, entry, read } = fixture();
   const id = randomUUID();
@@ -206,6 +245,10 @@ it('fences trust, generation and task ownership and drains the exiting worker', 
     current.runtime.trusted = false;
     expect(service!.ownsSession(id)).toBe(false);
     current.runtime.trusted = true;
+    entry.state = 'draining';
+    expect(service!.ownsSession(id)).toBe(false);
+    entry.state = 'active';
+    expect(service!.ownsSession(id)).toBe(true);
     entry.current = { ...current, policyRevision: 'advanced' };
     expect(service!.ownsSession(id)).toBe(true);
     for (const change of [

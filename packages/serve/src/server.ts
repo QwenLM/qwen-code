@@ -2843,7 +2843,10 @@ export function createServeApp(
     opts.profile !== 'hosted-harness' &&
     deps.githubPrTasks
   ) {
-    registerInboxGitHubPrRoutes(app, deps.githubPrTasks);
+    registerInboxGitHubPrRoutes(app, {
+      ...deps.githubPrTasks,
+      rateLimiter,
+    });
   }
   if (!sandboxed && deps.enqueueChannelWebhookTask) {
     let channelWebhookConfigVersion = -1;
