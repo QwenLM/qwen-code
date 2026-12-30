@@ -1317,16 +1317,15 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       });
 
     try {
-      // First 304 validates concurrently (maxConcurrentLstat > 1), doing preStat
-      // + postStat around readWorktreeSessionMarker (2*count lstats on default
-      // fsPromises) and populates settled marker stamps without calling lookup.
+      // Recording already verified the markers and cached their settled
+      // lstat stamps, so the first 304 validates concurrently
+      // (maxConcurrentLstat > 1) with exactly one lstat per marker.
       await get(url).set('If-None-Match', settledEtag).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();
       expect(maxConcurrentLstat).toBeGreaterThan(1);
-      expect(markerLstatCalls).toBe(count * 2);
+      expect(markerLstatCalls).toBe(count);
 
-      // Second 304 hits the lstat-stamp fast path: exactly 1 lstat per marker
-      // (no preStat/postStat/readWorktreeSessionMarker round-trip).
+      // Subsequent 304s reuse the same lstat-stamp fast path.
       markerLstatCalls = 0;
       await get(url).set('If-None-Match', settledEtag).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();

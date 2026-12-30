@@ -13,10 +13,8 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
-import {
-  deriveSessionStacks,
-  type SessionStackInfo,
-} from '../sidebar/session-stack';
+import type { SessionStackInfo } from '../sidebar/session-stack';
+import { deriveSidebarStacks } from '../sidebar/session-stack-map';
 
 export type SessionCardStatus =
   | 'needsApproval'
@@ -49,6 +47,7 @@ export const STATUS_FILTERS: readonly SessionOverviewFilter[] = [
 export type OverviewPrSignalKind =
   | 'conflict'
   | 'failingCi'
+  | 'failingVerification'
   | 'changesRequested'
   | 'unresolvedThreads'
   | 'behind'
@@ -57,10 +56,28 @@ export type OverviewPrSignalKind =
   | 'pendingCi'
   | 'merged';
 
+export type OverviewPrSubFilter =
+  | 'all'
+  | 'conflict'
+  | 'failingCi'
+  | 'failingVerification'
+  | 'review'
+  | 'mergeReady';
+
+export const PR_SUB_FILTERS: readonly OverviewPrSubFilter[] = [
+  'all',
+  'conflict',
+  'failingCi',
+  'failingVerification',
+  'review',
+  'mergeReady',
+];
+
 export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
   prUrl?: string;
+  headSha?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -161,6 +178,10 @@ export function findSessionCardForMonitorCard(
     ?.find((card) => sessionCardMatchesMonitorCard(card, monitorCard));
 }
 
+export function isStackDeliveryPr(pr: DaemonSessionPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,
@@ -169,7 +190,7 @@ export function getStackMemberLabel(
   if (prs) {
     for (let i = prs.length - 1; i >= 0; i -= 1) {
       const pr = prs[i]!;
-      if (pr.source === 'review') continue;
+      if (!isStackDeliveryPr(pr)) continue;
       return `#${pr.number}`;
     }
   }
@@ -214,13 +235,14 @@ export const STATUS_PRIORITY: Record<SessionCardStatus, number> = {
 const PR_SIGNAL_PRIORITY: Record<OverviewPrSignalKind, number> = {
   conflict: 0,
   failingCi: 1,
-  changesRequested: 2,
-  unresolvedThreads: 3,
-  behind: 4,
-  mergeBlocked: 5,
-  mergeReady: 6,
-  pendingCi: 7,
-  merged: 8,
+  failingVerification: 2,
+  changesRequested: 3,
+  unresolvedThreads: 4,
+  behind: 5,
+  mergeBlocked: 6,
+  mergeReady: 7,
+  pendingCi: 8,
+  merged: 9,
 };
 
 export function deriveSessionPrSummary(
@@ -260,11 +282,15 @@ export function deriveSessionPrSummary(
 
     hasOpenPr = true;
     const attention = derivePrAttention(sessionId, pr);
+    const prBase = {
+      prNumber: pr.number,
+      prUrl: pr.url,
+      ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+    };
     if (attention.hasConflict) {
       consider({
         kind: 'conflict',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -272,8 +298,7 @@ export function deriveSessionPrSummary(
     if (attention.hasFailingCi) {
       consider({
         kind: 'failingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -282,11 +307,18 @@ export function deriveSessionPrSummary(
         mergedPendingCleanup: false,
       });
     }
+    if (attention.hasFailingVerification) {
+      consider({
+        kind: 'failingVerification',
+        ...prBase,
+        needsAction: true,
+        mergedPendingCleanup: false,
+      });
+    }
     if (attention.reviewDecision === 'changes_requested') {
       consider({
         kind: 'changesRequested',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -294,8 +326,7 @@ export function deriveSessionPrSummary(
     if (attention.unresolvedReviewThreadsCount > 0) {
       consider({
         kind: 'unresolvedThreads',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -304,8 +335,7 @@ export function deriveSessionPrSummary(
     if (attention.isBehind) {
       consider({
         kind: 'behind',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -313,8 +343,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeBlocked) {
       consider({
         kind: 'mergeBlocked',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -322,8 +351,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeReady) {
       consider({
         kind: 'mergeReady',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -331,8 +359,7 @@ export function deriveSessionPrSummary(
     if (attention.hasPendingCi) {
       consider({
         kind: 'pendingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -422,6 +449,108 @@ export function matchesOverviewFilter(
   }
 }
 
+export function hasAnyOpenPr(
+  card: Pick<SessionCard, 'prs' | 'prSummary'>,
+): boolean {
+  if (card.prs && card.prs.length > 0) {
+    return card.prs.some(
+      (pr) => pr.state !== 'merged' && pr.state !== 'closed',
+    );
+  }
+  return Boolean(card.prSummary && card.prSummary.kind !== 'merged');
+}
+
+export function matchesOverviewPrSubFilter(
+  card: SessionCard,
+  subFilter: OverviewPrSubFilter,
+): boolean {
+  if (subFilter === 'all') return true;
+  if (card.prs && card.prs.length > 0) {
+    for (const pr of card.prs) {
+      if (pr.state === 'merged' || pr.state === 'closed') continue;
+      const attention = derivePrAttention(card.sessionId, pr);
+      switch (subFilter) {
+        case 'conflict':
+          if (attention.hasConflict) return true;
+          break;
+        case 'failingCi':
+          if (attention.hasFailingCi) return true;
+          break;
+        case 'failingVerification':
+          if (attention.hasFailingVerification) return true;
+          break;
+        case 'review':
+          if (
+            attention.reviewDecision === 'changes_requested' ||
+            attention.unresolvedReviewThreadsCount > 0
+          ) {
+            return true;
+          }
+          break;
+        case 'mergeReady':
+          if (attention.isMergeReady && !attention.hasFailingVerification) {
+            return true;
+          }
+          break;
+      }
+    }
+    return false;
+  }
+  const kind = card.prSummary?.kind;
+  if (!kind) return false;
+  switch (subFilter) {
+    case 'conflict':
+      return kind === 'conflict';
+    case 'failingCi':
+      return kind === 'failingCi';
+    case 'failingVerification':
+      return kind === 'failingVerification';
+    case 'review':
+      return kind === 'changesRequested' || kind === 'unresolvedThreads';
+    case 'mergeReady':
+      return kind === 'mergeReady';
+  }
+}
+
+export function matchesOverviewFilters(
+  card: SessionCard,
+  statusFilter: SessionOverviewFilter,
+  prSubFilter: OverviewPrSubFilter,
+): boolean {
+  if (prSubFilter === 'all') {
+    return matchesOverviewFilter(card, statusFilter);
+  }
+  if (statusFilter === 'prAttention' && prSubFilter === 'mergeReady') {
+    return matchesOverviewPrSubFilter(card, 'mergeReady');
+  }
+  return (
+    matchesOverviewFilter(card, statusFilter) &&
+    matchesOverviewPrSubFilter(card, prSubFilter)
+  );
+}
+
+export function countOverviewPrSubFilters(
+  cards: readonly SessionCard[],
+  statusFilter: SessionOverviewFilter = 'all',
+): Record<OverviewPrSubFilter, number> {
+  const counts: Record<OverviewPrSubFilter, number> = {
+    all: 0,
+    conflict: 0,
+    failingCi: 0,
+    failingVerification: 0,
+    review: 0,
+    mergeReady: 0,
+  };
+  for (const card of cards) {
+    for (const subFilter of PR_SUB_FILTERS) {
+      if (matchesOverviewFilters(card, statusFilter, subFilter)) {
+        counts[subFilter] += 1;
+      }
+    }
+  }
+  return counts;
+}
+
 export function countOverviewFilters(
   cards: readonly SessionCard[],
 ): Record<SessionOverviewFilter, number> {
@@ -455,7 +584,15 @@ export function deriveSessionCards(
   const statusByIdentity = new Map(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
-  const stacks = deriveSessionStacks(sessions);
+  const { stacksByIdentity } = deriveSidebarStacks(
+    sessions.map((session) =>
+      session.prs?.some((pr) => !isStackDeliveryPr(pr))
+        ? { ...session, prs: session.prs.filter(isStackDeliveryPr) }
+        : session,
+    ),
+    [],
+    getSessionIdentity,
+  );
   const cards = sessions.map((session): SessionCard => {
     const statusSession = statusByIdentity.get(getSessionIdentity(session));
     const needsApproval =
@@ -516,9 +653,7 @@ export function deriveSessionCards(
       ...(session.parentSessionId
         ? { parentSessionId: session.parentSessionId }
         : {}),
-      ...(stacks.has(session.sessionId)
-        ? { stack: stacks.get(session.sessionId)! }
-        : {}),
+      stack: stacksByIdentity.get(getSessionIdentity(session)),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,

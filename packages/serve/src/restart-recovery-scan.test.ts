@@ -21,6 +21,7 @@ import {
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
+  evaluateRestartRecoveryEntries,
   hasIntactRecoverySourceTail,
   readRestartRecoveryState,
 } from './restart-recovery-scan.js';
@@ -659,5 +660,197 @@ describe('hasIntactRecoverySourceTail', () => {
       expect(await hasIntactRecoverySourceTail(linkPath)).toBe(false);
       expect(await hasIntactRecoverySourceTail(fifoPath)).toBe(false);
     }
+  });
+});
+
+describe('evaluateRestartRecoveryEntries crash-loop and metadata invariants', () => {
+  it('trips the circuit breaker on the 4th daemon_lost interruption and never false-trips on queued prompts in a single crash', () => {
+    const daemonLost = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: NOW - 8_000 },
+      {
+        v: 1,
+        promptId: 'p1',
+        terminal: 'interrupted',
+        code: 'daemon_lost',
+        at: NOW - 7_000,
+      },
+      { v: 1, promptId: 'p2', state: 'in_flight', at: NOW - 6_000 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'interrupted',
+        code: 'daemon_lost',
+        at: NOW - 5_000,
+      },
+      { v: 1, promptId: 'p3', state: 'in_flight', at: NOW - 4_000 },
+      {
+        v: 1,
+        promptId: 'p3',
+        terminal: 'interrupted',
+        code: 'daemon_lost',
+        at: NOW - 3_000,
+      },
+      { v: 1, promptId: 'p4', state: 'in_flight', at: NOW - 2_000 },
+      {
+        v: 1,
+        promptId: 'p4',
+        terminal: 'interrupted',
+        code: 'daemon_lost',
+        at: NOW - 1_000,
+      },
+    ]);
+    expect(daemonLost.unplannedRecoveryCount).toBe(3);
+    expect(daemonLost.autoContinueCircuitBroken).toBe(true);
+
+    const singleCrashQueued = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'q1', state: 'in_flight', at: NOW - 4_000 },
+      { v: 1, promptId: 'q2', state: 'in_flight', at: NOW - 3_000 },
+      { v: 1, promptId: 'q3', state: 'in_flight', at: NOW - 2_000 },
+      { v: 1, promptId: 'q4', state: 'in_flight', at: NOW - 1_000 },
+    ]);
+    expect(singleCrashQueued.unplannedRecoveryCount).toBe(0);
+    expect(singleCrashQueued.autoContinueCircuitBroken).toBe(false);
+
+    for (let queued = 1; queued <= 6; queued += 1) {
+      const batch = [
+        ...Array.from({ length: queued }, (_, i) => ({
+          v: 1 as const,
+          promptId: `qc${i}`,
+          state: 'in_flight' as const,
+          at: NOW - 10_000 + i * 10,
+        })),
+        ...Array.from({ length: queued }, (_, i) => ({
+          v: 1 as const,
+          promptId: `qc${i}`,
+          terminal: 'error' as const,
+          code: 'channel_closed',
+          at: NOW - 5_000 + i * 10,
+        })),
+      ];
+      const swept = evaluateRestartRecoveryEntries(batch);
+      expect(swept.unplannedRecoveryCount).toBe(0);
+      expect(swept.autoContinueCircuitBroken).toBe(false);
+    }
+
+    const mixedSiblingBatch = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'm1', state: 'in_flight', at: NOW - 7_000 },
+      { v: 1, promptId: 'm2', state: 'in_flight', at: NOW - 6_900 },
+      {
+        v: 1,
+        promptId: 'm1',
+        terminal: 'error',
+        code: 'channel_closed',
+        at: NOW - 6_000,
+      },
+      {
+        v: 1,
+        promptId: 'm2',
+        terminal: 'error',
+        code: 'channel_closed',
+        at: NOW - 5_900,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'm2',
+        cause: 'channel_closed',
+        attempt: 1,
+        at: NOW - 5_000,
+      },
+      { v: 1, promptId: 'm3', state: 'in_flight', at: NOW - 4_000 },
+      {
+        v: 1,
+        promptId: 'm3',
+        terminal: 'error',
+        code: 'daemon_lost',
+        at: NOW - 3_000,
+      },
+    ]);
+    expect(mixedSiblingBatch.unplannedRecoveryCount).toBe(1);
+    expect(mixedSiblingBatch.autoContinueCircuitBroken).toBe(false);
+  });
+
+  it('does not count planned auto-continue attempts toward the crash budget', () => {
+    const details = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: NOW - 8_000 },
+      {
+        v: 1,
+        promptId: 'p1',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        at: NOW - 7_000,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'p1',
+        cause: 'daemon_shutdown',
+        attempt: 0,
+        at: NOW - 6_900,
+      },
+      { v: 1, promptId: 'p2', state: 'in_flight', at: NOW - 6_000 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_lost',
+        at: NOW - 5_000,
+      },
+      { v: 1, promptId: 'p3', state: 'in_flight', at: NOW - 4_000 },
+    ]);
+    expect(details.unplannedRecoveryCount).toBe(1);
+    expect(details.autoContinueCircuitBroken).toBe(false);
+  });
+
+  it('resets crash-loop count on normal completion and settles when a continuation is user-cancelled', () => {
+    const completedReset = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'c1', state: 'in_flight', at: NOW - 9_000 },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'c1',
+        cause: 'in_flight',
+        attempt: 1,
+        at: NOW - 8_500,
+      },
+      { v: 1, promptId: 'c2', state: 'in_flight', at: NOW - 8_000 },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'c2',
+        cause: 'in_flight',
+        attempt: 2,
+        at: NOW - 7_500,
+      },
+      { v: 1, promptId: 'c3', state: 'in_flight', at: NOW - 7_000 },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'c3',
+        cause: 'in_flight',
+        attempt: 3,
+        at: NOW - 6_500,
+      },
+      { v: 1, promptId: 'c3', terminal: 'completed', at: NOW - 6_000 },
+      { v: 1, promptId: 'c4', state: 'in_flight', at: NOW - 5_000 },
+    ]);
+    expect(completedReset.unplannedRecoveryCount).toBe(0);
+    expect(completedReset.autoContinueCircuitBroken).toBe(false);
+
+    const cancelledContinuation = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'k1', state: 'in_flight', at: NOW - 5_000 },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'k1',
+        cause: 'in_flight',
+        attempt: 1,
+        at: NOW - 4_500,
+      },
+      { v: 1, promptId: 'k2', state: 'in_flight', at: NOW - 4_000 },
+      { v: 1, promptId: 'k2', terminal: 'cancelled', at: NOW - 3_000 },
+    ]);
+    expect(cancelledContinuation.state).toEqual({ kind: 'settled' });
+    expect(cancelledContinuation.unplannedRecoveryCount).toBe(0);
   });
 });

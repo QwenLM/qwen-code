@@ -163,6 +163,17 @@ export function dispatchSettingsSubDialog(
   }
 }
 
+export interface SettingsFocusTarget {
+  category: string;
+  targetId: string;
+  scope?: SettingsScope;
+}
+
+export interface SettingsFocusRequest {
+  targetId: string;
+  nonce: number;
+}
+
 export function useSettingsPanelNavigation({
   activePanel,
   initialConnectionsSettingsCategory,
@@ -199,6 +210,9 @@ export function useSettingsPanelNavigation({
   >(() =>
     navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
   );
+  const [settingsFocusRequest, setSettingsFocusRequest] = useState<
+    SettingsFocusRequest | undefined
+  >(undefined);
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -221,6 +235,7 @@ export function useSettingsPanelNavigation({
         activePanel === 'status' ? settingsInitialScope : undefined;
       setSettingsInitialCategory(undefined);
       setSettingsInitialScope(undefined);
+      setSettingsFocusRequest(undefined);
     } else if (activePanel !== 'status') {
       lastSettingsScopeRef.current = undefined;
     }
@@ -262,6 +277,30 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenSettingTarget = useCallback(
+    (target: SettingsFocusTarget) => {
+      closeMobileDrawer();
+      const scope =
+        target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+      setSettingsInitialCategory(target.category);
+      setSettingsInitialScope(scope);
+      setSettingsFocusRequest((prev) => ({
+        targetId: target.targetId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      openPanel('settings', {
+        category: target.category,
+        ...(scope ? { scope } : {}),
+      });
+    },
+    [closeMobileDrawer, openPanel, settingsInitialScope],
+  );
+
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -274,9 +313,12 @@ export function useSettingsPanelNavigation({
   return {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   };
 }

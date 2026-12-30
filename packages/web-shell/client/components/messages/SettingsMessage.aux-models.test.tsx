@@ -325,4 +325,46 @@ describe('SettingsMessage auxiliary models and reasoningEffort', () => {
     )!;
     expect(enTrigger.textContent?.trim()).toBe('Off');
   });
+
+  it('keeps auxiliary model rows vertically stacked until @xl/field-group and allows title/badge wrapping', () => {
+    const container = renderModelPanel([
+      makeModelSetting(
+        'compactionModel',
+        'Compaction Model',
+        'openai:qwen3-coder-flash',
+        {
+          values: {
+            effective: 'openai:qwen3-coder-flash',
+            workspace: 'openai:qwen3-coder-flash',
+          },
+        },
+      ),
+    ]);
+    const field = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="field"]'),
+    ).find(
+      (candidate) =>
+        candidate.querySelector('[data-slot="field-label"] > span')
+          ?.textContent === 'Compaction Model',
+    );
+    expect(field).toBeDefined();
+    expect(field?.className).toContain('@xl/field-group:flex-row');
+    expect(field?.className).not.toContain('@md/field-group:flex-row');
+
+    const title = field?.querySelector<HTMLElement>(
+      '[data-slot="field-label"]',
+    );
+    expect(title?.className).toContain('max-w-full');
+    expect(title?.className).toContain('flex-wrap');
+
+    const button = field?.querySelector<HTMLButtonElement>(
+      'button:not([data-reset-setting])',
+    );
+    expect(button?.className).toContain('max-w-[min(260px,100%)]');
+
+    const controlGroup = button?.parentElement;
+    expect(controlGroup?.className).toContain('max-w-full');
+    expect(controlGroup?.className).toContain('@xl/field-group:justify-end');
+    expect(controlGroup?.className).toContain('justify-start');
+  });
 });

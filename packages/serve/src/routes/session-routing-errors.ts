@@ -71,6 +71,7 @@ export function sendSessionWorkspaceConflictResponse(
     'workspaceCwd' | 'workspaceId' | 'provenance'
   >,
   daemonLog?: DaemonLogger,
+  includeWorkspaceDetails = true,
 ): void {
   daemonLog?.warn('session routing failed', {
     route,
@@ -85,7 +86,8 @@ export function sendSessionWorkspaceConflictResponse(
     error: `Session "${sessionId}" is already live or restoring in another workspace runtime.`,
     code: 'session_workspace_conflict',
     sessionId,
-    ...(!isInternalWorkspaceRuntime(runtime) &&
+    ...(includeWorkspaceDetails &&
+    !isInternalWorkspaceRuntime(runtime) &&
     !isInternalWorkspaceRuntime(liveRuntime)
       ? {
           workspaceId: runtime.workspaceId,

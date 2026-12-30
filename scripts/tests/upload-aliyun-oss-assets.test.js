@@ -184,7 +184,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   it.each([
     [
@@ -254,7 +254,7 @@ describe('uploadAssets (integration)', () => {
       // log line, so the count below reads short (or the log is never
       // created at all) even though all three attempts ran. 400ms did
       // exactly that under CPU contention; 2000ms keeps the worst case of
-      // three kills plus 6s of backoff inside this test's 30s budget.
+      // three kills plus 6s of backoff well inside the suite's 90s ceiling.
       expect(() =>
         uploadAssets(
           {
@@ -274,7 +274,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   it('succeeds within the attempt bound when the upload is fast', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-fast-'));
@@ -299,7 +299,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 });
 
 describe('resolveAttemptTimeoutMs', () => {

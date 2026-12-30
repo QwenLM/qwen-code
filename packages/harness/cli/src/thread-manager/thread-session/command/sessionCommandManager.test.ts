@@ -35,6 +35,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetQueueForTest,
   enqueuePendingNotification,
+  getCommandQueue,
   backgroundContinuationRegistry,
   type InboundUserMessage,
   type SDKMessage,
@@ -455,6 +456,29 @@ describe('SessionCommandManager', () => {
     expect(h.manager.isTurnRunning()).toBe(false);
   });
 
+  it('keeps queued inputs waiting until an idle file rewind completes', async () => {
+    const h = makeHarness();
+    h.manager.attach();
+    let resolve!: (value: string) => void;
+    const promise = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const result = h.manager.runWhenIdle(() => promise);
+    try {
+      await h.manager.submit(
+        userMessage('new input', { uuid: 'after-rewind' }),
+      );
+      await flush();
+      expect(h.turnCalls).toEqual([]);
+      expect(await h.manager.runWhenIdle(async () => 'second')).toBeUndefined();
+    } finally {
+      resolve('first');
+    }
+    expect(await result).toBe('first');
+    await flush(20);
+    expect(h.turnCalls.map((call) => call.uuid)).toEqual(['after-rewind']);
+  });
+
   it('逃逸出派发循环的异常 → terminate(runtime_error)，不是只报 turnFailed', async () => {
     // runTurnGuarded 兜住的是 turn 内部异常（报 turnFailed、会话继续活着）。
     // 这里让 emit 抛，模拟逃逸到 runPump 的异常：那是会话级不可恢复。
@@ -589,6 +613,134 @@ describe('SessionCommandManager', () => {
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  it('folds adjacent local_bash task-notifications with matching context into a single turn', async () => {
+    const h = makeHarness({}, { blockTurn: true });
+    h.manager.attach();
+
+    await h.manager.submit(userMessage('launch two background tasks'));
+    await flush();
+    expect(h.turnCalls).toHaveLength(1);
+
+    // While turn 1 is finishing, two local_bash completions and one local_agent completion arrive.
+    enqueuePendingNotification({
+      prompt:
+        '<task-notification><task-id>b1</task-id><status>completed</status><summary>first</summary></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+      origin: {
+        kind: 'task-notification',
+        taskType: 'local_bash',
+        producer: 'session-task',
+      },
+      customContext: { trace: 'ctx-1' },
+    });
+    enqueuePendingNotification({
+      prompt:
+        '<task-notification><task-id>b2</task-id><status>completed</status><summary>second</summary></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+      origin: {
+        kind: 'task-notification',
+        taskType: 'local_bash',
+        producer: 'session-task',
+      },
+      customContext: { trace: 'ctx-1' },
+    });
+    enqueuePendingNotification({
+      prompt:
+        '<task-notification><task-id>a1</task-id><status>completed</status><summary>agent</summary></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+      origin: { kind: 'task-notification', taskType: 'local_agent' },
+      customContext: { trace: 'ctx-1' },
+    });
+
+    // Complete turn 1 -> pump dispatches b1 + b2 folded into one turn!
+    h.gate?.resolve('completed');
+    await flush(10);
+    expect(h.turnCalls).toHaveLength(2);
+    expect(h.turnCalls[1]?.msg.message.content).toEqual([
+      {
+        type: 'text',
+        text: '<task-notification><task-id>b1</task-id><status>completed</status><summary>first</summary></task-notification>',
+      },
+      {
+        type: 'text',
+        text: '<task-notification><task-id>b2</task-id><status>completed</status><summary>second</summary></task-notification>',
+      },
+    ]);
+
+    // Complete turn 2 -> pump dispatches the trailing local_agent notification separately.
+    h.gate?.resolve('completed');
+    await flush(10);
+    expect(h.turnCalls).toHaveLength(3);
+    expect(h.turnCalls[2]?.msg.message.content).toEqual([
+      {
+        type: 'text',
+        text: '<task-notification><task-id>a1</task-id><status>completed</status><summary>agent</summary></task-notification>',
+      },
+    ]);
+
+    h.gate?.resolve('completed');
+    await flush(10);
+    h.manager.dispose();
+  });
+
+  it('updateQueuedMessage 更新排队内容后，下一轮闲时执行收到编辑后的新正文与原私有字段', async () => {
+    const h = makeHarness({}, { blockTurn: true });
+    h.manager.attach();
+
+    await h.manager.submit(userMessage('turn-1', { uuid: 'u-1' }));
+    await flush();
+    await h.manager.submit(
+      userMessage('turn-2-old', {
+        uuid: 'u-2',
+        extra_headers: { 'x-k': 'v' },
+      }),
+    );
+
+    const queued = getCommandQueue().find((cmd) => cmd.uuid === 'u-2');
+    expect(queued?.queueId).toBeDefined();
+    expect(h.manager.updateQueuedMessage(queued!.queueId!, 'turn-2-new')).toEqual({
+      updated: true,
+    });
+
+    h.gate?.resolve('completed');
+    await flush(20);
+    h.gate?.resolve('completed');
+    await flush(20);
+
+    expect(h.turnCalls).toHaveLength(2);
+    expect(h.turnCalls[1]?.msg).toMatchObject({
+      uuid: 'u-2',
+      extra_headers: { 'x-k': 'v' },
+      message: { role: 'user', content: 'turn-2-new' },
+    });
+  });
+
+  it('cancelQueuedMessageByQueueId 移除排队命令并结算 cancelled 终态', async () => {
+    const h = makeHarness({}, { blockTurn: true });
+    h.manager.attach();
+
+    await h.manager.submit(userMessage('turn-1', { uuid: 'u-1' }));
+    await flush();
+    await h.manager.submit(userMessage('turn-2', { uuid: 'u-2' }));
+
+    const queued = getCommandQueue().find((cmd) => cmd.uuid === 'u-2');
+    expect(queued?.queueId).toBeDefined();
+    expect(h.manager.cancelQueuedMessageByQueueId(queued!.queueId!)).toEqual({
+      cancelled: true,
+    });
+    expect(h.lifecycles()).toContainEqual({ uuid: 'u-2', state: 'cancelled' });
+
+    h.gate?.resolve('completed');
+    await flush(20);
+    expect(h.turnCalls.map((call) => call.uuid)).toEqual(['u-1']);
+  });
 });
 
 describe('prompt suggestion 取消', () => {
@@ -643,6 +795,54 @@ describe('prompt suggestion 取消', () => {
     await flush(10);
 
     expect(cancelPromptSuggestion).not.toHaveBeenCalled();
+    h.manager.dispose();
+  });
+
+  it('403/配额耗尽后抑制后续 task-notification 自动唤醒，用户发新消息后恢复', async () => {
+    const h = makeHarness();
+    h.manager.attach();
+
+    // 模拟上一轮收到配额耗尽 / 403 终态 result 帧。
+    h.manager.shouldForwardEngineMessage({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      error_code: 403,
+      errors: [
+        'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}',
+      ],
+    } as unknown as SDKMessage);
+
+    // 积压的后台任务通知到达后，不再自动触发新 turn。
+    enqueuePendingNotification({
+      prompt: '<task-notification><task-id>bg-1</task-id></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+    });
+    enqueuePendingNotification({
+      prompt: '<task-notification><task-id>bg-2</task-id></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+    });
+    await flush(20);
+    expect(h.turnCalls).toHaveLength(0);
+
+    // 用户重新发消息后正常执行，并解除后台通知抑制。
+    await h.manager.submit(userMessage('继续执行', { uuid: 'user-resume-1' }));
+    await flush(20);
+    expect(h.turnCalls).toHaveLength(1);
+    expect(h.turnCalls[0]?.uuid).toBe('user-resume-1');
+
+    enqueuePendingNotification({
+      prompt: '<task-notification><task-id>bg-3</task-id></task-notification>',
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION,
+    });
+    await flush(20);
+    expect(h.turnCalls).toHaveLength(2);
     h.manager.dispose();
   });
 });

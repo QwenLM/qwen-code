@@ -113,8 +113,12 @@ as "not recorded", never as zero or fabricated rows.
   not execution start; historical tool timing frames omit `startedAt`. Live
   ended frames combine the observed `tool_started` timestamp with the
   executor-measured duration only when both exist.
-- **Subagent identity is not projected into the main transcript.** Child
-  sessions are separate Managed sessions; trajectory rows are depth 0.
+- **Subagent identity (S2 baseline — extended in [2026-12-22-managed-trajectory-subagent-hierarchy.md](./2026-12-22-managed-trajectory-subagent-hierarchy.md)).**
+  Child sessions remain separate Managed sessions, and direct child runs
+  (`child_agent` and `workflow`) linked via tool activity `taskId` are now
+  projected at depth 1 underneath their spawning parent tool calls using
+  existing authenticated read surfaces (`session-agent-trace/query`,
+  `tasks.get`, and bounded child transcript/activity/statistics reads).
 
 ## Contract (what S3 consumes)
 

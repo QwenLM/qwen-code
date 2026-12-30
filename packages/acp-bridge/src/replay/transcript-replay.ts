@@ -29,6 +29,8 @@ import {
   type TranscriptRecordInput,
   type TranscriptReplayGapInput,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
+// Pure enum module so the browser replay bundle stays Node-free.
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
 // Telemetry event names, matched against the `ui_telemetry` records this
 // module projects. Its own Node-free subpath: `constants.ts` imports nothing,
 // and core's `utils/` layer may not re-export a value from outside itself.
@@ -61,6 +63,10 @@ import type {
   SessionAgentTerminalStatus,
   ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import {
+  META_KEYS,
+  QWEN_AGENT_MESSAGE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
@@ -109,6 +115,11 @@ export interface TranscriptReplayStateV1 {
   readonly cumulativeUsage: TranscriptReplayUsageState;
   readonly goalState?: GoalSnapshotV2;
   readonly goalCause?: GoalStateCause;
+  readonly hasConversationContent?: boolean;
+  readonly lastModelId?: string;
+  readonly lastReasoningEffort?: string;
+  readonly hasRecordedSessionModel?: boolean;
+  readonly rewindRebindActive?: boolean;
 }
 
 export interface TranscriptReplayToolMetadata {
@@ -307,7 +318,9 @@ function buildUpdateMeta(
   const meta: Record<string, unknown> = {
     ...(options.extra ?? {}),
     ...(timestamp !== undefined ? { timestamp } : {}),
-    ...(Object.keys(qwenTranscript).length > 0 ? { qwenTranscript } : {}),
+    ...(Object.keys(qwenTranscript).length > 0
+      ? { [META_KEYS.transcript]: qwenTranscript }
+      : {}),
   };
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
@@ -569,8 +582,8 @@ export function createAgentRecordTranscriptUpdate(
       segmentId: runId ? `agent:${runId}` : `agent-record:${input.recordId}`,
       extra: {
         source: 'agent_message',
-        qwenAgentMessage: agentMeta,
-        qwenDiscreteMessage: true,
+        [QWEN_AGENT_MESSAGE_META_KEY]: agentMeta,
+        [META_KEYS.discreteMessage]: true,
       },
     });
   }
@@ -626,8 +639,8 @@ export function createAgentRecordTranscriptUpdate(
     segmentId: `mention:${input.recordId}`,
     extra: {
       source: 'agent_mention',
-      qwenAgentMessage: mentionMeta,
-      qwenDiscreteMessage: true,
+      [QWEN_AGENT_MESSAGE_META_KEY]: mentionMeta,
+      [META_KEYS.discreteMessage]: true,
     },
   });
 }
@@ -1330,6 +1343,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   private finalized = false;
   private goalState: GoalSnapshotV2 | undefined;
   private goalCause: GoalStateCause | undefined;
+  private hasConversationContent = false;
+  private lastModelId: string | undefined;
+  private lastReasoningEffort: string | undefined;
+  private hasRecordedSessionModel = false;
+  private rewindRebindActive = false;
 
   constructor(private readonly options: TranscriptReplayMachineOptions) {
     const initialState = parseInitialState(
@@ -1339,6 +1357,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     this.usage = { ...initialState.cumulativeUsage };
     this.goalState = initialState.goalState;
     this.goalCause = initialState.goalCause;
+    this.hasConversationContent = initialState.hasConversationContent === true;
+    this.lastModelId = initialState.lastModelId;
+    this.lastReasoningEffort = initialState.lastReasoningEffort;
+    this.hasRecordedSessionModel =
+      initialState.hasRecordedSessionModel === true;
+    this.rewindRebindActive = initialState.rewindRebindActive === true;
     for (const pending of initialState.pendingToolCalls) {
       this.pendingToolCalls.set(pending.callId, pending);
       this.usedToolCallIds.add(pending.callId);
@@ -1400,7 +1424,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         ? {
             extra: {
               source: 'realtime_voice',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : {}),
@@ -1413,25 +1437,54 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { source: 'history_gap', qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', [META_KEYS.discreteMessage]: true },
         }),
       );
     }
 
+    // `rewindRecording` and `restoreToolBranch` re-append the live
+    // session-model binding (directly or after the restored tool result and
+    // other metadata) so a cold restore still sees it. Those re-appends carry
+    // no transition metadata, so without this the inference in
+    // `projectSystemRecord` would rebuild the divider the rewind removed.
+    if (record.type === 'system' && record.subtype === 'rewind') {
+      this.rewindRebindActive = true;
+    } else if (record.type === 'user' || record.type === 'assistant') {
+      this.rewindRebindActive = false;
+    }
+    const isRewindRebind = this.rewindRebindActive;
+
     switch (record.type) {
       case 'user':
+        this.hasConversationContent = true;
         yield* this.projectUserRecord(record, emit, meta);
         break;
-      case 'assistant':
+      case 'assistant': {
+        this.hasConversationContent = true;
+        const assistantRecord = record as {
+          model?: unknown;
+          sessionModelId?: unknown;
+        };
+        // `model` is the serving model (may be a fallback); only
+        // `sessionModelId` reflects the live session binding.
+        const seedModel = (value: unknown): string =>
+          typeof value === 'string' ? value.trim() : '';
+        const seedModelId =
+          seedModel(assistantRecord.sessionModelId) ||
+          seedModel(assistantRecord.model);
+        if (!this.hasRecordedSessionModel && seedModelId) {
+          this.lastModelId = seedModelId;
+        }
         yield* this.projectAssistantRecord(record, emit, meta);
         break;
+      }
       case 'tool_result':
         if (!isInternalCodeModeToolResult(record)) {
           yield* this.projectToolResult(record, emit, meta);
         }
         break;
       case 'system':
-        yield* this.projectSystemRecord(record, emit, meta);
+        yield* this.projectSystemRecord(record, emit, meta, isRewindRebind);
         break;
       default:
         this.report(
@@ -1487,6 +1540,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       cumulativeUsage: { ...this.usage },
       ...(this.goalState ? { goalState: this.goalState } : {}),
       ...(this.goalCause ? { goalCause: this.goalCause } : {}),
+      ...(this.hasConversationContent ? { hasConversationContent: true } : {}),
+      ...(this.lastModelId ? { lastModelId: this.lastModelId } : {}),
+      ...(this.lastReasoningEffort
+        ? { lastReasoningEffort: this.lastReasoningEffort }
+        : {}),
+      ...(this.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(this.rewindRebindActive ? { rewindRebindActive: true } : {}),
     };
   }
 
@@ -1561,7 +1623,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             extra: {
               ...userMeta.extra,
               source: 'mid_turn_message_injected',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : userMeta;
@@ -1599,7 +1661,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
               ? {
                   extra: {
                     source: 'background_notification',
-                    qwenDiscreteMessage: true,
+                    [META_KEYS.discreteMessage]: true,
                     ...(backgroundTask ? { backgroundTask } : {}),
                   },
                 }
@@ -1921,6 +1983,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     record: TranscriptRecordInput,
     emit: (update: SessionUpdate) => TranscriptReplayEmission,
     meta: UpdateMetaOptions,
+    isRewindRebind: boolean,
   ): Iterable<TranscriptReplayEmission> {
     if (record.subtype === 'ui_telemetry') {
       // Emitted in place, at the telemetry record's own position, rather than
@@ -2017,7 +2080,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           text: '',
           ...meta,
           extra: {
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             promptCancelled: {
               promptId,
               cancelledAt,
@@ -2041,7 +2104,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             source: 'background_task_completed',
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             ...(isObjectRecord(payload['backgroundTask'])
               ? { backgroundTask: payload['backgroundTask'] }
               : {}),
@@ -2122,7 +2185,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             ...meta,
             extra: {
               source: 'goal_control',
-              'qwen.session.recordId': record.uuid,
+              [META_KEYS.recordId]: record.uuid,
             },
           }),
         );
@@ -2135,10 +2198,171 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           extra: {
             goalState: payload.snapshot,
             goalStatus,
-            'qwen.session.recordId': record.uuid,
+            [META_KEYS.recordId]: record.uuid,
           },
         }),
       );
+      return;
+    }
+    if (record.subtype === 'chat_compression') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const info = isObjectRecord(payload?.['info'])
+        ? payload['info']
+        : undefined;
+      if (
+        !info ||
+        info['compressionStatus'] !== CompressionStatus.COMPRESSED ||
+        info['triggerReason'] === 'manual'
+      ) {
+        return;
+      }
+      const originalTokenCount = info['originalTokenCount'];
+      const newTokenCount = info['newTokenCount'];
+      if (
+        typeof originalTokenCount !== 'number' ||
+        !Number.isInteger(originalTokenCount) ||
+        originalTokenCount < 0 ||
+        typeof newTokenCount !== 'number' ||
+        !Number.isInteger(newTokenCount) ||
+        newTokenCount < 0
+      ) {
+        return;
+      }
+      const originalTokenCountIsEstimated =
+        info['originalTokenCountIsEstimated'] === true;
+      const newTokenCountIsEstimated =
+        info['newTokenCountIsEstimated'] === true;
+      const warning =
+        typeof info['warning'] === 'string' && info['warning'].length > 0
+          ? info['warning']
+          : undefined;
+      const fromText = `${originalTokenCountIsEstimated ? '~' : ''}${originalTokenCount}`;
+      const toText = `${newTokenCountIsEstimated ? '~' : ''}${newTokenCount}`;
+      yield emit(
+        createTranscriptMessageUpdate({
+          role: 'assistant',
+          text:
+            `Context compressed (${fromText} -> ${toText}).` +
+            (warning ? `  \n⚠️ ${warning}` : ''),
+          ...meta,
+          extra: {
+            [META_KEYS.discreteMessage]: true,
+            source: 'chat_compression',
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount,
+              newTokenCount,
+              originalTokenCountIsEstimated,
+              newTokenCountIsEstimated,
+              ...(warning ? { warning } : {}),
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (record.subtype === 'session_model') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const modelId =
+        typeof payload?.['modelId'] === 'string'
+          ? payload['modelId'].trim()
+          : '';
+      if (!modelId) return;
+      const readNonEmpty = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.trim() ? value.trim() : undefined;
+      const explicitPrevModel = readNonEmpty(payload?.['previousModelId']);
+      const explicitPrevEffort = readNonEmpty(
+        payload?.['previousReasoningEffort'],
+      );
+      const explicitNextEffort = readNonEmpty(payload?.['nextReasoningEffort']);
+      const recordedEffort = readNonEmpty(payload?.['reasoningEffort']);
+      const effectivePrevModel =
+        explicitPrevModel ??
+        (this.hasConversationContent && !isRewindRebind
+          ? this.lastModelId
+          : undefined);
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        effectivePrevModel &&
+        effectivePrevModel !== modelId
+      ) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: `Model switched: ${modelId}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'model_change',
+              modelChange: {
+                previousModelId: effectivePrevModel,
+                modelId,
+              },
+            },
+          }),
+        );
+      }
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        explicitNextEffort &&
+        explicitNextEffort !== explicitPrevEffort
+      ) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: explicitPrevEffort
+              ? `Thinking Effort: ${explicitPrevEffort} → ${explicitNextEffort}`
+              : `Thinking Effort: ${explicitNextEffort}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'reasoning_effort_change',
+              reasoningEffortChange: {
+                ...(explicitPrevEffort ? { previous: explicitPrevEffort } : {}),
+                next: explicitNextEffort,
+              },
+            },
+          }),
+        );
+      } else if (
+        !explicitPrevModel &&
+        !isRewindRebind &&
+        this.hasConversationContent &&
+        this.lastModelId === modelId &&
+        (this.hasRecordedSessionModel || recordedEffort !== undefined) &&
+        recordedEffort !== this.lastReasoningEffort
+      ) {
+        const nextEffort = recordedEffort ?? 'default';
+        const prevEffort = this.lastReasoningEffort;
+        if (nextEffort !== prevEffort) {
+          yield emit(
+            createTranscriptMessageUpdate({
+              role: 'assistant',
+              text: prevEffort
+                ? `Thinking Effort: ${prevEffort} → ${nextEffort}`
+                : `Thinking Effort: ${nextEffort}`,
+              ...meta,
+              extra: {
+                [META_KEYS.discreteMessage]: true,
+                source: 'reasoning_effort_change',
+                reasoningEffortChange: {
+                  ...(prevEffort ? { previous: prevEffort } : {}),
+                  next: nextEffort,
+                },
+              },
+            }),
+          );
+        }
+      }
+      this.lastModelId = modelId;
+      this.lastReasoningEffort = explicitNextEffort ?? recordedEffort;
+      this.hasRecordedSessionModel = true;
       return;
     }
     if (record.subtype !== 'slash_command') return;
@@ -2371,16 +2595,13 @@ function withTranscriptSegmentId(
 ): SessionUpdate {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  const transcript =
-    meta && isObjectRecord(meta['qwenTranscript'])
-      ? meta['qwenTranscript']
-      : undefined;
+  const transcript = meta?.[META_KEYS.transcript];
   return {
     ...record,
     _meta: {
       ...(meta ?? {}),
-      qwenTranscript: {
-        ...(transcript ?? {}),
+      [META_KEYS.transcript]: {
+        ...(isObjectRecord(transcript) ? transcript : {}),
         segmentId,
       },
     },
@@ -2389,7 +2610,9 @@ function withTranscriptSegmentId(
 
 function hasExplicitTranscriptSegmentId(update: SessionUpdate): boolean {
   const meta = (update as unknown as Record<string, unknown>)['_meta'];
-  const transcript = isObjectRecord(meta) ? meta['qwenTranscript'] : undefined;
+  const transcript = isObjectRecord(meta)
+    ? meta[META_KEYS.transcript]
+    : undefined;
   return (
     isObjectRecord(transcript) &&
     typeof transcript['segmentId'] === 'string' &&
@@ -2446,7 +2669,7 @@ function isTranscriptSegmentBoundary(update: SessionUpdate): boolean {
 function isTranscriptDiscreteMessage(update: SessionUpdate): boolean {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  return meta?.['qwenDiscreteMessage'] === true;
+  return meta?.[META_KEYS.discreteMessage] === true;
 }
 
 function projectGoalControlCommand(
@@ -2661,6 +2884,22 @@ function parseInitialState(
       : emptyUsage(),
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
+    ...(value['hasConversationContent'] === true
+      ? { hasConversationContent: true }
+      : {}),
+    ...(typeof value['lastModelId'] === 'string' && value['lastModelId'].trim()
+      ? { lastModelId: value['lastModelId'] }
+      : {}),
+    ...(typeof value['lastReasoningEffort'] === 'string' &&
+    value['lastReasoningEffort'].trim()
+      ? { lastReasoningEffort: value['lastReasoningEffort'] }
+      : {}),
+    ...(value['hasRecordedSessionModel'] === true
+      ? { hasRecordedSessionModel: true }
+      : {}),
+    ...(value['rewindRebindActive'] === true
+      ? { rewindRebindActive: true }
+      : {}),
   };
 }
 

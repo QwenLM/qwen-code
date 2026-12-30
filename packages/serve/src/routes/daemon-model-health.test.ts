@@ -366,4 +366,97 @@ describe('daemon model-health routes', () => {
       .expect(401);
     expect(tracker.snapshot().routes).toEqual([]);
   });
+
+  it('exposes ttftP95Ms, retryRate, cacheReadRate, and 24h baseline via GET/POST routes', async () => {
+    let now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const { app } = makeApp({ tracker });
+    const localKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://local-perf.example/v1',
+    );
+    tracker.recordLocalEvent({
+      kind: 'success',
+      routeKey: localKey,
+      authType: 'openai',
+      modelId: 'deepseek-v4.1-flash',
+      endpointHost: 'local-perf.example',
+      sessionId: 'sess-1',
+      timestamp: now,
+      durationMs: 1000,
+      ttftMs: 450,
+      generationMs: 550,
+      outputTokens: 90,
+      promptTokens: 1000,
+      cachedTokens: 700,
+      isRetry: true,
+    });
+
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({
+        routes: [
+          {
+            authType: 'openai',
+            modelId: 'provider-p95',
+            baseUrl: 'https://gw-perf.example/v1',
+            status: 'healthy',
+            outputTokensPerSec: 120,
+            ttftP50Ms: 300,
+            ttftP95Ms: 950,
+            retryRatePercent: 5,
+            cacheReadRatePercent: 80,
+          },
+        ],
+      })
+      .expect(200);
+
+    const liveRes = await request(app).get('/daemon/model-health').expect(200);
+    expect(
+      liveRes.body.routes.find(
+        (r: { routeKey: string }) => r.routeKey === localKey,
+      ),
+    ).toMatchObject({
+      ttftP50Ms: 450,
+      ttftP95Ms: 450,
+      retryRate: 1,
+      cacheReadRate: 0.7,
+      baseline: {
+        outputTokensPerSec: 90,
+        ttftP50Ms: 450,
+        ttftP95Ms: 450,
+        cacheReadRate: 0.7,
+        requests: 1,
+      },
+    });
+    expect(
+      liveRes.body.routes.find(
+        (r: { modelId: string }) => r.modelId === 'provider-p95',
+      ),
+    ).toMatchObject({
+      source: 'provider',
+      ttftP50Ms: 300,
+      ttftP95Ms: 950,
+      retryRate: 0.05,
+      cacheReadRate: 0.8,
+    });
+
+    // After 20 minutes: live window expires, route remains as unknown + 24h baseline.
+    now += 20 * 60 * 1000;
+    const baselineOnlyRes = await request(app)
+      .get('/daemon/model-health')
+      .expect(200);
+    const localAfter = baselineOnlyRes.body.routes.find(
+      (r: { routeKey: string }) => r.routeKey === localKey,
+    );
+    expect(localAfter).toMatchObject({
+      status: 'unknown',
+      baseline: {
+        outputTokensPerSec: 90,
+        cacheReadRate: 0.7,
+      },
+    });
+    expect(localAfter.outputTokensPerSec).toBeUndefined();
+  });
 });

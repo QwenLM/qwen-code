@@ -33,6 +33,10 @@ const hoisted = vi.hoisted(() => ({
         onCancel?: () => void;
         onInputTextChange?: (text: string) => void;
         onAttachmentsChange?: (hasAttachments: boolean) => void;
+        onImageIngestionNotice?: (
+          tone: 'warning' | 'error',
+          message: string,
+        ) => void;
       }
     | undefined,
 }));
@@ -196,6 +200,32 @@ async function flush(ticks = 4) {
   }
 }
 
+async function renderManaged(root: Root, provider: ManagedAgentProvider) {
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <ManagedSessionsPage
+          managedAgentProvider={provider}
+          sessionId="s1"
+          onSelectSession={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await flush();
+  });
+}
+
+async function typeComposer(input: HTMLTextAreaElement, text: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush(2);
+  });
+}
+
 function makeRunningSummary(
   sessionId = 's1',
   overrides: Partial<ManagedAgentSessionSummary> = {},
@@ -255,7 +285,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     window,
     'visualViewport',
   );
-
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -268,7 +297,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     document.body.appendChild(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
@@ -280,24 +308,10 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
-
   it('P0-A: enables composer stop button and two-press Escape in standalone mode without duplicate external button', async () => {
     const summary = makeRunningSummary('s1');
     const provider = makeProvider(summary);
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     // Standalone (!home) exposes the standard composer stop button.
     const composerStop = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-composer-stop"]',
@@ -309,7 +323,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         (b) => b.textContent === 'Cancel turn',
       ),
     ).toBe(false);
-
     // First Escape arms cancelArmed without invoking cancel.
     await act(async () => {
       document.body.dispatchEvent(
@@ -327,7 +340,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         .querySelector('[data-testid="mock-chat-editor"]')
         ?.getAttribute('data-cancel-armed'),
     ).toBe('true');
-
     // Second Escape within the confirmation window cancels the turn.
     await act(async () => {
       document.body.dispatchEvent(
@@ -341,41 +353,24 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.cancel).toHaveBeenCalledOnce();
   });
-
   it('P0-A: clicking the composer stop button cancels a running standalone Turn', async () => {
     const summary = makeRunningSummary('s1', { activeTurnId: 't-click' });
     const provider = makeProvider(summary, { storageKey: 'test-v5-v6-click' });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const composerStop = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-composer-stop"]',
     );
     expect(composerStop).not.toBeNull();
-
     await act(async () => {
       composerStop!.click();
       await flush(4);
     });
     expect(provider.cancel).toHaveBeenCalledOnce();
   });
-
   it('P0-A: omits external Cancel turn button on touch devices when typing a queued follow-up', async () => {
     hoisted.touchComposer = true;
     const summary = makeRunningSummary('s1');
     const provider = makeProvider(summary);
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -389,20 +384,10 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(textarea, 'Queued follow-up');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
-
+    await typeComposer(textarea, 'Queued follow-up');
     // Touch composer renders its own inline stop button; ManagedSessionsPage
     // must not render a second external Cancel turn button.
     expect(
@@ -414,7 +399,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
     ).toBe(1);
   });
-
   it('P0-A: marks failed turn errors with source turn_error and supports click and Ctrl+Y retry', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -448,20 +432,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const errRows = [
       ...container.querySelectorAll('[data-msg-source="turn_error"]'),
     ];
@@ -469,17 +440,14 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(
       errRows[errRows.length - 1]?.getAttribute('data-msg-retryable'),
     ).toBe('true');
-
     const retryBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     );
     expect(retryBtn).not.toBeNull();
-
     await act(async () => {
       retryBtn!.click();
       await flush();
     });
-
     expect(provider.submitPrompt).toHaveBeenCalledOnce();
     expect(provider.submitPrompt).toHaveBeenCalledWith(
       's1',
@@ -487,7 +455,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect.any(Object),
     );
   });
-
   it('P0-A: does not mark a non-failed summary failure as a retryable Turn error', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'created',
@@ -498,20 +465,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       },
     });
     const provider = makeProvider(summary);
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     expect(
       container.querySelector('[data-msg-source="turn_error"]'),
     ).toBeNull();
@@ -519,7 +473,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       container.querySelector('[data-testid="mock-retry-btn"]'),
     ).toBeNull();
   });
-
   it('P0-A: restores the retry affordance when a retry submission is rejected and allows retrying again', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -557,31 +510,16 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const firstRetry = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     );
     expect(firstRetry).not.toBeNull();
-
     await act(async () => {
       firstRetry!.click();
       await flush();
     });
     expect(submitPrompt).toHaveBeenCalledTimes(1);
-
     // The failed retry must keep a retry affordance available rather than
     // leaving it hidden behind the previously attempted error id.
     await act(async () => {
@@ -591,7 +529,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       '[data-testid="mock-retry-btn"]',
     );
     expect(secondRetry).not.toBeNull();
-
     await act(async () => {
       secondRetry!.click();
       await flush();
@@ -603,7 +540,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect.any(Object),
     );
   });
-
   it('P0-A: supports Ctrl+Y shortcut to retry a failed Turn', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -636,20 +572,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
@@ -667,7 +590,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     expect(provider.submitPrompt).toHaveBeenCalledOnce();
     expect(provider.submitPrompt).toHaveBeenCalledWith(
       's1',
@@ -675,7 +597,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect.any(Object),
     );
   });
-
   it('P0-B: hides the composer while an approval card is active and mounts bounded decision sheet', async () => {
     const pendingAction: ManagedAgentPendingAction = {
       actionId: 'act-1',
@@ -701,20 +622,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         respond: vi.fn().mockResolvedValue(undefined),
       },
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const approval = container.querySelector(
       '[data-testid="managed-approval"]',
     );
@@ -726,11 +634,9 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     )?.parentElement;
     expect(composerHost?.className).toContain('composerHidden');
   });
-
   it('P0-C: standalone ManagedAgentWebShell sets data-compact-sidebar and syncs visualViewport inset', async () => {
     const summary = makeManagedSessionSummary('s1');
     const provider = makeProvider(summary);
-
     let vpHeight = 844;
     const listeners = new Map<string, Set<EventListener>>();
     Object.defineProperty(window, 'visualViewport', {
@@ -778,7 +684,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       y: 0,
       toJSON: () => ({}),
     });
-
     await act(async () => {
       root.render(
         <ManagedAgentWebShell
@@ -789,7 +694,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     const shellRoot = container.querySelector<HTMLElement>(
       '[data-web-shell-root]',
     );
@@ -800,7 +704,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         '--web-shell-visual-viewport-inset-bottom',
       ),
     ).toBe('0px');
-
     await act(async () => {
       vpHeight = 437.5;
       for (const listener of listeners.get('resize') ?? []) {
@@ -808,7 +711,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }
       await flush(2);
     });
-
     expect(
       shellRoot?.style.getPropertyValue(
         '--web-shell-visual-viewport-inset-bottom',
@@ -816,7 +718,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     ).toBe('406.5px');
     expect(shellRoot?.hasAttribute('data-visual-viewport-occluded')).toBe(true);
   });
-  it('R1-1: retrying a failed turn preserves an unrelated composer draft', async () => {
+  it('R1-1: retrying a failed turn preserves an identical composer draft', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
       capabilities: { canSend: true, canCancel: false },
@@ -849,33 +751,11 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'keep my draft');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
-
+    await typeComposer(input, 'Turn one prompt');
     const retryBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     )!;
@@ -883,15 +763,13 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       retryBtn.click();
       await flush();
     });
-
     expect(provider.submitPrompt).toHaveBeenCalledWith(
       's1',
       { text: 'Turn one prompt' },
       expect.any(Object),
     );
-    expect(input.value).toBe('keep my draft');
+    expect(input.value).toBe('Turn one prompt');
   });
-
   it('R1-4: failed-send retry keeps mutually exclusive affordance and submits the composer draft', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -932,33 +810,11 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'Draft B');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
-
+    await typeComposer(input, 'Draft B');
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="mock-composer-send"]')!
@@ -970,7 +826,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       { text: 'Draft B' },
       expect.any(Object),
     );
-
     const retryableRows = [
       ...container.querySelectorAll('[data-msg-retryable="true"]'),
     ];
@@ -983,7 +838,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         (row) => row.getAttribute('data-msg-retryable') === 'false',
       ),
     ).toBe(true);
-
     const retryBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     );
@@ -999,7 +853,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect.any(Object),
     );
   });
-
   it('R1-8: suppresses retry while another session owns an unconfirmed pending send', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -1043,20 +896,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         sessionId: 'other-session',
       }),
     );
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     expect(
       container.querySelector('[data-testid="mock-retry-btn"]'),
     ).toBeNull();
@@ -1066,7 +906,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.submitPrompt).not.toHaveBeenCalled();
   });
-
   it('R1-9: renders a reachable stop control when a decision card hides the composer', async () => {
     const pendingAction: ManagedAgentPendingAction = {
       actionId: 'act-card-stop',
@@ -1093,20 +932,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         respond: vi.fn().mockResolvedValue(undefined),
       },
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const stopButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Cancel turn',
     );
@@ -1118,26 +944,12 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.cancel).toHaveBeenCalledOnce();
   });
-
   it('R1-9/R1-13: attachment-only draft replaces the hidden composer stop with the footer Cancel turn', async () => {
     const summary = makeRunningSummary('s1');
     const provider = makeProvider(summary, {
       storageKey: 'test-v5-v6-attach-stop',
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -1146,7 +958,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         .click();
       await flush(2);
     });
-
     expect(
       container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
     ).toBe(0);
@@ -1155,39 +966,16 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     );
     expect(cancelButtons.length).toBe(1);
   });
-
   it('R1-13: non-touch typed draft shows exactly the footer Cancel turn as stop control', async () => {
     const summary = makeRunningSummary('s1');
     const provider = makeProvider(summary, {
       storageKey: 'test-v5-v6-typed-stop',
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'Queued follow-up');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
-
+    await typeComposer(input, 'Queued follow-up');
     expect(
       container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
     ).toBe(0);
@@ -1196,7 +984,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     );
     expect(cancelButtons.length).toBe(1);
   });
-
   it('R1-7: coarse-pointer wide shell keeps the visualViewport inset even with the editor override', async () => {
     hoisted.coarsePointer = true;
     hoisted.touchComposer = false;
@@ -1251,7 +1038,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       y: 0,
       toJSON: () => ({}),
     });
-
     await act(async () => {
       root.render(
         <ManagedAgentWebShell
@@ -1262,12 +1048,10 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     const shellRoot = container.querySelector<HTMLElement>(
       '[data-web-shell-root]',
     )!;
     expect(shellRoot.hasAttribute('data-compact-sidebar')).toBe(false);
-
     await act(async () => {
       vpHeight = 437.5;
       for (const listener of listeners.get('resize') ?? []) {
@@ -1275,7 +1059,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }
       await flush(2);
     });
-
     expect(
       shellRoot.style.getPropertyValue(
         '--web-shell-visual-viewport-inset-bottom',
@@ -1317,7 +1100,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         },
       }),
     );
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -1330,7 +1112,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush(8);
     });
-
     const statusSpans = [
       ...container.querySelectorAll('[role="status"]'),
     ].filter((span) => span.textContent === 'Cancellation request failed.');
@@ -1346,20 +1127,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const provider = makeProvider(summary, {
       storageKey: 'test-v5-v6-rightpanel',
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     // getTranscript-only provider => default kind is trajectory ("Trajectory").
     const rightPanelButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Trajectory',
@@ -1405,27 +1173,13 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         respond: vi.fn().mockResolvedValue(undefined),
       },
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const cancelButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Cancel turn',
     );
     expect(cancelButtons.length).toBe(1);
   });
-
-  it('R1-1b: rejected retry preserves an unrelated draft and the next retry submits that draft', async () => {
+  it('R1-1b: rejected retry preserves an unrelated draft and retries the historical prompt', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
       capabilities: { canSend: true, canCancel: false },
@@ -1434,10 +1188,14 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         message: 'Upstream model timed out',
       },
     });
+    let rejectFirst!: (error: Error) => void;
     const submitPrompt = vi
       .fn()
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Rejected input'), { status: 400 }),
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
       )
       .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry-2' });
     const provider = makeProvider(summary, {
@@ -1465,33 +1223,11 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         ],
       }),
     });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
-
+    await renderManaged(root, provider);
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'keep my draft');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
-
+    await typeComposer(input, 'keep my draft');
     const firstRetry = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     )!;
@@ -1505,10 +1241,16 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       { text: 'Turn one prompt' },
       expect.any(Object),
     );
+    // While the retry is in flight, its pending snapshot must not replace the
+    // unrelated draft in the composer.
+    expect(input.value).toBe('keep my draft');
+    await act(async () => {
+      rejectFirst(Object.assign(new Error('Rejected input'), { status: 400 }));
+      await flush();
+    });
     // The rejected retry resubmitted the historical prompt, so the unrelated
     // composer draft must survive the rejection-path restore untouched.
     expect(input.value).toBe('keep my draft');
-
     const secondRetry = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
     );
@@ -1520,11 +1262,40 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(submitPrompt).toHaveBeenCalledTimes(2);
     expect(submitPrompt).toHaveBeenLastCalledWith(
       's1',
-      { text: 'keep my draft' },
+      { text: 'Turn one prompt' },
       expect.any(Object),
     );
+    expect(input.value).toBe('keep my draft');
   });
-
+  it('keeps the draft while an ordinary managed submit is pending and clears it on success', async () => {
+    let resolveSubmit!: (value: { sessionId: string; turnId: string }) => void;
+    const provider = makeProvider(makeManagedSessionSummary('s1'), {
+      submitPrompt: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      ),
+    });
+    await renderManaged(root, provider);
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await typeComposer(input, 'hello');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="mock-composer-send"]')!
+        .click();
+      await flush();
+    });
+    expect(provider.submitPrompt).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('hello');
+    await act(async () => {
+      resolveSubmit({ sessionId: 's1', turnId: 't-ok' });
+      await flush();
+    });
+    expect(input.value).toBe('');
+  });
   it('R1-3a: a standing stoppedReason is never restamped as a retryable turn error', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
@@ -1559,7 +1330,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         yield { id: 2, sessionId: 's1', type: 'stream_gap', at: 3000 };
       }),
     });
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -1572,7 +1342,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush(8);
     });
-
     const systemRows = [
       ...container.querySelectorAll('[data-msg-role="system"]'),
     ];
@@ -1588,7 +1357,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(
       container.querySelectorAll('[data-msg-retryable="true"]').length,
     ).toBe(0);
-
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
@@ -1605,7 +1373,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.submitPrompt).not.toHaveBeenCalled();
   });
-
   it('R2-3: home header provides the only Cancel turn while an approval hides the composer', async () => {
     const pendingAction: ManagedAgentPendingAction = {
       actionId: 'act-home-stop',
@@ -1632,7 +1399,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         respond: vi.fn().mockResolvedValue(undefined),
       },
     });
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -1646,7 +1412,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     const stopButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Cancel turn',
     );
@@ -1657,7 +1422,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.cancel).toHaveBeenCalledOnce();
   });
-
   it('renders the Managed header phase badge shrinkable and truncated inside chat-header-location', async () => {
     const summary = makeRunningSummary('s-badge', {
       title: 'Very Long Managed Session Title For Header Overlap Check',
@@ -1666,7 +1430,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const provider = makeProvider(summary, {
       storageKey: 'test-v5-v6-header-badge',
     });
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -1680,7 +1443,6 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       );
       await flush();
     });
-
     const locationSlot = container.querySelector(
       '[data-testid="chat-header-location"]',
     );
@@ -1698,5 +1460,126 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       'Thinking / responding · Archived · read only',
     );
     expect(badge?.getAttribute('title')).toBe(textNode?.textContent);
+  });
+  it('surfaces managed composer notices as visible status text', async () => {
+    const provider = makeProvider(makeManagedSessionSummary('s1'));
+    await renderManaged(root, provider);
+    act(() =>
+      hoisted.lastChatEditorProps?.onImageIngestionNotice?.(
+        'warning',
+        'Up to 10 quotes',
+      ),
+    );
+    expect(container.textContent).toContain('Up to 10 quotes');
+  });
+  it('restores the pending draft snapshot on mount and clears it after retry', async () => {
+    const provider = makeProvider(makeManagedSessionSummary('s1'), {
+      storageKey: 'test-v5-v6-pending-snapshot',
+    });
+    const pendingKey = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+    sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        idempotencyKey: 'p',
+        text: 'Pending body',
+        draftText: 'Pending body',
+        draftQuotes: [],
+        sessionId: 's1',
+      }),
+    );
+    await renderManaged(root, provider);
+    const input = () =>
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="mock-composer-input"]',
+      )?.value;
+    expect(input()).toBe('Pending body');
+    await act(async () => {
+      hoisted.lastMessageListProps?.onRetryClick?.();
+      await flush();
+    });
+    expect(provider.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Pending body' },
+      expect.any(Object),
+    );
+    expect(input()).toBe('');
+  });
+  it('keeps a refreshed historical retry on its own prompt even with a slash draft', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const submitPrompt = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Unconfirmed'), { status: 503 }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Rejected input'), { status: 400 }),
+      )
+      .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry-3' });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-refreshed-retry',
+      submitPrompt,
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: '/btw Turn one prompt' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+    await renderManaged(root, provider);
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await typeComposer(input, '/btw keep my draft');
+    const retryBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="mock-retry-btn"]',
+      )!;
+    await act(async () => {
+      retryBtn().click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderManaged(root, provider);
+    for (let attempt = 2; attempt <= 3; attempt += 1) {
+      await act(async () => {
+        retryBtn().click();
+        await flush();
+      });
+      expect(submitPrompt).toHaveBeenCalledTimes(attempt);
+      expect(submitPrompt).toHaveBeenLastCalledWith(
+        's1',
+        { text: '/btw Turn one prompt' },
+        expect.any(Object),
+      );
+    }
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="mock-composer-input"]',
+      )?.value,
+    ).toBe('/btw keep my draft');
   });
 });

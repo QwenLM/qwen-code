@@ -15,6 +15,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import { SessionTranscriptReader } from './session-transcript-reader.js';
+import { PortableArtifactReferences } from './portable-session-artifacts.js';
 import { preparePortableSession } from './portable-session.js';
 
 const source = '11111111-1111-4111-8111-111111111111';
@@ -111,13 +112,16 @@ function system(
 ) {
   return { type: 'system', uuid, parentUuid, subtype, systemPayload };
 }
-const snapshot = system('snapshot', tool.uuid, 'session_artifact_snapshot', {
-  v: 2,
-  sequence: 1,
-  sessionId: source,
-  recordedAt: timestamp,
-  artifacts: [file],
-});
+function artifactSnapshot(...artifacts: PersistedSessionArtifact[]) {
+  return system('snapshot', tool.uuid, 'session_artifact_snapshot', {
+    v: 2,
+    sequence: 1,
+    sessionId: source,
+    recordedAt: timestamp,
+    artifacts,
+  });
+}
+const snapshot = artifactSnapshot(file);
 function history(...records: object[]) {
   return (
     records
@@ -333,6 +337,181 @@ describe('preparePortableSession', () => {
       outputHistoryItems: [{ sessionArtifacts: [marker] }],
     });
   });
+  it('binds the verified copy to its original turn, tool call, slash card and resume history', async () => {
+    const destination = await temp();
+    const exported = preparePortableSession(example, source);
+    const sanitized = preparePortableSession(exported.jsonl, source);
+    const copyPath = 'imports/' + target + '/' + workspacePath;
+    const copy = {
+      ...file,
+      workspacePath: copyPath,
+      id: stableSessionArtifactId(target, 'workspace:' + copyPath),
+    };
+    const imported = preparePortableSession(sanitized.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+      restoredArtifacts: new Map([[file.id, copy]]),
+    });
+    const { runtime, replay } = await readBack(destination, imported.jsonl);
+    expect(runtime.artifactSnapshot?.artifacts).toMatchObject([
+      {
+        id: copy.id,
+        workspacePath: copyPath,
+        turnId: target + '########1',
+        turnAttributions: [
+          { turnId: target + '########1', toolCallId: 'writer' },
+          { turnId: 'opaque' },
+        ],
+      },
+    ]);
+    expect(replay?.records.find((r) => r.uuid === user.uuid)).toMatchObject({
+      daemonPromptId: target + '########1',
+    });
+    expect(runtime.apiHistory[0]?.parts?.[0]?.text).toBe(
+      user.message.parts[0]!.text,
+    );
+    expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toMatchObject(
+      { file_path: copyPath, content: 'hello' },
+    );
+    expect(
+      replay?.records.find((r) => r.uuid === tool.uuid)?.toolCallResult
+        ?.artifacts,
+    ).toMatchObject([{ workspacePath: copyPath, title: file.title }]);
+    expect(
+      replay?.records.find((r) => r.uuid === 'slash')?.systemPayload,
+    ).toMatchObject({
+      outputHistoryItems: [{ sessionArtifacts: [{ workspacePath: copyPath }] }],
+    });
+    expect(imported.jsonl).not.toMatch(
+      /omittedArtifacts|_portableArtifacts|portableStatus|portable-tool-artifact-id|\/origin/,
+    );
+    const again = preparePortableSession(imported.jsonl, target);
+    expect(again.artifacts.map((a) => a.id)).toEqual([copy.id]);
+    expect(again.jsonl).not.toContain(copyPath);
+  });
+
+  it.each([
+    ['the hook registered a different file', cwd + '/notes.txt', undefined],
+    [
+      'the tool targeted a filename with a literal POSIX backslash',
+      cwd + '/图表\\报告.md',
+      undefined,
+    ],
+    ['the older bundle carries no target', undefined, undefined],
+    ['the older bundle carries an unverified target', undefined, file.id],
+  ])('omits a tool path when %s', async (_, filePath, oldTarget) => {
+    const destination = await temp();
+    const hook = { ...file, source: 'hook' as const };
+    const exported = preparePortableSession(
+      history(
+        user,
+        {
+          ...model,
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  ...model.message.parts[0]!.functionCall,
+                  args: { file_path: filePath, content: 'hello' },
+                },
+                ...(oldTarget && {
+                  partMetadata: {
+                    'qwen-code:portable-tool-artifact-id': oldTarget,
+                  },
+                }),
+              },
+            ],
+          },
+        },
+        tool,
+        artifactSnapshot(hook),
+      ),
+      source,
+    );
+    const copy = {
+      ...hook,
+      id: stableSessionArtifactId(target, 'workspace:imports/' + workspacePath),
+      workspacePath: 'imports/' + workspacePath,
+    };
+    const normalized = preparePortableSession(exported.jsonl, source);
+    const imported = preparePortableSession(normalized.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+      restoredArtifacts: new Map([[file.id, copy]]),
+    });
+    const { runtime, replay } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toEqual({
+      content: 'hello',
+    });
+    expect(
+      replay?.records.find((record) => record.uuid === tool.uuid)
+        ?.toolCallResult?.artifacts,
+    ).toMatchObject([{ workspacePath: copy.workspacePath }]);
+  });
+
+  it('matches a POSIX write with an escaped space to the registered path', () => {
+    const path = '图表/报告 1.md';
+    const id = stableSessionArtifactId(source, 'workspace:' + path);
+    const refs = new PortableArtifactReferences(
+      [{ ...file, id, workspacePath: path }],
+      source,
+    );
+    expect(
+      refs.toolArguments(
+        { file_path: cwd + '/图表/报告\\ 1.md' },
+        cwd,
+        'write_file',
+        'writer',
+      ),
+    ).toEqual({ args: {}, artifactId: id });
+  });
+
+  it.each(['both restored', 'write skipped'])(
+    'binds a write only to its own file when a hook shares the call (%s)',
+    async (scenario) => {
+      const report: PersistedSessionArtifact = {
+        ...file,
+        id: stableSessionArtifactId(source, 'workspace:报告.md'),
+        title: 'Hook report',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        workspacePath: '报告.md',
+        turnAttributions: undefined,
+      };
+      const exported = preparePortableSession(
+        history(user, model, tool, artifactSnapshot(report, file)),
+        source,
+      );
+      expect(exported.jsonl).not.toMatch(/file_path|workspacePath|\/origin/);
+      const normalized = preparePortableSession(exported.jsonl, source);
+
+      const restored = scenario === 'both restored';
+      const destination = await temp();
+      const imported = preparePortableSession(normalized.jsonl, source, {
+        sessionId: target,
+        cwd: destination,
+        restoredArtifacts: new Map(
+          (restored ? [report, file] : [report]).map((item) => {
+            const path = 'imports/copy/' + item.workspacePath;
+            const id = stableSessionArtifactId(target, 'workspace:' + path);
+            return [item.id, { ...item, id, workspacePath: path }];
+          }),
+        ),
+      });
+      const { runtime, replay } = await readBack(destination, imported.jsonl);
+      const cards = replay?.records.find((r) => r.uuid === tool.uuid)
+        ?.toolCallResult?.artifacts;
+      expect(cards).toContainEqual(
+        expect.objectContaining({ workspacePath: 'imports/copy/报告.md' }),
+      );
+      expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toEqual({
+        content: 'hello',
+        ...(restored && { file_path: 'imports/copy/' + workspacePath }),
+      });
+    },
+  );
+
   it('keeps a legacy tool card inert without an artifact journal', async () => {
     const destination = await temp();
     const imported = preparePortableSession(

@@ -1449,6 +1449,31 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('reviewing 7 sessions');
     });
 
+    it.each([true, false])(
+      'only offers video download retry when allowed (%s)',
+      (canRetry) => {
+        const h = setup([
+          {
+            kind: 'video',
+            taskId: 'vid_1',
+            toolCallId: 'call',
+            sessionId: 's',
+            operation: 'text',
+            createdAt: 1,
+            startTime: 1,
+            status: 'failed',
+            phase: canRetry ? 'download_failed' : 'failed',
+            active: false,
+            canRetry,
+            outputs: [],
+          },
+        ]);
+        h.call(() => h.probe.current!.actions.openDialog());
+        h.call(() => h.probe.current!.actions.enterDetail());
+        expect(h.lastFrame()?.includes('/tasks retry vid_1')).toBe(canRetry);
+      },
+    );
+
     it('renders DreamDetailBody with sessions / progress / topics on detail view', () => {
       const h = setup([
         dreamEntry({
@@ -1551,7 +1576,7 @@ describe('BackgroundTasksDialog', () => {
 
   // ── R2 #15: WorkflowDetailBody budget chip rendering ────────────────
 
-  function workflowEntry(overrides: Partial<WorkflowTask> = {}): DialogEntry {
+  function workflowEntry(overrides: Partial<WorkflowTask> = {}): WorkflowTask {
     const base = {
       id: 'wf_test1234',
       kind: 'workflow' as const,
@@ -1577,7 +1602,7 @@ describe('BackgroundTasksDialog', () => {
       script: '',
       isBackgrounded: true,
     };
-    return { ...base, ...overrides } as unknown as DialogEntry;
+    return { ...base, ...overrides } as unknown as WorkflowTask;
   }
 
   describe('WorkflowDetailBody budget chip (R2 #15)', () => {

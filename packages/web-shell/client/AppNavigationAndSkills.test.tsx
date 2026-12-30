@@ -10,6 +10,7 @@ import {
   mockFollowup,
   testState,
   rawEnqueuePrompt,
+  settingsSetValue,
   editorClear,
   editorCommit,
   editorFocus,
@@ -307,6 +308,35 @@ describe('App session callbacks', () => {
     expect(
       testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
     ).toEqual(['fresh-skill']);
+  });
+
+  it('preserves live skills and retries when sessionSupportedCommands is unavailable', async () => {
+    const names = () =>
+      testState.latestChatEditorProps?.skills?.map((s) => s.name);
+    const toggle = (open: boolean) =>
+      act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(open));
+    mockConnection.sessionId = 's1';
+    mockConnection.skills = ['live-review'];
+    mockConnection.commands = [{ name: 'live-review', description: '' }];
+    const base = { v: 1, sessionId: 's1', availableCommands: [] };
+    mockWorkspace.client.sessionSupportedCommands
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: [],
+        unavailable: true,
+      })
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: ['live-review', 'next'],
+      });
+    renderApp({ skillsRequireSession: true });
+    await flush();
+    toggle(true);
+    await flush();
+    expect(names()).toEqual(['live-review']);
+    toggle(false);
+    toggle(true);
+    await vi.waitFor(() => expect(names()).toEqual(['live-review', 'next']));
   });
 
   it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
@@ -3683,7 +3713,6 @@ describe('App session callbacks', () => {
       '/internal deploy',
       { hiddenSlashCommands: ['internal'] },
     ],
-    ['fast model command', '/model --fast qwen-max', {}],
     ['skill command', '/skills deployer', {}],
     ['delegated rename', '/rename --auto', {}],
   ])(
@@ -3709,6 +3738,32 @@ describe('App session callbacks', () => {
       );
     },
   );
+
+  it('persists /model --fast via REST without enqueueing a prompt while a Goal owns the session', async () => {
+    const onToast = vi.fn();
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.goalState = activeGoalSnapshot('keep working');
+    renderApp({ onToast });
+    await flush();
+
+    let accepted: boolean | undefined;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit(
+        '/model --fast qwen-max',
+      );
+      await flush();
+    });
+
+    expect(accepted).toBe(true);
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'qwen-max',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
   it.each(['idle', 'responding'] as const)(
     'does not enqueue a forwarded command while Goal state is hydrating (%s)',

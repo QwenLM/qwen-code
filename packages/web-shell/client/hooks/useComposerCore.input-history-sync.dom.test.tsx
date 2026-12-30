@@ -14,6 +14,9 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
+import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
+import { selectionTag } from '../components/table-selection/selection';
+import { TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
 import { publishSidechannelRemotePrompt } from '../daemon/remotePromptSidechannel';
 import type {
   DaemonInputHistoryResult,
@@ -227,6 +230,280 @@ describe('useComposerCore cross-device input history sync', () => {
     await mount({ ...options, atWorkspaceCwd: '/repo/primary' });
     await act(async () => latest!.searchState.openHistorySearch());
     expect(latest!.searchState.searchMatches).toEqual([]);
+  });
+
+  it.each(['tag', 'restored range'])(
+    'keeps only the question across remote revisions after a table send with a %s',
+    async (mode) => {
+      const onSubmit = vi.fn();
+      let revision = 0;
+      const loadInputHistory = vi.fn(async () => ({
+        notModified: false,
+        kind: 'prompt',
+        entries: [],
+        revision: `rev${++revision}`,
+      }));
+      currentWorkspace = {
+        workspaceCwd: '/repo/primary',
+        capabilities: { features: ['workspace_input_history'] },
+        actions: { loadInputHistory },
+        client: makeFakeClient(),
+      };
+      await mount({ onSubmit });
+      const tag = {
+        id: 'table-selection:a',
+        kind: 'table-selection',
+        serialized: 'PREVIEW',
+      };
+      const text = 'PREVIEW\n\ncompare';
+      act(() => {
+        if (mode === 'tag') {
+          latest!.handle.setText('compare');
+          latest!.handle.addTags([tag]);
+        } else {
+          latest!.handle.setText(text);
+          latest!.handle.restoreInputAnnotations?.(
+            createInputAnnotationsFromComposerTags(text, [tag]),
+          );
+        }
+      });
+      await act(async () => latest!.submitText());
+      expect(onSubmit.mock.calls[0][0]).toBe(text);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => latest!.searchState.openHistorySearch());
+        expect(latest!.searchState.searchMatches).toEqual(['compare']);
+        act(() => latest!.searchState.closeSearch(true));
+      }
+      expect(loadInputHistory).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  describe('edited table preview history', () => {
+    const tag = selectionTag(
+      {
+        source: 'CSV',
+        columns: [0],
+        rowCount: 1,
+        sourceRow: () => 2,
+        heading: () => 'heading',
+        value: () => 'CONFIDENTIAL-alpha',
+      },
+      'en',
+    );
+    const preview = tag.serialized!;
+    const original = `${preview}\n\ncompare`;
+    const fragment = preview
+      .slice(TABLE_PREVIEW_PREFIX.length + 1)
+      .replace('"rowBasis":', '"rowBasis": ')
+      .replace('"omitted":', '"omitted": ');
+    const row = preview.slice(preview.indexOf('{"row":2'));
+    const spaced = preview
+      .slice(TABLE_PREVIEW_PREFIX.length)
+      .replaceAll('":', '": ');
+    const cell = preview.slice(preview.indexOf('CONFIDENTIAL-alpha'));
+    const example = 'Is {"omitted":{"rows":0},"a":1} wrong?';
+    const valuesExample = 'Explain\n\n"values":["Bob",27]}]}\n\nwhy?';
+    const basis = preview.slice(
+      preview.indexOf('"rowBasis"'),
+      preview.indexOf(',"rowCount"'),
+    );
+    const splitKey = preview
+      .slice(TABLE_PREVIEW_PREFIX.length, preview.indexOf(',"omitted"'))
+      .replace('rowBasis', 'row\nBasis');
+
+    it('forgets preview suffixes when switching sessions', async () => {
+      const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+      const loadInputHistory = vi.fn().mockResolvedValue({
+        notModified: false,
+        kind: 'prompt',
+        entries: [],
+        revision: 'rev1',
+      });
+      currentWorkspace = {
+        workspaceCwd: '/repo/primary',
+        capabilities: { features: ['workspace_input_history'] },
+        actions: { loadInputHistory, recordInputHistory },
+        client: makeFakeClient(),
+      };
+      await mount({ sessionId: 'a' });
+      act(() => {
+        latest!.handle.setText(original);
+        latest!.handle.restoreInputAnnotations?.(
+          createInputAnnotationsFromComposerTags(original, [tag]),
+        );
+      });
+      await mount({ sessionId: 'b' });
+      const entry = 'compare\n' + preview.slice(preview.lastIndexOf('filters'));
+      act(() => latest!.handle.setText(entry));
+      act(() => latest!.handle.saveCurrentDraftToHistory());
+      expect(recordInputHistory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry }),
+      );
+    });
+
+    for (const action of ['submit', 'save draft']) {
+      it.each([
+        ['space-edited fragment', fragment, false],
+        ['row suffix', row, false],
+        ['row suffix after remount', row, true],
+        ['complete JSON example', example, false, '', `${example}\n\ncompare`],
+        [
+          'quoted question',
+          ']}],"omitted":{"rows":0}}',
+          true,
+          '"Why did Q3 drop?"',
+        ],
+        [
+          'values example',
+          valuesExample,
+          true,
+          '',
+          `${valuesExample}\n\ncompare`,
+        ],
+        ['JSON above a sample after remount', cell, true, example],
+        [
+          'braces inside a cell after remount',
+          cell.replace('alpha', 'alpha{x}'),
+          true,
+        ],
+        ['cell suffix', cell, false],
+        ['split omitted key', cell.replace('omitted', 'omi\ntted'), true],
+        ['extra quote in a cell', preview.replace('alpha', 'al"pha'), false],
+        [
+          'missing quote after remount',
+          preview.replace('alpha"', 'alpha'),
+          true,
+        ],
+        [
+          'truncated spaced rows after remount',
+          spaced.slice(0, spaced.indexOf(',"omitted"')),
+          true,
+        ],
+        ['split key after remount', splitKey + '}', true],
+        ['short values tail after remount', '"values":["Bob",27]}]}', true],
+        ['bare cell', '"CONFIDENTIAL-alpha"]}],', false],
+        [
+          'bare cell after remount',
+          'Check Q3\n\n"CONFIDENTIAL-alpha"]}],',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+        ],
+        [
+          'quoted sample after remount',
+          '"CONFIDENTIAL-alpha"\n]}],"omitted":{"rows":0}}',
+          true,
+          'Check Q3',
+        ],
+        [
+          'spaced sample after remount',
+          'Check Q3\n\n"values" : [ "CONFIDENTIAL-alpha" ]}]}',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+        ],
+        [
+          'a sample cut after remounting an intact preview',
+          'Check Q3\n\n"values":["CONFIDENTIAL-alpha"]}]}',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+          original,
+        ],
+        [
+          'an example and a matching sample after remount',
+          `${valuesExample}\n\n"values":["CONFIDENTIAL-alpha"]}]}`,
+          true,
+          '',
+          `${valuesExample}\n\ncompare`,
+        ],
+        ['trailing comma', cell.slice(2), false, 'Compare these two,'],
+        ['bracket after remount', cell.slice(2), true, 'See the values ['],
+        [
+          'blank line before closing delimiters',
+          '\n]}],\n"omitted":{"rows":50}}',
+          true,
+          'What happened in Q3',
+        ],
+        [
+          'fragment requiring the remembered preview',
+          `note ${basis},"rows":[1 hm`,
+          false,
+          '',
+          'note\n\ncompare',
+        ],
+        ['space-edited fragment after remount', fragment, true],
+        ['spaced JSON after remount', spaced, true],
+        [
+          'newline before omitted',
+          preview.replace(',"omitted":', '\n,"omitted":'),
+          false,
+        ],
+        [
+          'newline before values',
+          preview.replace(',"values":', ',\n"values":'),
+          false,
+        ],
+      ] as const)(
+        `keeps only the question on ${action} for %s`,
+        async (
+          _,
+          snapshot,
+          remount,
+          precedingQuestion = '',
+          expected = precedingQuestion || 'compare',
+          beforeRemount?: string,
+        ) => {
+          const onSubmit = vi.fn();
+          const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+          let revision = 0;
+          const loadInputHistory = vi.fn(async () => ({
+            notModified: false,
+            kind: 'prompt',
+            entries: [],
+            revision: `rev${++revision}`,
+          }));
+          currentWorkspace = {
+            workspaceCwd: '/repo/primary',
+            capabilities: { features: ['workspace_input_history'] },
+            actions: { loadInputHistory, recordInputHistory },
+            client: makeFakeClient(),
+          };
+          await mount({ onSubmit });
+          const edited = precedingQuestion
+            ? `${precedingQuestion}\n${snapshot}`
+            : `${snapshot}\n\ncompare`;
+          act(() => {
+            latest!.handle.setText(original);
+            latest!.handle.restoreInputAnnotations?.(
+              createInputAnnotationsFromComposerTags(original, [tag]),
+            );
+          });
+          act(() => latest!.handle.setText(beforeRemount ?? edited));
+          if (remount) {
+            act(() => root?.unmount());
+            container?.remove();
+            root = null;
+            container = null;
+            latest = null;
+            await mount({ onSubmit });
+            expect(latest!.handle.getText()).toBe(beforeRemount ?? edited);
+            if (beforeRemount) act(() => latest!.handle.setText(edited));
+          }
+          if (action === 'submit') {
+            await act(async () => latest!.submitText());
+            expect(onSubmit.mock.calls[0][0]).toBe(edited);
+          } else {
+            act(() => latest!.handle.saveCurrentDraftToHistory());
+            expect(recordInputHistory).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ kind: 'prompt', entry: expected }),
+            );
+          }
+          await act(async () => latest!.searchState.openHistorySearch());
+          expect(latest!.searchState.searchMatches).toEqual([expected]);
+        },
+      );
+    }
   });
 
   it('stashes a shell-mode draft into shell history before editing a command', async () => {

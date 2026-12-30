@@ -80,7 +80,8 @@ describe('resolveSessionManagedGitCwd spawn options (worktree poll shape)', () =
       (call) => call.file === 'git',
     );
     expect(gitSpawns.length).toBeGreaterThan(0);
-    const argLists = gitSpawns.map((call) => call.args);
+    // Global Git options may precede the subcommand.
+    const argLists = gitSpawns.map((call) => call.args.slice(-2));
     expect(argLists).toContainEqual(['rev-parse', '--show-toplevel']);
     expect(argLists).toContainEqual(['rev-parse', '--git-common-dir']);
     expect(argLists).toContainEqual(['rev-parse', '--absolute-git-dir']);

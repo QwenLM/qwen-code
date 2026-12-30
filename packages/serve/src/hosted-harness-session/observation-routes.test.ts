@@ -15,6 +15,10 @@ import {
   openManagedSession,
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import {
+  enableManagedSessionDiagnostics,
+  getManagedSessionDiagnostics,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import {
   ManagedSessionStoreHttpError,
@@ -303,3 +307,44 @@ it('projects a commit even if another tenant or a later event streamed the same 
     chunk('later'),
   ]);
 });
+
+it.each([
+  ['completed', 'turn_complete'],
+  ['error', 'turn_error'],
+])(
+  'reports the usage of a Turn that ended as %s, and ends it without when unreadable',
+  async (state, type) => {
+    const managed = await open(`usage-${state}`);
+    await enableManagedSessionDiagnostics(managed);
+    const usage = { inputTokens: 300, outputTokens: 30, cachedReadTokens: 140 };
+    vi.spyOn(
+      getManagedSessionDiagnostics(managed.authority)!,
+      'turnUsage',
+    ).mockReturnValue(usage);
+    await managed.sink.write({
+      uuid: messageId,
+      parentUuid: null,
+      sessionId,
+      timestamp: new Date().toISOString(),
+      cwd: root,
+      version: 'test',
+      type: 'system',
+      subtype: 'turn_result',
+      systemPayload: {
+        promptId,
+        state,
+        stopReason: 'end_turn',
+        endedAt: Date.now(),
+      },
+    } as Parameters<typeof managed.sink.write>[0]);
+    const settled = managed.authority.lastEventOfKind('turn.settled')!.sequence;
+    const { page } = routes(managed);
+    const [reported] = await page(settled - 1);
+    expect(reported).toMatchObject({ type, promptId, data: { usage } });
+
+    vi.spyOn(managed.resources, 'read').mockRejectedValue(new Error('gone'));
+    const [unreadable] = await page(settled - 1);
+    expect(unreadable).toMatchObject({ type, promptId });
+    expect(unreadable).not.toHaveProperty('data.usage');
+  },
+);

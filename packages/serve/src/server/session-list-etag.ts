@@ -52,6 +52,9 @@ import {
   peekFreshPersistedSessionListVersions,
   type ListWorkspaceSessionsOptions,
   type ListWorkspaceSessionsResult,
+  type PersistedRowSidecarSnapshot,
+  type VerifiedPendingTaskState,
+  type VerifiedPersistedSidecarsCandidate,
 } from './session-list.js';
 
 const MAX_FAST_ETAG_ENTRIES = 256;
@@ -91,9 +94,16 @@ interface RemovedWorktreeCheckTarget {
   snapshotPair?: RemovedWorktreeSnapshotPairCheck;
 }
 
+interface UnmarkedWorktreeCheckTarget {
+  kind: 'unmarked';
+  path: string;
+  sessionId: string;
+}
+
 type WorktreeCheckTarget =
   | ActiveWorktreeCheckTarget
-  | RemovedWorktreeCheckTarget;
+  | RemovedWorktreeCheckTarget
+  | UnmarkedWorktreeCheckTarget;
 
 interface RemovedWorktreeParentCheck {
   dir: string;
@@ -115,7 +125,14 @@ interface FastEtagRecord {
   cronTasksStamp?: string;
   unwatchedSidecarsTracked?: boolean;
   unwatchedSidecarChecks?: readonly UnwatchedTrackedSidecar[];
+  persistedRowSidecars?: ReadonlyMap<string, PersistedRowSidecarSnapshot>;
+  pendingTaskState?: VerifiedPendingTaskState;
   recordedAt: number;
+}
+
+export interface SessionListPersistedReuseObservations {
+  persistedRowSidecars?: ReadonlyMap<string, PersistedRowSidecarSnapshot>;
+  pendingTaskState?: VerifiedPendingTaskState;
 }
 
 export interface SessionListEtagContext {
@@ -143,6 +160,8 @@ export interface SessionListEtagCapture {
   cronTasksFile?: string;
   cronTasksStampBefore?: string;
   startedAtMs?: number;
+  reusableRecord?: FastEtagRecord;
+  reusableAllowWhenUnwatched?: boolean;
 }
 
 interface CachedDirectoryResolution {
@@ -604,6 +623,19 @@ async function removedWorktreeTargetStillMatches(
   );
 }
 
+async function unmarkedWorktreeTargetStillMatches(
+  target: UnmarkedWorktreeCheckTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const ownerSessionId = await runWorktreeStatSingleFlight(
+    `marker:${target.path}`,
+    signal,
+    () => readWorktreeSessionMarker(target.path),
+  );
+  signal?.throwIfAborted();
+  return ownerSessionId !== target.sessionId;
+}
+
 async function worktreeTargetsStillMatch(
   targets: readonly WorktreeCheckTarget[],
   removedParents: readonly RemovedWorktreeParentCheck[],
@@ -621,6 +653,8 @@ async function worktreeTargetsStillMatch(
   for (const target of targets) {
     if (target.kind === 'removed') {
       checks.push(() => removedWorktreeTargetStillMatches(target, signal));
+    } else if (target.kind === 'unmarked') {
+      checks.push(() => unmarkedWorktreeTargetStillMatches(target, signal));
     } else {
       checks.push(() =>
         activeWorktreeTargetStillMatches(target, signal, ancestorCache),
@@ -658,6 +692,145 @@ function getChatsDirForContext(
 export interface FastEtagCheckResult {
   etag?: string;
   orgStamp?: string;
+}
+
+function sameSessionIdSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  let sameOrder = true;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      sameOrder = false;
+      break;
+    }
+  }
+  if (sameOrder) return true;
+  const setA = new Set(a);
+  if (setA.size !== b.length) return false;
+  for (const id of b) {
+    if (!setA.has(id)) return false;
+  }
+  return true;
+}
+
+function worktreeShapeMatchesReusableSidecar(
+  session: BridgeSessionSummary,
+  reusable: PersistedRowSidecarSnapshot | undefined,
+): boolean {
+  const actual = session.worktree;
+  const expected = reusable?.worktree;
+  if (actual === undefined && expected === undefined) return true;
+  if (actual === undefined || expected === undefined) return false;
+  return (
+    actual.path === expected.path &&
+    (actual.worktreeRemoved?.archiveKey ?? undefined) ===
+      (expected.worktreeRemoved?.archiveKey ?? undefined) &&
+    (actual.canRestore === true) === (expected.canRestore === true)
+  );
+}
+
+async function validateRecordPersistedInvariants(
+  record: FastEtagRecord,
+  ctx: SessionListEtagContext,
+  resolvedRuntimeBaseDir: string,
+  archiveState: SessionArchiveState,
+): Promise<{ valid: boolean; orgStamp: string }> {
+  // Check org store before peeking chats/ so organized-view misses skip
+  // chats/ stat in tryFast and reuse this orgStamp during capture.
+  const orgStamp = await readOrgStamp(
+    ctx.workspaceCwd,
+    resolvedRuntimeBaseDir,
+    ctx.options.view,
+    ctx.includeGroups,
+    ctx.signal,
+  );
+  if (orgStamp !== record.orgStamp) {
+    return { valid: false, orgStamp };
+  }
+
+  const chatsDir = getChatsDirForContext(
+    ctx.workspaceCwd,
+    resolvedRuntimeBaseDir,
+    archiveState,
+    ctx.worktreeRoot,
+  );
+  const fresh = await peekFreshPersistedSessionListVersions(
+    {
+      runtimeBaseDir: resolvedRuntimeBaseDir,
+      workspaceCwd: ctx.workspaceCwd,
+      archiveState,
+    },
+    chatsDir,
+    ctx.signal,
+    record.pageSessionIds,
+  );
+  ctx.signal?.throwIfAborted();
+  if (
+    !fresh ||
+    fresh.contentVersion !== record.persistedContentVersion ||
+    fresh.sidecarVersion !== record.persistedSidecarVersion
+  ) {
+    return { valid: false, orgStamp };
+  }
+  const etagAgeMs = Date.now() - record.recordedAt;
+  if (etagAgeMs < 0) {
+    return { valid: false, orgStamp };
+  }
+  if (!fresh.hasHealthyWatcher) {
+    if (fresh.fingerprintVerified && record.unwatchedSidecarsTracked) {
+      if (etagAgeMs >= UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS) {
+        return { valid: false, orgStamp };
+      }
+      if (
+        record.unwatchedSidecarChecks !== undefined &&
+        record.unwatchedSidecarChecks.length > 0 &&
+        !(await verifyUnwatchedPageSidecars(
+          record.unwatchedSidecarChecks,
+          ctx.signal,
+        ))
+      ) {
+        return { valid: false, orgStamp };
+      }
+    } else if (etagAgeMs >= UNWATCHED_ETAG_MAX_AGE_MS) {
+      return { valid: false, orgStamp };
+    }
+  }
+
+  if (record.otherChatsDir !== undefined) {
+    const otherStamp = await readOptionalDirStamp(
+      record.otherChatsDir,
+      ctx.signal,
+    );
+    if (otherStamp === undefined || otherStamp !== record.otherChatsDirStamp) {
+      return { valid: false, orgStamp };
+    }
+  }
+
+  if (record.cronTasksFile !== undefined) {
+    const cronObserved = await readCronTasksStamp(
+      record.cronTasksFile,
+      ctx.signal,
+    );
+    if (
+      cronObserved === undefined ||
+      cronObserved.stamp !== record.cronTasksStamp
+    ) {
+      return { valid: false, orgStamp };
+    }
+  }
+
+  if (
+    (record.worktreeTargets.length > 0 ||
+      record.removedWorktreeParents.length > 0) &&
+    !(await worktreeTargetsStillMatch(
+      record.worktreeTargets,
+      record.removedWorktreeParents,
+      ctx.signal,
+    ))
+  ) {
+    return { valid: false, orgStamp };
+  }
+
+  return { valid: true, orgStamp };
 }
 
 export async function checkFastSessionListNotModified(
@@ -699,106 +872,20 @@ export async function checkFastSessionListNotModified(
     return {};
   }
 
-  // Check org store before peeking chats/ so organized-view misses skip
-  // chats/ stat in tryFast and reuse this orgStamp during capture.
-  const orgStamp = await readOrgStamp(
-    ctx.workspaceCwd,
-    resolvedRuntimeBaseDir,
-    ctx.options.view,
-    ctx.includeGroups,
-    ctx.signal,
-  );
-  if (orgStamp !== record.orgStamp) {
-    return { orgStamp };
-  }
-
-  const chatsDir = getChatsDirForContext(
-    ctx.workspaceCwd,
+  const validated = await validateRecordPersistedInvariants(
+    record,
+    ctx,
     resolvedRuntimeBaseDir,
     archiveState,
-    ctx.worktreeRoot,
   );
-  const fresh = await peekFreshPersistedSessionListVersions(
-    {
-      runtimeBaseDir: resolvedRuntimeBaseDir,
-      workspaceCwd: ctx.workspaceCwd,
-      archiveState,
-    },
-    chatsDir,
-    ctx.signal,
-    record.pageSessionIds,
-  );
-  ctx.signal?.throwIfAborted();
-  if (
-    !fresh ||
-    fresh.contentVersion !== record.persistedContentVersion ||
-    fresh.sidecarVersion !== record.persistedSidecarVersion
-  ) {
-    return { orgStamp };
-  }
-  const etagAgeMs = Date.now() - record.recordedAt;
-  if (etagAgeMs < 0) {
-    return { orgStamp };
-  }
-  if (!fresh.hasHealthyWatcher) {
-    if (fresh.fingerprintVerified && record.unwatchedSidecarsTracked) {
-      if (etagAgeMs >= UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS) {
-        return { orgStamp };
-      }
-      if (
-        record.unwatchedSidecarChecks !== undefined &&
-        record.unwatchedSidecarChecks.length > 0 &&
-        !(await verifyUnwatchedPageSidecars(
-          record.unwatchedSidecarChecks,
-          ctx.signal,
-        ))
-      ) {
-        return { orgStamp };
-      }
-    } else if (etagAgeMs >= UNWATCHED_ETAG_MAX_AGE_MS) {
-      return { orgStamp };
-    }
-  }
-
-  if (record.otherChatsDir !== undefined) {
-    const otherStamp = await readOptionalDirStamp(
-      record.otherChatsDir,
-      ctx.signal,
-    );
-    if (otherStamp === undefined || otherStamp !== record.otherChatsDirStamp) {
-      return { orgStamp };
-    }
-  }
-
-  if (record.cronTasksFile !== undefined) {
-    const cronObserved = await readCronTasksStamp(
-      record.cronTasksFile,
-      ctx.signal,
-    );
-    if (
-      cronObserved === undefined ||
-      cronObserved.stamp !== record.cronTasksStamp
-    ) {
-      return { orgStamp };
-    }
-  }
-
-  if (
-    (record.worktreeTargets.length > 0 ||
-      record.removedWorktreeParents.length > 0) &&
-    !(await worktreeTargetsStillMatch(
-      record.worktreeTargets,
-      record.removedWorktreeParents,
-      ctx.signal,
-    ))
-  ) {
-    return { orgStamp };
+  if (!validated.valid) {
+    return { orgStamp: validated.orgStamp };
   }
 
   // Refresh LRU recency.
   fastEtagEntries.delete(cacheKey);
   fastEtagEntries.set(cacheKey, record);
-  return { etag: record.etag, orgStamp };
+  return { etag: record.etag, orgStamp: validated.orgStamp };
 }
 
 /**
@@ -811,6 +898,126 @@ export async function tryFastSessionListNotModified(
   ctx: SessionListEtagContext,
 ): Promise<string | undefined> {
   return (await checkFastSessionListNotModified(ifNoneMatch, ctx)).etag;
+}
+
+export function getReusablePersistedListOptions(
+  capture: SessionListEtagCapture,
+): {
+  prefetchedOrgStamp?: string;
+  verifiedPersistedSidecarsCandidate?: VerifiedPersistedSidecarsCandidate;
+  verifiedPendingTaskState?: VerifiedPendingTaskState;
+} {
+  const reusable = capture.reusableRecord;
+  return {
+    ...(capture.orgStampBefore !== undefined
+      ? { prefetchedOrgStamp: capture.orgStampBefore }
+      : {}),
+    ...(reusable?.persistedRowSidecars !== undefined
+      ? {
+          verifiedPersistedSidecarsCandidate: {
+            expectedVersions: {
+              contentVersion: reusable.persistedContentVersion,
+              sidecarVersion: reusable.persistedSidecarVersion,
+            },
+            sidecars: reusable.persistedRowSidecars,
+            allowWhenUnwatched: capture.reusableAllowWhenUnwatched === true,
+          },
+        }
+      : {}),
+    ...(reusable?.cronTasksFile !== undefined &&
+    reusable.pendingTaskState !== undefined
+      ? { verifiedPendingTaskState: reusable.pendingTaskState }
+      : {}),
+  };
+}
+
+async function validateReusableRecordForCapture(
+  record: FastEtagRecord,
+  ctx: SessionListEtagContext,
+  resolvedRuntimeBaseDir: string,
+  archiveState: SessionArchiveState,
+  prefetched: {
+    orgStamp: string;
+    otherChatsDir: string | undefined;
+    otherChatsDirStamp: string | undefined;
+    cronTasksFile: string | undefined;
+    cronTasksStamp: string | undefined;
+  },
+): Promise<{ allowWhenUnwatched: boolean } | undefined> {
+  if (prefetched.orgStamp !== record.orgStamp) return undefined;
+  if (
+    record.otherChatsDir !== undefined &&
+    (prefetched.otherChatsDir !== record.otherChatsDir ||
+      prefetched.otherChatsDirStamp === undefined ||
+      prefetched.otherChatsDirStamp !== record.otherChatsDirStamp)
+  ) {
+    return undefined;
+  }
+  if (
+    record.cronTasksFile !== undefined &&
+    (prefetched.cronTasksFile !== record.cronTasksFile ||
+      prefetched.cronTasksStamp === undefined ||
+      prefetched.cronTasksStamp !== record.cronTasksStamp)
+  ) {
+    return undefined;
+  }
+
+  // Use the synchronous in-memory cache version check here; the upcoming
+  // `listAllPersistedSummaries` lookup performs authoritative directory
+  // freshness verification and compares its final versions against this record.
+  const current = getPersistedSessionListCacheVersions({
+    runtimeBaseDir: resolvedRuntimeBaseDir,
+    workspaceCwd: ctx.workspaceCwd,
+    archiveState,
+  });
+  if (
+    !current ||
+    current.contentVersion !== record.persistedContentVersion ||
+    current.sidecarVersion !== record.persistedSidecarVersion
+  ) {
+    return undefined;
+  }
+
+  const etagAgeMs = Date.now() - record.recordedAt;
+  if (etagAgeMs < 0) return undefined;
+
+  let allowWhenUnwatched = false;
+  if (!current.hasHealthyWatcher) {
+    if (current.fingerprintBacked === true && record.unwatchedSidecarsTracked) {
+      if (etagAgeMs >= UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS) {
+        return undefined;
+      }
+      if (
+        record.unwatchedSidecarChecks !== undefined &&
+        record.unwatchedSidecarChecks.length > 0 &&
+        !(await verifyUnwatchedPageSidecars(
+          record.unwatchedSidecarChecks,
+          ctx.signal,
+        ))
+      ) {
+        return undefined;
+      }
+      allowWhenUnwatched = true;
+    } else if (etagAgeMs < UNWATCHED_ETAG_MAX_AGE_MS) {
+      allowWhenUnwatched = true;
+    } else {
+      return undefined;
+    }
+  }
+
+  if (
+    (record.worktreeTargets.length > 0 ||
+      record.removedWorktreeParents.length > 0) &&
+    !(await worktreeTargetsStillMatch(
+      record.worktreeTargets,
+      record.removedWorktreeParents,
+      ctx.signal,
+    ))
+  ) {
+    return undefined;
+  }
+
+  return { allowWhenUnwatched };
 }
 
 export async function captureSessionListEtagBefore(
@@ -860,6 +1067,30 @@ export async function captureSessionListEtagBefore(
     cronTasksFile !== undefined
       ? (await readCronTasksStamp(cronTasksFile, ctx.signal))?.stamp
       : undefined;
+  let reusableRecord: FastEtagRecord | undefined;
+  let reusableAllowWhenUnwatched = false;
+  if (ctx.usePersisted) {
+    const existingRecord = fastEtagEntries.get(cacheKey);
+    if (existingRecord?.persistedRowSidecars !== undefined) {
+      const validated = await validateReusableRecordForCapture(
+        existingRecord,
+        ctx,
+        resolvedRuntimeBaseDir,
+        archiveState,
+        {
+          orgStamp: orgStampBefore,
+          otherChatsDir,
+          otherChatsDirStamp: otherChatsDirStampBefore,
+          cronTasksFile,
+          cronTasksStamp: cronTasksStampBefore,
+        },
+      );
+      if (validated !== undefined) {
+        reusableRecord = existingRecord;
+        reusableAllowWhenUnwatched = validated.allowWhenUnwatched;
+      }
+    }
+  }
   return {
     cacheKey,
     resolvedRuntimeBaseDir,
@@ -870,6 +1101,9 @@ export async function captureSessionListEtagBefore(
     ...(cronTasksFile !== undefined ? { cronTasksFile } : {}),
     ...(cronTasksStampBefore !== undefined ? { cronTasksStampBefore } : {}),
     startedAtMs,
+    ...(reusableRecord !== undefined
+      ? { reusableRecord, reusableAllowWhenUnwatched }
+      : {}),
   };
 }
 
@@ -882,6 +1116,7 @@ export async function recordSessionListResponseEtag(
   observedCatalogVersions:
     | { contentVersion: number; sidecarVersion: number }
     | undefined,
+  persistedReuseObservations?: SessionListPersistedReuseObservations,
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
   if (observedCatalogVersions === undefined) return;
@@ -941,6 +1176,75 @@ export async function recordSessionListResponseEtag(
   );
   if (orgStamp !== capture.orgStampBefore) return;
 
+  const reusable = capture.reusableRecord;
+  if (
+    reusable !== undefined &&
+    reusable.persistedRowSidecars !== undefined &&
+    reusable.persistedContentVersion ===
+      observedCatalogVersions.contentVersion &&
+    reusable.persistedSidecarVersion ===
+      observedCatalogVersions.sidecarVersion &&
+    (!hasScheduledTask || reusable.cronTasksFile !== undefined) &&
+    sameSessionIdSet(pageSessionIds, reusable.pageSessionIds) &&
+    result.sessions.every((session) =>
+      worktreeShapeMatchesReusableSidecar(
+        session,
+        reusable.persistedRowSidecars!.get(session.sessionId),
+      ),
+    )
+  ) {
+    if (reusable.otherChatsDir !== undefined) {
+      const afterOtherStamp = await readOptionalDirStamp(
+        reusable.otherChatsDir,
+        ctx.signal,
+      );
+      if (
+        afterOtherStamp === undefined ||
+        afterOtherStamp !== capture.otherChatsDirStampBefore
+      ) {
+        fastEtagEntries.delete(capture.cacheKey);
+        return;
+      }
+    }
+    const versionScope = {
+      runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+      workspaceCwd: ctx.workspaceCwd,
+      archiveState: capture.archiveState,
+    };
+    const versions = getPersistedSessionListCacheVersions(versionScope);
+    if (
+      !versions ||
+      versions.contentVersion !== observedCatalogVersions.contentVersion ||
+      versions.sidecarVersion !== observedCatalogVersions.sidecarVersion
+    ) {
+      return;
+    }
+    const nextRecord: FastEtagRecord = {
+      ...reusable,
+      etag,
+      liveFingerprint: liveFingerprintWithFence,
+      pageSessionIds,
+      ...(cronTasksFile !== undefined && cronTasksStamp !== undefined
+        ? { cronTasksFile, cronTasksStamp }
+        : {}),
+      ...(persistedReuseObservations?.persistedRowSidecars !== undefined
+        ? {
+            persistedRowSidecars:
+              persistedReuseObservations.persistedRowSidecars,
+          }
+        : {}),
+      ...(persistedReuseObservations?.pendingTaskState !== undefined
+        ? { pendingTaskState: persistedReuseObservations.pendingTaskState }
+        : {}),
+      // Preserve the original recordedAt so live-only refreshes cannot extend
+      // the unwatched ETag staleness bound indefinitely.
+      recordedAt: reusable.recordedAt,
+    };
+    fastEtagEntries.delete(capture.cacheKey);
+    fastEtagEntries.set(capture.cacheKey, nextRecord);
+    return;
+  }
+
   const worktreeTargets: WorktreeCheckTarget[] = [];
   const removedSessions: Array<{
     sessionId: string;
@@ -949,9 +1253,22 @@ export async function recordSessionListResponseEtag(
     canRestore: boolean;
     target: RemovedWorktreeCheckTarget;
   }> = [];
+  const observedRowSidecars = persistedReuseObservations?.persistedRowSidecars;
   for (const session of result.sessions) {
     const wt = session.worktree;
-    if (!wt) continue;
+    if (!wt) {
+      const pendingMarkerPath = observedRowSidecars?.get(
+        session.sessionId,
+      )?.pendingWorktreeMarkerPath;
+      if (pendingMarkerPath !== undefined) {
+        worktreeTargets.push({
+          kind: 'unmarked',
+          path: pendingMarkerPath,
+          sessionId: session.sessionId,
+        });
+      }
+      continue;
+    }
     if (wt.worktreeRemoved !== undefined) {
       if (!wt.path) {
         fastEtagEntries.delete(capture.cacheKey);
@@ -1006,6 +1323,29 @@ export async function recordSessionListResponseEtag(
       { signal: ctx.signal, shouldStop: () => !activeDirsValid },
     );
     if (!activeDirsValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
+    }
+    // Verify marker ownership now so reuse validation can compare the stored
+    // file stamp instead of re-opening every marker on each request.
+    let activeMarkersValid = true;
+    await runWithConcurrency(
+      activeTargets,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (target) => {
+        if (
+          !(await activeWorktreeTargetStillMatches(
+            target,
+            ctx.signal,
+            ancestorCache,
+          ))
+        ) {
+          activeMarkersValid = false;
+        }
+      },
+      { signal: ctx.signal, shouldStop: () => !activeMarkersValid },
+    );
+    if (!activeMarkersValid) {
       fastEtagEntries.delete(capture.cacheKey);
       return;
     }
@@ -1227,6 +1567,14 @@ export async function recordSessionListResponseEtag(
     ...(unwatchedSidecarChecks !== undefined
       ? { unwatchedSidecarsTracked: true, unwatchedSidecarChecks }
       : {}),
+    ...(persistedReuseObservations?.persistedRowSidecars !== undefined
+      ? {
+          persistedRowSidecars: persistedReuseObservations.persistedRowSidecars,
+        }
+      : {}),
+    ...(persistedReuseObservations?.pendingTaskState !== undefined
+      ? { pendingTaskState: persistedReuseObservations.pendingTaskState }
+      : {}),
     recordedAt: Date.now(),
   });
 }
@@ -1307,6 +1655,11 @@ export async function sendSessionListWithEtag(
   let observedCatalogVersions:
     | { contentVersion: number; sidecarVersion: number }
     | undefined;
+  let observedPersistedSidecars:
+    | ReadonlyMap<string, PersistedRowSidecarSnapshot>
+    | undefined;
+  let observedPendingTaskState: VerifiedPendingTaskState | undefined;
+  let organizationSnapshotReadFailed = false;
   const onLiveSessionsObserved = (
     sessions: readonly BridgeSessionSummary[],
   ) => {
@@ -1317,6 +1670,7 @@ export async function sendSessionListWithEtag(
   ) => {
     observedCatalogVersions = versions;
   };
+  const reusableListOptions = getReusablePersistedListOptions(capture);
   const result = ctx.usePersisted
     ? await runPersisted(() =>
         listWorkspaceSessionsForResponse(
@@ -1331,6 +1685,16 @@ export async function sendSessionListWithEtag(
             signal: ctx.signal,
             onLiveSessionsObserved,
             onCatalogVersionsObserved,
+            ...reusableListOptions,
+            onPersistedSidecarsObserved: (rows) => {
+              observedPersistedSidecars = rows;
+            },
+            onPendingTaskSessionsObserved: (state) => {
+              observedPendingTaskState = state;
+            },
+            onOrganizationReadFailed: () => {
+              organizationSnapshotReadFailed = true;
+            },
           },
         ),
       )
@@ -1347,14 +1711,16 @@ export async function sendSessionListWithEtag(
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
 
-  const payload = {
-    sessions: result.sessions,
-    ...(result.nextCursor != null ? { nextCursor: result.nextCursor } : {}),
-    ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
-    ...(result.truncated ? { truncated: true } : {}),
-  };
-  const bodyJson = JSON.stringify(payload);
+  const bodyJson = sessionListBody(result);
   const etag = computeSessionListBodyEtag(bodyJson);
+  if (organizationSnapshotReadFailed) {
+    // The organization store read failed transiently; the body is degraded
+    // (empty organization) at an unchanged stat stamp. Do not memoize it or
+    // answer 304 from it, so the next request re-reads and recovers.
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.status(200).type('application/json').send(bodyJson);
+    return;
+  }
   await recordSessionListResponseEtag(
     ctx,
     capture,
@@ -1362,10 +1728,37 @@ export async function sendSessionListWithEtag(
     etag,
     observedLiveSessions,
     observedCatalogVersions,
+    {
+      ...(observedPersistedSidecars !== undefined
+        ? { persistedRowSidecars: observedPersistedSidecars }
+        : {}),
+      ...(observedPendingTaskState !== undefined
+        ? { pendingTaskState: observedPendingTaskState }
+        : {}),
+    },
   );
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
 
+  sendSessionListBody(res, ifNoneMatch, bodyJson, etag);
+}
+
+export function sessionListBody(result: ListWorkspaceSessionsResult) {
+  const payload = {
+    sessions: result.sessions,
+    ...(result.nextCursor != null ? { nextCursor: result.nextCursor } : {}),
+    ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
+    ...(result.truncated ? { truncated: true } : {}),
+  };
+  return JSON.stringify(payload);
+}
+
+export function sendSessionListBody(
+  res: Response,
+  ifNoneMatch: string | undefined,
+  bodyJson: string,
+  etag = computeSessionListBodyEtag(bodyJson),
+) {
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, no-cache');
   if (matchesIfNoneMatch(ifNoneMatch, etag)) {

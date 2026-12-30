@@ -26,6 +26,8 @@ export interface WriterGrant {
   readonly backgroundActionParking: boolean;
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
+  readonly stepHandOver: boolean;
+  readonly shellEnvironment: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -33,6 +35,8 @@ export interface WriterGrant {
   readonly bootLease: boolean;
   /** The Store applies `transactions:commit-batch`. */
   readonly commitBatches?: boolean;
+  /** The Store accepts pre-model hook, MCP and extension commits in `transactions:commit-batch`. */
+  readonly extendedCommitBatches?: boolean;
   /** The Store externalizes oversized private Session resources to OSS. */
   readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
@@ -69,10 +73,15 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     backgroundActionParking: record['backgroundActionParking'] === true,
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
+    stepHandOver: record['stepHandOver'] === true,
+    shellEnvironment: record['shellEnvironment'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
     ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
+    ...(record['extendedCommitBatches'] === true
+      ? { extendedCommitBatches: true }
+      : {}),
     sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&

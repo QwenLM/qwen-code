@@ -72,7 +72,7 @@ Protocol wire contracts:
   - Response: single-element `choices` tuple; optional `finish_reason: 'stop'`; `message.role === 'assistant'`; `message.content` passes `text`; `tool_calls` and `function_call` must be `null` or `undefined`.
 - **`'anthropic'`**:
   - Input validation before fetch: non-empty `messages` array strictly shaped as `{ role: 'user' | 'assistant', content: string }[]` (reject empty arrays and `system` / `tool` / unknown roles; strip unexpected keys).
-  - Headers: `Content-Type: application/json`, `x-api-key: ${route.apiKey}`, `anthropic-version: 2023-06-01`.
+  - Headers: `Content-Type: application/json`, `anthropic-version: 2023-06-01`, plus the same authentication and client identity as the main conversation. Native Anthropic hosts (`anthropic.com` and its subdomains, with or without a trailing dot) get `x-api-key: ${route.apiKey}` and the `QwenCode` `User-Agent`. Any other host gets `Authorization: Bearer ${route.apiKey}`, `x-app: cli`, and the `claude-cli/<version> (external, cli)` `User-Agent`.
   - Body: `{ model: route.model, max_tokens: 4096, messages }`.
   - Response: `type: 'message'` (optional if omitted by proxy, rejected if present with another value), `role: 'assistant'`, `stop_reason` nullable/optional string and never `'tool_use'`, non-empty `content` array where every block has `type: 'text'` and `text: string` (rejecting `tool_use`, `thinking`, or any non-text block), joined text satisfies `text`.
 - **`'gemini'`**:

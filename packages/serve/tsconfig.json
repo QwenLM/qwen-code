@@ -53,6 +53,7 @@
         "../core/src/subagent-runtime.ts"
       ],
       "@qwen-code/qwen-code-core/*": ["../core/src/*"],
+      "@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../acp-bridge/src/index.ts"],
       "@qwen-code/acp-bridge/channel": ["../acp-bridge/src/channel/channel.ts"],
       "@qwen-code/acp-bridge/channelControlTimeouts": [
@@ -182,6 +183,7 @@
   ],
   "references": [
     { "path": "../core" },
+    { "path": "../acp-protocol" },
     { "path": "../acp-bridge" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },
     { "path": "../settings" },

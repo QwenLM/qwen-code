@@ -7,7 +7,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [390, 1200]) {
-  test(`large model statistics stay readable at ${width}px @smoke`, async ({
+  test(`large model statistics stay readable at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });

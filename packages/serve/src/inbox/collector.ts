@@ -5,8 +5,15 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
-import { lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { DaemonStatusIssue } from '../daemon-status.js';
@@ -18,7 +25,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
-import { InboxEvents } from './events.js';
+import { InboxEvents, type InboxEvent } from './events.js';
 
 const SAFE_SESSION_ID = /^(?!\.\.?$)[\w.-]{1,160}$/;
 const RECONCILE_INTERVAL_MS = 60_000;
@@ -65,20 +72,47 @@ async function inspectActiveTranscriptPresence(
   }
 }
 
-function restore(file: string): InboxEvents {
+const snapshotBytes = 2 * 1024 * 1024;
+
+function restore(file: string) {
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { events: new InboxEvents(), writable: true };
+    if (
+      stat.isFile() &&
+      stat.size <= snapshotBytes &&
+      (!process.getuid ||
+        (stat.uid === process.getuid() && !(stat.mode & 0o077)))
+    ) {
+      const events = new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+      return { events, writable: events.restored };
+    }
+  } catch {
+    // Never overwrite an unknown high-water mark with a fresh sequence.
+  }
+  return { events: new InboxEvents(), writable: false };
+}
+
+function restoreSidecar(file: string): {
+  loaded: boolean;
+  value?: unknown;
+  raw?: string;
+} {
   try {
     const stat = lstatSync(file);
     if (
       stat.isFile() &&
-      stat.size <= 1024 * 1024 &&
+      stat.size <= 256 * 1024 &&
       (!process.getuid ||
         (stat.uid === process.getuid() && !(stat.mode & 0o077)))
-    )
-      return new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+    ) {
+      const raw = readFileSync(file, 'utf8');
+      return { loaded: true, value: JSON.parse(raw), raw };
+    }
   } catch {
-    // Missing or damaged snapshots do not prevent daemon startup.
+    // Missing or damaged sidecars do not prevent daemon startup.
   }
-  return new InboxEvents();
+  return { loaded: false };
 }
 
 export function startInbox(
@@ -92,31 +126,113 @@ export function startInbox(
     .update(JSON.stringify([registry.primary.workspaceCwd, port]))
     .digest('hex');
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
-  const events = restore(file);
+  const resolvedFile = `${file}.resolved-pr.json`;
+  const initial = restore(file);
+  const { events } = initial;
+  let writable = initial.writable;
+  const { restored } = events;
+  let published = events.revision === 0 ? events.highWater : 0;
+  if (!writable) warn();
+  const sidecar = restoreSidecar(resolvedFile);
+  events.restoreResolvedPrAttention(sidecar.value);
+  let savedResolvedJson: string | undefined = sidecar.loaded
+    ? sidecar.raw
+    : undefined;
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
+  const owners = new WeakMap<WorkspaceRuntime, object>();
+  function owner(runtime: WorkspaceRuntime) {
+    if (!owners.has(runtime)) owners.set(runtime, {});
+    return owners.get(runtime)!;
+  }
+  const listeners = new Set<() => void>();
+  const trustedIds = () =>
+    registry
+      .list()
+      .filter((r) => r.trusted)
+      .map((r) => r.workspaceId);
+  const visibility = () => JSON.stringify(trustedIds().sort());
+  let visible = '';
+  let notified = '';
   let saved = 0;
   let stopped = false;
-  let saving: Promise<void> | undefined;
   let reconciling: Promise<void> | undefined;
-  function flush() {
-    if (saving || saved === events.revision) return saving;
+  function durable() {
+    return writable && saved === events.revision;
+  }
+  function notify(checkTrust = false) {
+    if (!listeners.size) return;
+    const next = checkTrust ? visibility() : visible;
+    const state = `${events.revision}:${durable() ? 1 : 0}:${next}`;
+    if (notified === state) return;
+    visible = next;
+    notified = state;
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        warn();
+      }
+    }
+  }
+  function persistAndNotify(checkTrust = false, forceFlush = false) {
+    if (forceFlush || listeners.size > 0) flush();
+    notify(checkTrust);
+  }
+  function flush(): boolean {
+    if (!writable) {
+      try {
+        // Recover a blocked parent directory only if no snapshot is at risk.
+        if (lstatSync(file, { throwIfNoEntry: false })) return false;
+        writable = true;
+      } catch {
+        return false;
+      }
+    }
+    // Persist resolution tombstones before removing their rows so a crash in
+    // between cannot lose the resolution; restore skips ids still in rows.
+    const resolvedJson = events.serializeResolvedPrAttention();
+    if (
+      resolvedJson !== savedResolvedJson &&
+      (resolvedJson !== '[]' || savedResolvedJson !== undefined)
+    ) {
+      const tmp = `${resolvedFile}.${randomUUID()}`;
+      try {
+        mkdirSync(dirname(resolvedFile), { recursive: true, mode: 0o700 });
+        writeFileSync(tmp, resolvedJson, { flag: 'wx', mode: 0o600 });
+        renameSync(tmp, resolvedFile);
+        savedResolvedJson = resolvedJson;
+      } catch {
+        warn();
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // The temporary file may not have been created.
+        }
+        return false;
+      }
+    }
+    if (saved === events.revision) return true;
     const revision = events.revision;
     const tmp = `${file}.${randomUUID()}`;
-    const data = events.serialize();
-    saving = mkdir(dirname(file), { recursive: true, mode: 0o700 })
-      .then(() => writeFile(tmp, data, { flag: 'wx', mode: 0o600 }))
-      .then(() => rename(tmp, file))
-      .then(() => {
-        saved = revision;
-      })
-      .catch(async () => {
-        warn();
-        await unlink(tmp).catch(() => undefined);
-      })
-      .finally(() => {
-        saving = undefined;
-      });
-    return saving;
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const json = events.serialize();
+      if (Buffer.byteLength(json) > snapshotBytes)
+        throw new Error('Inbox snapshot too large');
+      writeFileSync(tmp, json, { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, file);
+      published = events.highWater;
+      saved = revision;
+      return true;
+    } catch {
+      warn();
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // The temporary file may not have been created.
+      }
+      return false;
+    }
   }
   function removeSession(runtime: WorkspaceRuntime, sessionId: string) {
     events.removeSession(runtime.workspaceId, sessionId);
@@ -146,6 +262,7 @@ export function startInbox(
               runtime.workspaceId,
               row.sessionId,
               row.prs.filter((pr) => !seen?.has(`${row.sessionId}:${pr.url}`)),
+              owner(runtime),
             );
           }
         }
@@ -154,7 +271,7 @@ export function startInbox(
       }
     }
     events.pruneCompleted();
-    void flush();
+    persistAndNotify(true, true);
   }
   async function reconcileDiskSessions() {
     if (stopped || reconciling) return reconciling;
@@ -202,11 +319,15 @@ export function startInbox(
             }
             if (!nowLiveActive) {
               removeSession(runtime, sessionId);
+              persistAndNotify();
             }
           }
         }
       }
-      if (!stopped) void flush();
+      if (!stopped) {
+        flush();
+        notify();
+      }
     })().finally(() => {
       reconciling = undefined;
     });
@@ -215,7 +336,10 @@ export function startInbox(
   async function sampleHealth() {
     try {
       const issues = await health();
-      if (!stopped) events.issues(issues);
+      if (!stopped) {
+        events.issues(issues);
+        persistAndNotify();
+      }
     } catch {
       // Keep previous issues until a successful health sample.
     }
@@ -233,15 +357,43 @@ export function startInbox(
   void sampleHealth();
   void reconcileDiskSessions();
   return {
-    current: () =>
-      events.current(
-        new Set(
-          registry
-            .list()
-            .filter((r) => r.trusted)
-            .map((r) => r.workspaceId),
-        ),
-      ),
+    restored,
+    durable,
+    subscribe(listener: () => void) {
+      if (!listeners.size) {
+        flush();
+        visible = visibility();
+        notified = `${events.revision}:${durable() ? 1 : 0}:${visible}`;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    current: () => events.current(new Set(trustedIds()), published),
+    lookup(eventNumber: number) {
+      if (stopped || eventNumber > published) return undefined;
+      return events.lookup(eventNumber, new Set(trustedIds()));
+    },
+    prBinding(event: InboxEvent) {
+      const runtime =
+        event.workspaceId && registry.getByWorkspaceId(event.workspaceId);
+      if (!stopped && runtime && runtime.trusted)
+        return events.prBinding(event, owner(runtime));
+      return undefined;
+    },
+    fingerprint: (id: string) => events.fingerprintOf(id),
+    refs: () => events.refs(),
+    closedIds: () => events.closedIds(),
+    resolvedPrAttention: () => events.resolvedPrAttention(),
+    forgetResolvedPrAttention: (ids: readonly string[]) =>
+      events.forgetResolvedPrAttention(ids),
+    hasEventRow: (id: string) => events.hasRow(id),
+    livePrAttention: () =>
+      events.livePrAttention().filter((p) => {
+        const runtime = registry.getByWorkspaceId(p.workspaceId);
+        return !stopped && !!runtime && runtime.trusted;
+      }),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,
@@ -272,6 +424,7 @@ export function startInbox(
           !isRegularActiveTranscriptSync(runtime, sessionId)
         ) {
           removeSession(runtime, sessionId);
+          persistAndNotify();
           return;
         }
       }
@@ -282,16 +435,17 @@ export function startInbox(
         if (seen.size > 1000) seen.delete(seen.values().next().value!);
       }
       observedSidecars.set(runtime, seen);
-      events.prs(runtime.workspaceId, sessionId, prs);
+      events.prs(runtime.workspaceId, sessionId, prs, owner(runtime));
+      persistAndNotify();
     },
     async stop() {
       stopped = true;
+      listeners.clear();
       clearInterval(timer);
       clearInterval(healthTimer);
       clearInterval(reconcileTimer);
       await reconciling;
-      await saving;
-      await flush();
+      flush();
     },
   };
 }

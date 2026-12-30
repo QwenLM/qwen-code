@@ -311,4 +311,94 @@ describe('runQwenServe pure OAuth bootstrap', () => {
       ),
     ).rejects.toThrow(/allowedSubjects/);
   }, 60_000);
+
+  it('boots with a valid wechat provider and fails closed on empty wechat allowedSubjects', async () => {
+    const validPath = path.join(tmpDir, 'oauth-wechat-valid.json');
+    fs.writeFileSync(
+      validPath,
+      JSON.stringify({
+        enabled: true,
+        publicOrigin: 'https://qwen.example.com',
+        allowBearer: false,
+        persistSessions: false,
+        providers: [
+          {
+            id: 'wechat',
+            type: 'wechat',
+            clientId: 'wx-cid',
+            clientSecret: 'wx-secret',
+            allowedSubjects: ['wx-union-alice-1'],
+          },
+        ],
+      }),
+    );
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+        requireAuth: true,
+        allowOrigins: ['https://qwen.example.com'],
+        oauthConfig: validPath,
+      },
+      {
+        bridge: makeFakeBridge(),
+        daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        resolveOnListen: true,
+      },
+    );
+    await handle.runtimeReady.catch(() => undefined);
+
+    const configRes = await fetch(`${handle.url}/auth/oauth/config`);
+    expect(configRes.status).toBe(200);
+    expect(await configRes.json()).toEqual({
+      enabled: true,
+      allowBearer: false,
+      providers: [{ id: 'wechat', type: 'wechat', label: 'WeChat' }],
+    });
+    await handle.close();
+    handle = undefined;
+
+    const invalidPath = path.join(tmpDir, 'oauth-wechat-invalid.json');
+    fs.writeFileSync(
+      invalidPath,
+      JSON.stringify({
+        enabled: true,
+        publicOrigin: 'https://qwen.example.com',
+        allowBearer: false,
+        persistSessions: false,
+        providers: [
+          {
+            id: 'wechat',
+            type: 'wechat',
+            clientId: 'wx-cid',
+            clientSecret: 'wx-secret',
+            allowedSubjects: [],
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          serveWebShell: false,
+          requireAuth: true,
+          allowOrigins: ['https://qwen.example.com'],
+          oauthConfig: invalidPath,
+        },
+        {
+          bridge: makeFakeBridge(),
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        },
+      ),
+    ).rejects.toThrow(/allowedSubjects/);
+  }, 60_000);
 });

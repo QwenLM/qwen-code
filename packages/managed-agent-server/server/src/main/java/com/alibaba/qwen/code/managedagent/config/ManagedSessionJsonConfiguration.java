@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActionBatchRequest;
 import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -44,13 +45,19 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
                         .rebuild().maxStringLength(ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BASE64_CHARS).build());
                 jackson.registerObjectMappersForType(CommitTransactionRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, commits)));
-                // Ingested envelopes decode as the SDK stream decoder does:
-                // decimals stay exact and duplicate keys are refused.
+                // Ingested envelopes keep exact decimals and refuse duplicate
+                // keys, matching the SDK event decoder.
                 ObjectMapper ingest = protocol.copy()
                         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
                 jackson.registerObjectMappersForType(IngestEventsRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, ingest)));
+                ObjectMapper batch = jackson.getObjectMapper().copy()
+                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                jackson.registerObjectMappersForType(WebShellActionBatchRequest.class,
+                        mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, batch)));
                 // The three pr-watch wire records bind integers exactly (TS
                 // parity): a fractional prNumber/episode must fail body binding
                 // with a 400, never truncate into the route's long fields. The
@@ -74,9 +81,12 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
 
         private boolean internalRequest() {
             var attributes = RequestContextHolder.getRequestAttributes();
-            return attributes instanceof ServletRequestAttributes servlet
-                    && PublicSurface.pathWithinApplication(servlet.getRequest())
-                    .startsWith("/internal/managed-session-store/v1/");
+            if (!(attributes instanceof ServletRequestAttributes servlet)) {
+                return false;
+            }
+            String path = PublicSurface.pathWithinApplication(servlet.getRequest());
+            return path.startsWith("/internal/managed-session-store/v1/")
+                    || path.startsWith("/internal/managed-harness-work/v1/");
         }
 
         @Override

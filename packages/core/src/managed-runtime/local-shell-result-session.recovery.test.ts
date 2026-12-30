@@ -307,7 +307,7 @@ it('recovers a null-manifest cancellation under a new activation without relaxin
   await expect(f.admission.prepare(f.request, f.modelCallId)).rejects.toThrow(
     /not committed/,
   );
-  const receipt = await f.admission.acceptRecoveredCancelled(
+  const receipt = await f.admission.acceptRecovered(
     f.request,
     f.modelCallId,
     f.candidate,
@@ -355,7 +355,7 @@ it('recovers a null-manifest cancellation under a new activation without relaxin
 it('admits a real complete manifest through a fresh store, verifying nonempty stdout and empty stderr seals', async () => {
   const f = await fixture({ complete: true });
   const range = vi.spyOn(f.freshStore, 'readRange');
-  const receipt = await f.admission.acceptRecoveredCancelled(
+  const receipt = await f.admission.acceptRecovered(
     f.request,
     f.modelCallId,
     f.candidate,
@@ -407,7 +407,7 @@ it.each([
       ),
     );
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, f.candidate),
+    f.admission.acceptRecovered(f.request, f.modelCallId, f.candidate),
   ).rejects.toThrow();
   expect(f.receipts()).toHaveLength(0);
   await f.freshStore.close();
@@ -423,7 +423,7 @@ it('refuses a correctly stored manifest naming a foreign Turn', async () => {
     Buffer.from(JSON.stringify({ ...manifest, turnId: 'foreign-turn' })),
   );
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, {
+    f.admission.acceptRecovered(f.request, f.modelCallId, {
       ...f.candidate,
       capture: { ...f.candidate.capture!, manifest: foreign },
     }),
@@ -435,7 +435,7 @@ it('refuses a correctly stored manifest naming a foreign Turn', async () => {
 it('refuses an intent belonging to a different execution', async () => {
   const f = await fixture({ foreignIntent: true });
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, f.candidate),
+    f.admission.acceptRecovered(f.request, f.modelCallId, f.candidate),
   ).rejects.toThrow(/intent is missing/);
   expect(f.receipts()).toHaveLength(0);
   await f.freshStore.close();
@@ -446,7 +446,7 @@ it('refuses after the actual current writer lease is released', async () => {
   await f.lease.release();
   f.cleanup.leaseReleased = true;
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, f.candidate),
+    f.admission.acceptRecovered(f.request, f.modelCallId, f.candidate),
   ).rejects.toThrow();
   expect(f.receipts()).toHaveLength(0);
   await f.freshStore.close();
@@ -456,7 +456,7 @@ it('refuses a released current activation even when the original intent is valid
   const f = await fixture();
   await f.session.releaseActivation();
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, f.candidate),
+    f.admission.acceptRecovered(f.request, f.modelCallId, f.candidate),
   ).rejects.toThrow(/no longer writable/);
   expect(f.receipts()).toHaveLength(0);
   await f.freshStore.close();
@@ -464,7 +464,7 @@ it('refuses a released current activation even when the original intent is valid
 
 it('returns the original durable receipt on a lost-reply retry without rewriting it', async () => {
   const f = await fixture();
-  const receipt = await f.admission.acceptRecoveredCancelled(
+  const receipt = await f.admission.acceptRecovered(
     f.request,
     f.modelCallId,
     f.candidate,
@@ -477,11 +477,7 @@ it('returns the original durable receipt on a lost-reply retry without rewriting
   const fresh = new ResourceToolResultSegmentStore(f.durable);
   const restored = f.createAdmission(fresh);
   expect(
-    await restored.acceptRecoveredCancelled(
-      f.request,
-      f.modelCallId,
-      undefined,
-    ),
+    await restored.acceptRecovered(f.request, f.modelCallId, undefined),
   ).toEqual(receipt);
   expect(f.session.authority.committedSequence).toBe(committed);
   expect(f.receipts()).toHaveLength(1);
@@ -492,28 +488,37 @@ it('returns the original durable receipt on a lost-reply retry without rewriting
 });
 
 it.each(['success', 'error'] as const)(
-  'refuses a recovered %s result without producing a cancellation receipt',
+  'keeps the %s status of a recovered result that lost its output',
   async (executionStatus) => {
     const f = await fixture();
-    await expect(
-      f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, {
-        ...f.candidate,
-        executionStatus,
-      }),
-    ).rejects.toThrow('not a blocked cancellation');
-    expect(f.receipts()).toHaveLength(0);
+    const receipt = await f.admission.acceptRecovered(
+      f.request,
+      f.modelCallId,
+      { ...f.candidate, executionStatus },
+    );
+    expect(receipt).toMatchObject({
+      manifest: null,
+      deliveryStatus: 'blocked',
+      historyRevision: null,
+    });
+    expect(
+      JSON.parse(
+        (await f.session.resources.read(receipt.outcomeRef)).toString(),
+      ),
+    ).toMatchObject({ decision: 'blocked', envelope: { executionStatus } });
+    expect(f.receipts()).toHaveLength(1);
     await f.freshStore.close();
   },
 );
 
-it('refuses an unacknowledged recovered result without producing a cancellation receipt', async () => {
+it('refuses an unacknowledged recovered result without producing a receipt', async () => {
   const f = await fixture();
   await expect(
-    f.admission.acceptRecoveredCancelled(f.request, f.modelCallId, {
+    f.admission.acceptRecovered(f.request, f.modelCallId, {
       ...f.candidate,
       capture: { ...f.candidate.capture!, deliveryStatus: 'pending' },
     }),
-  ).rejects.toThrow('not a blocked cancellation');
+  ).rejects.toThrow('no blocked capture');
   expect(f.receipts()).toHaveLength(0);
   await f.freshStore.close();
 });

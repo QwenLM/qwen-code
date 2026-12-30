@@ -440,6 +440,25 @@ describe('workspace model preferences', () => {
       .patch(route)
       .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
     expect(result.status).toBe(200);
+    expect(result.body.requiresRestart).toBeUndefined();
+    expect(parseJsoncObject(fs.readFileSync(userFile, 'utf8'))).toMatchObject({
+      model: { preferences: { [key]: { contextWindow: 128000 } } },
+    });
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it('persists changes and flags requiresRestart when live reload returns -32601', async () => {
+    const { app, invokeWorkspaceCommand, broadcast } = makeApp();
+    invokeWorkspaceCommand.mockRejectedValue({
+      code: -32601,
+      message: 'Method not found',
+      data: { method: SERVE_CONTROL_EXT_METHODS.workspaceReload },
+    });
+    const result = await request(app)
+      .patch(route)
+      .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
+    expect(result.status).toBe(200);
+    expect(result.body.requiresRestart).toBe(true);
     expect(parseJsoncObject(fs.readFileSync(userFile, 'utf8'))).toMatchObject({
       model: { preferences: { [key]: { contextWindow: 128000 } } },
     });
@@ -659,5 +678,55 @@ describe('workspace model preferences', () => {
     expect(diagnostic).not.toContain('\u001b');
     expect(diagnostic.length).toBeLessThan(600);
     expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('exposes and saves per-model reasoning effort for DeepSeek/deepseek-v4.1-flash on Anthropic proxies', async () => {
+    const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+    const dsKey = getModelPreferenceKey(
+      'anthropic',
+      'DeepSeek/deepseek-v4.1-flash',
+      idealab,
+    );
+    writeSettings(userFile, {
+      security: { auth: { selectedType: 'anthropic' } },
+      model: {
+        name: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: idealab,
+        reasoningEffort: 'xhigh',
+      },
+      modelProviders: {
+        anthropic: [
+          {
+            id: 'DeepSeek/deepseek-v4.1-flash',
+            baseUrl: idealab,
+          },
+        ],
+      },
+    });
+    const { app } = makeApp();
+    const initial = await request(app).get(route);
+    expect(initial.status).toBe(200);
+    expect(
+      initial.body.models.find((m: { key: string }) => m.key === dsKey),
+    ).toMatchObject({
+      key: dsKey,
+      reasoning: { efforts: ['low', 'high', 'max'] },
+    });
+
+    const patched = await request(app)
+      .patch(route)
+      .send({
+        scope: 'user',
+        changes: [{ key: dsKey, reasoning: { effort: 'max' } }],
+      });
+    expect(patched.status).toBe(200);
+    expect(
+      patched.body.models.find((m: { key: string }) => m.key === dsKey),
+    ).toMatchObject({
+      values: {
+        user: { reasoning: { effort: 'max' } },
+        effective: { reasoning: { effort: 'max' } },
+      },
+    });
   });
 });

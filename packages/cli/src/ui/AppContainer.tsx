@@ -16,6 +16,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { type DOMElement, useBoxMetrics } from 'ink';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { App } from './App.js';
 import { AppContext } from './contexts/AppContext.js';
@@ -2176,6 +2177,13 @@ export const AppContainer = (props: AppContainerProps) => {
   );
   const cancelOngoingRequestRef = useRef<() => void>(() => {});
 
+  const [isArtifactsDialogOpen, setIsArtifactsDialogOpen] = useState(false);
+  const openArtifactsDialog = useCallback(() => {
+    setIsArtifactsDialogOpen(true);
+  }, []);
+  const closeArtifactsDialog = useCallback(() => {
+    setIsArtifactsDialogOpen(false);
+  }, []);
   // /diff opens a per-turn diff dialog. Unlike rewind, no double-press or
   // history-bound guard is needed, so the open/close handlers can live here
   // (no ref bridge required).
@@ -2327,6 +2335,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openResumeDialog,
       openRewindSelector: (origin?: 'slash-command') =>
         openRewindSelectorRef.current(origin),
+      openArtifactsDialog,
       openDiffDialog,
       handleResume,
       handleBranch,
@@ -2363,6 +2372,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleBranch,
       openDeleteDialog,
       openHelpDialog,
+      openArtifactsDialog,
       openDiffDialog,
       config,
     ],
@@ -2966,9 +2976,10 @@ export const AppContainer = (props: AppContainerProps) => {
     if (!remoteInput) return;
     remoteInput.setSubmitFn((text: string) => {
       addMessage(text);
+      if (text.trim()) recordMcpEventAttendance(config);
       return true;
     });
-  }, [addMessage, remoteInput]);
+  }, [addMessage, config, remoteInput]);
 
   // Cross-session messaging: accepted peer messages enter the same queue as
   // typed input but drain on their own path — the queue marks them peer,
@@ -3469,6 +3480,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // follow-up. (/restore and same-id /resume are handled by the
       // loadHistory wrapper above.)
       const trimmedPrompt = userPromptText.trim();
+      if (!shellModeActive && trimmedPrompt) recordMcpEventAttendance(config);
       if (
         !contextFilesAnnouncedRef.current &&
         consumesContextAnnouncementLatch(trimmedPrompt, {
@@ -4509,6 +4521,7 @@ export const AppContainer = (props: AppContainerProps) => {
     isHelpDialogOpen ||
     isExtensionsManagerDialogOpen ||
     isRewindSelectorOpen ||
+    isArtifactsDialogOpen ||
     isDiffDialogOpen ||
     isSkillReviewDialogOpen ||
     bgTasksDialogOpen ||
@@ -4954,7 +4967,9 @@ export const AppContainer = (props: AppContainerProps) => {
     dismissSkillReviewDialog,
     isBackgroundTasksDialogOpen: bgTasksDialogOpen,
     closeBackgroundTasksDialog: closeBgTasksDialog,
+    isArtifactsDialogOpen,
     isDiffDialogOpen,
+    closeArtifactsDialog,
     closeDiffDialog,
     isStatsDialogOpen,
     closeStatsDialog,
@@ -5559,7 +5574,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Rewind selector
       isRewindSelectorOpen,
       rewindEscPending,
-      // Diff dialog
+      // Artifact and diff dialogs
+      isArtifactsDialogOpen,
       isDiffDialogOpen,
     }),
     [
@@ -5713,7 +5729,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Rewind selector
       isRewindSelectorOpen,
       rewindEscPending,
-      // Diff dialog
+      // Artifact and diff dialogs
+      isArtifactsDialogOpen,
       isDiffDialogOpen,
     ],
   );
@@ -5812,8 +5829,10 @@ export const AppContainer = (props: AppContainerProps) => {
       openRewindSelector,
       closeRewindSelector,
       handleRewindConfirm,
-      // Diff dialog
+      // Artifact and diff dialogs
+      openArtifactsDialog,
       openDiffDialog,
+      closeArtifactsDialog,
       closeDiffDialog,
     }),
     [
@@ -5904,8 +5923,10 @@ export const AppContainer = (props: AppContainerProps) => {
       openRewindSelector,
       closeRewindSelector,
       handleRewindConfirm,
-      // Diff dialog
+      // Artifact and diff dialogs
+      openArtifactsDialog,
       openDiffDialog,
+      closeArtifactsDialog,
       closeDiffDialog,
     ],
   );

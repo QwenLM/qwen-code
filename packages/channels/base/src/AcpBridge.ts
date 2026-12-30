@@ -19,6 +19,7 @@ import {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_BTW_METHOD,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -45,6 +46,10 @@ import {
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import {
+  ChannelToolCallCapError,
+  channelToolCallCapMessage,
+} from './channel-tool-call-cap.js';
+import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
   CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
@@ -64,8 +69,8 @@ import {
 export type { AvailableCommand, ToolCallEvent } from './ChannelAgentBridge.js';
 
 const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
+const USER_MESSAGE_ACCEPTED_METHOD =
+  'qwen/control/session/user_message_accepted';
 /**
  * Opt-in trace of the session→owner resolution the channel tool surface
  * depends on. An unresolvable session silently narrows `tools/list` to no
@@ -552,6 +557,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         prompt: prompt as Array<{ type: 'text'; text: string }>,
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
+          ...(options?.attendance
+            ? { [CHANNEL_ATTENDANCE_META_KEY]: options.attendance }
+            : {}),
           ...(options?.workflowOrigin
             ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: options.workflowOrigin }
             : {}),
@@ -599,6 +607,16 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       return turnNotice && body
         ? `${turnNotice}\n\n${body}`
         : turnNotice || body;
+    } catch (error) {
+      const message = channelToolCallCapMessage(error);
+      if (message !== undefined) {
+        throw new ChannelToolCallCapError(
+          message,
+          chunks.join('') || slashCommandOutput,
+          turnNotice,
+        );
+      }
+      throw error;
     } finally {
       this.off('textChunk', onChunk);
       this.off('slashCommandOutput', onSlashCommandOutput);
@@ -678,6 +696,22 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     queue.push(text);
     this.midTurnMessageQueues.set(sessionId, queue);
     return { accepted: true };
+  }
+
+  async reportUserMessageAccepted(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
+    if (!this.connection || !this.knownSessionIds.has(sessionId)) return false;
+    try {
+      await this.connection.extMethod(USER_MESSAGE_ACCEPTED_METHOD, {
+        sessionId,
+        attendanceKeys,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   takeUndrainedMidTurnMessages(sessionId: string): string[] {
@@ -832,6 +866,12 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
             }
           } else if (
             meta['source'] === 'vision_bridge_notice' &&
+            content?.type === 'text' &&
+            content.text
+          ) {
+            this.emit('textChunk', sessionId, content.text);
+          } else if (
+            meta['source'] === 'chat_compression' &&
             content?.type === 'text' &&
             content.text
           ) {
@@ -1194,15 +1234,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           this.midTurnMessageQueues.delete(sessionId);
         }
       }
-      return { messages: batch, hasQueuedPrompt: false };
-    }
-    if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
-      const sessionId =
-        typeof params['sessionId'] === 'string' ? params['sessionId'] : '';
-      return {
-        claimed: this.knownSessionIds.has(sessionId),
-        hasQueuedPrompt: false,
-      };
+      return { messages: batch };
     }
     throw RequestError.methodNotFound(method);
   }

@@ -29,6 +29,7 @@ const MAX_CONCURRENT_UNSUBSCRIBE_RETRIES = 4;
 // Serve admits at most 64 logical subscriptions on one stream.
 const MAX_QUEUED_UNSUBSCRIBE_RETRIES = 64;
 const DEFAULT_MAX_QUEUED = 256;
+const MAX_STALE_REPLACEMENTS = 2;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
 const MUX_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
@@ -584,22 +585,6 @@ export function createRestSseMultiplexer(
     timeoutMs: number | undefined,
     minStreamActivityAt: number | undefined,
   ): Promise<MuxStream> => {
-    clearIdle();
-    if (stream && !stream.closed) {
-      // Only replace a live shared stream when the caller explicitly demands
-      // fresher wire activity (e.g., foreground/online recovery). Diagnostic
-      // `sseConnectReason: 'resume'` on ordinary re-subscriptions must keep
-      // sharing the live stream and honor the configured read-idle timeout.
-      if (
-        minStreamActivityAt !== undefined &&
-        stream.lastActivityAt < minStreamActivityAt
-      ) {
-        replaceStaleStream(stream);
-      } else {
-        stream.pendingPosts += 1;
-        return stream;
-      }
-    }
     openWaiters += 1;
     let acquired: MuxStream | undefined;
     try {
@@ -608,6 +593,11 @@ export function createRestSseMultiplexer(
         if (disposed) throw new DaemonTransportClosedError();
         if (unavailable) throw new SseMultiplexUnavailableError();
         if (stream && !stream.closed) {
+          // Only replace a live shared stream when the caller explicitly
+          // demands fresher wire activity (e.g., foreground/online recovery).
+          // Diagnostic `sseConnectReason: 'resume'` on ordinary re-subscriptions
+          // must keep sharing the live stream and honor the configured
+          // read-idle timeout.
           if (
             minStreamActivityAt !== undefined &&
             stream.lastActivityAt < minStreamActivityAt
@@ -760,6 +750,7 @@ export function createRestSseMultiplexer(
 
         let res: Response;
         let json: { eventEpoch?: unknown };
+        let retrying = false;
         try {
           try {
             res = await fetchFn(subBaseUrl(s), {
@@ -777,9 +768,11 @@ export function createRestSseMultiplexer(
             if (
               s.closed &&
               !joinSignal.aborted &&
-              (attempt === 0 || (s.replaced && staleReplacements < 2))
+              (attempt === 0 ||
+                (s.replaced && staleReplacements < MAX_STALE_REPLACEMENTS))
             ) {
               if (s.replaced) staleReplacements += 1;
+              retrying = true;
               continue;
             }
             // A proxy can allow the stream GET but block the token-bearing POST.
@@ -801,6 +794,7 @@ export function createRestSseMultiplexer(
               attempt === 0
             ) {
               if (stream === s) closeStream();
+              retrying = true;
               continue;
             }
             throw error;
@@ -811,8 +805,13 @@ export function createRestSseMultiplexer(
           } catch (e) {
             drop(s, subId);
             if (s.cancelled) return;
-            if (s.replaced && !joinSignal.aborted && staleReplacements < 2) {
+            if (
+              s.replaced &&
+              !joinSignal.aborted &&
+              staleReplacements < MAX_STALE_REPLACEMENTS
+            ) {
               staleReplacements += 1;
+              retrying = true;
               continue;
             }
             throw e;
@@ -820,6 +819,10 @@ export function createRestSseMultiplexer(
         } finally {
           s.pendingPosts -= 1;
           scheduleIdle(s);
+          // If the stream died while the POST was in flight, pump()'s finally
+          // could not latch onIdleClose due to pendingPosts > 0. Retrying
+          // attempts immediately reuse the bucket, so only notify on settle.
+          if (!retrying) notifyIdleCloseIfDone(s);
         }
 
         if (opts.signal?.aborted) {

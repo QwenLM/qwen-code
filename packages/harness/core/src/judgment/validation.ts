@@ -6,7 +6,7 @@
  */
 
 import { z } from 'zod';
-import type { JudgmentRequest, Questions } from './types.js';
+import type { JudgmentRequest, JudgmentUsage, Questions } from './types.js';
 
 const questionSchema = z.discriminatedUnion('type', [
   z.object({
@@ -92,28 +92,67 @@ export function parseNativeJudgmentResponse(
   value: unknown,
   questions: Questions,
   source: string,
+  secret?: string,
 ) {
+  const parseError = (message: string): Error => {
+    const error = new Error(message);
+    // Retain only validated billing metadata, never the response or Zod error.
+    Object.defineProperty(error, 'judgmentParseError', { value: true });
+    if (value === null || typeof value !== 'object' || Array.isArray(value))
+      return error;
+    const model = 'model' in value ? value.model : undefined;
+    if (
+      typeof model === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model) &&
+      (!secret || !model.includes(secret))
+    ) {
+      Object.defineProperty(error, 'reportedModel', { value: model });
+    }
+    const nativeUsage = 'usage' in value ? value.usage : undefined;
+    if (
+      nativeUsage !== null &&
+      typeof nativeUsage === 'object' &&
+      !Array.isArray(nativeUsage)
+    ) {
+      const usage: JudgmentUsage = {};
+      const input =
+        'input_tokens' in nativeUsage ? nativeUsage.input_tokens : undefined;
+      const output =
+        'output_tokens' in nativeUsage ? nativeUsage.output_tokens : undefined;
+      if (typeof input === 'number' && Number.isSafeInteger(input) && input >= 0)
+        usage.inputTokens = input;
+      if (
+        typeof output === 'number' &&
+        Number.isSafeInteger(output) &&
+        output >= 0
+      )
+        usage.outputTokens = output;
+      if (usage.inputTokens !== undefined || usage.outputTokens !== undefined)
+        Object.defineProperty(error, 'usage', { value: usage });
+    }
+    return error;
+  };
   const parsed = responseSchema.safeParse(value);
   if (!parsed.success)
-    throw new Error(`${source} returned an invalid judgment response`);
+    throw parseError(`${source} returned an invalid judgment response`);
   const result = parsed.data;
   for (const [id, question] of Object.entries(questions)) {
     const answer = result.answers[id];
     if (!answer || answer.type !== question.type)
-      throw new Error(`${source} returned no matching answer for "${id}"`);
+      throw parseError(`${source} returned no matching answer for "${id}"`);
     if (
       answer.type === 'choice' &&
       question.type === 'choice' &&
       !Object.hasOwn(question.criteria, answer.choice)
     ) {
-      throw new Error(`${source} returned an unknown choice for "${id}"`);
+      throw parseError(`${source} returned an unknown choice for "${id}"`);
     }
     if (
       answer.type === 'score' &&
       question.type === 'score' &&
       (answer.score < 0 || answer.score > question.criteria.length - 1)
     ) {
-      throw new Error(`${source} returned an invalid score for "${id}"`);
+      throw parseError(`${source} returned an invalid score for "${id}"`);
     }
   }
   return result;

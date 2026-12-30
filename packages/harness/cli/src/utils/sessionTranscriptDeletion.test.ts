@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   resolveSessionWorktreeState: vi.fn(),
   releaseOwnership: vi.fn(),
   deleteLegacyState: vi.fn(),
+  deleteCheckpoint: vi.fn(),
 }));
 
 vi.mock('@qwen-code/core', async (importOriginal) => {
@@ -20,6 +21,7 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
     await importOriginal<typeof import('@qwen-code/core')>();
   return {
     ...actual,
+    deleteFileCheckpointSession: mocks.deleteCheckpoint,
     resolveSessionWorktreeState: mocks.resolveSessionWorktreeState,
     SessionStateStore: class {
       delete = mocks.deleteLegacyState;
@@ -40,6 +42,7 @@ describe('session transcript deletion', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.releaseOwnership.mockResolvedValue(undefined);
+    mocks.deleteCheckpoint.mockResolvedValue(undefined);
   });
 
   it('settles a persisted owner before deleting its transcript', async () => {
@@ -61,6 +64,7 @@ describe('session transcript deletion', () => {
     expect(deleteTranscript).toHaveBeenCalledWith('/tmp/owner-session.jsonl');
     expect(mocks.releaseOwnership).toHaveBeenCalledBefore(beforeDelete);
     expect(beforeDelete).toHaveBeenCalledBefore(deleteTranscript);
+    expect(deleteTranscript).toHaveBeenCalledBefore(mocks.deleteCheckpoint);
   });
 
   it('keeps the transcript when durable ownership cannot be settled', async () => {
@@ -81,6 +85,7 @@ describe('session transcript deletion', () => {
 
     expect(deleteTranscript).not.toHaveBeenCalled();
     expect(beforeDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteCheckpoint).not.toHaveBeenCalled();
   });
 
   it('deletes a pre-projected legacy sidecar without re-reading it', async () => {

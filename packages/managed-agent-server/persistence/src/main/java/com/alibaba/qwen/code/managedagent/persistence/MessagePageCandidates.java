@@ -33,13 +33,7 @@ final class MessagePageCandidates {
                 position.item(), limit + 1));
         List<Candidate> raw = jdbc.query(
                 "SELECT m.item_id, m.first_sequence, m.body_resource_ref,"
-                        + " OCTET_LENGTH(m.attributes_json) + OCTET_LENGTH(m.parts_json) AS inline_length,"
-                        // H2's MySQL-mode REPEATABLE READ snapshots each table at its
-                        // first access in the transaction; the body reads below must
-                        // see the same cut as these message rows, so open ma_resource
-                        // inside this statement. The predicate is always false.
-                        + " (SELECT COUNT(*) FROM ma_resource WHERE tenant_id = m.tenant_id"
-                        + " AND session_id = m.session_id AND 1 = 0) AS resource_snapshot"
+                        + " OCTET_LENGTH(m.attributes_json) + OCTET_LENGTH(m.parts_json) AS inline_length"
                         + " FROM ma_message m"
                         + " WHERE m.tenant_id = ? AND m.session_id = ? AND m.first_sequence <= ?"
                         + (numericBoundary ? " AND m.first_sequence > ?" : "")

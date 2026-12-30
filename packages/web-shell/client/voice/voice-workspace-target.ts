@@ -339,6 +339,8 @@ export async function unsetTargetedModelSetting(params: {
     | 'visionBridgeTimeoutMs'
     | 'videoModel'
     | 'imageModel'
+    | 'fastModel'
+    | 'compactionModel'
     | 'voiceModel';
   unsetWorkspaceSetting: (
     scope: 'workspace' | 'user',
@@ -380,7 +382,11 @@ export async function unsetTargetedModelSetting(params: {
     scope === 'user' ||
     target?.route === 'legacy-primary' ||
     (sessionIsStandalone &&
-      (key === 'visionModel' || key === 'imageModel' || key === 'videoModel'))
+      (key === 'visionModel' ||
+        key === 'imageModel' ||
+        key === 'videoModel' ||
+        key === 'fastModel' ||
+        key === 'compactionModel'))
   ) {
     return await unsetWorkspaceSetting(scope, key);
   }

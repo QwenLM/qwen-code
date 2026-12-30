@@ -8,6 +8,7 @@ import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
 import { THEME_SETTING_KEY } from '../../../themeContext';
 import {
+  DICTATION_SETTINGS,
   isItemVisible,
   isSettingVisible,
   type WebShellSettingsOptions,
@@ -81,7 +82,8 @@ export function selectSettingsCategoryView(
     ? activeRows.filter(
         (item) =>
           item.type === 'setting' &&
-          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          (SUB_DIALOG_KEYS.has(item.setting.key) ||
+            DICTATION_SETTINGS.has(item.setting.key)) &&
           item.setting.key !== 'modelFallbacks',
       )
     : [];
@@ -174,6 +176,7 @@ export function buildSettingsPageCategories({
   const localItems: LocalSettingItem[] = [
     { type: 'local', localKey: 'careMode' },
     { type: 'local', localKey: 'chatWidth' },
+    { type: 'local', localKey: 'chatNoiseMode' },
     { type: 'local', localKey: 'fontSize' },
   ];
   if (hasAppearance)
@@ -211,6 +214,10 @@ export function buildSettingsPageCategories({
   (uiGroup?.items ?? localItems).push({
     type: 'local',
     localKey: 'readAloud',
+  });
+  (uiGroup?.items ?? localItems).push({
+    type: 'local',
+    localKey: 'markdownSelectionActions',
   });
   if (liveSetup?.supported) {
     const experimental = groups.find((group) => group.id === 'Experimental');
@@ -334,6 +341,7 @@ export interface FilterSettingsPageCategoriesArgs {
   modelManagementFilterMatch?: ModelManagementSearchMatch | null;
   t: Translator;
   hasAppearance: boolean;
+  localAppearance?: boolean;
 }
 
 export function filterSettingsPageCategories({
@@ -347,6 +355,7 @@ export function filterSettingsPageCategories({
   modelManagementFilterMatch,
   t,
   hasAppearance,
+  localAppearance = true,
 }: FilterSettingsPageCategoriesArgs): SettingsPageCategory[] {
   if (!isFiltering) return [];
   const matched: SettingsPageCategory[] = [];
@@ -388,7 +397,12 @@ export function filterSettingsPageCategories({
         item.type === 'local' &&
         !modifiedOnly &&
         normalizedQuery &&
-        matchesLocalSettingQuery(item.localKey, normalizedQuery, t)
+        matchesLocalSettingQuery(
+          item.localKey,
+          normalizedQuery,
+          t,
+          localAppearance,
+        )
       ) {
         items.push(item);
       } else if (

@@ -15,7 +15,7 @@ for (const { language, theme } of [
   { language: 'en', theme: 'light' },
   { language: 'zh-CN', theme: 'dark' },
 ]) {
-  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme} @smoke`, async ({
+  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -115,8 +115,10 @@ for (const { language, theme } of [
       path: testInfo.outputPath(`workflow-${language}-${theme}-off.png`),
     });
     await page.keyboard.press('Escape');
+    await expect(details).toBeHidden();
     await expect(
-      page.locator('[data-web-shell-composer-submit]'),
+      page.locator('[data-web-shell-composer-editor]'),
     ).toBeVisible();
+    await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   });
 }

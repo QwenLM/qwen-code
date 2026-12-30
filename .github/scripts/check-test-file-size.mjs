@@ -31,6 +31,11 @@ export const HARD_LIMIT_LINES = 2500;
 export const HARD_MAX_NET_GROWTH = 30;
 export const BYPASS_LABEL = 'large-test-approved';
 
+// Exempt from diff-scoped test file-size limits:
+// - `packages/harness/` is synced from upstream and cannot be split here.
+// - `packages/qwen/` is temporarily exempt while the new CLI is built out.
+export const EXEMPT_PACKAGE_PREFIXES = ['packages/harness/', 'packages/qwen/'];
+
 const TEST_FILE_RE =
   /(?:^|\/)[^/]+\.(?:test|spec)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const EXCLUDED_PATH_RE =
@@ -54,6 +59,9 @@ const OFFLINE_GIT_ENV = {
 
 export function isTrackedTestFile(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
+  if (EXEMPT_PACKAGE_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return false;
+  }
   if (EXCLUDED_PATH_RE.test(normalized)) return false;
   return TEST_FILE_RE.test(normalized);
 }

@@ -52,7 +52,7 @@
   min-height: 19px;
 }
 
-.desktopSummaryTrigger {
+.desktopSummary {
   display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -63,7 +63,7 @@
   overflow: hidden;
 }
 
-.desktopSummaryTrigger > .statusSegment {
+.desktopSummary > .statusSegment {
   flex-shrink: 0;
   align-items: center;
 }
@@ -112,12 +112,6 @@
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
   color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
-}
-
-.desktopSummaryTrigger:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: 4px;
 }
 
 .desktopMetrics {
@@ -217,10 +211,14 @@
 }
 
 .processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
-.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):not(
-    :has(> .narrowTokenMetric)
-  ) {
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]) {
   flex-wrap: nowrap;
+}
+
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):has(
+    > .narrowTokenMetric
+  ) {
+  flex-wrap: wrap;
 }
 
 .executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {

@@ -1,3 +1,4 @@
+import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
 import {
   memo,
@@ -38,7 +39,12 @@ import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { projectShellHistory, ShellHistory } from './ShellHistory';
+import {
+  hasCompactShellHistory,
+  projectShellHistory,
+  ShellHistory,
+  shellHistoryCompactContainerClass,
+} from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
@@ -100,6 +106,7 @@ import {
   isSkillToolName,
   isShellToolName,
   localizeAgentTypeName,
+  parseMcpToolName,
   toolContainsCallId,
   isWorkflowToolName,
 } from './toolFormatting';
@@ -128,14 +135,26 @@ import { GeneratedUiRevisionsContext } from '../../generated-ui/revisions';
 import { generatedUiCardId } from '../../generated-ui/view-state';
 import {
   isBundledGeneratedUi,
+  McpAppSessionContext,
   useMcpAppAdmission,
 } from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
+import { ToolDetailsContext } from './tools/ToolDetailsContext';
+import { acpDataResult } from './data-result';
+import { DataResultCard } from './DataResultCard';
 import { getAutofixPrToolView } from './autofix-pr-tool';
 import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
 import type { WebShellLanguage } from '../../i18n-language';
+import {
+  TeamOpenActionRow,
+  TeamOpenInlineButton,
+} from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -213,6 +232,52 @@ function isEditToolName(toolName: string): boolean {
     name === 'write' ||
     name === 'write_file' ||
     name === 'writefile'
+  );
+}
+
+function fileLocationBadge(
+  toolName: string,
+  t: ReturnType<typeof useI18n>['t'],
+) {
+  const mcp = parseMcpToolName(toolName);
+  let label: string;
+  if (mcp) {
+    if (
+      mcp.server === 'local-files' &&
+      ['list_directory', 'read_file', 'write_file', 'search_files'].includes(
+        mcp.tool,
+      )
+    ) {
+      label = t('localFiles.device');
+    } else {
+      return null;
+    }
+  } else {
+    const name = toolName.toLowerCase();
+    if (
+      isEditToolName(name) ||
+      [
+        'read_file',
+        'readfile',
+        'read',
+        'list_directory',
+        'listfiles',
+        'glob',
+        'grep_search',
+        'grep',
+        'notebook_edit',
+        'notebookedit',
+      ].includes(name)
+    ) {
+      label = t('localFiles.workspace');
+    } else {
+      return null;
+    }
+  }
+  return (
+    <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">
+      {label}
+    </span>
   );
 }
 
@@ -571,6 +636,17 @@ function GenericToolDetails({
     [tool],
   );
   const renderMode = useTranscriptRenderMode();
+  const sessionId = useContext(McpAppSessionContext);
+  const detailLoader = useContext(ToolDetailsContext);
+  const dataResult = useMemo(
+    () =>
+      import.meta.env.MODE !== 'transcript' &&
+      renderMode === 'interactive' &&
+      !detailLoader
+        ? acpDataResult(tool)
+        : undefined,
+    [renderMode, detailLoader, tool],
+  );
   const documentMode = renderMode === 'document';
   const formatBudget = documentMode
     ? MAX_DOCUMENT_JSON_PAYLOAD_LENGTH
@@ -609,7 +685,8 @@ function GenericToolDetails({
     [resultPayload.text, documentMode],
   );
   const canExpand =
-    !expanded && (argumentsNeedsExpansion || resultNeedsExpansion);
+    !expanded &&
+    (argumentsNeedsExpansion || (!dataResult && resultNeedsExpansion));
   return (
     <div className={styles.payloadSections}>
       {argumentsText && (
@@ -621,7 +698,13 @@ function GenericToolDetails({
       {(resultText || pending || cancelled) && (
         <section className={styles.payloadSection}>
           <div className={styles.payloadLabel}>{t('turnCalls.result')}</div>
-          {resultText ? (
+          {import.meta.env.MODE !== 'transcript' && dataResult ? (
+            <DataResultCard
+              key={JSON.stringify([sessionId, tool.callId, resultText])}
+              result={dataResult}
+              original={resultText}
+            />
+          ) : resultText ? (
             <ToolPayloadBlock payload={resultPayload} limit={limit} />
           ) : cancelled ? (
             <p className={styles.payloadEmpty}>{t('shell.result.cancelled')}</p>
@@ -1463,6 +1546,7 @@ function areSubToolsEqual(
       a.subagentSessionReady !== b.subagentSessionReady ||
       a.endTime !== b.endTime ||
       a.rawOutput !== b.rawOutput ||
+      a.content !== b.content ||
       a.toolResult !== b.toolResult ||
       a.toolDetailsRevision !== b.toolDetailsRevision ||
       a.wasCancelled !== b.wasCancelled ||
@@ -1970,6 +2054,13 @@ export const ToolLine = memo(function ToolLine({
           />
         </div>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.toolName.toLowerCase() === 'video_gen' && (
+          <InlineVideoTask
+            toolCallId={tool.callId}
+            receipt={extractText(tool)}
+          />
+        )}
       {!hideHeader && (
         <div
           className={`${styles.lineMain} ${interactive ? styles.lineExpandable : ''} ${mcpSummary?.phase === 'failed' ? styles.lineMainFailed : ''}`}
@@ -2016,6 +2107,7 @@ export const ToolLine = memo(function ToolLine({
           {mcpSummary?.phase !== 'cancelled' && (
             <StatusIcon status={tool.status} />
           )}
+          {fileLocationBadge(tool.toolName, t)}
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
@@ -2040,6 +2132,18 @@ export const ToolLine = memo(function ToolLine({
           />
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
+          )}
+          <TeamOpenInlineButton
+            tool={tool}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+          {import.meta.env.MODE !== 'transcript' && (
+            <SwarmOpenInlineButton
+              tool={tool}
+              workspaceCwd={workspaceCwd}
+              onTurnOutputOpen={onTurnOutputOpen}
+            />
           )}
           {interactive && (
             <span
@@ -2311,7 +2415,10 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
           {t(isStreaming ? 'thinking.running' : 'thinking.done')}
         </span>
       </button>
-      {(language === 'zh-CN' || language === 'zh-TW' || language === 'ar') &&
+      {(language === 'zh-CN' ||
+        language === 'zh-TW' ||
+        language === 'ar' ||
+        language === 'ja') &&
         translateContent !== undefined &&
         generateContent && (
           <ThinkingTranslateButton
@@ -2582,9 +2689,12 @@ export const ToolGroup = memo(function ToolGroup({
             generateContent={generateContent}
           />
         ));
+    const compactShellHistory =
+      import.meta.env.MODE !== 'transcript' &&
+      hasCompactShellHistory(history, showGroupContent);
     return (
       <div
-        className={`${styles.groupWrap}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
+        className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink
@@ -2646,6 +2756,10 @@ export const ToolGroup = memo(function ToolGroup({
             )}
           </span>
           {showCollapsedMcpFailure && <StatusIcon status="failed" />}
+          {singleTool &&
+            !streamingThought &&
+            !(compactToolLines && showGroupContent) &&
+            fileLocationBadge(singleTool.toolName, t)}
           <span
             className={[
               styles.chatSummaryText,
@@ -2693,6 +2807,18 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        <TeamOpenActionRow
+          tools={tools}
+          workspaceCwd={workspaceCwd}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
+        {import.meta.env.MODE !== 'transcript' && (
+          <SwarmOpenActionRow
+            tools={tools}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        )}
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

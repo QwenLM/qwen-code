@@ -396,7 +396,7 @@ for (const theme of ['light', 'dark']) {
 }
 
 for (const key of ['Enter', 'Space']) {
-  test(`@smoke context card keeps a settled btw answer when activated with ${key}`, async ({
+  test(`context card keeps a settled btw answer when activated with ${key}`, async ({
     page,
   }, testInfo) => {
     const answer = 'Keep this side answer while managing context.';
@@ -479,7 +479,7 @@ for (const key of ['Enter', 'Space']) {
   });
 }
 
-test('@smoke a compression outcome replaces the daemon sentence and refreshes the ring', async ({
+test('a compression outcome replaces the daemon sentence and refreshes the ring', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -630,7 +630,7 @@ test('@smoke a compression outcome replaces the daemon sentence and refreshes th
   // language, and the daemon's English sentence stays on the wire only for hosts
   // that render text as-is.
   await expect(
-    page.getByText('Context compressed 263,195 → ~99,799'),
+    page.getByText('Context compacted · 263k → ~100k tokens'),
   ).toBeVisible();
   await expect(page.getByText('Compressing…')).toHaveCount(0);
   await expect(
@@ -674,7 +674,7 @@ test('@smoke a compression outcome replaces the daemon sentence and refreshes th
   // Two commands, two turns: the fast no-op is its own row and left the first
   // command's rows standing.
   await expect(
-    page.getByText('Context compressed 263,195 → ~99,799'),
+    page.getByText('Context compacted · 263k → ~100k tokens'),
   ).toBeVisible();
   await expect(
     page.getByText(

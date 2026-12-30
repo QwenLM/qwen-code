@@ -40,7 +40,7 @@ export interface CachedTranscriptResponse {
   readonly body: string;
 }
 
-const DEFAULT_MAX_ENTRIES = 64;
+export const DEFAULT_MAX_ENTRIES = 64;
 const DEFAULT_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 

@@ -14,17 +14,22 @@ import {
 } from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isPrAttention,
+  type PrAttention,
   isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
+  isValidSessionPrUnresolvedReviewThreadAuthors,
   isValidSessionPrVerification,
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+  SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
   SESSION_PR_REF_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrUnresolvedReviewThreadAuthor,
   type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
@@ -105,9 +110,12 @@ export interface AutofixWatchOwner {
 
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  inboxAttention?: PrAttention;
   autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
+  /** First observation of the current headSha; orders re-review requests against a head update. */
+  headObservedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
@@ -136,6 +144,13 @@ export interface PrWatchState {
    */
   approvedBy?: string[];
   approvedByTotal?: number;
+  /**
+   * Undefined means this snapshot never learned changes-requested reviewers;
+   * `[]` means a comment read observed no active `CHANGES_REQUESTED` review
+   * and clears stored reviewers.
+   */
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
@@ -144,6 +159,8 @@ export interface PrWatchState {
   unresolvedReviewThreads?: number;
   /** True whenever earlier review threads exist outside the sampled window. */
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
   evalState?: PrWatchEvalState;
   endedWatch?: PrWatchEvalState;
   watchFingerprint?: PrWatchStoredFingerprint;
@@ -793,6 +810,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.headObservedAt !== undefined &&
+    !isTimestamp(state.headObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.detailObservedAt !== undefined &&
     !isTimestamp(state.detailObservedAt)
   ) {
@@ -977,6 +1000,26 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.changesRequestedBy !== undefined &&
+    (!Array.isArray(state.changesRequestedBy) ||
+      state.changesRequestedBy.length >
+        SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT ||
+      !state.changesRequestedBy.every((login) =>
+        isSafeText(login, SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.changesRequestedByTotal !== undefined &&
+    (typeof state.changesRequestedByTotal !== 'number' ||
+      !Number.isInteger(state.changesRequestedByTotal) ||
+      state.changesRequestedByTotal <= 0 ||
+      state.changesRequestedByTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.latestComment !== undefined &&
     !isCommentActivity(state.latestComment)
   ) {
@@ -1000,6 +1043,25 @@ export function parsePrWatchState(
   if (
     state.unresolvedReviewThreadsTruncated !== undefined &&
     state.unresolvedReviewThreadsTruncated !== true
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreadAuthors !== undefined &&
+    (state.unresolvedReviewThreads === undefined ||
+      !isValidSessionPrUnresolvedReviewThreadAuthors(
+        state.unresolvedReviewThreadAuthors,
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreadAuthorsTotal !== undefined &&
+    (state.unresolvedReviewThreads === undefined ||
+      typeof state.unresolvedReviewThreadAuthorsTotal !== 'number' ||
+      !Number.isInteger(state.unresolvedReviewThreadAuthorsTotal) ||
+      state.unresolvedReviewThreadAuthorsTotal <= 0 ||
+      state.unresolvedReviewThreadAuthorsTotal > 10_000)
   ) {
     return null;
   }
@@ -1054,6 +1116,13 @@ export function parsePrWatchState(
     if (!parsedAudit) return null;
     audit = parsedAudit;
   }
+  if (
+    state.inboxAttention !== undefined &&
+    (!isPrAttention(state.inboxAttention) ||
+      state.inboxAttention.headSha !== state.headSha)
+  ) {
+    return null;
+  }
   return {
     pr: {
       host: state.pr.host,
@@ -1061,10 +1130,16 @@ export function parsePrWatchState(
       number: state.pr.number,
     },
     ...(owner ? { autofix: owner } : {}),
+    ...(state.inboxAttention !== undefined
+      ? { inboxAttention: state.inboxAttention }
+      : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.headObservedAt !== undefined
+      ? { headObservedAt: state.headObservedAt }
+      : {}),
     ...(state.detailObservedAt !== undefined
       ? { detailObservedAt: state.detailObservedAt }
       : {}),
@@ -1121,6 +1196,12 @@ export function parsePrWatchState(
     ...(state.approvedByTotal !== undefined
       ? { approvedByTotal: state.approvedByTotal }
       : {}),
+    ...(state.changesRequestedBy !== undefined
+      ? { changesRequestedBy: [...state.changesRequestedBy] }
+      : {}),
+    ...(state.changesRequestedByTotal !== undefined
+      ? { changesRequestedByTotal: state.changesRequestedByTotal }
+      : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeableObserved: state.mergeableObserved }
@@ -1175,6 +1256,21 @@ export function parsePrWatchState(
       ? {
           unresolvedReviewThreadsTruncated:
             state.unresolvedReviewThreadsTruncated,
+        }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthors !== undefined
+      ? {
+          unresolvedReviewThreadAuthors:
+            state.unresolvedReviewThreadAuthors.map((entry) => ({
+              author: entry.author,
+              count: entry.count,
+            })),
+        }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthorsTotal !== undefined
+      ? {
+          unresolvedReviewThreadAuthorsTotal:
+            state.unresolvedReviewThreadAuthorsTotal,
         }
       : {}),
     ...(evalState !== undefined ? { evalState } : {}),

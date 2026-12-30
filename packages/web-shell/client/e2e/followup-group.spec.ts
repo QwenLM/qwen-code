@@ -109,6 +109,23 @@ test('dismiss one suggestion or the entire group without sending @smoke', async 
   await expect(chips).toHaveText(['Review changes', 'Open diff']);
   await expect(all).toHaveCSS('opacity', '0');
   await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  const assertAlignedWithBody = async () => {
+    const bodyBox = (await page
+      .locator('[data-assistant-body]')
+      .first()
+      .boundingBox())!;
+    const chipBox = (await chips.first().boundingBox())!;
+    const iconBox = (await chips.first().locator('svg').first().boundingBox())!;
+    expect(Math.abs(chipBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(iconBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    const overflow = await page
+      .locator('[data-web-shell-message-list]')
+      .evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  };
+  await assertAlignedWithBody();
+  await chips.first().hover();
+  await assertAlignedWithBody();
   await chips.last().hover();
   await expect(all).toHaveCSS('opacity', '1');
   await expect(dismiss.last()).toHaveCSS('opacity', '1');
@@ -134,7 +151,7 @@ test('dismiss one suggestion or the entire group without sending @smoke', async 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('desktop multi options complete from the first ghost and keep it on mismatch @smoke', async ({
+test('desktop multi options complete from the first ghost and keep it on mismatch', async ({
   page,
 }, testInfo) => {
   const { daemon, sessionId, promptId } = await setup(page, testInfo);
@@ -190,7 +207,7 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('a replayed single ghost survives reload only until explicitly dismissed @smoke', async ({
+test('a replayed single ghost survives reload only until explicitly dismissed', async ({
   page,
 }, testInfo) => {
   // Three full page loads: the first replay proves the frame reaches the editor.
@@ -231,7 +248,7 @@ test('a replayed single ghost survives reload only until explicitly dismissed @s
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('Escape ignores a suggestion group after menus and same-tab restore does not revive it @smoke', async ({
+test('Escape ignores a suggestion group after menus and same-tab restore does not revive it', async ({
   page,
 }, testInfo) => {
   const { daemon, scenario, history, sessionId, promptId, answer, ready } =

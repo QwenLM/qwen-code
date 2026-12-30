@@ -8,7 +8,7 @@ Web Shell users need to reference an earlier session from the composer so they c
 
 ## Design
 
-The Sessions category in the desktop `@` picker and the touch composer's Add menu searches active sessions with recorded user input by title or ID. [Cross-workspace search](cross-workspace-session-references.md) is available when the daemon supports it in the receiving workspace and at least one other trusted local workspace. Otherwise the picker filters 20 recent local sessions. Selecting a result displays its title and submits `@session:<uuid>`. Users can also type an ID or an exact, unique local session title. Spaces in a manually entered title use the terminal's backslash escaping.
+The desktop `@` picker and the Add (`+`) menu on desktop and touch share the Sessions search. Users can find active sessions with recorded user input by title or ID. [Cross-workspace search](cross-workspace-session-references.md) is available when the daemon supports it in the receiving workspace and at least one other trusted local workspace. Otherwise the picker filters 20 recent local sessions. Selecting a result displays its title and submits `@session:<uuid>`. Users can also type an ID or an exact, unique local session title. Spaces in a manually entered title use the terminal's backslash escaping.
 
 The daemon advertises `session_references`. Web Shell exposes the category when the capability is present and the composer resolves to a trusted local workspace. The main composer and split panes use their respective workspace identities. Managed, SSH, Live, and standalone composers are outside this feature's scope.
 
@@ -29,6 +29,8 @@ Manual title resolution scans the active workspace catalog up to the existing ti
 References to the current, archived, hidden, missing, or ambiguous sessions stay as literal prompt text. Channel-delivered prompts and automatic Goal prompts keep their existing resolution behavior.
 
 ## Verification
+
+On desktop, open **+ → Sessions** and check that the results match the `@` picker. Selecting a session should append its title to the draft and return focus to the composer. Check that the entry is hidden in shell mode and when session references are unavailable.
 
 Drag a saved session into a draft and verify that sending submits its ID once. Check that only the receiving pane changes. Repeat with the receiving session itself, another workspace and a disabled composer. None should highlight or insert a tag. Verify that cancelling clears the highlight.
 

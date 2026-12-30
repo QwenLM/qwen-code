@@ -30,6 +30,7 @@ const CLI_BUILD_PACKAGE_PATHS = [
   'packages/channels/msteams',
   'packages/channels/plugin-example',
   'packages/audio-capture',
+  'packages/acp-protocol',
   'packages/acp-bridge',
   'packages/sdk-protocol',
   'packages/sdk-typescript',

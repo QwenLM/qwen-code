@@ -44,7 +44,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -599,15 +598,14 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void readySessionsAreUniqueFairAndExcludeEveryDispatchBarrier() {
-        record Ready(String tenant, String session, long dispatched) { }
-        List<Ready> expected = new ArrayList<>();
+        List<Map<String, String>> expected = new ArrayList<>();
         for (int index = 35; index >= 0; index--) {
             String tenant = index % 2 == 0 ? "queue-a" : "queue-b";
             String target = "ready-" + String.format("%02d", index / 2) + "-" + tenant;
             seedQueue(tenant, target, "ACTIVE", 3);
             jdbc.update("UPDATE ma_user_message_queue SET last_dispatch_at = ? WHERE tenant_id = ? AND session_id = ?",
                     index % 3, tenant, target);
-            expected.add(new Ready(tenant, target, index % 3));
+            expected.add(Map.of("tenant", tenant, "session", target));
         }
         seedQueue(TENANT, "paused", "ACTIVE", 1);
         jdbc.update("UPDATE ma_user_message_queue SET is_paused = TRUE WHERE tenant_id = ? AND session_id = ?", TENANT, "paused");
@@ -624,23 +622,45 @@ class ManagedUserMessageStoreTest {
             seedQueue(TENANT, status, status, 1);
         }
         seedQueue(TENANT, "empty", "ACTIVE", 0);
-        expected.sort(Comparator.comparingLong(Ready::dispatched).thenComparing(Ready::tenant).thenComparing(Ready::session));
-        List<Map<String, String>> ordered = expected.stream().map(row -> Map.of("tenant", row.tenant(), "session", row.session())).toList();
         var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
             @Override
             public <T> List<T> query(String sql, RowMapper<T> mapper) {
-                assertThat(sql).startsWith("SELECT q.tenant_id, q.session_id, q.last_dispatch_at FROM ma_user_message_queue q JOIN ma_session s")
-                        .contains("EXISTS (SELECT 1 FROM ma_user_message m", "ORDER BY q.last_dispatch_at, q.tenant_id, q.session_id LIMIT 32")
-                        .doesNotContain("DISTINCT");
+                assertThat(sql).contains("EXISTS (SELECT 1 FROM ma_user_message m", "LIMIT 32").doesNotContain("DISTINCT");
                 return super.query(sql, mapper);
             }
         };
         var ready = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
-        assertThat(ready.readySessions()).containsExactlyElementsOf(ordered.subList(0, 32));
-        ordered.subList(0, 32).forEach(row -> messages.attempted(row.get("tenant"), row.get("session")));
+        var first = ready.readySessions();
+        assertThat(first).hasSize(32).doesNotHaveDuplicates().isSubsetOf(expected);
+        first.forEach(row -> messages.attempted(row.get("tenant"), row.get("session")));
+        // Whatever the first page left out comes ahead of what it already tried.
+        expected.removeAll(first);
         var next = messages.readySessions();
-        assertThat(next).hasSize(32);
-        assertThat(next.subList(0, 4)).containsExactlyElementsOf(ordered.subList(32, 36));
+        assertThat(next).hasSize(32).doesNotHaveDuplicates().containsAll(expected);
+    }
+
+    @Test
+    void aBacklogCannotKeepAnotherTenantOutOfTheDispatchPage() {
+        for (int index = 0; index < 40; index++) {
+            seedQueue("queue-busy", "busy-" + index, "ACTIVE", 1);
+        }
+        seedQueue("queue-small", "small", "ACTIVE", 1);
+        // Its Session was dispatched before, so every new Session of the busy tenant was tried less recently.
+        jdbc.update("UPDATE ma_user_message_queue SET last_dispatch_at = 1 WHERE tenant_id = 'queue-small'");
+
+        assertThat(messages.readySessions()).hasSize(32).contains(Map.of("tenant", "queue-small", "session", "small"));
+    }
+
+    @Test
+    void sessionsWhoseDispatchKeepsFailingLeaveHalfThePageToABacklog() {
+        for (int index = 0; index < 40; index++) {
+            seedQueue("queue-stuck-" + index, "stuck", "ACTIVE", 1);
+            messages.attempted("queue-stuck-" + index, "stuck");
+            seedQueue("queue-busy", "busy-" + index, "ACTIVE", 1);
+        }
+
+        assertThat(messages.readySessions().stream().filter(row -> "queue-busy".equals(row.get("tenant"))))
+                .hasSizeGreaterThanOrEqualTo(16);
     }
 
     @Test

@@ -12,14 +12,19 @@ const pathProperty = {
   description:
     'Path relative to the saved Session working directory in its remote Workspace. Never use the Harness host path.',
 };
+const readFilePathProperty = {
+  type: 'string',
+  description:
+    'Path relative to the saved Session working directory in its remote Workspace, or a tool-result:// reference advertised by a truncated tool result (use offset and limit to page by line). Never use the Harness host path.',
+};
 const HOSTED_READ_FILE_TOOL = {
   name: 'read_file',
   description:
-    'Read a file in the remote Workspace. Read before editing an existing file.',
+    'Read a file in the remote Workspace, or page through a truncated tool result via its tool-result:// reference. Read before editing an existing file.',
   parametersJsonSchema: {
     type: 'object',
     properties: {
-      file_path: pathProperty,
+      file_path: readFilePathProperty,
       offset: { type: 'integer', minimum: 0 },
       limit: { type: 'integer', minimum: 1 },
     },

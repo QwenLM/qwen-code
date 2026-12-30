@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { runWithConcurrency } from './concurrency.js';
 import {
-  readRestartRecoveryState,
+  readRestartRecoveryDetails,
   type RestartRecoveryItem,
 } from './restart-recovery-scan.js';
 import {
@@ -79,6 +79,8 @@ type CachedLedgerState =
       readonly interruption: string;
       readonly lastActivityAt: string;
       readonly newestAt: number;
+      readonly autoContinueCircuitBroken?: boolean;
+      readonly unplannedRecoveryCount?: number;
     }
   | { readonly kind: 'settled' }
   | { readonly kind: 'missing' };
@@ -162,6 +164,8 @@ interface InterruptedSnapshotEntry {
   readonly newestAt: number;
   readonly lastActivityAt: string;
   readonly interruption: string;
+  readonly autoContinueCircuitBroken?: boolean;
+  readonly unplannedRecoveryCount?: number;
 }
 
 interface InFlightScanOutcome {
@@ -352,13 +356,20 @@ async function readWindowIndependentState(
   ledgerPath: string,
   signal?: AbortSignal,
 ): Promise<CachedLedgerState> {
-  const state = await readRestartRecoveryState(ledgerPath, signal);
+  const details = await readRestartRecoveryDetails(ledgerPath, signal);
+  const { state } = details;
   if (state.kind !== 'interrupted') return state;
   return {
     kind: 'interrupted',
     interruption: state.interruption,
     lastActivityAt: state.lastActivityAt,
     newestAt: Date.parse(state.lastActivityAt),
+    ...(details.autoContinueCircuitBroken
+      ? {
+          autoContinueCircuitBroken: true,
+          unplannedRecoveryCount: details.unplannedRecoveryCount,
+        }
+      : {}),
   };
 }
 
@@ -457,6 +468,14 @@ function collectInterruptedEntries(
       newestAt: entry.state.newestAt,
       lastActivityAt: entry.state.lastActivityAt,
       interruption: entry.state.interruption,
+      ...(entry.state.autoContinueCircuitBroken
+        ? {
+            autoContinueCircuitBroken: true,
+            ...(entry.state.unplannedRecoveryCount !== undefined
+              ? { unplannedRecoveryCount: entry.state.unplannedRecoveryCount }
+              : {}),
+          }
+        : {}),
     });
   }
   return entries;
@@ -474,11 +493,27 @@ function projectItemsFromEntries(
       right.newestAt - left.newestAt ||
       compareSessionIds(left.sessionId, right.sessionId),
   );
-  return matched.map(({ sessionId, lastActivityAt, interruption }) => ({
-    sessionId,
-    lastActivityAt,
-    interruption,
-  }));
+  return matched.map(
+    ({
+      sessionId,
+      lastActivityAt,
+      interruption,
+      autoContinueCircuitBroken,
+      unplannedRecoveryCount,
+    }) => ({
+      sessionId,
+      lastActivityAt,
+      interruption,
+      ...(autoContinueCircuitBroken
+        ? {
+            autoContinueCircuitBroken: true,
+            ...(unplannedRecoveryCount !== undefined
+              ? { unplannedRecoveryCount }
+              : {}),
+          }
+        : {}),
+    }),
+  );
 }
 
 /**
@@ -1451,6 +1486,17 @@ export class RestartRecoveryCache {
             newestAt: inspected.entry.state.newestAt,
             lastActivityAt: inspected.entry.state.lastActivityAt,
             interruption: inspected.entry.state.interruption,
+            ...(inspected.entry.state.autoContinueCircuitBroken
+              ? {
+                  autoContinueCircuitBroken: true,
+                  ...(inspected.entry.state.unplannedRecoveryCount !== undefined
+                    ? {
+                        unplannedRecoveryCount:
+                          inspected.entry.state.unplannedRecoveryCount,
+                      }
+                    : {}),
+                }
+              : {}),
           });
         }
       },

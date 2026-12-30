@@ -65,6 +65,19 @@ public interface SessionAdmissionStore {
                 requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig);
     }
 
+    public default Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            boolean askUserQuestionEnabled) {
+        if (!askUserQuestionEnabled) {
+            throw new UnsupportedOperationException("Per-Session ask_user_question control is unavailable");
+        }
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
+    }
+
     /**
      * H4b: creates a child Session under its parent's exact binding,
      * stamping the lineage in the same transaction. The idempotency key
@@ -177,6 +190,18 @@ public interface SessionAdmissionStore {
             String actorId) {
         return insertTurnCommand(tenantId, operation, idempotencyKey,
                 requestDigest, sessionId, input, payloadDigest);
+    }
+
+    /** {@code shellEnvironment} overrides the Session's Shell environment for this Turn; null overrides nothing. */
+    public default Admission insertTurnCommand(String tenantId, String operation,
+            String idempotencyKey, String requestDigest, String sessionId,
+            List<Map<String, Object>> input, String payloadDigest,
+            String actorId, Map<String, String> shellEnvironment) {
+        if (shellEnvironment != null) {
+            throw new UnsupportedOperationException("Shell environment variables are unavailable");
+        }
+        return insertTurnCommand(tenantId, operation, idempotencyKey,
+                requestDigest, sessionId, input, payloadDigest, actorId);
     }
 
     public Admission insertCancelCommand(String tenantId, String operation,

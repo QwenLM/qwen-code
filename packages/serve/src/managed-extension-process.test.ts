@@ -191,6 +191,65 @@ describe('ManagedExtensionProcessOwners', () => {
   );
 
   it.skipIf(developerProcessGroupsUnsupported)(
+    'keeps working on another host once every original owner is stopped',
+    async () => {
+      const directory = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'extension-host-move-'),
+      );
+      directories.push(directory);
+      const owners = path.join(directory, 'owners');
+      const open = () =>
+        new ManagedExtensionProcessOwners('developer-process-group', {
+          directory: owners,
+          ledger: ManagedRuntimeLedger.create({
+            workFile: path.join(directory, 'ledger.json'),
+            worker: {
+              pid: process.pid,
+              pgid: process.pid,
+              incarnation: 'test',
+              startedAt: Date.now(),
+              groupOwned: false,
+            },
+          }),
+        });
+      const start = (processes: ManagedExtensionProcessOwners) =>
+        processes.start({
+          sessionId: 'root',
+          configRevision: 1,
+          executable: process.execPath,
+          args: ['-e', 'setInterval(()=>{},1000)'],
+          env: {},
+          cwd: directory,
+        });
+      const original = open();
+      const { ownerId } = await start(original);
+      const record = path.join(owners, `${ownerId}.json`);
+      const moved = {
+        ...JSON.parse(await fs.readFile(record, 'utf8')),
+        bootIdentity: 'another-host',
+        uptimeMs: os.uptime() * 1000 + 60_000,
+      };
+      await fs.writeFile(record, JSON.stringify(moved));
+      await expect(open().stopAll()).rejects.toThrow('journal is invalid');
+
+      const receipt = await original.stop(ownerId);
+      expect(receipt.state).toBe('stopped');
+      const replacement = open();
+      const next = await start(replacement);
+      expect(await replacement.stopAll()).toEqual([
+        receipt,
+        expect.objectContaining({ ownerId: next.ownerId, state: 'stopped' }),
+      ]);
+
+      await fs.writeFile(
+        path.join(owners, `${ownerId}.receipt.json`),
+        JSON.stringify({ ...receipt, state: 'outcome_unknown' }),
+      );
+      await expect(open().stopAll()).rejects.toThrow('receipt conflicts');
+    },
+  );
+
+  it.skipIf(developerProcessGroupsUnsupported)(
     'records the process group before target code and reports only group scope',
     async () => {
       const directory = await fs.mkdtemp(
@@ -244,6 +303,43 @@ describe('ManagedExtensionProcessOwners', () => {
         owner.child.kill('SIGKILL');
         await owners.stop(owner.ownerId);
       }
+    },
+  );
+
+  it.skipIf(developerProcessGroupsUnsupported)(
+    'leaves nothing unproven when the spawn itself fails',
+    async () => {
+      const directory = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'extension-spawn-fail-'),
+      );
+      directories.push(directory);
+      const open = () =>
+        new ManagedExtensionProcessOwners('developer-process-group', {
+          directory: path.join(directory, 'owners'),
+          ledger: ManagedRuntimeLedger.create({
+            workFile: path.join(directory, 'ledger.json'),
+            worker: {
+              pid: process.pid,
+              pgid: process.pid,
+              incarnation: 'test',
+              startedAt: Date.now(),
+              groupOwned: false,
+            },
+          }),
+        });
+
+      await expect(
+        open().start({
+          sessionId: 'root',
+          configRevision: 1,
+          executable: process.execPath,
+          args: [],
+          env: {},
+          cwd: path.join(directory, 'missing'),
+        }),
+      ).rejects.toThrow('Extension process failed to start.');
+
+      expect(await open().stopRecovered()).toBe(true);
     },
   );
 

@@ -5,86 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * Derives the scheduled-task telemetry metadata block from a task, and hands
- * lifecycle rows to an injected sink.
- *
- * Design: `docs/design/scheduled-task-telemetry.md` §4. The derivation is a pure
- * read of the task shape — no clocks, no IO. The raw prompt is reduced to a
- * length bucket and a sentinel name before it leaves.
- *
- * The sink is injected rather than imported. Importing the reporter directly
- * pulls the whole active-event graph into the cron core, which config.ts also
- * reaches through the cron tools; the resulting graph made cron tests load the
- * entire telemetry stack and time out. Same provider shape as the loading
- * predicate `CronManager.setIsLoadingProvider` installs.
- * `telemetry/cron-event-reporters.ts` registers itself, so any host that can
- * emit telemetry at all has a live sink.
- */
-
 import { computeNextCronRun, parseCronExpression } from './cron-parser.js';
 import { DEFAULT_CRON_JITTER_CONFIG, type CronTask } from './cron-tasks.js';
 import { promptLengthBucket } from '../input/prompt-length-bucket.js';
-import {
-  type CronCreateSource,
-  type CronTaskKind,
-  type CronTaskLifecycleReportParams,
-  type CronTaskMetadata,
-  type CronPersistence,
-} from './cron-event.js';
-
-/** Emitter supplied by the telemetry layer. */
-export interface CronTelemetrySink {
-  lifecycle: (params: CronTaskLifecycleReportParams) => void;
-}
-
-let sink: CronTelemetrySink | undefined;
-
-export function registerCronTelemetrySink(
-  next: CronTelemetrySink | undefined,
-): void {
-  sink = next;
-}
-
-/**
- * Reports one point of a task's lifecycle. A no-op until the sink is registered,
- * and never throws: scheduling must not fail because of observability.
- */
-export function emitCronTaskLifecycle(
-  params: CronTaskLifecycleReportParams,
-): void {
-  try {
-    sink?.lifecycle(params);
-  } catch {
-    // Suppress — observability must not break the scheduler.
-  }
-}
-
-/**
- * Reports a task the user removed by hand.
- *
- * Lives here rather than at the UI call site so the host layer never has to know
- * the field shape. `isSession` is passed explicitly: `durable` does not survive a
- * disk round-trip, so a file-backed task read back from disk would otherwise be
- * reported as session-scoped.
- */
-export function reportUserRemovedCronTask(
-  task: CronTaskLike,
-  isSession: boolean,
-  now: number = Date.now(),
-): void {
-  emitCronTaskLifecycle({
-    ...buildCronTaskMetadata({ ...task, durable: !isSession }, 'unknown', {
-      now,
-    }),
-    cron_stage: 'deleted',
-    cron_delete_reason: 'user_removed',
-    cron_lifetime_hours: cronLifetimeHours(task, now),
-    ...(task.fireCount !== undefined
-      ? { cron_fire_total: task.fireCount }
-      : {}),
-  });
-}
+import { type CronCreateSource, type CronTaskKind, type CronTaskMetadata, type CronPersistence } from './cron-event.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;

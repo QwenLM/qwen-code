@@ -15,6 +15,9 @@ import type {
 // The 3 KiB cap leaves headroom below the journal's 4 KiB text limit.
 const DELTA_MAX_BYTES = 3072;
 const DELTA_WINDOW_MS = 200;
+// Each window is one ingest transaction, so a long answer refreshes less often.
+const DELTA_LATE_WINDOW_MS = 500;
+const DELTA_LATE_AFTER_MS = 2000;
 
 /**
  * Commits streamed assistant text as activation-scoped `message.delta` journal
@@ -25,8 +28,8 @@ const DELTA_WINDOW_MS = 200;
  * not project again.
  *
  * A message's first text commits immediately. Later text commits at most once
- * per window, so the number of journal transactions does not follow the
- * provider's chunk count.
+ * per window, so the number of transactions does not follow the provider's
+ * chunk count. The window widens once the text has streamed for two seconds.
  */
 export class HostedTextDeltaStream {
   private messageId: string | undefined;
@@ -34,6 +37,7 @@ export class HostedTextDeltaStream {
   private firstSequence: number | undefined;
   private pending: Array<{ kind: HostedDeltaKind; text: string }> = [];
   private pendingBytes = 0;
+  private startedAt = 0;
   private nextCommitAt = 0;
   private timer: NodeJS.Timeout | undefined;
   private committing: Promise<void> = Promise.resolve();
@@ -266,6 +270,7 @@ export class HostedTextDeltaStream {
     this.pendingBytes += Buffer.byteLength(text, 'utf8');
     const isFirstOfKind =
       kind === 'thought' ? !this.hasPublishedThought : !this.hasPublishedText;
+    if (isFirstOfKind) this.startedAt = performance.now();
     if (this.failed || isFirstOfKind || this.pendingBytes >= DELTA_MAX_BYTES)
       return this.flush();
     // Not awaited: text that arrives during a slow commit joins the next one.
@@ -288,7 +293,12 @@ export class HostedTextDeltaStream {
       const entries = this.pending;
       this.pending = [];
       this.pendingBytes = 0;
-      this.nextCommitAt = performance.now() + DELTA_WINDOW_MS;
+      const now = performance.now();
+      this.nextCommitAt =
+        now +
+        (now - this.startedAt < DELTA_LATE_AFTER_MS
+          ? DELTA_WINDOW_MS
+          : DELTA_LATE_WINDOW_MS);
       for (const entry of entries) {
         await this.commitText(entry.text, entry.kind);
       }

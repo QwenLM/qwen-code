@@ -32,6 +32,7 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
+import * as replyQuote from '../../utils/reply-quote';
 import type { ComponentProps } from 'react';
 import {
   ToolDetailsContext,
@@ -188,6 +189,10 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
+            submit: () =>
+              input.current?.form?.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              ),
             focus: () => input.current?.focus(),
           }) as EditorHandle,
       );
@@ -4696,9 +4701,20 @@ describe('ManagedSessionsPage', () => {
     const respond = vi
       .fn()
       .mockRejectedValueOnce(new Error('unconfirmed'))
-      .mockResolvedValue(undefined);
+      .mockImplementation(async (_action, _response, command) => {
+        command.onAccepted({ operationId: 'question-op', sessionId: 's1' });
+        await flush();
+        throw new Error('unconfirmed');
+      });
+    const confirmResponse = vi.fn(async (sessionId, operationId, command) => {
+      command.onAccepted({ sessionId, operationId });
+      command.onSettlement({ sessionId, operationId, status: 'completed' });
+    });
     const listPending = vi.fn().mockResolvedValue([question]);
-    provider = { ...provider, actions: { listPending, respond } };
+    provider = {
+      ...provider,
+      actions: { listPending, respond, confirmResponse },
+    };
     await render('s1');
     await act(async () => flush());
     const card = container.querySelector('[data-testid="managed-approval"]')!;
@@ -4782,6 +4798,16 @@ describe('ManagedSessionsPage', () => {
         { questionId: 'q2', text: 'Custom answer 1' },
       ],
     });
+    await act(async () => {
+      submitButton().click();
+      await flush();
+    });
+    expect(confirmResponse).toHaveBeenCalledWith(
+      's1',
+      'question-op',
+      expect.anything(),
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
     expect(
       container.querySelector('[data-testid="managed-approval"]'),
     ).toBeNull();
@@ -7122,6 +7148,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {
@@ -8207,6 +8234,28 @@ describe('ManagedSessionsPage', () => {
     );
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt');
     expect(container.querySelector('textarea')?.disabled).toBe(false);
+  });
+
+  it('retries a rejected quoted prompt with the full expanded content', async () => {
+    const quote = replyQuote.createReplyQuote({ messageId: 'a', text: 'Q' })!;
+    const expanded = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(413, 'a', 'b'),
+    );
+    await render('s1');
+    await input('Why?');
+    await act(async () => {
+      mocks.editorProps!.onSubmit!(expanded, undefined, undefined, vi.fn(), {
+        draftText: 'Why?',
+      });
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(1);
+    await retryMessage();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
+    expect(mocks.client.submitPrompt.mock.calls[1]![1]).toMatchObject({
+      text: expanded,
+    });
   });
 
   it('renders the unavailable fallback and no fetching when no provider is supplied', async () => {

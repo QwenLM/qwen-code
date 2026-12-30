@@ -30,6 +30,7 @@ export function makeApp(
     ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     isWorkspaceTrusted?: () => boolean;
+    policyEnvAvailable?: () => boolean;
     clientId?: string;
     mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
     onArrive?: (method: string, path: string) => void;
@@ -107,6 +108,34 @@ export function makeApp(
       overrides.afterPersist?.(workspace, scope, key, value);
     },
   );
+  const persistSettings = vi.fn(
+    async (
+      workspace: string,
+      requestedWrites:
+        | Array<{ scope: SettingScope; key: string; value: unknown }>
+        | ((
+            settings: ReturnType<typeof loadSettings>,
+          ) => Array<{ scope: SettingScope; key: string; value: unknown }>),
+      _assertGenerationOpen?: () => void,
+    ) => {
+      const writes =
+        typeof requestedWrites === 'function'
+          ? requestedWrites(
+              loadSettings(workspace, {
+                skipLoadEnvironment: true,
+              } as never),
+            )
+          : requestedWrites;
+      for (const write of writes) {
+        overrides.afterPersist?.(
+          workspace,
+          write.scope,
+          write.key,
+          write.value,
+        );
+      }
+    },
+  );
   const syncAuxModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
@@ -168,11 +197,13 @@ export function makeApp(
     boundWorkspace: '/workspace',
     env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    policyEnvAvailable: overrides.policyEnvAvailable,
     workspaceRegistry: workspaceRegistry as never,
     mutate,
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSetting,
+    persistSettings,
     syncAuxModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
@@ -188,6 +219,7 @@ export function makeApp(
     mutate,
     strictMutateHits,
     persistSetting,
+    persistSettings,
     syncAuxModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
@@ -211,6 +243,7 @@ export function makeQualifiedApp(
       method: string,
       params: Record<string, unknown>,
     ) => Promise<unknown>;
+    generationGuard?: { assertOpen: () => void };
   } = {},
 ) {
   const app = express();
@@ -229,10 +262,16 @@ export function makeQualifiedApp(
       failed: 0,
     }),
   );
-  const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
+  const entryFor = (
+    workspaceCwd: string,
+    ssh: boolean,
+    sessionCount = 1,
+    primary = false,
+  ) => ({
     state: 'active',
     current: {
       runtime: {
+        primary,
         trusted: overrides.trusted ?? true,
         env: { effectiveEnv: overrides.effectiveEnv ?? {} },
         workspaceCwd,
@@ -248,13 +287,15 @@ export function makeQualifiedApp(
           setUserLanguage,
         },
         workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
+        generationGuard: overrides.generationGuard,
       },
     },
   });
   const primary = entryFor(
     overrides.workspaceCwd ?? '/workspace',
     overrides.ssh === true,
+    1,
+    true,
   );
   const secondary =
     overrides.sibling === 'none'
@@ -263,6 +304,7 @@ export function makeQualifiedApp(
           '/selected-workspace',
           overrides.sibling === 'ssh',
           overrides.sibling === 'idle-local' ? 0 : 1,
+          false,
         );
   const registry = {
     getEntryByWorkspaceId: (selector: string) =>

@@ -8,8 +8,21 @@
 import { BaseAttachment } from './base-attachment.js';
 import type { AttachmentData } from '../types.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { systemReminder } from '../message-helpers.js';
-import { userMessage } from '../message-helpers.js';
+import { systemReminder, userMessage } from '../message-helpers.js';
+
+const STRICT_BASH_GUIDANCE =
+  'Do your work through the Bash tool wherever it can accomplish the job: ' +
+  'read files with cat, head, or sed -n, search with grep and find, and make file changes ' +
+  'with sed, heredocs, or short scripts, rather than using the dedicated Read, Edit, or Write tools. ' +
+  'Fall back to a dedicated tool only when Bash genuinely cannot do the job.';
+
+const RELAXED_BASH_GUIDANCE =
+  'You can do much of your work through the Bash tool when it is the simpler route: ' +
+  'read files with cat, head, or sed -n, search with grep and find, and make small, ' +
+  'mechanical file changes with sed, heredocs, or short scripts instead of the dedicated ' +
+  'Read, Edit, or Write tools. The choice is yours: prefer Edit or Write when a shell edit ' +
+  'would be fragile, such as exact or multi-line replacements, or sed/awk flags that ' +
+  'differ between GNU and BSD/macOS.';
 
 /**
  * Auto mode (AFK autonomous mode) state.
@@ -17,13 +30,30 @@ import { userMessage } from '../message-helpers.js';
  */
 export class AutoModeAttachment extends BaseAttachment {
   readonly type = 'auto_mode' as const;
-  declare reminderType: 'full' | 'sparse';
+  declare reminderType?: 'full' | 'sparse';
+  declare autoModeConsentFlow?: boolean;
+  declare finishExposedWork?: boolean;
+  declare bashFirst?: boolean;
+  declare bashFirstSteer?: 'relaxed' | 'strict';
+  declare steerOnly?: boolean;
+  declare bypass?: boolean;
 
   constructor(data: AttachmentData<AutoModeAttachment>) {
     super(data);
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
+    if (this.bypass) {
+      const guidance =
+        this.bashFirstSteer === 'relaxed'
+          ? RELAXED_BASH_GUIDANCE
+          : STRICT_BASH_GUIDANCE;
+      return [
+        systemReminder(
+          `While bypass permissions mode is active:\n\n${guidance}`,
+        ),
+      ];
+    }
     const isFull = this.reminderType === 'full';
     if (isFull) {
       return [
@@ -53,12 +83,22 @@ export class AutoModeAttachment extends BaseAttachment {
  */
 export class AutoModeExitAttachment extends BaseAttachment {
   readonly type = 'auto_mode_exit' as const;
+  declare steerOnly?: boolean;
+  declare bashFirst?: boolean;
+  declare finishExposedWork?: boolean;
 
   constructor(data: AttachmentData<AutoModeExitAttachment>) {
     super(data);
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
+    if (this.steerOnly && this.bashFirst) {
+      return [
+        systemReminder(
+          '## Exited Auto Mode\n\nYou have exited auto mode. Resume using the dedicated tools for file reads, searches, and edits.',
+        ),
+      ];
+    }
     return [
       userMessage(
         `## Exited Auto Mode\n\n` +

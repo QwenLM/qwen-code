@@ -6,8 +6,8 @@
  */
 
 /**
- * 上下文 / 回退能力组：`addDirectories` / `seedReadState` / `rewind` / `rewindFiles` /
- * `getContextUsage`。
+ * 上下文 / 回退能力组：`addDirectories` / `removeDirectories` / `seedReadState` / `rewind` /
+ * `rewindFiles` / `getContextUsage`。
  *
  * 入参是宿主归一后的产品语义值，返回产品语义结果，失败抛 `ThreadCapabilityError`（不带 code）。
  * `rewind` 的 rejected/partial 与 `rewindFiles` 的 canRewind:false 属于能力结果，不是异常。
@@ -17,6 +17,8 @@ import path from 'node:path';
 import {
   formatFileHistoryRewindFailure,
   getCommandQueueRevision,
+  isNetworkShapedPath,
+  resolveContextUsageV2Enabled,
   systemPromptToText,
   uiTelemetryService,
   type Config,
@@ -25,9 +27,12 @@ import {
 } from '@qwen-code/core';
 import { collectContextUsage } from '../../../services/contextUsage/contextUsageCollector.js';
 import { projectContextUsageForSdk } from '../../../services/contextUsage/contextUsageProjection.js';
+import { projectForV2, type ContextUsageV2Detail, type ContextUsageV2Response } from '../../../services/contextUsage/contextUsageV2Projection.js';
 import type { ThreadCallContext } from '../contract/hostContext.js';
 import type {
   ThreadAddDirectoriesResult,
+  ThreadDirectoriesOptions,
+  ThreadRemoveDirectoriesResult,
   ThreadRewindResult,
 } from '../contract/threadSessionTypes.js';
 import {
@@ -40,13 +45,69 @@ import {
  *
  * `added` 取调用前后 WorkspaceContext 的目录差集，比 result.added 更贴近最终事实。
  * 目录为空或含空白项抛 `missing or invalid directories`，其余错误取 `err.message`。
+ * When something was added, refreshes file discovery and memory, and records the
+ * transcript entry if `persist` is set; failures of those steps go to `warnings`.
  */
 export async function addDirectories(
   session: ThreadSessionInternals,
   _ctx: ThreadCallContext,
   directories: readonly string[],
+  options: ThreadDirectoriesOptions = {},
 ): Promise<ThreadAddDirectoriesResult> {
   const config = session.requireConfig();
+  assertDirectories(directories);
+
+  let result: ThreadAddDirectoriesResult;
+  try {
+    result = addWorkspaceDirectories(config, directories);
+  } catch (err) {
+    throw new ThreadCapabilityError(
+      err instanceof Error ? err.message : 'add_directories failed',
+    );
+  }
+  return applyWorkspaceDirectoryChange(
+    session,
+    config,
+    result,
+    result.added.length > 0,
+    options,
+  );
+}
+
+/**
+ * Removes workspace directories and revokes every permission grant whose realpath
+ * equals a removed root (symlink aliases included); grants for sub-directories stay.
+ *
+ * The initial directory (cwd) goes to `failed`; directories outside the workspace are
+ * ignored. Validation and the remaining side effects match addDirectories.
+ */
+export async function removeDirectories(
+  session: ThreadSessionInternals,
+  _ctx: ThreadCallContext,
+  directories: readonly string[],
+  options: ThreadDirectoriesOptions = {},
+): Promise<ThreadRemoveDirectoriesResult> {
+  const config = session.requireConfig();
+  assertDirectories(directories);
+
+  let result: ThreadRemoveDirectoriesResult;
+  try {
+    result = removeWorkspaceDirectories(config, directories);
+  } catch (err) {
+    throw new ThreadCapabilityError(
+      err instanceof Error ? err.message : 'remove_directories failed',
+    );
+  }
+  return applyWorkspaceDirectoryChange(
+    session,
+    config,
+    result,
+    result.removed.length > 0,
+    options,
+  );
+}
+
+function assertDirectories(directories: readonly string[]): void {
   if (
     directories.length === 0 ||
     !directories.every(
@@ -55,14 +116,44 @@ export async function addDirectories(
   ) {
     throw new ThreadCapabilityError('missing or invalid directories');
   }
+}
 
-  try {
-    return addWorkspaceDirectories(config, directories);
-  } catch (err) {
-    throw new ThreadCapabilityError(
-      err instanceof Error ? err.message : 'add_directories failed',
-    );
+async function applyWorkspaceDirectoryChange<
+  T extends { readonly directories: readonly string[] },
+>(
+  session: ThreadSessionInternals,
+  config: Config,
+  result: T,
+  changed: boolean,
+  options: ThreadDirectoriesOptions,
+): Promise<T & { readonly warnings?: readonly string[] }> {
+  if (!changed) return result;
+  config.refreshRuntimeWorkspaceServices();
+
+  const warnings: string[] = [];
+  if (options.persist) {
+    try {
+      if (!(await session.recordWorkspaceDirectories(result.directories))) {
+        warnings.push(
+          'workspace directories not persisted: session persistence is disabled',
+        );
+      }
+    } catch (err) {
+      warnings.push(
+        `failed to persist workspace directories: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
+  if (config.shouldLoadMemoryFromIncludeDirectories()) {
+    try {
+      await config.getMemoryContextManager()?.refresh();
+    } catch (err) {
+      warnings.push(
+        `failed to refresh memory: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  return warnings.length > 0 ? { ...result, warnings } : result;
 }
 
 /**
@@ -82,14 +173,18 @@ export function addWorkspaceDirectories(
   const addedDirectories = workspaceDirectories.filter(
     (directory) => !beforeDirectories.has(directory),
   );
-  const trustedDirectories =
-    addedDirectories.length > 0 ? addedDirectories : result.added;
-
   if (config.permission && result.added.length > 0) {
-    config.permission.setAdditionalDirectories([
-      ...config.permission.getAdditionalDirectories(),
-      ...trustedDirectories,
-    ]);
+    // WorkspaceContext reports canonical roots, but permissions need the
+    // accepted spelling too, including a second link to an existing root.
+    const trusted = new Set(config.permission.getAdditionalDirectories());
+    for (const dir of result.added) {
+      trusted.add(
+        isNetworkShapedPath(dir)
+          ? dir
+          : path.resolve(workspaceContext.targetDir, dir),
+      );
+    }
+    config.permission.setAdditionalDirectories([...trusted]);
   }
 
   return {
@@ -99,6 +194,36 @@ export function addWorkspaceDirectories(
       error: failure.error.message,
     })),
     directories: workspaceDirectories,
+  };
+}
+
+/** Removes directories from the session WorkspaceContext and revokes grants pointing at removed roots. */
+export function removeWorkspaceDirectories(
+  config: Config,
+  directories: readonly string[],
+): ThreadRemoveDirectoriesResult {
+  const workspaceContext = config.getWorkspaceContext();
+  const result = workspaceContext.removeDirectories([...directories]);
+  if (config.permission && result.removed.length > 0) {
+    // Grants keep the caller's spelling (see addWorkspaceDirectories), so an
+    // exact string match would miss symlink aliases of a removed root.
+    const removed = new Set(result.removed);
+    config.permission.setAdditionalDirectories(
+      config.permission
+        .getAdditionalDirectories()
+        .filter(
+          (dir) => !removed.has(workspaceContext.canonicalizeDirectory(dir)),
+        ),
+    );
+  }
+
+  return {
+    removed: result.removed,
+    failed: result.failed.map((failure) => ({
+      path: failure.path,
+      error: failure.error.message,
+    })),
+    directories: [...workspaceContext.getDirectories()],
   };
 }
 
@@ -182,6 +307,7 @@ export async function rewind(
   const dryRun = request.dryRun === true;
   const includesConversation = scope === 'conversation' || scope === 'both';
   const includesFiles = scope === 'files' || scope === 'both';
+  const action = includesConversation ? 'Conversation rewind' : 'File rewind';
   const rejected = (error: string): ThreadRewindResult => ({
     status: 'rejected',
     targetUserMessageId,
@@ -190,14 +316,10 @@ export async function rewind(
   });
 
   if (session.isTurnRunning() || session.queuedCommandUuids().length > 0) {
-    return rejected(
-      'Conversation rewind requires an idle session with no queued input.',
-    );
+    return rejected(`${action} requires an idle session with no queued input.`);
   }
   if (!runner) {
-    return rejected(
-      'Conversation rewind requires an active local CLI session.',
-    );
+    return rejected(`${action} requires an active local CLI session.`);
   }
 
   let conversationPlan: ConversationRewindPlan | undefined;
@@ -302,8 +424,22 @@ export async function rewind(
   if (fileHistoryManager) {
     const readState = runner.getFileReadState() ?? config.fileReadState;
     try {
-      const fileResult =
-        await fileHistoryManager.rewindDetailed(targetUserMessageId);
+      const fileResult = await session.runFileRewindWhenIdle(() =>
+        fileHistoryManager.rewindDetailed(targetUserMessageId),
+      );
+      if (!fileResult) {
+        const error =
+          'File rewind requires an idle session with no queued input.';
+        return includesConversation
+          ? {
+              status: 'partial',
+              ...baseResponse,
+              filesChanged: [],
+              failedFiles: [],
+              error,
+            }
+          : rejected(error);
+      }
       filesChanged = fileResult.filesChanged;
       failedFiles = fileResult.failedFiles;
       for (const file of [...filesChanged, ...failedFiles.map((f) => f.path)]) {
@@ -392,7 +528,15 @@ export async function rewindFiles(
       };
     }
 
-    const rewindResult = await fileHistoryManager.rewindDetailed(userMessageId);
+    const rewindResult = await session.runFileRewindWhenIdle(() =>
+      fileHistoryManager.rewindDetailed(userMessageId),
+    );
+    if (!rewindResult) {
+      return {
+        canRewind: false,
+        error: 'File rewind requires an idle session with no queued input.',
+      };
+    }
     const filesChanged = rewindResult.filesChanged;
     const readState =
       session.peekQueryRunner()?.getFileReadState() ?? config.fileReadState;
@@ -421,6 +565,33 @@ export async function rewindFiles(
       err instanceof Error ? err.message : 'rewind_files failed',
     );
   }
+}
+
+/**
+ * 汇总当前上下文占用并投影为 SDK V2 形状（灰度门禁控制，与旧 V1 隔离）。
+ */
+export async function getContextUsageV2(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext,
+  detail: ContextUsageV2Detail = 'full',
+): Promise<ContextUsageV2Response> {
+  if (!(await resolveContextUsageV2Enabled(ctx.signal))) {
+    throw new ThreadCapabilityError('Context usage V2 is disabled.', 'FEATURE_DISABLED');
+  }
+  const config = session.requireConfig();
+  const runner = await session.ensureQueryRunner();
+  const params = {
+    config,
+    getMessages: () => runner.getMessages(),
+    getToolRegistry: () => runner.getToolRegistry(),
+    ensureSystemPrompt: () => runner.resolveMainModelSystemPrompt(),
+    signal: ctx.signal,
+  };
+  const service = config.getContextUsageService();
+  const report = detail === 'summary'
+    ? await service.collectSummary(params)
+    : await service.collect(params);
+  return projectForV2(report);
 }
 
 /**

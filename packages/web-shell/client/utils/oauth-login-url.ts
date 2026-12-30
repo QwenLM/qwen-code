@@ -10,6 +10,7 @@ export type PublicOAuthProviderType =
   | 'github'
   | 'oidc'
   | 'dingtalk'
+  | 'wechat'
   | (string & {});
 
 export interface PublicOAuthProvider {

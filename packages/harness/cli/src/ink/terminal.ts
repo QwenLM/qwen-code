@@ -26,6 +26,140 @@ import { LINK_END, link } from './termio/osc.js';
 
 const SGR_RESET = '\x1b[0m';
 
+/** POSIX errno codes indicating the underlying TTY/PTY or stdio pipe is gone. */
+export const TERMINAL_DISCONNECT_ERROR_CODES = new Set([
+  'EIO',
+  'EPIPE',
+  'EBADF',
+  'ENXIO',
+]);
+
+/**
+ * Returns the inner `NodeJS.ErrnoException` (error itself or its immediate
+ * `cause`) carrying a terminal/pipe disconnect errno, or `undefined`.
+ */
+function findTerminalDisconnectErrno(
+  error: unknown,
+): NodeJS.ErrnoException | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const err = error as NodeJS.ErrnoException;
+  if (typeof err.code === 'string' && TERMINAL_DISCONNECT_ERROR_CODES.has(err.code)) {
+    return err;
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && cause !== error && typeof cause === 'object') {
+    const causeErr = cause as NodeJS.ErrnoException;
+    if (
+      typeof causeErr.code === 'string' &&
+      TERMINAL_DISCONNECT_ERROR_CODES.has(causeErr.code)
+    ) {
+      return causeErr;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns true if `error` (or its immediate `cause`) is a terminal/pipe
+ * disconnect errno (`EIO`, `EPIPE`, `EBADF`, `ENXIO`).
+ */
+export function isTerminalDisconnectError(error: unknown): boolean {
+  return findTerminalDisconnectErrno(error) !== undefined;
+}
+
+export interface StdioStreamLike {
+  destroyed?: boolean;
+  writable?: boolean;
+  writableEnded?: boolean;
+  isTTY?: boolean;
+}
+
+/**
+ * Narrower check for process-level `uncaughtException` / `unhandledRejection`
+ * handlers: only classify a disconnect errno as fatal TTY loss when it actually
+ * implicates stdio / controlling TTY (rather than an unrelated MCP server pipe
+ * or background file/socket error while the user's terminal is still healthy).
+ */
+export function isStdioTerminalDisconnectError(
+  error: unknown,
+  streams: {
+    stdin?: StdioStreamLike;
+    stdout?: StdioStreamLike;
+    stderr?: StdioStreamLike;
+  } = {
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+  },
+): boolean {
+  const err = findTerminalDisconnectErrno(error);
+  if (!err) return false;
+
+  const { stdin, stdout, stderr } = streams;
+  if (
+    stdin?.destroyed ||
+    stdout?.destroyed ||
+    stderr?.destroyed ||
+    stdout?.writableEnded ||
+    stdout?.writable === false
+  ) {
+    return true;
+  }
+
+  const fd = (err as NodeJS.ErrnoException & { fd?: unknown }).fd;
+  if (typeof fd === 'number' && fd >= 0 && fd <= 2) {
+    return true;
+  }
+
+  if (err.path === '/dev/tty') {
+    return true;
+  }
+
+  // On POSIX, a write EIO/ENXIO without a filesystem path while attached to a
+  // TTY indicates the controlling PTY was revoked before stream state updated.
+  if (
+    stdout?.isTTY &&
+    (err.code === 'EIO' || err.code === 'ENXIO') &&
+    err.syscall === 'write' &&
+    typeof err.path !== 'string'
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/** Returns false once the output stream has been destroyed or ended. */
+export function isStreamWritable(stream: Writable | undefined): boolean {
+  if (!stream) return false;
+  if (stream.destroyed || stream.writableEnded) return false;
+  return true;
+}
+
+/**
+ * Write to a terminal stream while catching terminal/pipe disconnect errnos
+ * (`EIO`, `EPIPE`, `EBADF`, `ENXIO`) so revoked PTYs never crash render ticks.
+ */
+export function safeWriteToStream(
+  stream: Writable,
+  data: string,
+  onDisconnect?: (error: unknown) => void,
+): boolean {
+  if (!isStreamWritable(stream)) {
+    return false;
+  }
+  try {
+    stream.write(data);
+    return true;
+  } catch (error) {
+    if (isTerminalDisconnectError(error)) {
+      onDisconnect?.(error);
+      return false;
+    }
+    throw error;
+  }
+}
+
 /**
  * Checks if the terminal supports DEC mode 2026 (synchronized output).
  * When supported, BSU/ESU sequences prevent visible flicker during redraws.
@@ -36,13 +170,11 @@ export function isSynchronizedOutputSupported(): boolean {
   // broken atomicity by chunking. Skip to save 16 bytes/frame + parser work.
   if (process.env['TMUX']) return false;
 
-  // SSH sessions: env vars like WT_SESSION/TERM_PROGRAM are not forwarded,
-  // so we can't identify the client terminal. Modern terminals universally
-  // support DEC 2026 (unknown modes are silently ignored per spec), and the
-  // cost of unsynchronized output over SSH (GPU renderer overload on Windows
-  // Terminal) far outweighs the cost of 16 extra bytes/frame on terminals
-  // that ignore the mode.
-  if (process.env['SSH_CONNECTION'] || process.env['SSH_TTY']) return true;
+  // Do not blindly assume DEC 2026 support over SSH: TERM_PROGRAM / WT_SESSION
+  // are typically not forwarded, and wrapping large frames in BSU/ESU on
+  // unknown or slow SSH clients can stall rendering. Instead, rely on explicit
+  // env detection below and async XTVERSION probing (setXtversionName) which
+  // upgrades SYNC_OUTPUT_SUPPORTED once the remote client identifies itself.
 
   const termProgram = process.env['TERM_PROGRAM'];
   const term = process.env['TERM'];
@@ -55,7 +187,10 @@ export function isSynchronizedOutputSupported(): boolean {
     termProgram === 'ghostty' ||
     termProgram === 'contour' ||
     termProgram === 'vscode' ||
-    termProgram === 'alacritty'
+    termProgram === 'alacritty' ||
+    termProgram === 'mintty' ||
+    termProgram === 'rio' ||
+    termProgram === 'Tabby'
   ) {
     return true;
   }
@@ -180,9 +315,13 @@ export function writeDiffToTerminal(
   diff: Diff,
   skipSyncMarkers = false,
   terminalRows?: number,
+  onDisconnect?: (error: unknown) => void,
 ): void {
   // No output if there are no patches
   if (diff.length === 0) {
+    return;
+  }
+  if (!isStreamWritable(terminal.stdout)) {
     return;
   }
 
@@ -256,5 +395,5 @@ export function writeDiffToTerminal(
 
   // Add synchronized update end and flush buffer
   if (useSync) buffer += ESU;
-  terminal.stdout.write(buffer);
+  safeWriteToStream(terminal.stdout, buffer, onDisconnect);
 }

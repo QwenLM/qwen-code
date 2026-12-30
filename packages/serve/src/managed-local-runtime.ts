@@ -36,6 +36,12 @@ export interface ManagedLocalRuntimeFallback {
   mirrorDetails: string;
 }
 
+export type ManagedLocalRuntimeSource =
+  | 'explicit'
+  | 'colocated'
+  | 'installed'
+  | 'fallback';
+
 export interface ManagedLocalRuntime {
   java: string;
   serverJar: string;
@@ -43,6 +49,8 @@ export interface ManagedLocalRuntime {
   serverSha256?: string;
   runtimeVersion?: string;
   protocolVersion?: number;
+  source?: ManagedLocalRuntimeSource;
+  requiresIsolatedDatabase?: boolean;
   fallbackFrom?: ManagedLocalRuntimeFallback;
 }
 
@@ -797,6 +805,8 @@ export async function resolveManagedLocalRuntime(
               serverSha256: scan.candidate.serverSha256,
               runtimeVersion: scan.candidate.runtimeVersion,
               protocolVersion: scan.candidate.protocolVersion,
+              source: 'fallback',
+              ...(devMode ? { requiresIsolatedDatabase: true } : {}),
               fallbackFrom,
             };
           }
@@ -838,5 +848,11 @@ export async function resolveManagedLocalRuntime(
     serverSha256: verified.serverSha256,
     runtimeVersion: verified.runtimeVersion,
     protocolVersion: verified.protocolVersion,
+    ...(devMode ||
+    (source === 'explicit' &&
+      verified.serverSha256 !== runtimeTarget.pinnedServerSha256)
+      ? { requiresIsolatedDatabase: true }
+      : {}),
+    source,
   };
 }

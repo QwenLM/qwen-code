@@ -41,6 +41,36 @@ describe('mcpOAuthCredentialIdentity', () => {
     expect(identity).toMatchObject({ legacyKey: 'linear', fromPlugin: true });
   });
 
+  it('isolates project plugin credentials without exposing their directory', () => {
+    const projectPlugin = (projectDirectory: string, id = 'linear@market') =>
+      ({
+        url: URL_,
+        plugin: {
+          id,
+          name: 'linear',
+          path: '/plugins/linear',
+          projectDirectory,
+        },
+      }) as MCPServerConfig;
+
+    const first = mcpOAuthCredentialIdentity(
+      'linear',
+      projectPlugin('/workspace/one'),
+    )!;
+    const second = mcpOAuthCredentialIdentity(
+      'linear',
+      projectPlugin('/workspace/two'),
+    )!;
+
+    expect(first).toMatchObject({ fromPlugin: true, projectScoped: true });
+    expect(first.key).toMatch(/^plugin:linear:linear\|[0-9a-f]{16}$/);
+    expect(first.key).not.toContain('/workspace/one');
+    expect(second.key).not.toBe(first.key);
+    expect(keyOf(projectPlugin('/workspace/one', 'linear@other'))).not.toBe(
+      first.key,
+    );
+  });
+
   it('gives each spelling of the same Streamable HTTP server one key', () => {
     const httpUrl = keyOf({ httpUrl: URL_ });
 

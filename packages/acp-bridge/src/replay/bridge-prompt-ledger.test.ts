@@ -7,19 +7,26 @@
 import { describe, expect, it } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
 import type { PromptLedgerSink } from '../bridgeOptions.js';
-import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { PromptLedgerEntry, PromptLedgerRecord } from './prompt-ledger.js';
 import type { BridgeEvent } from '../eventBus.js';
 
 function recordingLedger(): {
   records: PromptLedgerRecord[];
+  entries: PromptLedgerEntry[];
   sink: PromptLedgerSink;
 } {
   const records: PromptLedgerRecord[] = [];
+  const entries: PromptLedgerEntry[] = [];
   return {
     records,
+    entries,
     sink: {
       appendSync: (_sessionId, record) => {
         records.push(record);
+        entries.push(record);
+      },
+      appendEntrySync: (_sessionId, entry) => {
+        entries.push(entry);
       },
     },
   };
@@ -333,5 +340,162 @@ describe('bridge prompt terminal ledger writes', () => {
     } finally {
       await bridge.shutdown();
     }
+  });
+
+  it('records awaiting_user_input pending=true on permission request and pending=false when resolved normally', async () => {
+    const handle = makeChannel({
+      promptImpl: async (req) => {
+        await (
+          handle.agentConnection as unknown as {
+            requestPermission(p: unknown): Promise<unknown>;
+          }
+        ).requestPermission({
+          sessionId: req.sessionId,
+          toolCall: { toolCallId: 'tc-1', title: 'Run tool' },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        });
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const ledger = recordingLedger();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      promptLedger: ledger.sink,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const running = bridge.sendPrompt(
+        session.sessionId,
+        {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'run guarded tool' }],
+        },
+        undefined,
+        { promptId: 'p-perm-normal' },
+      );
+
+      let requestId: string | undefined;
+      for (let i = 0; i < 50 && requestId === undefined; i++) {
+        requestId = bridge.getSessionPendingPermissionIds(session.sessionId)[0];
+        if (!requestId) await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(requestId).toBeDefined();
+
+      expect(
+        ledger.entries.filter(
+          (e) => 'kind' in e && e.kind === 'awaiting_user_input',
+        ),
+      ).toEqual([
+        {
+          v: 1,
+          kind: 'awaiting_user_input',
+          promptId: 'p-perm-normal',
+          pending: true,
+          at: expect.any(Number),
+        },
+      ]);
+
+      bridge.respondToPermission(requestId!, {
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      });
+      await running;
+
+      expect(
+        ledger.entries.filter(
+          (e) => 'kind' in e && e.kind === 'awaiting_user_input',
+        ),
+      ).toEqual([
+        {
+          v: 1,
+          kind: 'awaiting_user_input',
+          promptId: 'p-perm-normal',
+          pending: true,
+          at: expect.any(Number),
+        },
+        {
+          v: 1,
+          kind: 'awaiting_user_input',
+          promptId: 'p-perm-normal',
+          pending: false,
+          at: expect.any(Number),
+        },
+      ]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('preserves awaitingUserInput=true and avoids pending=false on daemon_shutdown while a permission is pending', async () => {
+    const handle = makeChannel({
+      promptImpl: async (req) => {
+        await (
+          handle.agentConnection as unknown as {
+            requestPermission(p: unknown): Promise<unknown>;
+          }
+        ).requestPermission({
+          sessionId: req.sessionId,
+          toolCall: { toolCallId: 'tc-2', title: 'Run tool' },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        });
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const ledger = recordingLedger();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      promptLedger: ledger.sink,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const running = bridge.sendPrompt(
+      session.sessionId,
+      {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'await approval during shutdown' }],
+      },
+      undefined,
+      { promptId: 'p-perm-shutdown' },
+    );
+    running.catch(() => {});
+
+    for (
+      let i = 0;
+      i < 50 &&
+      bridge.getSessionPendingPermissionIds(session.sessionId).length === 0;
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(
+      bridge.getSessionPendingPermissionIds(session.sessionId),
+    ).toHaveLength(1);
+
+    await bridge.shutdown();
+
+    expect(
+      ledger.entries.filter(
+        (e) => 'kind' in e && e.kind === 'awaiting_user_input',
+      ),
+    ).toEqual([
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p-perm-shutdown',
+        pending: true,
+        at: expect.any(Number),
+      },
+    ]);
+    expect(terminalRecords(ledger.records)).toEqual([
+      {
+        v: 1,
+        promptId: 'p-perm-shutdown',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        awaitingUserInput: true,
+        at: expect.any(Number),
+      },
+    ]);
   });
 });

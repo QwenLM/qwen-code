@@ -66,6 +66,10 @@ export function runtimeAssetName(version) {
   return `qwen-managed-agent-server-${version}.jar`;
 }
 
+const PIN_MARKER_OPEN_RE = /<!--\s*qwen-managed-runtime-pin(?::|\s)/g;
+const PIN_MARKER_STRICT_RE =
+  /<!--\s*qwen-managed-runtime-pin:\s*version=([^\s]+)\s+input-key=([0-9a-f]{64})\s+jar-sha256=([0-9a-f]{64})\s*-->/g;
+
 export function buildRuntimePinMarker({ version, inputKey, jarSha256 }) {
   if (!isExactSemver(version)) {
     throw new Error(`Invalid runtime pin marker version '${version}'.`);
@@ -79,17 +83,39 @@ export function buildRuntimePinMarker({ version, inputKey, jarSha256 }) {
   return `<!-- qwen-managed-runtime-pin: version=${version} input-key=${inputKey} jar-sha256=${jarSha256} -->`;
 }
 
+export function inspectRuntimePinMarker(body) {
+  if (typeof body !== 'string') {
+    return { status: 'absent' };
+  }
+  const openMatches = [...body.matchAll(PIN_MARKER_OPEN_RE)];
+  if (openMatches.length === 0) {
+    return { status: 'absent' };
+  }
+  if (openMatches.length > 1) {
+    return { status: 'invalid', reason: 'duplicate' };
+  }
+  const strictMatches = [...body.matchAll(PIN_MARKER_STRICT_RE)];
+  if (strictMatches.length !== 1) {
+    return { status: 'invalid', reason: 'malformed' };
+  }
+  const [, version, inputKey, jarSha256] = strictMatches[0];
+  if (!isExactSemver(version)) {
+    return { status: 'invalid', reason: 'malformed' };
+  }
+  return {
+    status: 'valid',
+    marker: { version, inputKey, jarSha256 },
+  };
+}
+
 export function parseRuntimePinMarker(body, expectedVersion) {
-  if (typeof body !== 'string' || !isExactSemver(expectedVersion)) {
+  if (!isExactSemver(expectedVersion)) {
     return null;
   }
-  const pattern =
-    /<!--\s*qwen-managed-runtime-pin:\s*version=([^\s]+)\s+input-key=([0-9a-f]{64})\s+jar-sha256=([0-9a-f]{64})\s*-->/g;
-  const matches = [...body.matchAll(pattern)];
-  if (matches.length !== 1) return null;
-  const [, version, inputKey, jarSha256] = matches[0];
-  if (version !== expectedVersion) return null;
-  return { version, inputKey, jarSha256 };
+  const inspected = inspectRuntimePinMarker(body);
+  if (inspected.status !== 'valid') return null;
+  if (inspected.marker.version !== expectedVersion) return null;
+  return inspected.marker;
 }
 
 export function assertUnpinnedRuntimeManifest({ manifestPath }) {
@@ -135,10 +161,14 @@ export function isCandidateVersionAllowedForChannel(
   npmTag,
 ) {
   if (!isExactSemver(candidateVersion)) return false;
-  const isStable = !candidatePrerelease && !candidateVersion.includes('-');
+  const dashIndex = candidateVersion.indexOf('-');
+  const prereleasePart =
+    dashIndex === -1 ? '' : candidateVersion.slice(dashIndex + 1);
+  const isStable = !candidatePrerelease && dashIndex === -1;
   const isPreview =
-    candidateVersion.includes('-preview.') ||
-    candidateVersion.endsWith('-preview');
+    prereleasePart === 'preview' || prereleasePart.startsWith('preview.');
+  const isNightly =
+    prereleasePart === 'nightly' || prereleasePart.startsWith('nightly.');
   if (npmTag === 'latest') {
     return isStable;
   }
@@ -146,7 +176,7 @@ export function isCandidateVersionAllowedForChannel(
     return isStable || isPreview;
   }
   if (npmTag === 'nightly') {
-    return true;
+    return isStable || isPreview || isNightly;
   }
   return false;
 }
@@ -722,16 +752,17 @@ export async function resolveReusableManagedRuntime({
 
   // Best-effort resume guard when the caller token can see drafts. GitHub hides
   // draft releases from read-only tokens, so publish also enforces authoritative
-  // draft-JAR guards with contents:write before pinning and before
+  // draft pin-consistency guards with contents:write before pinning and before
   // stage-github-release-draft deletes any stale draft.
+  let lockedReusePin = null;
   if (releaseTag && releaseVersion) {
     const currentJar = runtimeAssetName(releaseVersion);
     const currentSha = `${currentJar}.sha256`;
-    const draftWithJar = releases.find(
+    const tagDrafts = releases.filter(
+      (r) => r && r.draft === true && r.tag_name === releaseTag,
+    );
+    const draftWithJar = tagDrafts.find(
       (r) =>
-        r &&
-        r.draft === true &&
-        r.tag_name === releaseTag &&
         Array.isArray(r.assets) &&
         r.assets.some(
           (a) => a && (a.name === currentJar || a.name === currentSha),
@@ -742,6 +773,38 @@ export async function resolveReusableManagedRuntime({
         `Existing draft release for ${releaseTag} already carries ${currentJar}; keeping fresh-build mode for resume safety.`,
       );
       return null;
+    }
+    const draftMarkers = [];
+    for (const draft of tagDrafts) {
+      const inspected = inspectRuntimePinMarker(draft.body ?? '');
+      if (inspected.status === 'invalid') {
+        logger(
+          `Existing draft release for ${releaseTag} has an invalid runtime pin marker (${inspected.reason}); skipping reuse for resume safety.`,
+        );
+        return null;
+      }
+      if (inspected.status === 'valid') {
+        draftMarkers.push(inspected.marker);
+      }
+    }
+    if (draftMarkers.length > 0) {
+      const first = draftMarkers[0];
+      const hasConflict = draftMarkers.some(
+        (m) =>
+          m.version === releaseVersion ||
+          m.version !== first.version ||
+          m.jarSha256 !== first.jarSha256,
+      );
+      if (hasConflict) {
+        logger(
+          `Existing draft release(s) for ${releaseTag} carry a non-reusable or conflicting runtime pin; skipping reuse for resume safety.`,
+        );
+        return null;
+      }
+      lockedReusePin = { version: first.version, jarSha256: first.jarSha256 };
+      logger(
+        `Existing draft release for ${releaseTag} pins reused Managed runtime ${lockedReusePin.version} (${lockedReusePin.jarSha256}); locking candidate selection to that exact pin.`,
+      );
     }
   }
 
@@ -757,6 +820,9 @@ export async function resolveReusableManagedRuntime({
     }
     if (!release.tag_name.startsWith('v')) continue;
     const candidateVersion = release.tag_name.slice(1);
+    if (lockedReusePin && candidateVersion !== lockedReusePin.version) {
+      continue;
+    }
     if (
       !isCandidateVersionAllowedForChannel(
         candidateVersion,
@@ -792,6 +858,9 @@ export async function resolveReusableManagedRuntime({
     inspected += 1;
     const marker = parseRuntimePinMarker(release.body, candidateVersion);
     if (!marker || marker.inputKey !== target.key) {
+      continue;
+    }
+    if (lockedReusePin && marker.jarSha256 !== lockedReusePin.jarSha256) {
       continue;
     }
 
@@ -848,7 +917,6 @@ export async function resolveReusableManagedRuntime({
       runtimeVersion: candidateVersion,
       serverSha256: candidateSha,
       assetSize: jarAsset.size,
-      sourceTag: release.tag_name,
       inputKey: target.key,
     };
   }
@@ -859,10 +927,153 @@ export async function resolveReusableManagedRuntime({
   return null;
 }
 
+export function assertDraftsCompatibleWithRuntimePin({
+  drafts,
+  releaseTag,
+  releaseVersion,
+  expectedRuntimeVersion = '',
+  expectedServerSha256 = '',
+}) {
+  if (!Array.isArray(drafts)) {
+    throw new Error(
+      'Draft compatibility check requires an array of release objects.',
+    );
+  }
+  if (typeof releaseTag !== 'string' || releaseTag.length === 0) {
+    throw new Error('A non-empty releaseTag is required.');
+  }
+  if (!isExactSemver(releaseVersion)) {
+    throw new Error(`Invalid releaseVersion '${releaseVersion}'.`);
+  }
+  const hasExpectedVersion =
+    typeof expectedRuntimeVersion === 'string' &&
+    expectedRuntimeVersion.length > 0;
+  const hasExpectedSha =
+    typeof expectedServerSha256 === 'string' && expectedServerSha256.length > 0;
+  if (hasExpectedVersion !== hasExpectedSha) {
+    throw new Error(
+      'expectedRuntimeVersion and expectedServerSha256 must either both be provided or both be empty.',
+    );
+  }
+  if (hasExpectedVersion) {
+    if (!isExactSemver(expectedRuntimeVersion)) {
+      throw new Error(
+        `Invalid expectedRuntimeVersion '${expectedRuntimeVersion}'.`,
+      );
+    }
+    if (!isSha256Hex(expectedServerSha256)) {
+      throw new Error(
+        `Invalid expectedServerSha256 '${expectedServerSha256}'.`,
+      );
+    }
+  }
+
+  const currentJar = runtimeAssetName(releaseVersion);
+  const currentSha = `${currentJar}.sha256`;
+  const isFreshMode =
+    hasExpectedVersion && expectedRuntimeVersion === releaseVersion;
+  const isReuseMode =
+    hasExpectedVersion && expectedRuntimeVersion !== releaseVersion;
+
+  const matchingDrafts = drafts.filter(
+    (r) => r && r.draft === true && r.tag_name === releaseTag,
+  );
+  for (const draft of matchingDrafts) {
+    const draftId = draft.id ?? '<unknown>';
+    const assets = Array.isArray(draft.assets) ? draft.assets : [];
+    const jarAsset = assets.find((a) => a && a.name === currentJar);
+    const shaAsset = assets.find((a) => a && a.name === currentSha);
+    const hasCurrentRuntimeAssets = Boolean(jarAsset || shaAsset);
+    const inspected = inspectRuntimePinMarker(draft.body ?? '');
+
+    if (inspected.status === 'invalid') {
+      throw new Error(
+        `Existing draft GitHub Release ${draftId} for ${releaseTag} has an invalid Managed runtime pin marker (${inspected.reason}); preserving the draft instead of deleting. Inspect or remove the draft manually before retrying.`,
+      );
+    }
+
+    if (inspected.status === 'valid') {
+      const { version: draftVersion, jarSha256: draftSha } = inspected.marker;
+      if (!hasExpectedVersion) {
+        throw new Error(
+          `Existing draft GitHub Release ${draftId} for ${releaseTag} already pins Managed runtime ${draftVersion} (sha256=${draftSha}), while this run has no Managed runtime pin; preserving the draft instead of deleting.`,
+        );
+      }
+      if (
+        draftVersion !== expectedRuntimeVersion ||
+        draftSha !== expectedServerSha256
+      ) {
+        if (draftVersion === releaseVersion && isReuseMode) {
+          throw new Error(
+            `Existing draft GitHub Release ${draftId} for ${releaseTag} already pins fresh Managed runtime ${draftVersion} (sha256=${draftSha}); refusing to reuse ${expectedRuntimeVersion} (${expectedServerSha256}) and preserving the draft instead of deleting. Retry with force_rebuild_managed_runtime=true only if the rebuild matches ${draftSha}, or inspect/publish the existing draft manually.`,
+          );
+        }
+        if (draftVersion === releaseVersion && isFreshMode) {
+          throw new Error(
+            `Existing draft GitHub Release ${draftId} for ${releaseTag} already pins Managed runtime ${draftVersion} (sha256=${draftSha}), which differs from this rebuild (${expectedServerSha256}); preserving the draft instead of deleting so already-published npm packages are not broken. If npm was already published, publish the existing verified draft or cut a new version; otherwise remove the draft manually before retrying.`,
+          );
+        }
+        throw new Error(
+          `Existing draft GitHub Release ${draftId} for ${releaseTag} already pins reused Managed runtime ${draftVersion} (sha256=${draftSha}), which differs from this run's ${expectedRuntimeVersion} (sha256=${expectedServerSha256}); preserving the draft instead of deleting so npm and GitHub release pins cannot diverge.`,
+        );
+      }
+    }
+
+    if (hasCurrentRuntimeAssets) {
+      const assetNames = [jarAsset, shaAsset]
+        .filter(Boolean)
+        .map((a) => a.name)
+        .join(', ');
+      if (!isFreshMode) {
+        throw new Error(
+          `Existing draft GitHub Release ${draftId} for ${releaseTag} already carries ${assetNames}; refusing to reuse an older Managed runtime for this release and preserving the draft instead of deleting. Retry with force_rebuild_managed_runtime=true to publish a fresh runtime.`,
+        );
+      }
+      if (
+        jarAsset &&
+        typeof jarAsset.digest === 'string' &&
+        jarAsset.digest.length > 0 &&
+        jarAsset.digest !== `sha256:${expectedServerSha256}`
+      ) {
+        throw new Error(
+          `Existing draft GitHub Release ${draftId} for ${releaseTag} carries ${currentJar} with digest '${jarAsset.digest}', which differs from this rebuild ('sha256:${expectedServerSha256}'); preserving the draft instead of deleting.`,
+        );
+      }
+      if (
+        shaAsset &&
+        typeof shaAsset.digest === 'string' &&
+        shaAsset.digest.length > 0
+      ) {
+        const expectedShaFileDigest = sha256Text(
+          `${expectedServerSha256}  ${currentJar}\n`,
+        );
+        if (shaAsset.digest !== `sha256:${expectedShaFileDigest}`) {
+          throw new Error(
+            `Existing draft GitHub Release ${draftId} for ${releaseTag} carries ${currentSha} with digest '${shaAsset.digest}', which differs from this rebuild; preserving the draft instead of deleting.`,
+          );
+        }
+      }
+      if (
+        inspected.status === 'absent' &&
+        (!jarAsset ||
+          typeof jarAsset.digest !== 'string' ||
+          jarAsset.digest !== `sha256:${expectedServerSha256}`)
+      ) {
+        throw new Error(
+          `Existing draft GitHub Release ${draftId} for ${releaseTag} carries ${assetNames} without a verified SHA-256 matching this rebuild (${expectedServerSha256}); preserving the draft instead of deleting so already-published npm packages are not broken.`,
+        );
+      }
+    }
+  }
+  return { checked: true, matchedDraftCount: matchingDrafts.length };
+}
+
 export async function assertNoDraftRuntimeConflict({
   repo,
   releaseTag,
   releaseVersion,
+  expectedRuntimeVersion = '',
+  expectedServerSha256 = '',
   githubToken,
   githubApiUrl = 'https://api.github.com',
   fetchImpl = fetch,
@@ -916,27 +1127,13 @@ export async function assertNoDraftRuntimeConflict({
       'Failed to parse releases response for draft conflict check: expected an array.',
     );
   }
-  const currentJar = runtimeAssetName(releaseVersion);
-  const currentSha = `${currentJar}.sha256`;
-  const conflict = releases.find(
-    (r) =>
-      r &&
-      r.draft === true &&
-      r.tag_name === releaseTag &&
-      Array.isArray(r.assets) &&
-      r.assets.some(
-        (a) => a && (a.name === currentJar || a.name === currentSha),
-      ),
-  );
-  if (conflict) {
-    const assetNames = conflict.assets
-      .filter((a) => a && (a.name === currentJar || a.name === currentSha))
-      .map((a) => a.name)
-      .join(', ');
-    throw new Error(
-      `Existing draft GitHub Release ${conflict.id ?? '<unknown>'} for ${releaseTag} already carries ${assetNames}; refusing to reuse an older Managed runtime for this release. Preserve the draft and retry with force_rebuild_managed_runtime=true.`,
-    );
-  }
+  assertDraftsCompatibleWithRuntimePin({
+    drafts: releases,
+    releaseTag,
+    releaseVersion,
+    expectedRuntimeVersion,
+    expectedServerSha256,
+  });
   return { checked: true };
 }
 
@@ -1154,13 +1351,13 @@ async function runCli(argv) {
           `managed_runtime_reuse_version=${result.runtimeVersion}`,
           `managed_runtime_reuse_sha256=${result.serverSha256}`,
           `managed_runtime_reuse_size=${result.assetSize}`,
-          `managed_runtime_reuse_tag=${result.sourceTag}`,
+          `managed_runtime_reuse_input_key=${result.inputKey}`,
         ]
       : [
           'managed_runtime_reuse_version=',
           'managed_runtime_reuse_sha256=',
           'managed_runtime_reuse_size=',
-          'managed_runtime_reuse_tag=',
+          'managed_runtime_reuse_input_key=',
         ];
     if (flags['github-output']) {
       writeFileSync(flags['github-output'], `${outputs.join('\n')}\n`, {
@@ -1173,11 +1370,21 @@ async function runCli(argv) {
   }
 
   if (command === 'pin-manifest') {
-    if (flags['reuse-runtime-version']) {
+    if (
+      flags['reuse-runtime-version'] &&
+      flags['reuse-runtime-version'] !== flags['runtime-version']
+    ) {
+      throw new Error(
+        `Conflicting --reuse-runtime-version '${flags['reuse-runtime-version']}' and --runtime-version '${flags['runtime-version'] ?? ''}'.`,
+      );
+    }
+    if (flags['check-draft-pin'] === 'true' || flags['reuse-runtime-version']) {
       await assertNoDraftRuntimeConflict({
         repo: flags.repo ?? process.env.GITHUB_REPOSITORY ?? '',
         releaseTag: flags['release-tag'] ?? '',
         releaseVersion: flags['release-version'] ?? '',
+        expectedRuntimeVersion: flags['runtime-version'] ?? '',
+        expectedServerSha256: flags['server-sha256'] ?? '',
         githubToken: process.env.GITHUB_TOKEN ?? '',
         githubApiUrl:
           flags['github-api-url'] ??
@@ -1201,6 +1408,41 @@ async function runCli(argv) {
         `Skipped pinning ${manifestPath} (${result.reason}).\n`,
       );
     }
+    return;
+  }
+
+  if (command === 'check-draft-pin') {
+    const raw = readFileSync(0, 'utf8');
+    let drafts;
+    try {
+      drafts = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(
+        `Invalid JSON drafts payload on stdin: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    assertDraftsCompatibleWithRuntimePin({
+      drafts,
+      releaseTag: flags['release-tag'] ?? '',
+      releaseVersion: flags['release-version'] ?? '',
+      expectedRuntimeVersion: flags['expected-runtime-version'] ?? '',
+      expectedServerSha256: flags['expected-server-sha256'] ?? '',
+    });
+    return;
+  }
+
+  if (command === 'pin-marker') {
+    const marker = buildRuntimePinMarker({
+      version: flags.version ?? '',
+      inputKey: flags['input-key'] ?? '',
+      jarSha256: flags['jar-sha256'] ?? '',
+    });
+    process.stdout.write(`${marker}\n`);
+    return;
+  }
+
+  if (command === 'max-jar-bytes') {
+    process.stdout.write(`${MAX_INSTALLABLE_JAR_BYTES}\n`);
     return;
   }
 
@@ -1289,12 +1531,13 @@ async function runCli(argv) {
   }
 
   throw new Error(
-    `Unknown command '${command ?? ''}'. Expected resolve-reuse | pin-manifest | compute-input-key | assert-unpinned | verify-pinned-bundle | verify-reused-channels.`,
+    `Unknown command '${command ?? ''}'. Expected resolve-reuse | pin-manifest | check-draft-pin | pin-marker | max-jar-bytes | compute-input-key | assert-unpinned | verify-pinned-bundle | verify-reused-channels.`,
   );
 }
 
 const isEntrypoint =
-  process.argv[1] &&
+  Boolean(process.argv[1]) &&
+  existsSync(process.argv[1]) &&
   realpathSync(fileURLToPath(import.meta.url)) ===
     realpathSync(path.resolve(process.argv[1]));
 

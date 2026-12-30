@@ -27,11 +27,27 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
 });
 
 beforeEach(() => {
+  const modelProviders = {
+    openai: [
+      {
+        id: 'qwen3-coder-flash',
+        name: 'Qwen3 Coder Flash',
+        baseUrl: 'https://models.example/v1',
+      },
+      { id: 'qwen-plus', name: 'Qwen Plus' },
+      { id: 'qwen-turbo', name: 'Qwen Turbo' },
+    ],
+  };
+  const userSettings = { modelProviders };
   vi.mocked(loadSettings).mockReturnValue({
-    merged: {},
-    user: { settings: {} },
-    workspace: { settings: {} },
-    forScope: vi.fn().mockReturnValue({ settings: {} }),
+    merged: userSettings,
+    user: { settings: userSettings, originalSettings: userSettings },
+    workspace: { settings: {}, originalSettings: {} },
+    forScope: vi.fn((scope: SettingScope) =>
+      scope === SettingScope.User
+        ? { settings: userSettings, originalSettings: userSettings }
+        : { settings: {}, originalSettings: {} },
+    ),
   } as never);
 });
 

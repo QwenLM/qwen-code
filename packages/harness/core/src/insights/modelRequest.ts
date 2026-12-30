@@ -28,7 +28,7 @@ import {
   snapshotCustomContext,
 } from '../utils/sessionIdContext.js';
 import { SessionIdInvariantError } from '../utils/sessionIdInvariantError.js';
-import { getClientMetadata } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 
 interface InsightRequest {
   sessionId: string;

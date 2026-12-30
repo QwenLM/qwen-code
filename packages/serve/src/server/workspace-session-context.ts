@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import type { Response } from 'express';
 import {
+  listHistoryAttachments,
+  readHistoryAttachment,
   SessionAttachmentStore,
   type SessionAttachmentReference,
 } from '@qwen-code/acp-bridge/sessionAttachments';
@@ -16,8 +19,10 @@ import {
   SessionNotFoundError,
   SessionConflictError,
 } from '../acp-session-bridge.js';
+import { isAcpMethodNotFoundError } from './acp-method-not-found.js';
 import { sessionAttachmentsRoots } from '../session-attachments-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 
 export type WorkspaceSessionReadOp =
@@ -56,7 +61,7 @@ export interface WorkspaceSessionAttachmentData {
 }
 
 async function requireOwnedPersistedSessionId(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
 ): Promise<string> {
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -67,13 +72,37 @@ async function requireOwnedPersistedSessionId(
 }
 
 export async function readWorkspaceSessionContext(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
 ): Promise<WorkspaceSessionContext> {
-  if (live) {
-    const context = await runtime.bridge.getSessionContextStatus(sessionId);
-    return { ...context, source: 'live' };
+  if (live && 'bridge' in runtime) {
+    try {
+      const context = await runtime.bridge.getSessionContextStatus(sessionId);
+      return { ...context, source: 'live' };
+    } catch (err) {
+      if (!isAcpMethodNotFoundError(err)) throw err;
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const persisted = await service.readPersistedSessionContext(sessionId);
+      if (persisted === 'conflict') throw new SessionConflictError(sessionId);
+      if (persisted) {
+        return {
+          v: 1,
+          source: 'persisted',
+          sessionId,
+          workspaceCwd: runtime.workspaceCwd,
+          persisted,
+        };
+      }
+      return {
+        v: 1,
+        source: 'live',
+        sessionId,
+        workspaceCwd: runtime.workspaceCwd,
+        state: { configOptions: [] },
+        unavailable: true,
+      };
+    }
   }
   const service = createWorkspaceRuntimeSessionService(runtime);
   const persisted = await service.readPersistedSessionContext(sessionId);
@@ -89,13 +118,27 @@ export async function readWorkspaceSessionContext(
 }
 
 export async function readWorkspaceSessionGoal(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
 ): Promise<WorkspaceSessionGoal> {
-  if (live) {
-    const goal = await runtime.bridge.getSessionGoal(sessionId);
-    return { source: 'live', snapshot: goal.snapshot };
+  if (live && 'bridge' in runtime) {
+    try {
+      const goal = await runtime.bridge.getSessionGoal(sessionId);
+      return { source: 'live', snapshot: goal.snapshot };
+    } catch (err) {
+      if (!isAcpMethodNotFoundError(err)) throw err;
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const persisted = await service.readPersistedSessionGoal(sessionId);
+      if (persisted === 'conflict') throw new SessionConflictError(sessionId);
+      if (persisted) {
+        return { source: 'persisted', snapshot: persisted };
+      }
+      return {
+        source: 'live',
+        snapshot: { v: 2, goal: null, activity: 'idle' },
+      };
+    }
   }
   const service = createWorkspaceRuntimeSessionService(runtime);
   const persisted = await service.readPersistedSessionGoal(sessionId);
@@ -168,7 +211,7 @@ export async function readWorkspaceSessionAttachment(
 
 export async function readWorkspaceSessionResource(
   operation: WorkspaceSessionReadOp,
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
   attachmentId?: string,
@@ -178,6 +221,34 @@ export async function readWorkspaceSessionResource(
   }
   if (operation === 'goal') {
     return readWorkspaceSessionGoal(runtime, sessionId, live);
+  }
+  if (!('bridge' in runtime)) {
+    const storedId = await requireOwnedPersistedSessionId(runtime, sessionId);
+    const base = runtime.sessionRuntimeBaseDir;
+    const { root, fallback } = sessionAttachmentsRoots(
+      runtime.workspaceCwd,
+      base,
+    );
+    const primary = {
+      root,
+      anchor: fallback ? path.dirname(path.dirname(root)) : base,
+    };
+    const legacy = fallback ? { root: fallback, anchor: base } : undefined;
+    const ids = [sessionId, storedId];
+    if (operation === 'attachments') {
+      return {
+        source: 'persisted',
+        attachments: await listHistoryAttachments(primary, ids, legacy),
+      };
+    }
+    return {
+      attachment: await readHistoryAttachment(
+        primary,
+        ids,
+        attachmentId!,
+        legacy,
+      ),
+    };
   }
   if (operation === 'attachments') {
     return listWorkspaceSessionAttachments(runtime, sessionId, live);

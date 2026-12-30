@@ -13,12 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'node:os';
 import {
-  deriveApprovalModeConfig,
+  createAgentRulesGetter,
   deriveConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
+import type { Config } from '../../config/config.js';
 import {
   createWorkflowSandbox,
   debugLogger,
@@ -977,7 +978,11 @@ async function runSingleDispatch(
       // deliver its answer via user message instead of the script's read.
       refuseSubagentTools === true
         ? { tools: [], disallowedTools: [] }
-        : { tools: ['*'], disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS },
+        : {
+            tools: ['*'],
+            disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS,
+            getConditionalRulesRegistry: createAgentRulesGetter(config),
+          },
       // P-stall: the stall-watchdog emitter observes reasoning-loop events
       // (round/tool/usage) to detect a hang and abort `attemptSignal`.
       emitter,
@@ -2205,9 +2210,14 @@ async function createSchemaConfigOverride(
   // (which may itself be a wrapper; the chain bottoms out at the
   // root Config).
   installSessionWorkflowRevisionWriteThrough(override, base);
+  // The subagent may rebuild again for its own skills or MCP servers.
+  // Keep that config as the receiver and bind this dispatch's schema each time.
+  override.createToolRegistry = async function (this: Config, ...args) {
+    const registry = await base.createToolRegistry.call(this, ...args);
+    registry.registerTool(new SyntheticOutputTool(schema, validate));
+    return registry;
+  };
   await rebuildToolRegistryOnOverride(override, base);
-  const registry = override.getToolRegistry();
-  registry.registerTool(new SyntheticOutputTool(schema, validate));
   return override;
 }
 

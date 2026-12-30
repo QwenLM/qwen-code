@@ -26,6 +26,20 @@ import { WorkspaceTrustGrantIneffectiveError } from '../workspace-service/types.
 import { toRpcError } from './dispatch.js';
 import { RPC } from './json-rpc.js';
 
+describe('session close errors', () => {
+  it('maps SessionBusyError to 409 session_busy', () => {
+    expect(
+      toRpcError(
+        Object.assign(new Error('busy'), { name: 'SessionBusyError' }),
+      ),
+    ).toEqual({
+      code: RPC.INTERNAL_ERROR,
+      message: 'busy',
+      data: { errorKind: 'session_busy', httpStatus: 409 },
+    });
+  });
+});
+
 describe('startup errors across bundle boundaries', () => {
   it.each([
     ['invalid_startup_config', 400, RPC.INVALID_PARAMS],

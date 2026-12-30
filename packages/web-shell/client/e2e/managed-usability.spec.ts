@@ -252,7 +252,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('abandoning an unconfirmed first input warns about execution and refreshes Sessions @smoke', async ({
+test('abandoning an unconfirmed first input warns about execution and refreshes Sessions', async ({
   page,
 }) => {
   let admitted: JavaAgentSession | undefined;

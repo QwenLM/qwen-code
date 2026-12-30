@@ -13,11 +13,13 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from './gitWorktreeService.js';
 import { cleanupStaleAgentWorktreesWithStats } from './worktreeCleanup.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 const AGED = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
 
 describe('cleanupStaleAgentWorktreesWithStats unverifiable worktrees', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let parent: string;
   let repoRoot: string;

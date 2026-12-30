@@ -21,11 +21,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import {
+  AOT_INTEGRITY,
+  AOT_PGO_TARGETS,
   OPENTUI_COMMON_ASSETS,
+  buildBunCompileArgs,
   copyOpenTuiAddon,
   pruneAotCliOnlyChunks,
+  recordAotOrderFiles,
   shouldCopyDistEntryForTarget,
   standaloneArchiveName,
+  validateAotOrderFile,
   writeManifest,
 } from '../create-standalone-package.js';
 import { OPENTUI_COMMON_ASSETS as PACKAGE_OPENTUI_COMMON_ASSETS } from '../opentui-package-assets.js';
@@ -61,6 +66,32 @@ it('keeps the AOT archive separate from both existing channels', () => {
   expect(standaloneArchiveName('linux-x64', 'bun', true)).toBe(
     'qwen-code-linux-x64-bun-aot-preview.tar.gz',
   );
+  expect(standaloneArchiveName('linux-arm64')).toBe(
+    'qwen-code-linux-arm64.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun')).toBe(
+    'qwen-code-linux-arm64-opentui-preview.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun', true)).toBe(
+    'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+  );
+});
+
+it('pins sha512 integrity digests for linux-x64, linux-arm64, and darwin-arm64 AOT tarballs', () => {
+  expect([...AOT_INTEGRITY.entries()]).toEqual([
+    [
+      'linux-x64',
+      'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
+    ],
+    [
+      'linux-arm64',
+      '2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==',
+    ],
+    [
+      'darwin-arm64',
+      '4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==',
+    ],
+  ]);
 });
 
 it('rejects unsupported AOT targets before unpacking a runtime', () => {
@@ -106,7 +137,6 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
-
 it('keeps OPENTUI_COMMON_ASSETS in sync with opentui-package-assets.js', () => {
   expect(OPENTUI_COMMON_ASSETS).toEqual(PACKAGE_OPENTUI_COMMON_ASSETS);
 });
@@ -291,6 +321,12 @@ it('omits macOS Seatbelt sandbox profiles on non-darwin targets only', () => {
   ).toBe(false);
   expect(
     shouldCopyDistEntryForTarget(
+      'sandbox-macos-permissive-open.sb',
+      'linux-arm64',
+    ),
+  ).toBe(false);
+  expect(
+    shouldCopyDistEntryForTarget(
       'sandbox-macos-restrictive-closed.sb',
       'win-x64',
     ),
@@ -303,3 +339,192 @@ it('omits macOS Seatbelt sandbox profiles on non-darwin targets only', () => {
   ).toBe(true);
   expect(shouldCopyDistEntryForTarget('cli.js', 'linux-x64')).toBe(true);
 });
+
+it('pins autoload-disable flags and wires --aot-record-order / --aot-order into bun compile args', () => {
+  expect([...AOT_PGO_TARGETS]).toEqual(['linux-x64', 'linux-arm64']);
+  expect(
+    buildBunCompileArgs({
+      cliEntry: '/tmp/lib/cli.js',
+      executable: '/tmp/lib/qwen-aot',
+    }),
+  ).toEqual([
+    'compile',
+    '--no-script',
+    '--no-compile-autoload-dotenv',
+    '--no-compile-autoload-bunfig',
+    '/tmp/lib/cli.js',
+    '--outfile',
+    '/tmp/lib/qwen-aot',
+  ]);
+  expect(
+    buildBunCompileArgs({
+      cliEntry: '/tmp/lib/cli.js',
+      executable: '/tmp/lib/qwen-aot',
+      recordOrder: true,
+    }),
+  ).toEqual([
+    'compile',
+    '--no-script',
+    '--no-compile-autoload-dotenv',
+    '--no-compile-autoload-bunfig',
+    '--aot-record-order',
+    '/tmp/lib/cli.js',
+    '--outfile',
+    '/tmp/lib/qwen-aot',
+  ]);
+  expect(
+    buildBunCompileArgs({
+      cliEntry: '/tmp/lib/cli.js',
+      executable: '/tmp/lib/qwen-aot',
+      orderFiles: ['/tmp/acp.order', '/tmp/headless.order'],
+    }),
+  ).toEqual([
+    'compile',
+    '--no-script',
+    '--no-compile-autoload-dotenv',
+    '--no-compile-autoload-bunfig',
+    '--aot-order',
+    '/tmp/acp.order',
+    '--aot-order',
+    '/tmp/headless.order',
+    '/tmp/lib/cli.js',
+    '--outfile',
+    '/tmp/lib/qwen-aot',
+  ]);
+});
+
+it('validates AOT order files and rejects invalid --aot-pgo / --aot-order combinations before unpacking', () => {
+  const dir = makeTempDir('qwen-aot-order-');
+  const validOrder = writeFixture(
+    dir,
+    'valid.order',
+    'aot-order v1\nE lib/cli.js\n',
+  );
+  expect(validateAotOrderFile(validOrder)).toBe(validOrder);
+
+  const badOrder = writeFixture(dir, 'bad.order', 'not-an-order-file\n');
+  expect(() => validateAotOrderFile(badOrder)).toThrow(/unexpected header/i);
+  const emptyOrder = writeFixture(dir, 'empty.order', '');
+  expect(() => validateAotOrderFile(emptyOrder)).toThrow(/non-empty/i);
+  expect(() => validateAotOrderFile(path.join(dir, 'missing.order'))).toThrow(
+    /not found/i,
+  );
+
+  const script = fileURLToPath(
+    new URL('../create-standalone-package.js', import.meta.url),
+  );
+  const runCli = (extraArgs) =>
+    spawnSync(process.execPath, [script, ...extraArgs], { encoding: 'utf8' });
+
+  const withoutBunAot = runCli([
+    '--runtime',
+    'bun',
+    '--target',
+    'linux-x64',
+    '--node-archive',
+    script,
+    '--aot-pgo',
+  ]);
+  expect(withoutBunAot.status).toBe(1);
+  expect(withoutBunAot.stderr).toContain(
+    '--aot-pgo and --aot-order require --bun-aot',
+  );
+
+  const combined = runCli([
+    '--runtime',
+    'bun',
+    '--bun-aot',
+    '--target',
+    'linux-x64',
+    '--node-archive',
+    script,
+    '--aot-pgo',
+    '--aot-order',
+    validOrder,
+  ]);
+  expect(combined.status).toBe(1);
+  expect(combined.stderr).toContain(
+    '--aot-pgo and --aot-order cannot be combined',
+  );
+
+  const darwinPgo = runCli([
+    '--runtime',
+    'bun',
+    '--bun-aot',
+    '--target',
+    'darwin-arm64',
+    '--node-archive',
+    script,
+    '--aot-pgo',
+  ]);
+  expect(darwinPgo.status).toBe(1);
+  expect(darwinPgo.stderr).toContain(
+    '--aot-pgo is only supported on Linux AOT targets',
+  );
+});
+
+it.skipIf(process.platform === 'win32')(
+  'records both ACP and headless AOT order files asynchronously against its loopback stub',
+  async () => {
+    const dir = makeTempDir('qwen-aot-pgo-record-');
+    const fakeCli = writeFixture(
+      dir,
+      'fake-cli',
+      `#!${process.execPath}
+import fs from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const baseUrl = process.env.OPENAI_BASE_URL;
+const outFile = process.env.BUN_AOT_ORDER_OUT;
+if (!baseUrl || !outFile) process.exit(2);
+
+if (process.argv.includes('--acp')) {
+  const rl = createInterface({ input: process.stdin });
+  for await (const line of rl) {
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+    } else if (msg.method === 'session/new') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1' } }) + '\\n');
+    } else if (msg.method === 'session/prompt') {
+      const resp = await fetch(baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'pgo-model', stream: true, messages: [{ role: 'user', content: 'ping' }] }),
+      });
+      if (!resp.ok) process.exit(3);
+      await resp.text();
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+    }
+  }
+  fs.writeFileSync(outFile, 'aot-order v1\\nE lib/cli.js\\n');
+  process.exit(0);
+}
+
+if (process.argv.includes('-p')) {
+  const resp = await fetch(baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'pgo-model', stream: false, messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  if (!resp.ok) process.exit(4);
+  const data = await resp.json();
+  if (data.choices?.[0]?.message?.content !== 'OK') process.exit(5);
+  fs.writeFileSync(outFile, 'aot-order v1\\nE lib/cli.js\\n');
+  process.exit(0);
+}
+process.exit(6);
+`,
+      true,
+    );
+
+    const orderFiles = await recordAotOrderFiles({
+      cliBin: fakeCli,
+      tempRoot: dir,
+    });
+    expect(orderFiles).toHaveLength(2);
+    for (const file of orderFiles) {
+      expect(readFileSync(file, 'utf8')).toContain('aot-order v1');
+    }
+  },
+);

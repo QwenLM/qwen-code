@@ -79,7 +79,7 @@ import {
   ExtensionRefreshState,
 } from '../../config/extension-refresh-state.js';
 import {
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
   isBtwCommand,
   isPrivateBuiltinSlashCommand,
   SLASH_COMMANDS_SKIP_RECORDING,
@@ -125,6 +125,7 @@ function serializeHistoryItemForRecording(
 
 const SLASH_COMMAND_ROOTS_HIDE_INVOCATION = new Set([
   'auth',
+  'artifacts',
   'diff',
   'editor',
   'help',
@@ -220,6 +221,7 @@ export interface SlashCommandProcessorActions {
   openHooksDialog: () => void;
   openStatsDialog: () => void;
   openRewindSelector: (origin?: 'slash-command') => void;
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
@@ -912,7 +914,7 @@ export const useSlashCommandProcessor = (
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      if (trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)) {
+      if (trimmed.startsWith('/') && isSlashLedPlainText(trimmed)) {
         return false;
       }
 
@@ -1490,6 +1492,9 @@ export const useSlashCommandProcessor = (
                           ? 'slash-command'
                           : undefined,
                       );
+                      return { type: 'handled' };
+                    case 'artifacts':
+                      actions.openArtifactsDialog();
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();

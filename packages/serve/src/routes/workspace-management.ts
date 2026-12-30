@@ -9,25 +9,38 @@ import {
   type WorkspaceRemovalActivity,
 } from '../workspace-activity.js';
 import { prepareSshWorkspace } from '../support/serve/ssh-workspace-store.js';
+import {
+  evaluateDaemonWorkspaceTrust,
+  readDaemonTrustPolicySnapshot,
+} from '../support/config/daemon-trust-policy.js';
 import { readdir, stat } from 'node:fs/promises';
 import {
   translateAndCheckAbsoluteWorkspacePath,
   MAX_WORKSPACE_PATH_LENGTH,
 } from '@qwen-code/acp-bridge/workspacePaths';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  canonicalizePathIfPresent as canonicalizeIfPresent,
+  isReservedConversationWorkspacePath,
+} from '../serve-option-validation.js';
 import { MAX_REGISTERED_WORKSPACES } from '../workspace-inputs.js';
-import { previewDesktopProject } from '../desktop-project-proposal.js';
+import {
+  DesktopProjectProposalError,
+  previewDesktopProject,
+} from '../desktop-project-proposal.js';
 import type { BridgeOptions } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { DesktopProjectResult } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
+  WorkspaceGenerationClosedError,
   WorkspaceMemoryPathCollisionError,
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { DaemonDrainingError } from '../server/session-archive.js';
 import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
@@ -72,6 +85,12 @@ import {
   type TargetRejection,
   type WorkspaceGitCloner,
 } from '../workspace-git-clone.js';
+import {
+  createStandbyRuntimePublisher,
+  WorkspaceRegistrationRejectedError,
+} from '../standby/publish-standby-runtime.js';
+
+export { WorkspaceRegistrationRejectedError };
 
 // Upper bound on total registered workspaces (startup + dynamic). Each
 // registration allocates a full runtime (bridge, channel factory, sub-session
@@ -229,6 +248,7 @@ async function remoteErrorEnvelope(upstream: globalThis.Response): Promise<{
 }
 
 export interface WorkspaceManagementRouteDeps {
+  historyRoot?: string;
   maxRegisteredWorkspaces?: number;
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -238,6 +258,7 @@ export interface WorkspaceManagementRouteDeps {
     options: { provenance: WorkspaceRuntimeProvenance },
   ) => Promise<WorkspaceRuntime>;
   managedScratchRoot?: ManagedScratchRoot;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   validateWorkspaceRuntimeForPublication?: (
     runtime: WorkspaceRuntime,
   ) => Promise<WorkspaceRuntime>;
@@ -287,7 +308,30 @@ type WorkspaceResponse = {
   status(code: number): { json(body: Record<string, unknown>): unknown };
 };
 
+const SAFE_DESKTOP_ACTIVE_MESSAGES = new Set([
+  'The Desktop prompt is no longer active.',
+  'The Desktop runtime has changed.',
+]);
+
+class DesktopCommitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DesktopCommitError';
+  }
+}
+
+function toDesktopActiveError(err: unknown): DesktopCommitError {
+  if (
+    err instanceof WorkspaceGenerationClosedError ||
+    (err instanceof Error && SAFE_DESKTOP_ACTIVE_MESSAGES.has(err.message))
+  ) {
+    return new DesktopCommitError(err.message);
+  }
+  return new DesktopCommitError('The Desktop prompt is no longer active.');
+}
+
 export interface WorkspaceManagementHandle {
+  historyUnavailable(cwd: string): boolean;
   previewDesktopProject: NonNullable<BridgeOptions['previewDesktopProject']>;
   sealAndWait(): Promise<void>;
   hasPendingForgetClaims?(): boolean;
@@ -295,10 +339,16 @@ export interface WorkspaceManagementHandle {
   flushPersistedForgetClaims?(): Promise<void>;
   publishOwnedRuntime(
     canonicalCwd: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
     validateBeforePublication: (
       runtime: WorkspaceRuntime,
     ) => void | Promise<void>,
+  ): Promise<WorkspaceRuntime>;
+  publishStandbyBoundRuntime(
+    canonicalCwd: string,
+    prepare: () => Promise<WorkspaceRuntime>,
+    disposeUnpublished: (runtime: WorkspaceRuntime) => Promise<void>,
+    isClosing?: () => boolean,
   ): Promise<WorkspaceRuntime>;
   quarantineOwnedRuntime(runtime: WorkspaceRuntime): Promise<void>;
 }
@@ -354,44 +404,22 @@ export function registerWorkspaceManagementRoutes(
     reservedWorkspaceRoots = [],
     workspaceGitCloner,
   } = deps;
+  const registrationEvidence = (
+    runtime: WorkspaceRuntime,
+    assertReady?: () => void,
+  ): [(() => void)?, string?] => {
+    if (
+      runtime.trusted &&
+      deps.historyRoot &&
+      runtime.sessionRuntimeBaseDir === deps.historyRoot &&
+      !runtime.env?.envFileReadFailed
+    ) {
+      return [assertReady, deps.historyRoot];
+    }
+    return assertReady ? [assertReady] : [];
+  };
   const pickWorkspaceDirectory =
     pickWorkspaceDirectoryOverride ?? pickNativeDirectory;
-  const canonicalizeIfPresent = (
-    candidate: string,
-    seen: ReadonlySet<string> = new Set(),
-  ): string => {
-    const resolved = resolve(candidate);
-    let current = resolved;
-    const missing: string[] = [];
-    for (;;) {
-      try {
-        const canonical = realpathSync.native(current);
-        return missing.length === 0
-          ? canonical
-          : join(canonical, ...missing.reverse());
-      } catch {
-        try {
-          if (!seen.has(current) && lstatSync(current).isSymbolicLink()) {
-            const link = readlinkSync(current);
-            const parent = dirname(current);
-            const destination = isAbsolute(link)
-              ? link
-              : join(canonicalizeIfPresent(parent, seen), link);
-            return canonicalizeIfPresent(
-              join(destination, ...missing.reverse()),
-              new Set([...seen, current]),
-            );
-          }
-        } catch {
-          // Not a symlink (or unreadable); walk to the parent below.
-        }
-        const parent = dirname(current);
-        if (parent === current) return resolved;
-        missing.push(basename(current));
-        current = parent;
-      }
-    }
-  };
   // Case-folded containment is deliberately conservative: on a
   // case-insensitive filesystem `Documents/qwen code` is the physical
   // ancestor of `Documents/Qwen Code/Conversations`, and a clone target there
@@ -401,20 +429,10 @@ export function registerWorkspaceManagementRoutes(
     isWithinRoot(child, parent) ||
     child.toLowerCase() === parent.toLowerCase() ||
     isWithinRoot(child.toLowerCase(), parent.toLowerCase());
-  const isReservedWorkspacePath = (candidate: string): boolean => {
-    const resolvedCandidate = resolve(candidate);
-    const canonicalCandidate = canonicalizeIfPresent(candidate);
-    return reservedWorkspaceRoots.some((configuredRoot) => {
-      const resolvedRoot = resolve(configuredRoot);
-      const canonicalRoot = canonicalizeIfPresent(configuredRoot);
-      return (
-        resolvedCandidate === resolvedRoot ||
-        isWithinRoot(resolvedCandidate, resolvedRoot) ||
-        canonicalCandidate === canonicalRoot ||
-        isWithinRoot(canonicalCandidate, canonicalRoot)
-      );
-    });
-  };
+  const isReservedWorkspacePath = (candidate: string): boolean =>
+    reservedWorkspaceRoots.some((configuredRoot) =>
+      isReservedConversationWorkspacePath(candidate, configuredRoot),
+    );
   // A clone target that contains a reserved root is just as unsafe: the
   // clone's cancel/failure cleanup deletes the target recursively, and a
   // reserved root created inside it while the job runs would go with it.
@@ -574,7 +592,7 @@ export function registerWorkspaceManagementRoutes(
 
   const assertOwnedRuntimeAdmission = (
     canonical: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
   ): void => {
     if (sealed) throw new Error('Daemon is shutting down');
     if (inFlight.has(canonical)) {
@@ -624,7 +642,7 @@ export function registerWorkspaceManagementRoutes(
 
   const publishOwnedRuntime = async (
     canonicalCwd: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
     validateBeforePublication: (
       runtime: WorkspaceRuntime,
     ) => void | Promise<void>,
@@ -729,6 +747,25 @@ export function registerWorkspaceManagementRoutes(
       operationFinished();
     }
   };
+
+  const publishStandbyBoundRuntime = createStandbyRuntimePublisher({
+    isSealed: () => sealed,
+    isReservedWorkspacePath,
+    managedScratchRoot,
+    inFlight,
+    committedRemovalRuntimes,
+    canonicalizeIfPresent,
+    workspaceRegistry,
+    conflictsWithRegisteredWorkspace,
+    conflictsWithActiveClone,
+    projectedWorkspaceCount,
+    maxRegisteredWorkspaces,
+    operationStarted,
+    operationFinished,
+    retireForgottenWorkspaceClaims,
+    runtimeRemoval,
+    runWorkspaceTrustOperation,
+  });
 
   const disposedQuarantines = new WeakSet<WorkspaceRuntime>();
 
@@ -1778,6 +1815,29 @@ export function registerWorkspaceManagementRoutes(
           return;
         }
         if (alreadyPersisted) {
+          const [, root] = registrationEvidence(existingRuntime);
+          const id = workspaceRegistrationId(canonical);
+          if (
+            root &&
+            existingRuntime.workspaceId === id &&
+            persistedWorkspaces.length === 1 &&
+            persistedWorkspaces[0] === canonical &&
+            snapshot.historyBindings?.[id] === undefined &&
+            evaluateDaemonWorkspaceTrust(
+              await readDaemonTrustPolicySnapshot(),
+              canonical,
+            ).targetTrusted
+          ) {
+            await workspaceRegistrationStore!.backfillHistoryBinding(
+              canonical,
+              root,
+              () =>
+                !sealed &&
+                workspaceRegistry.getByWorkspaceCwd(canonical) ===
+                  existingRuntime &&
+                registrationEvidence(existingRuntime)[1] === root,
+            );
+          }
           attachRegistrationIds(
             existingRuntime,
             persistedWorkspaces.map(workspaceRegistrationId),
@@ -1803,6 +1863,7 @@ export function registerWorkspaceManagementRoutes(
               canonical,
               persistedDisplayName,
               maxRegisteredWorkspaces,
+              ...registrationEvidence(existingRuntime),
             );
           } catch (err) {
             if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -1909,19 +1970,46 @@ export function registerWorkspaceManagementRoutes(
     const assertDesktopReady =
       desktop &&
       (() => {
-        desktop.assertActive();
-        desktop.assertUnchanged();
-        if (sealed) throw new Error('Workspace management is shutting down.');
+        try {
+          desktop.assertActive();
+        } catch (err) {
+          throw toDesktopActiveError(err);
+        }
+        try {
+          desktop.assertUnchanged();
+        } catch (err) {
+          throw new DesktopCommitError(
+            err instanceof DesktopProjectProposalError
+              ? err.message
+              : 'The folder changed after the preview. Try again.',
+          );
+        }
+        if (sealed) {
+          throw new DesktopCommitError(
+            'Workspace management is shutting down.',
+          );
+        }
       });
     try {
       if (desktop) {
         try {
           desktop.assertActive();
+        } catch (err) {
+          res.status(409).json({
+            error: toDesktopActiveError(err).message,
+            code: 'desktop_project_commit_aborted',
+          });
+          return;
+        }
+        try {
           desktop.prepare();
-        } catch {
+        } catch (err) {
           res.status(409).json({
             error:
-              'The project folder is no longer available. Preview it again.',
+              err instanceof DesktopProjectProposalError
+                ? err.message
+                : 'The project folder is no longer available. Preview it again.',
+            code: 'desktop_project_commit_aborted',
           });
           return;
         }
@@ -1941,7 +2029,9 @@ export function registerWorkspaceManagementRoutes(
       try {
         assertDesktopReady?.();
         if (desktop && runtime.workspaceCwd !== canonical) {
-          throw new Error('The workspace moved after the project preview.');
+          throw new DesktopCommitError(
+            'The workspace moved after the project preview.',
+          );
         }
         if (persist) {
           try {
@@ -1950,7 +2040,7 @@ export function registerWorkspaceManagementRoutes(
                 canonical,
                 displayName,
                 maxRegisteredWorkspaces,
-                ...(assertDesktopReady ? ([assertDesktopReady] as const) : []),
+                ...registrationEvidence(runtime, assertDesktopReady),
               );
             } catch (err) {
               if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -1995,7 +2085,35 @@ export function registerWorkspaceManagementRoutes(
             runtime = await validateWorkspaceRuntimeForPublication(runtime);
           }
           if (desktop && runtime.workspaceCwd !== canonical) {
-            throw new Error('The workspace moved after the project preview.');
+            throw new DesktopCommitError(
+              'The workspace moved after the project preview.',
+            );
+          }
+          if (
+            workspaceRegistry.getManagedByWorkspaceCwd(runtime.workspaceCwd)
+          ) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_exists',
+              'Workspace already registered',
+            );
+          }
+          if (
+            conflictsWithRegisteredWorkspace(runtime.workspaceCwd) ||
+            conflictsWithActiveClone(runtime.workspaceCwd)
+          ) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_nested',
+              'Workspace path nests with an existing workspace',
+            );
+          }
+          if (projectedWorkspaceCount() > maxRegisteredWorkspaces) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_limit_reached',
+              'Workspace registration limit reached',
+            );
           }
           await withWorkspaceRegistrationContainment(runtime.workspaceCwd, () =>
             withWorkspaceSnapshotConsumerMutation(
@@ -2095,6 +2213,16 @@ export function registerWorkspaceManagementRoutes(
         res.status(409).json({
           error: err.message,
           code: 'workspace_memory_path_collision',
+        });
+      } else if (err instanceof WorkspaceRegistrationRejectedError) {
+        res.status(err.status).json({
+          error: err.message,
+          code: err.code,
+        });
+      } else if (err instanceof DesktopCommitError) {
+        res.status(409).json({
+          error: err.message,
+          code: 'desktop_project_commit_aborted',
         });
       } else if (persistenceFailed) {
         if (sendStoreCapacityError(res, err)) return;
@@ -2262,7 +2390,13 @@ export function registerWorkspaceManagementRoutes(
             : {}),
           primary: runtime.primary,
           trusted: runtime.trusted,
-          ...(runtimeRemoval ? { removable: runtime.removable === true } : {}),
+          ...(runtimeRemoval
+            ? {
+                removable:
+                  runtime.removable === true &&
+                  deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) !== true,
+              }
+            : {}),
         });
       } catch (err) {
         writeStderrLine(
@@ -2307,7 +2441,10 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
-      if (runtime.removable !== true) {
+      if (
+        runtime.removable !== true ||
+        deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) === true
+      ) {
         res.status(409).json({
           error:
             'This workspace runtime is pinned and cannot be removed at runtime',
@@ -2936,6 +3073,10 @@ export function registerWorkspaceManagementRoutes(
   );
 
   return {
+    historyUnavailable: (cwd) => {
+      if (sealed) throw new DaemonDrainingError();
+      return inFlight.has(cwd);
+    },
     previewDesktopProject(input) {
       if (sealed || !workspaceRegistrationStore || !createWorkspaceRuntime) {
         throw new Error('Desktop project registration is not available.');
@@ -2994,11 +3135,11 @@ export function registerWorkspaceManagementRoutes(
           if ('error' in result) {
             if (desktop.registrationUnresolved) {
               result = {
-                error: `${result.error} The project registration could not be rolled back, so the folder at ${cwd} was left in place.`,
+                error: `${result.error} The project registration could not be rolled back, so the folder was left in place: ${cwd}`,
               };
             } else if (proposal.cleanupCreatedDirectory() === 'remains') {
               result = {
-                error: `${result.error} The folder was created at ${cwd} and remains on disk; use create_project with kind "existing" to register it.`,
+                error: `${result.error} The created folder remains on disk; use create_project with kind "existing" to register it: ${cwd}`,
               };
             }
           }
@@ -3007,6 +3148,7 @@ export function registerWorkspaceManagementRoutes(
       };
     },
     publishOwnedRuntime,
+    publishStandbyBoundRuntime,
     quarantineOwnedRuntime,
     async finishDrain(options?: WorkspaceRetentionDrainOptions) {
       let errors: unknown[];

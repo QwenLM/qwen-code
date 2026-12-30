@@ -24,8 +24,10 @@ span and recording-errors documents at semantic-conventions-genai commit
 [`8d3e4a0f3c34a46f6edb9c71e8666e02e6bf3958`](https://github.com/open-telemetry/semantic-conventions-genai/tree/8d3e4a0f3c34a46f6edb9c71e8666e02e6bf3958).
 
 The streaming attributes are a narrow supplement pinned to
-[OpenTelemetry Semantic Conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/gen-ai-spans.md).
-This supplement adopts only `gen_ai.request.stream` and
+[OpenTelemetry Semantic Conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/gen-ai-spans.md),
+with `gen_ai.response.time_to_first_chunk` chunk-eligibility aligned to
+[OpenTelemetry GenAI v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/registry/attributes/gen-ai.md#gen-ai-response-time-to-first-chunk)
+footnote [31]. This supplement adopts only `gen_ai.request.stream` and
 `gen_ai.response.time_to_first_chunk`; it is not a wholesale upgrade of the
 baseline above.
 
@@ -43,7 +45,7 @@ An upgrade to either baseline requires regenerating and reviewing this matrix.
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | LLM          | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.conversation.id`, `gen_ai.request.model`                                                                                                                                                          | Written at span creation. Conversation ID is the existing session ID.                                                                                                                                                            |
 | LLM request  | `gen_ai.request.choice.count`, `gen_ai.request.max_tokens`, `gen_ai.request.temperature`, `gen_ai.request.top_p`, `gen_ai.request.frequency_penalty`, `gen_ai.request.presence_penalty`, `gen_ai.request.stop_sequences`, `gen_ai.request.reasoning.level` | Read from the first provider-final SDK request object. Invalid or unavailable values are omitted; no SDK or server defaults are inferred.                                                                                        |
-| LLM stream   | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk`                                                                                                                                                                                             | Streaming requests emit `true`; non-streaming requests omit the standard stream flag. First-chunk time is emitted in seconds after the first normalized response arrives.                                                        |
+| LLM stream   | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk`                                                                                                                                                                                             | Streaming requests emit `true`; non-streaming requests omit the standard stream flag. First-chunk time is emitted in seconds after the first normalized output chunk arrives, and omitted when no output arrives.                |
 | LLM input    | `gen_ai.input.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions`                                                                                                                                                                           | Sensitive compact JSON from the same first provider-final request. Each complete value is independently omitted if invalid or oversized.                                                                                         |
 | LLM response | `gen_ai.response.id`, `gen_ai.response.model`, `gen_ai.response.finish_reasons`                                                                                                                                                                            | Provider response data only. Missing response model is omitted rather than replaced with the request model. All candidate finish reasons are ordered by candidate index.                                                         |
 | LLM output   | `gen_ai.output.type`, `gen_ai.output.messages`                                                                                                                                                                                                             | Output type is emitted for supported Gemini/Vertex request settings. Sensitive output messages come from the final physical request attempt and preserve every candidate.                                                        |
@@ -81,30 +83,35 @@ all candidates instead of the previous Gemini-normalized values. Existing
 queries that filter values such as `STOP` or `MAX_TOKENS` must migrate to the
 provider values, such as `stop`, `length`, `tool_calls`, or `end_turn`.
 
-`gen_ai.response.time_to_first_chunk` uses a monotonic timer from immediately
-before the wrapped provider call to the first normalized
-`GenerateContentResponse` observed by `LoggingContentGenerator`. Provider
-adapters may filter or merge raw protocol frames before they reach the logging
-wrapper, so frames an adapter drops (for example, the OpenAI pipeline's
-empty-response filter) are excluded from this measurement and the recorded
-value may be later than the true first network frame. Metadata-only and
-usage-only normalized responses that survive adapter filtering count as chunks.
-The attribute is retained if the stream later fails, is aborted, or times out,
-and is omitted when no chunk arrives.
+`gen_ai.response.time_to_first_chunk` uses a monotonic timer from the latest
+provider request dispatch (falling back to immediately before the wrapped
+provider call when no dispatch is reported) to the first normalized
+`GenerateContentResponse` carrying new non-empty output (text, refusals,
+reasoning, inline media, executable code, or tool-call preparations/calls)
+observed by `LoggingContentGenerator`. Provider adapters may filter or merge
+raw protocol frames before they reach the logging wrapper, so frames an adapter
+drops (for example, the OpenAI pipeline's empty-response filter) are excluded
+from this measurement and the recorded value may be later than the true first
+network frame. Metadata-only, usage-only, role-only, finish-reason-only, and
+empty normalized responses do not count as chunks. The attribute is retained if
+the stream later fails, is aborted, or times out after an output chunk, and is
+omitted when no output chunk arrives.
 
-The internal `ttftMs` timer remains first-user-visible-output latency and
-continues driving `ApiResponseEvent.ttft_ms`, `sampling_ms`,
-`output_tokens_per_second`, and the API request breakdown metric. Therefore,
-`duration_ms - gen_ai.response.time_to_first_chunk * 1000` is not
+The internal `ttftMs` timer triggers on the same first output chunk (on the
+wall clock in milliseconds) and continues driving `ApiResponseEvent.ttft_ms`,
+`sampling_ms`, `output_tokens_per_second`, and the API request breakdown
+metric. Because `duration_ms` includes request build time and uses the wall
+clock while `sampling_ms` subtracts request build time and `ttft_ms`,
+`duration_ms - gen_ai.response.time_to_first_chunk * 1000` is still not
 `sampling_ms`.
 
 Existing streaming-Span queries should replace
 `llm_request.stream=true` with `gen_ai.request.stream=true`; non-streaming
 spans are identified by the absence of `gen_ai.request.stream` (the old
 `llm_request.stream=false` filter now matches zero rows). Span `ttft_ms`
-remains available for first-user-visible-output latency;
-`gen_ai.response.time_to_first_chunk` is an independent standard attribute
-measuring first normalized chunk latency in seconds.
+remains available for internal first-output latency in milliseconds;
+`gen_ai.response.time_to_first_chunk` is the standard OpenTelemetry attribute
+measuring first-output latency in seconds on a monotonic clock.
 
 ## Provider and operation resolution
 

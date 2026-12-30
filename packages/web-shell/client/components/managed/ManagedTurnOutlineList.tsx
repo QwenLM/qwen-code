@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
 import { Button } from '../ui/button';
 
@@ -35,7 +36,7 @@ export interface ManagedTurnOutlinePage {
 }
 
 export function extractManagedOutlineLabel(content: string): string {
-  const firstNonEmptyLine = content
+  const firstNonEmptyLine = stripReplyQuotesForPreview(content)
     .split(/\r?\n/u)
     .find((line) => line.trim().length > 0);
   if (!firstNonEmptyLine) return '';
@@ -162,17 +163,17 @@ export function ManagedTurnOutlineList({
   const { language } = useI18n();
   const t = useConversationSearchI18n();
   const count = turns.length;
-  const { active, start, end, ordinals } = getManagedTurnOutlinePage(
-    count,
-    page,
-  );
-  const pageTurns = useMemo(
-    () =>
-      ordinals
+  const { active, start, end, pageTurns } = useMemo(() => {
+    const pageInfo = getManagedTurnOutlinePage(count, page);
+    return {
+      active: pageInfo.active,
+      start: pageInfo.start,
+      end: pageInfo.end,
+      pageTurns: pageInfo.ordinals
         .map((ordinal) => turns[ordinal])
         .filter((turn): turn is ManagedTurnOutlineItem => turn !== undefined),
-    [ordinals, turns],
-  );
+    };
+  }, [count, page, turns]);
 
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const activeTurnOnPage = pageTurns.find(

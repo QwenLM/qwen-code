@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
@@ -89,21 +90,16 @@ public class JdbcChildResultRelayStore
 
     void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
 
-    public List<PendingChild> findPendingChildren(String workerId, int limit) {
-        return findPendingChildren(workerId, System.currentTimeMillis(),
-                limit);
-    }
-
     /** The owed-work page for one worker: either arm, not terminal, not
      * parked ahead, never leased to another worker — the scanning worker's
      * own claim stays visible, so the heartbeat can fire on time. */
-    public List<PendingChild> findPendingChildren(String workerId, long now, int limit) {
+    public List<PendingChild> findPendingChildren(String workerId, int limit) {
         return jdbc.query(ChildResultRelayQueries.pendingSql(), (result, row) -> new PendingChild(
                 result.getString("tenant_id"), result.getString("session_id"),
                 result.getString("record_id"), result.getLong("revision"),
                 result.getString("delivery_state"),
-                result.getString("record_resource_id")), now, now, workerId, limit,
-                now, now, workerId, limit, limit);
+                result.getString("record_resource_id")), workerId, limit,
+                workerId, limit, limit);
     }
 
     /** The record's delivery state as committed NOW, for the worker that
@@ -684,7 +680,7 @@ public class JdbcChildResultRelayStore
         return ManagedIdentityRefs.operationRef(OperationKind.valueOf(kind).name(), tenant, "SESSION", parent, run, run);
     }
 
-    public RelayRow claim(String tenantId, String parentSessionId, String childRunId, String creationKey, String owner, long leaseUntil, long now) {
+    public RelayRow claim(String tenantId, String parentSessionId, String childRunId, String creationKey, String owner, long leaseMillis, long now) {
         // The Harness supplies the run id under the converged child-run
         // identity contract (256). This ledger also mirrors it into
         // operation_id VARCHAR(128) under INSERT IGNORE, so the row write
@@ -704,10 +700,17 @@ public class JdbcChildResultRelayStore
         if (existing == null || !creationKey.equals(existing.creationKey())) {
             return null;
         }
-        int claimed = jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = ?, claim_generation = claim_generation + 1, gmt_modified = ? WHERE operation_ref = ? AND state NOT IN ('done', 'orphaned', 'unknown') AND (claim_owner = ? OR claim_until IS NULL OR claim_until < ?)",
-                owner, leaseUntil, now,
-                ManagedSchemaKeys.identity(operationKey(existing.operationKind(), tenantId, parentSessionId, childRunId)), owner, now);
+        int claimed = jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_generation = claim_generation + 1, gmt_modified = ? WHERE operation_ref = ? AND state NOT IN ('done', 'orphaned', 'unknown') AND available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (claim_owner = ? OR claim_until IS NULL OR claim_until < " + ManagedSchemaTime.SQL_NOW + ")",
+                owner, leaseMillis, now,
+                ManagedSchemaKeys.identity(operationKey(existing.operationKind(), tenantId, parentSessionId, childRunId)), owner);
         return claimed == 1 ? find(tenantId, parentSessionId, childRunId) : null;
+    }
+
+    public boolean renew(RelayRow row, String owner, long leaseMillis) {
+        return jdbc.update("UPDATE ma_operation SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?"
+                        + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?", leaseMillis,
+                ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
+                owner, row.claimGeneration()) == 1;
     }
 
     public RelayRow find(String tenantId, String parentSessionId, String childRunId) {
@@ -758,39 +761,39 @@ public class JdbcChildResultRelayStore
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    public void advance(RelayRow row, String owner, String state, String childSessionId, long nextRetryAt, String lastError, long leaseUntil, long now) {
+    public void advance(RelayRow row, String owner, String state, String childSessionId, long retryDelayMillis, String lastError, long leaseMillis, long now) {
         if (!Set.of("creating", "binding", "watching", "delivering", "close_debt").contains(state)) {
             throw new IllegalArgumentException("Unknown child operation state " + state);
         }
         if ("close_debt".equals(state) && !"CHILD_SESSION_CLOSE".equals(row.operationKind())) {
-            retainCloseDebt(row, owner, "done", childSessionId, nextRetryAt, lastError, leaseUntil, now);
+            retainCloseDebt(row, owner, "done", childSessionId, retryDelayMillis, lastError, leaseMillis, now);
             return;
         }
-        jdbc.update("UPDATE ma_operation SET state = ?, result_json = ?, available_at = ?, claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                state, resultBody(childSessionId, lastError), nextRetryAt, leaseUntil, now,
+        jdbc.update("UPDATE ma_operation SET state = ?, result_json = ?, available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?",
+                state, resultBody(childSessionId, lastError), retryDelayMillis, leaseMillis, now,
                 ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
-                owner, row.claimGeneration(), now);
+                owner, row.claimGeneration());
     }
 
     public void retainCloseDebt(RelayRow row, String owner, String classification, String childSessionId,
-            long nextRetryAt, String lastError, long leaseUntil, long now) {
+            long retryDelayMillis, String lastError, long leaseMillis, long now) {
         ChildResultRelaySettlement.retainCloseDebt(jdbc, transactions, MAPPER, row, owner, classification,
-                childSessionId, nextRetryAt, lastError, leaseUntil, now);
+                childSessionId, retryDelayMillis, lastError, leaseMillis, now);
     }
 
-    public void scheduleRetry(RelayRow row, String owner, long nextRetryAt, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_operation SET available_at = ?, claim_until = ?, gmt_modified = ?"
-                        + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                nextRetryAt, leaseUntil, now, ManagedSchemaKeys.identity(operationKey(row.operationKind(),
-                        row.tenantId(), row.parentSessionId(), row.childRunId())), owner, row.claimGeneration(), now);
+    public void scheduleRetry(RelayRow row, String owner, long retryDelayMillis, long leaseMillis, long now) {
+        jdbc.update("UPDATE ma_operation SET available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?",
+                retryDelayMillis, leaseMillis, now, ManagedSchemaKeys.identity(operationKey(row.operationKind(),
+                        row.tenantId(), row.parentSessionId(), row.childRunId())), owner, row.claimGeneration());
     }
 
-    public void defer(RelayRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_operation SET attempt_count = ?, available_at = ?, result_json = ?, claim_until = ?,"
-                        + " gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                row.attempts() + 1, nextRetryAt, resultBody(row.childSessionId(), lastError), leaseUntil, now,
+    public void defer(RelayRow row, String owner, long retryDelayMillis, String lastError, long leaseMillis, long now) {
+        jdbc.update("UPDATE ma_operation SET attempt_count = ?, available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, result_json = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
+                        + " gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?",
+                row.attempts() + 1, retryDelayMillis, resultBody(row.childSessionId(), lastError), leaseMillis, now,
                 ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
-                owner, row.claimGeneration(), now);
+                owner, row.claimGeneration());
     }
 
     public void classify(RelayRow row, String owner, String state, String lastError, long now) {

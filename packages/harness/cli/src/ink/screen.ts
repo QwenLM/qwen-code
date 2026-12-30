@@ -8,6 +8,7 @@
  * See packages/cli/src/ink/LICENSE for the full MIT text.
  */
 
+import chalk from 'chalk';
 import {
   type AnsiCode,
   ansiCodesToString,
@@ -119,6 +120,68 @@ const YELLOW_FG_CODE: AnsiCode = {
   endCode: '\x1b[39m',
 };
 
+const TRUECOLOR_SGR_RE = /^\x1b\[([34]8);2;(\d+);(\d+);(\d+)m$/;
+const ANSI_CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const;
+
+/**
+ * Convert an RGB color to the closest ANSI 256-color palette index, balancing
+ * the 6x6x6 color cube against the 24-step grayscale ramp by Euclidean
+ * distance so near-neutral shades (e.g. #1A1917) stay neutral instead of
+ * snapping to a saturated cube corner.
+ */
+function rgbToAnsi256(r: number, g: number, b: number): number {
+  const toCube = (v: number): number =>
+    v < 48 ? 0 : v < 115 ? 1 : v < 155 ? 2 : v < 195 ? 3 : v < 235 ? 4 : 5;
+  const cr = toCube(r);
+  const cg = toCube(g);
+  const cb = toCube(b);
+  const cubeIdx = 16 + 36 * cr + 6 * cg + cb;
+  const avg = Math.round((r + g + b) / 3);
+  const grayStep = Math.max(0, Math.min(23, Math.round((avg - 8) / 10)));
+  const grayIdx = 232 + grayStep;
+  const grayVal = 8 + grayStep * 10;
+  const cubeDist =
+    (r - ANSI_CUBE_LEVELS[cr]!) ** 2 +
+    (g - ANSI_CUBE_LEVELS[cg]!) ** 2 +
+    (b - ANSI_CUBE_LEVELS[cb]!) ** 2;
+  const grayDist =
+    (r - grayVal) ** 2 + (g - grayVal) ** 2 + (b - grayVal) ** 2;
+  return grayDist < cubeDist ? grayIdx : cubeIdx;
+}
+
+/**
+ * Downgrade raw 24-bit SGR (38;2 / 48;2) to 256-color (38;5 / 48;5) when the
+ * active terminal does not support TrueColor (chalk.level is 1 or 2, e.g.
+ * Apple_Terminal, tmux, GNU screen). Leaves level 0 (non-TTY / NO_COLOR) and
+ * level 3 (TrueColor) untouched.
+ */
+function downgradeTrueColorCodes(styles: AnsiCode[]): AnsiCode[] {
+  if (styles.length === 0 || chalk.level === 0 || chalk.level >= 3) {
+    return styles;
+  }
+  let downgraded: AnsiCode[] | undefined;
+  for (let i = 0; i < styles.length; i++) {
+    const code = styles[i]!;
+    const match = TRUECOLOR_SGR_RE.exec(code.code);
+    if (match) {
+      downgraded ??= styles.slice(0, i);
+      const index = rgbToAnsi256(
+        Number(match[2]),
+        Number(match[3]),
+        Number(match[4]),
+      );
+      downgraded.push({
+        type: 'ansi',
+        code: `\x1b[${match[1]};5;${index}m`,
+        endCode: code.endCode,
+      });
+    } else if (downgraded) {
+      downgraded.push(code);
+    }
+  }
+  return downgraded ?? styles;
+}
+
 export class StylePool {
   private ids = new Map<string, number>();
   private styles: AnsiCode[][] = [];
@@ -137,14 +200,16 @@ export class StylePool {
    * with a single bitmask check on the packed word.
    */
   intern(styles: AnsiCode[]): number {
-    const key = styles.length === 0 ? '' : styles.map((s) => s.code).join('\0');
+    const normalized = downgradeTrueColorCodes(styles);
+    const key =
+      normalized.length === 0 ? '' : normalized.map((s) => s.code).join('\0');
     let id = this.ids.get(key);
     if (id === undefined) {
       const rawId = this.styles.length;
-      this.styles.push(styles.length === 0 ? [] : styles);
+      this.styles.push(normalized.length === 0 ? [] : normalized);
       id =
         (rawId << 1) |
-        (styles.length > 0 && hasVisibleSpaceEffect(styles) ? 1 : 0);
+        (normalized.length > 0 && hasVisibleSpaceEffect(normalized) ? 1 : 0);
       this.ids.set(key, id);
     }
     return id;

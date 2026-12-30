@@ -1,0 +1,38 @@
+.markdownBody {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.markdownBody :global(pre) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdownBody :global(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdownBody :global(p:first-child) {
+  margin-top: 0;
+}
+
+.markdownBody :global(p:last-child) {
+  margin-bottom: 0;
+}
+
+.scrollRegion {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.monoPath {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow-wrap: anywhere;
+}

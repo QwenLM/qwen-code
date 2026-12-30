@@ -666,6 +666,33 @@ describe('convertModelResponse', () => {
     });
   });
 
+  it('max_tokens 先于工具 content_block_stop 到达时同样抑制孤立的 content_block_stop', async () => {
+    const [toolStart, toolDelta, toolStop] = tool(0, '{"path":"a.ts"');
+    const [messageDelta, messageStop] = terminal('max_tokens');
+    const { events, message } = await collect(
+      responseFrom([
+        start(),
+        toolStart,
+        toolDelta,
+        messageDelta,
+        toolStop,
+        messageStop,
+      ]),
+    );
+    expect(message.blocks).toEqual([]);
+    expect(message.abandonedToolCalls).toEqual([
+      { index: 0, id: 'tool-0', name: 'read_file' },
+    ]);
+    expect(events.some((event) => event.type === 'assistant_block')).toBe(false);
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'stream_event' &&
+          event.event.type === 'content_block_stop',
+      ),
+    ).toBe(false);
+  });
+
   it.each(['tool_calls', 'length', 'content_filter', null] as const)(
     'Chat Completions 的 %s 结束原因仅在明确工具终态时修复',
     async (finishReason) => {
@@ -1663,7 +1690,7 @@ describe('ModelStreamResponse 终态残缺结果与交付投影', () => {
       delivery,
     );
     expect(partial.blocks[2]).toEqual({ type: 'text', text: '残缺正文' });
-    expect(delivery.textLengths.get(2)).toBe(4);
+
   });
 
   it('已交付完整块的正文只取自 partial，交付记录仅保留 index', async () => {

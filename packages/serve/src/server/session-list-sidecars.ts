@@ -151,3 +151,49 @@ export async function enrichPromptContinuation(
     }
   }
 }
+
+// Rows whose worktree sidecar exists but the checkout marker is missing (so the
+// row renders without a worktree). The checkout path rides beside the summary
+// so ETag records can revalidate the marker without re-reading every sidecar.
+const pendingWorktreeMarkerPaths = new WeakMap<
+  Readonly<BridgeSessionSummary>,
+  string
+>();
+
+export function markWorktreeMarkerMissing(
+  sessionId: string,
+  summary: BridgeSessionSummary,
+  bySessionId: Map<string, BridgeSessionSummary>,
+  worktreePath: string,
+): void {
+  if (!summary.worktree) {
+    pendingWorktreeMarkerPaths.set(summary, worktreePath);
+    return;
+  }
+  const stripped = { ...summary };
+  delete stripped.worktree;
+  delete stripped.dependsOnSessionIds;
+  bySessionId.set(sessionId, stripped);
+  pendingWorktreeMarkerPaths.set(stripped, worktreePath);
+}
+
+export function getPendingWorktreeMarkerPath(
+  session: Readonly<BridgeSessionSummary>,
+): string | undefined {
+  return pendingWorktreeMarkerPaths.get(session);
+}
+
+export function carryPendingWorktreeMarkerPath(
+  target: BridgeSessionSummary,
+  ...sources: Array<Readonly<BridgeSessionSummary> | undefined>
+): void {
+  if (target.worktree !== undefined) return;
+  for (const source of sources) {
+    const worktreePath =
+      source !== undefined ? pendingWorktreeMarkerPaths.get(source) : undefined;
+    if (worktreePath !== undefined) {
+      pendingWorktreeMarkerPaths.set(target, worktreePath);
+      return;
+    }
+  }
+}

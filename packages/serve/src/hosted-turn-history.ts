@@ -6,6 +6,7 @@
 
 import type { Content } from '@google/genai';
 import type { ManagedSessionEvent } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedSessionEventOutline } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-event-log.js';
 import type {
   ChatRecord,
   ChatCompressionRecordPayload,
@@ -24,7 +25,7 @@ import {
  * work keeps its instruction; a bare abandoned input must not be replayed.
  */
 export function excludedHostedPrompts(
-  events: readonly ManagedSessionEvent[],
+  events: ReadonlyArray<ManagedSessionEvent | ManagedSessionEventOutline>,
   records: readonly ChatRecord[],
 ): Set<string> {
   const committedWork = new Set(
@@ -150,7 +151,7 @@ export function filterHostedTurnHistory(
 }
 
 export function canProjectHostedHistoryFromCompaction(
-  events: readonly ManagedSessionEvent[],
+  events: ReadonlyArray<ManagedSessionEvent | ManagedSessionEventOutline>,
   summaryRecord: ChatRecord,
   compactionSequence: number,
 ): boolean {
@@ -209,7 +210,7 @@ export function canProjectHostedHistoryFromCompaction(
 }
 
 export function lastManagedProjectedRecordUuid(
-  events: readonly ManagedSessionEvent[],
+  events: ReadonlyArray<ManagedSessionEvent | ManagedSessionEventOutline>,
   throughSequence: number,
 ): string | null {
   for (let i = events.length - 1; i >= 0; i--) {

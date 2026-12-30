@@ -29,6 +29,7 @@ import { resolveColor, INK_NAME_TO_HEX_MAP } from '../themes/color-utils.js';
 import { themeManager, DEFAULT_THEME } from '../themes/theme-manager.js';
 import {
   applyMarkdown,
+  clearMarkdownTokenCache,
   createStreamingMarkdownLexerState,
   hasMarkdownSyntax,
   lexMarkdown,
@@ -462,6 +463,198 @@ describe('markdownTokenizer', () => {
       [undefined, false],
     ])('%j -> %s', (lang, expected) => {
       expect(isMermaidLang(lang)).toBe(expected);
+    });
+  });
+
+  describe('large & pathological markdown guards', () => {
+    it('bounds pathological emphasis and unclosed strikethrough inputs to linear time', () => {
+      clearMarkdownTokenCache();
+      const cases = [
+        '*a'.repeat(30_000),
+        'a_b_'.repeat(25_000),
+        `~~${'x'.repeat(100_000)}~~~`,
+      ];
+      for (const payload of cases) {
+        const start = performance.now();
+        const tokens = lexMarkdown(payload);
+        const elapsedMs = performance.now() - start;
+        expect(tokens.length).toBeGreaterThan(0);
+        expect(elapsedMs).toBeLessThan(2000);
+      }
+    });
+
+    it('lexes multi-window markdown (>1000 lines) while preserving headings and closed code fences', () => {
+      clearMarkdownTokenCache();
+      const filler = Array.from(
+        { length: 1100 },
+        (_, i) => `Paragraph line ${i}`,
+      ).join('\n\n');
+      const doc = `# Top Heading\n\n${filler}\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\nTail **bold**`;
+      const tokens = lexMarkdown(doc);
+
+      expect(tokens.some((t) => t.type === 'heading')).toBe(true);
+      const codeTok = tokens.find((t) => t.type === 'code') as
+        | Tokens.Code
+        | undefined;
+      expect(codeTok).toBeDefined();
+      expect(codeTok?.text).toBe('const x = 1;');
+      expect(isFencedCodeClosed(codeTok!)).toBe(true);
+      expect(tokens.some((t) => t.raw.includes('Tail'))).toBe(true);
+    });
+
+    it('caches tokenized results without exposing internal array to caller mutation', () => {
+      clearMarkdownTokenCache();
+      const md = 'Hello **cached** world';
+      const first = lexMarkdown(md);
+      first.push({ type: 'space', raw: '\n' });
+      const second = lexMarkdown(md);
+      expect(second.length).toBe(first.length - 1);
+    });
+
+    it('preserves a multi-window GFM table (>1000 rows) as one intact table token', () => {
+      clearMarkdownTokenCache();
+      const rowCount = 1200;
+      const rows = Array.from(
+        { length: rowCount },
+        (_, i) => `| row-${i} | **val-${i}** |`,
+      ).join('\n');
+      const doc = `# Report\n\n| Key | Value |\n| --- | --- |\n${rows}\n\nAfter **table**`;
+
+      const start = performance.now();
+      const tokens = lexMarkdown(doc);
+      const elapsedMs = performance.now() - start;
+
+      expect(tokens[0]?.type).toBe('heading');
+      const tableTokens = tokens.filter(
+        (t): t is Tokens.Table => t.type === 'table',
+      );
+      expect(tableTokens).toHaveLength(1);
+      expect(tableTokens[0]?.header).toHaveLength(2);
+      expect(tableTokens[0]?.rows).toHaveLength(rowCount);
+      expect(tableTokens[0]?.rows[0]?.[0]?.text).toBe('row-0');
+      expect(tableTokens[0]?.rows[rowCount - 1]?.[0]?.text).toBe(
+        `row-${rowCount - 1}`,
+      );
+      expect(tokens.at(-1)?.raw).toContain('After **table**');
+      expect(elapsedMs).toBeLessThan(2000);
+    });
+
+    it('preserves a multi-window ordered list (>1000 items) via window expansion', () => {
+      clearMarkdownTokenCache();
+      const itemCount = 1500;
+      const listMd = Array.from(
+        { length: itemCount },
+        (_, i) => `${i + 1}. item-${i + 1}`,
+      ).join('\n');
+      const doc = `# Steps\n\n${listMd}\n\nDone`;
+
+      const tokens = lexMarkdown(doc);
+      const listTokens = tokens.filter(
+        (t): t is Tokens.List => t.type === 'list',
+      );
+      expect(listTokens).toHaveLength(1);
+      expect(listTokens[0]?.items).toHaveLength(itemCount);
+      expect(listTokens[0]?.items[0]?.text).toBe('item-1');
+      expect(listTokens[0]?.items[itemCount - 1]?.text).toBe(
+        `item-${itemCount}`,
+      );
+    });
+
+    it('splits an oversized list (>16000 lines) on completed item boundaries without losing items', () => {
+      clearMarkdownTokenCache();
+      // Exceed EXPANDED_WINDOW_LEX_LINES (16000) so splitOversizedList engages
+      const itemCount = 16_500;
+      const listMd = Array.from(
+        { length: itemCount },
+        (_, i) => `- entry-${i}`,
+      ).join('\n');
+
+      const start = performance.now();
+      const tokens = lexMarkdown(listMd);
+      const elapsedMs = performance.now() - start;
+
+      const listTokens = tokens.filter(
+        (t): t is Tokens.List => t.type === 'list',
+      );
+      expect(listTokens.length).toBeGreaterThanOrEqual(2);
+      const totalItems = listTokens.reduce(
+        (sum, list) => sum + list.items.length,
+        0,
+      );
+      expect(totalItems).toBe(itemCount);
+      expect(listTokens[0]?.items[0]?.text).toBe('entry-0');
+      expect(listTokens.at(-1)?.items.at(-1)?.text).toBe(
+        `entry-${itemCount - 1}`,
+      );
+      expect(elapsedMs).toBeLessThan(3000);
+    });
+
+    it('keeps a huge single-line fenced code block intact while degrading oversized prose', () => {
+      clearMarkdownTokenCache();
+      const minified = `const payload = "${'x'.repeat(100_000)}";`;
+      const doc = `# Code\n\n\`\`\`js\n${minified}\n\`\`\`\n\nTail **bold**`;
+
+      const tokens = lexMarkdown(doc);
+      expect(tokens[0]?.type).toBe('heading');
+      const codeTok = tokens.find(
+        (t): t is Tokens.Code => t.type === 'code',
+      );
+      expect(codeTok).toBeDefined();
+      expect(codeTok?.text).toBe(minified);
+      expect(isFencedCodeClosed(codeTok!)).toBe(true);
+      expect(tokens.at(-1)?.raw).toContain('Tail **bold**');
+    });
+
+    it('caps deeply nested blockquotes without stack overflow', () => {
+      clearMarkdownTokenCache();
+      const deepQuote = `${'> '.repeat(150)}deep leaf text`;
+
+      const start = performance.now();
+      const tokens = lexMarkdown(deepQuote);
+      const elapsedMs = performance.now() - start;
+
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens[0]?.type).toBe('blockquote');
+      expect(elapsedMs).toBeLessThan(2000);
+    });
+
+    it('degrades a declining multi-window table with an oversized row without hanging', () => {
+      clearMarkdownTokenCache();
+      const okRows = Array.from(
+        { length: 1050 },
+        (_, i) => `| k${i} | v${i} |`,
+      ).join('\n');
+      const hugeRow = `| huge | ${'x'.repeat(10_000)} |`;
+      const doc = `| Key | Value |\n| --- | --- |\n${okRows}\n${hugeRow}\n\nAfter table`;
+
+      const start = performance.now();
+      const tokens = lexMarkdown(doc);
+      const elapsedMs = performance.now() - start;
+
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens.some((t) => t.raw.includes('After table'))).toBe(true);
+      expect(elapsedMs).toBeLessThan(2000);
+    });
+
+    it('scans an oversized multi-window paragraph (>4000 lines) and degrades inline lexing cleanly', () => {
+      clearMarkdownTokenCache();
+      const hugeParagraph = Array.from(
+        { length: 4200 },
+        (_, i) => `prose line ${i} with **bold** marker`,
+      ).join('\n');
+      const doc = `${hugeParagraph}\n\n# Tail Heading`;
+
+      const start = performance.now();
+      const tokens = lexMarkdown(doc);
+      const elapsedMs = performance.now() - start;
+
+      expect(tokens[0]?.type).toBe('paragraph');
+      const firstPara = tokens[0] as Tokens.Paragraph;
+      // >4000 lines degrades inline tokens to a single plain text token
+      expect(firstPara.tokens).toHaveLength(1);
+      expect(firstPara.tokens?.[0]?.type).toBe('text');
+      expect(tokens.some((t) => t.type === 'heading')).toBe(true);
+      expect(elapsedMs).toBeLessThan(2000);
     });
   });
 });

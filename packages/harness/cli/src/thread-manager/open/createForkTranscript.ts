@@ -131,7 +131,9 @@ export async function createForkTranscript(input: {
   readonly resumeSessionAt?: string;
   /** `--resume-drops-turn`：截断丢弃的必须正好是这一轮，否则拒绝（防陈旧视图误删新到达的工作）。 */
   readonly resumeDropsTurn?: string;
+  readonly signal?: AbortSignal;
 }): Promise<CreatedForkTranscript> {
+  input.signal?.throwIfAborted();
   const startedAt = Date.now();
   const log = (
     phase: string,
@@ -154,7 +156,13 @@ export async function createForkTranscript(input: {
     // 只读解析：historical 视图保留 pre-compact 历史，flush-pending 与 readPersistedSource 同式。
     const resolveStartedAt = Date.now();
     const source = input.sourceRepository ?? store.repository();
-    const resolved = await source.readForFork(input.sourcePath, input.sourceSessionId);
+    const resolved =
+      input.signal === undefined
+        ? await source.readForFork(input.sourcePath, input.sourceSessionId)
+        : await source.readForFork(input.sourcePath, input.sourceSessionId, {
+            signal: input.signal,
+          });
+    input.signal?.throwIfAborted();
     log('resolve_source', 'finished', {
       durationMs: Date.now() - resolveStartedAt,
       entries: resolved?.chain.length ?? 0,
