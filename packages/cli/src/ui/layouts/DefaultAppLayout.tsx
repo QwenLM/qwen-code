@@ -229,11 +229,7 @@ export const DefaultAppLayout: React.FC = () => {
             flexShrink={0}
             ref={uiState.mainControlsRef}
           >
-            {floatingDialog ? (
-              showStatusLinePreview ? null : (
-                inactiveComposer
-              )
-            ) : uiState.dialogsVisible ? (
+            {floatingDialog ? null : uiState.dialogsVisible ? (
               <Box
                 marginX={2}
                 flexDirection="column"
@@ -267,9 +263,14 @@ export const DefaultAppLayout: React.FC = () => {
                 )}
               </>
             )}
-            {(!uiState.dialogsVisible || showStatusLinePreview) && (
+            {(!uiState.dialogsVisible ||
+              floatingDialog ||
+              showStatusLinePreview) && (
               <Box flexDirection="column" flexShrink={0} ref={composerRef}>
-                <Composer footerRef={footerRef} />
+                <Composer
+                  footerRef={footerRef}
+                  isBackgrounded={floatingDialog && !showStatusLinePreview}
+                />
               </Box>
             )}
             <ExitWarning />
@@ -323,45 +324,32 @@ export const DefaultAppLayout: React.FC = () => {
           width={terminalWidth}
           height={floatingOverlayHeight}
           flexDirection="column"
+          alignItems="center"
+          justifyContent="center"
         >
-          <Box flexGrow={1} />
+          {/* Paint an opaque native-background fill ONLY on the modal box
+              itself so surrounding header/transcript/footer remain visible. */}
           <Box
-            width={terminalWidth}
             flexDirection="column"
-            alignItems="center"
-            paddingY={
-              effectiveFloatingDialogMaxHeight + 2 <= floatingOverlayHeight
-                ? 1
-                : 0
-            }
-            // Clear the full horizontal band behind the floating modal so
-            // underlying homepage text never bleeds against the modal border.
+            width={dialogWidth}
+            maxHeight={effectiveFloatingDialogMaxHeight}
+            overflow="hidden"
             backgroundColor="default"
           >
-            <Box
-              flexDirection="column"
-              width={dialogWidth}
-              maxHeight={effectiveFloatingDialogMaxHeight}
-              overflow="hidden"
+            <DialogSizeProvider
+              value={{
+                columns: dialogWidth,
+                rows: effectiveFloatingDialogMaxHeight,
+              }}
             >
-              <DialogSizeProvider
-                value={{
-                  columns: dialogWidth,
-                  rows: effectiveFloatingDialogMaxHeight,
-                }}
-              >
-                <DialogManager
-                  terminalWidth={dialogWidth}
-                  availableTerminalHeight={effectiveFloatingDialogMaxHeight}
-                  statusLineReservedRows={0}
-                  addItem={uiState.historyManager.addItem}
-                />
-              </DialogSizeProvider>
-            </Box>
+              <DialogManager
+                terminalWidth={dialogWidth}
+                availableTerminalHeight={effectiveFloatingDialogMaxHeight}
+                statusLineReservedRows={0}
+                addItem={uiState.historyManager.addItem}
+              />
+            </DialogSizeProvider>
           </Box>
-          {/* Clear the lower band down to the anchored bottom composer/preview
-              so stale transcript lines never leak beneath the floating modal. */}
-          <Box flexGrow={1} width={terminalWidth} backgroundColor="default" />
         </Box>
       )}
 

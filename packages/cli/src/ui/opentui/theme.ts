@@ -97,6 +97,23 @@ export const C: Palette & { markdownFg?: StyleDefinitionInput['fg'] } = {
   ...DARK,
 };
 
+/**
+ * Opaque background for floating modal overlays: uses the active light
+ * surface when set, otherwise `@opentui/core`'s native terminal-default
+ * background (`\x1b[49m`) so the modal occludes underlying cells cleanly
+ * without a color seam against any terminal theme.
+ */
+export function getModalBackground(): string | RGBA | undefined {
+  if (C.bg) return C.bg;
+  try {
+    return typeof RGBA?.defaultBackground === 'function'
+      ? RGBA.defaultBackground()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildSyntax(
   mode: 'dark' | 'light',
 ): Record<string, StyleDefinitionInput> {

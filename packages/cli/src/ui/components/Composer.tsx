@@ -26,16 +26,22 @@ import { t } from '../../i18n/index.js';
 
 interface ComposerProps {
   footerRef?: RefObject<DOMElement | null>;
+  /** Keeps the composer and footer visible (unfocused) beneath a floating modal. */
+  isBackgrounded?: boolean;
 }
 
-export const Composer = ({ footerRef }: ComposerProps) => {
+export const Composer = ({
+  footerRef,
+  isBackgrounded = false,
+}: ComposerProps) => {
   const config = useConfig();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
   const uiState = useUIState();
   const subscriptionActive =
     config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
-  const showInput = uiState.isInputActive || uiState.isStatusLineDialogOpen;
+  const showInput =
+    uiState.isInputActive || uiState.isStatusLineDialogOpen || isBackgrounded;
   const { vimEnabled } = useVimModeState();
   const modBand = useModBand(config);
 
@@ -153,7 +159,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
           onTabConsumerChange={handleTabConsumerChange}
-          focus={!uiState.isStatusLineDialogOpen}
+          focus={!uiState.isStatusLineDialogOpen && !isBackgrounded}
           vimHandleInput={uiActions.vimHandleInput}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
           placeholder={

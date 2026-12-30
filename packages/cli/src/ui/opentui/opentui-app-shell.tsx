@@ -154,7 +154,7 @@ import { useMcpApproval } from '../hooks/useMcpApproval.js';
 import { useProjectHooksApproval } from '../hooks/use-project-hooks-approval.js';
 import { dialogAreaWidth } from './dialogs-shared.js';
 import { sanitizeTerminalText } from '../utils/textUtils.js';
-import { C } from './theme.js';
+import { C, getModalBackground } from './theme.js';
 import {
   ExtensionSettingInput,
   ExtensionPluginChoice,
@@ -918,9 +918,31 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     terminalHeight,
     STATIC_EXTRA_HEIGHT + statusLinePreviewHeight.reservedRows,
   );
+  const floatingDialog = Boolean(
+    dialog &&
+      dialog.dialog !== 'auth' &&
+      !confirmationReplacesComposer &&
+      !props.screenReader,
+  );
   const controlsRef = useRef<BoxRenderable | null>(null);
   const historyScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const [controlsHeight, setControlsHeight] = useState(0);
+  const floatingOverlayHeight = Math.max(
+    1,
+    terminalHeight - Math.max(controlsHeight, 5),
+  );
+  const floatingDialogHeight = Math.max(
+    1,
+    Math.min(
+      dialog?.dialog === 'settings' ||
+        dialog?.dialog === 'resume' ||
+        dialog?.dialog === 'delete'
+        ? Math.min(32, dialogRegionHeight)
+        : dialogRegionHeight,
+      floatingOverlayHeight,
+    ),
+  );
+  const floatingModalBg = getModalBackground();
   const shellColumns = Math.max(1, Math.floor(terminalWidth * 0.89));
   const shellRows = Math.max(1, terminalHeight - controlsHeight - 10);
   const resizeShell = shellControl?.resizeShell;
@@ -1984,7 +2006,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             settings={settings}
             onModelClick={() => setDialog({ dialog: 'model', mode: 'primary' })}
           />
-          {!dialog &&
+          {(!dialog || floatingDialog) &&
           !activeModal &&
           !activeToolCall &&
           !mcpApproval.isMcpApprovalDialogOpen &&
@@ -2096,7 +2118,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             )
           ) : (
             <>
-              {dialog && (
+              {dialog && !floatingDialog && (
                 // ink's layout wraps every popup in a two-column margin and caps its
                 // width, so a dialog's border runs from column 2 to column 97 instead
                 // of spanning the terminal. The confirmations stay outside: their
@@ -2151,7 +2173,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                   />
                 </box>
               )}
-              {(!dialog || isStatusLineDialogOpen) && (
+              {(!dialog || floatingDialog || isStatusLineDialogOpen) && (
                 <box key="composer" flexDirection="column" marginTop={1}>
                   <OpenTuiLoadingIndicator
                     screenReader={props.screenReader}
@@ -2159,12 +2181,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                     streamingCharsRef={streamingCharsRef}
                     isReceivingContent={isReceivingContent}
                   />
-                  {!isStatusLineDialogOpen && (
+                  {!dialog && (
                     <OpenTuiQueuedMessageDisplay
                       messageQueue={displayedQueue}
                     />
                   )}
-                  {!isStatusLineDialogOpen && (
+                  {!dialog && (
                     <OpenTuiModBand
                       band={modBand}
                       maxRows={modBandMaxRows(terminalHeight)}
@@ -2242,12 +2264,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             the user that a second press exits. With the warning set the footer
             returns just that row, so nothing else appears. */}
           {exitHint ||
-          ((!dialog || isStatusLineDialogOpen) &&
+          ((!dialog || floatingDialog || isStatusLineDialogOpen) &&
             !activeModal &&
             !activeToolCall &&
             !mcpApproval.isMcpApprovalDialogOpen &&
             !hooksApproval.isProjectHooksApprovalDialogOpen &&
-            (!showSuggestions || isStatusLineDialogOpen)) ? (
+            (!showSuggestions || floatingDialog || isStatusLineDialogOpen)) ? (
             <OpenTuiFooter
               screenReader={props.screenReader}
               config={config}
@@ -2266,6 +2288,66 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             />
           ) : null}
         </box>
+        {floatingDialog && dialog && (
+          <box
+            key="floating-dialog-overlay"
+            position="absolute"
+            top={0}
+            left={0}
+            width={terminalWidth}
+            height={floatingOverlayHeight}
+            flexDirection="column"
+            alignItems="center"
+            justifyContent="center"
+            zIndex={100}
+          >
+            <box
+              key="dialog-area"
+              flexDirection="column"
+              width={dialogAreaWidth(terminalWidth)}
+              maxHeight={floatingDialogHeight}
+              overflow="hidden"
+              backgroundColor={floatingModalBg}
+              onMouseScroll={(e) => e.stopPropagation?.()}
+              onMouseDown={(e) => e.stopPropagation?.()}
+              onMouseUp={(e) => e.stopPropagation?.()}
+            >
+              <OpenTuiDialogMount
+                extensionRefreshState={extensionRefreshState}
+                key={dialog.dialog}
+                request={dialog}
+                host={host}
+                config={config}
+                settings={settings}
+                commands={presentedCommands}
+                onClose={() => {
+                  if (dialog.dialog === 'auth') {
+                    setCurrentModel(config.getModel());
+                  }
+                  setDialog(null);
+                }}
+                notify={notify}
+                fillInput={fillComposer}
+                onSelectSetting={handleSelectSetting}
+                onRestartRequest={() =>
+                  applyOutcome({ kind: 'quit', messages: [] })
+                }
+                onApprovalModeChanged={adoptApprovalMode}
+                availableTerminalHeight={floatingDialogHeight}
+                onStatusLinePreviewChange={setStatusLinePreviewConfig}
+                rewindTurns={rewindBoundaryHistory(
+                  props.historyItems ?? [],
+                ).flatMap((boundary) => {
+                  const item = props.historyItems?.[boundary.id];
+                  return item?.kind === 'user' && isRewindableUserTurn(boundary)
+                    ? [item]
+                    : [];
+                })}
+                onRewind={(turn, option) => rewind(turn.id, option)}
+              />
+            </box>
+          </box>
+        )}
       </box>
     </OpenTuiErrorBoundary>
   );
