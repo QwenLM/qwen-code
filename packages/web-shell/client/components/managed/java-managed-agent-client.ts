@@ -38,6 +38,7 @@ import type {
 } from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
+  ManagedAgentSessionSummary,
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
   ManagedWorkspaceFileSaveRequest,
@@ -92,6 +93,7 @@ export interface JavaAgentEnvironment {
   environmentId?: string;
   state?: string;
   errorCode?: string;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'] | null;
 }
 
 export type JavaAgentSession = Omit<

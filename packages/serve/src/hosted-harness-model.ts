@@ -806,6 +806,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'setChildModelResolver'
         | 'planModeInstructions'
         | 'todoInstructions'
+        | 'workerInstructions'
         | 'diagnosticMcpToolNames'
       >
     >;
@@ -975,6 +976,7 @@ async function runPreparedHostedHarnessTextTurn(
     input.history,
     input.excludedPromptIds,
   );
+  let workerContext: string | undefined;
   let todoContext = await input.toolTurn?.todoInstructions?.();
   const hostInstructions = hostInstructionsSection(input.hostInstructions);
   const contextWithInstructions = (context: string | undefined) =>
@@ -985,6 +987,7 @@ async function runPreparedHostedHarnessTextTurn(
       input.extensionInstructions,
       input.skills?.instructions(),
       input.toolTurn?.planModeInstructions?.(),
+      workerContext,
       todoContext,
       input.userInstructions
         ? `# User instructions\n\n${input.userInstructions}`
@@ -1941,6 +1944,10 @@ async function runPreparedHostedHarnessTextTurn(
             .map(({ name }) => name)
             .filter((name): name is string => Boolean(name)),
         );
+        const facts = await input.toolTurn?.workerInstructions?.(input.signal);
+        workerContext = facts
+          ? `${facts}\nModel Shell tool: ${toolNames.has('run_shell_command') ? 'declared; subject to policy' : 'not declared this round'}.`
+          : undefined;
         const previousTools = injectedTools;
         const toolsChanged =
           !previousTools ||
