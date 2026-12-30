@@ -8,29 +8,53 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { LocalWorkersContext, LocalWorkersPage } from './LocalWorkersPage';
+import {
+  LocalWorkersContext,
+  LocalWorkersPage,
+  useLocalWorkersNavigation,
+} from './LocalWorkersPage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it('keeps inactive records out of live PID groups and flags partial scans', async () => {
+function workers(items: unknown[], truncated = false, itemsTruncated = false) {
+  return {
+    workers: {
+      total: items.length,
+      alive: items.filter((i) => (i as { alive: boolean }).alive).length,
+      ready: 0,
+      stale: 0,
+      retired: 0,
+      truncated,
+      itemsTruncated,
+      items,
+    },
+  };
+}
+
+function click(host: HTMLElement, label: string) {
+  const button = [...host.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === label,
+  );
+  expect(button, `button ${label}`).toBeDefined();
+  return act(async () => button!.click());
+}
+
+it('groups live records by PID and reports each truncation flag separately', async () => {
   const host = document.createElement('div');
   const root = createRoot(host);
   const request = vi.fn(async () =>
-    Response.json({
-      workers: {
-        total: 51,
-        alive: 2,
-        ready: 2,
-        stale: 0,
-        retired: 49,
-        truncated: true,
-        itemsTruncated: true,
-        items: [
-          { id: 'live', pid: 11, state: 'READY', alive: true, version: 3 },
+    Response.json(
+      workers(
+        [
+          { id: 'live-a', pid: 11, state: 'READY', alive: true, version: 3 },
+          { id: 'live-b', pid: 11, state: 'READY', alive: true, version: 3 },
+          { id: 'live-c', pid: 22, state: 'READY', alive: true, version: 3 },
           { id: 'old', pid: 11, state: 'RETIRED', alive: false, version: 3 },
         ],
-      },
-    }),
+        true,
+        false,
+      ),
+    ),
   );
   try {
     await act(async () =>
@@ -42,12 +66,60 @@ it('keeps inactive records out of live PID groups and flags partial scans', asyn
         </I18nProvider>,
       ),
     );
-    expect(host.querySelector('article')?.textContent).toContain('live');
-    expect(host.querySelector('article')?.textContent).not.toContain('RETIRED');
-    expect(host.querySelector('details')?.textContent).toContain('RETIRED');
-    expect(host.textContent).toContain('256');
-    expect(host.textContent).toContain('50');
-    expect(host.textContent).not.toContain('undefined');
+    const articles = host.querySelectorAll('article');
+    expect(articles).toHaveLength(2);
+    expect(articles[0].textContent).toContain('live-a');
+    expect(articles[0].textContent).toContain('live-b');
+    expect(articles[0].textContent).not.toContain('live-c');
+    expect(articles[1].textContent).toContain('live-c');
+    expect(host.querySelector('details')?.textContent).toContain('old');
+    expect(host.querySelector('details')?.textContent).not.toContain('live-a');
+    const counts = [...host.querySelectorAll('dd')].map((d) => d.textContent);
+    expect(counts[0]).toBe('2');
+    expect(counts[1]).toBe('4');
+    expect(host.textContent).toContain('256 newest');
+    expect(host.textContent).not.toContain('first 50');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('closes the page before running a wrapped navigation action', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const action = vi.fn();
+  const request = vi.fn(async () => Response.json(workers([])));
+  function Probe() {
+    const nav = useLocalWorkersNavigation(() => {});
+    return (
+      <>
+        {nav.entry}
+        {nav.page}
+        <button type="button" onClick={nav.leave(action)}>
+          go
+        </button>
+      </>
+    );
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <LocalWorkersContext.Provider value={request}>
+            <Probe />
+          </LocalWorkersContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await click(host, 'Worker management');
+    expect(
+      host.querySelector('section[aria-label="Worker management"]'),
+    ).not.toBeNull();
+    await click(host, 'go');
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(
+      host.querySelector('section[aria-label="Worker management"]'),
+    ).toBeNull();
   } finally {
     act(() => root.unmount());
   }
