@@ -30,6 +30,7 @@ import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_ZH } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
@@ -5102,11 +5103,6 @@ export const ZH: Messages = {
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',
-  'artifactList.search': '搜索标题、名称或路径',
-  'artifactList.deliverables': '交付物',
-  'artifactList.references': '参考资料',
-  'artifactList.earlier': '更早',
-  'artifactList.noMatches': '没有匹配的产物',
   'environment.artifactsEmpty': '此会话生成的产物会显示在这里。',
   'rightPanel.attachmentLoadFailed': (v) =>
     `附件加载失败：${v?.error ?? '未知错误'}`,
@@ -6214,6 +6210,7 @@ export const ZH: Messages = {
   ...WORKSPACE_REGISTRATION_MESSAGES_ZH,
   ...ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
+  ...ARTIFACT_LIST_MESSAGES_ZH,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   ...MANAGED_DELIVERABLES_MESSAGES_ZH,
   ...MANAGED_MCP_MESSAGES_ZH,

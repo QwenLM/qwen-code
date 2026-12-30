@@ -29,6 +29,7 @@ import { READ_ALOUD_MESSAGES_JA } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -5311,11 +5312,6 @@ ${v.url}`
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
   'environment.artifacts': 'アーティファクト',
-  'artifactList.search': 'タイトル、名前、パスで検索',
-  'artifactList.deliverables': '成果物',
-  'artifactList.references': '参考資料',
-  'artifactList.earlier': '以前',
-  'artifactList.noMatches': '一致する成果物はありません',
   'environment.artifactsEmpty':
     'このセッションで生成されたアーティファクトがここに表示されます。',
   'rightPanel.attachmentLoadFailed': (v) =>
@@ -6500,6 +6496,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REGISTRATION_MESSAGES_JA,
   ...ARTIFACT_LIBRARY_MESSAGES_JA,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+  ...ARTIFACT_LIST_MESSAGES_JA,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   ...MANAGED_DELIVERABLES_MESSAGES_JA,
   ...MANAGED_MCP_MESSAGES_JA,

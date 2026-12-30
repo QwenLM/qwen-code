@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -83,10 +85,16 @@ describe('ArtifactsListPanel', () => {
   it('sorts stably without mutating props and shows only known metadata', () => {
     const artifacts = Object.freeze([
       artifact({
-        id: 'unknown',
-        workspacePath: 'unknown',
+        id: 'unknown-1',
+        workspacePath: 'unknown-1',
         updatedAt: 'invalid',
         contentStatus: 'unavailable',
+      }),
+      artifact({
+        id: 'unknown-2',
+        workspacePath: 'unknown-2',
+        updatedAt: 'also-invalid',
+        sizeBytes: -1,
       }),
       artifact({
         id: 'first',
@@ -111,18 +119,21 @@ describe('ArtifactsListPanel', () => {
       'new',
       'first',
       'second',
-      'unknown',
+      'unknown-1',
+      'unknown-2',
     ]);
     expect(rows[0].textContent).toContain('2.0 KB');
     expect(rows[0].textContent).toContain('Oversized');
     expect(rows[0].querySelector('time')?.dateTime).toBe(
-      artifacts[3].updatedAt,
+      artifacts[4].updatedAt,
     );
     expect(rows[1].textContent).toContain('0 B');
     expect(rows[1].textContent).toContain('changed');
     expect(rows[2].textContent).toContain('missing');
     expect(rows[3].querySelector('time')).toBeNull();
     expect(rows[3].textContent).toContain('Unavailable');
+    expect(rows[4].querySelector('time')).toBeNull();
+    expect(rows[4].textContent).not.toContain('-1 B');
   });
 
   it('uses live turn attributions over the top-level ID and never guesses from recency', () => {
@@ -360,5 +371,48 @@ describe('ArtifactsListPanel', () => {
     expect(
       view.querySelector('[data-testid="artifact-list-badge"]')?.textContent,
     ).toBe('Reference');
+  });
+
+  it('keeps host-disabled rows out of hover and focus-visible highlight selectors', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ArtifactsListPanel.module.css'),
+      'utf8',
+    );
+    expect(css).toContain('.file:hover:not(:disabled)');
+    expect(css).toContain('.file:focus-visible:not(:disabled)');
+    expect(css).not.toMatch(/\.file:hover\s*,/);
+  });
+
+  it('renders localized group headings in Arabic without falling back to English', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="ar">
+          <WebShellCustomizationProvider value={{}}>
+            <ArtifactsListPanel
+              sessionId="s1"
+              currentTurnId="turn-2"
+              artifacts={[
+                artifact({
+                  id: 'a1',
+                  workspacePath: 'old.md',
+                  turnId: 'turn-1',
+                }),
+                artifact({
+                  id: 'a2',
+                  workspacePath: 'new.md',
+                  turnId: 'turn-2',
+                }),
+              ]}
+            />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      Array.from(container.querySelectorAll('h3')).map((h) => h.textContent),
+    ).toEqual(['هذه الجولة', 'سابقًا']);
   });
 });

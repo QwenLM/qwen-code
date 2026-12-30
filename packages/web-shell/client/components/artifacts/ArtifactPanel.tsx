@@ -206,7 +206,10 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+} from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
@@ -983,6 +986,11 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const artifactsTabScopeKey =
+    activeTab?.kind === 'artifacts'
+      ? `${workspaceCwd ?? ''}:${activeTab.id}`
+      : '';
+  const artifactListFilterProps = useArtifactsListFilter(artifactsTabScopeKey);
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1979,7 +1987,7 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={`${workspaceCwd}:${activeTab.id}`}
+              key={artifactsTabScopeKey}
               sessionId={activeTab.sessionId}
               currentTurnId={
                 activeTab.sessionId === currentSessionId
@@ -1992,6 +2000,7 @@ export function ArtifactPanel({
                   : (sessionArtifacts ?? artifacts)
               }
               loading={loading}
+              {...artifactListFilterProps}
               onOpenArtifact={onOpenArtifact}
             />
           ) : activeTab.kind === 'pr' ? (

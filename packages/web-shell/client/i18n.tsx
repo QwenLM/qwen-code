@@ -25,6 +25,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_EN } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -5419,11 +5420,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This reference is no longer available in this workspace.',
   'environment.attachments': 'Attachments',
   'environment.artifacts': 'Artifacts',
-  'artifactList.search': 'Search by title, name or path',
-  'artifactList.deliverables': 'Deliverables',
-  'artifactList.references': 'References',
-  'artifactList.earlier': 'Earlier',
-  'artifactList.noMatches': 'No matching artifacts',
   'environment.artifactsEmpty':
     'Artifacts generated in this session will appear here.',
   'rightPanel.attachmentLoadFailed': (v) =>
@@ -6590,6 +6586,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...ARTIFACT_LIST_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,

@@ -60,6 +60,7 @@ import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-s
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
 
 type MessageValue =
   | string
@@ -5369,11 +5370,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sources.unavailable': '此引用在當前工作區中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '產物',
-  'artifactList.search': '搜尋標題、名稱或路徑',
-  'artifactList.deliverables': '交付物',
-  'artifactList.references': '參考資料',
-  'artifactList.earlier': '更早',
-  'artifactList.noMatches': '沒有符合的產物',
   'environment.artifactsEmpty': '此會話生成的產物會顯示在這裡。',
   'rightPanel.attachmentLoadFailed': (v) =>
     `附件載入失敗：${v?.error ?? '未知錯誤'}`,
@@ -8296,6 +8292,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...GOAL_STAGES_MESSAGES_ZH_TW,
   ...TEAM_PANEL_MESSAGES_ZH_TW,
   ...SWARM_PANEL_MESSAGES_ZH_TW,
+  ...ARTIFACT_LIST_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

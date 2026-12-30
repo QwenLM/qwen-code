@@ -28356,6 +28356,21 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const needsArtifactTurnId = Boolean(
+    connection.sessionId &&
+      activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+  );
+  const artifactTurnId = useSyncExternalStore(
+    subscribeStore,
+    () =>
+      needsArtifactTurnId
+        ? getLatestUserBlock(store.getSnapshot().blocks)?.promptId?.trim() ||
+          undefined
+        : undefined,
+    () => undefined,
+  );
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28374,13 +28389,7 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
-    artifactTurnId:
-      connection.sessionId &&
-      activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
-      !connection.loadingTranscript &&
-      !connection.catchingUp
-        ? getLatestUserBlock(getLatestBlocks())?.promptId?.trim()
-        : undefined,
+    artifactTurnId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
