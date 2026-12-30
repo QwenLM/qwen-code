@@ -774,7 +774,7 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
     );
   if (!candidate.startsWith(core)) return description;
   const suffix = candidate.slice(core.length);
-  return /^(?: \[in .+\])?(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(
+  return /^(?: \[in [^\]]+\])?(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(
     suffix,
   )
     ? undefined

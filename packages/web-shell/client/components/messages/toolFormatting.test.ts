@@ -65,6 +65,8 @@ describe('getWaitReason', () => {
     'Briefly sleep 30s for DNS propagation',
     'sleep 30 seconds before retrying',
     'sleep 30 [let CI finish]',
+    'sleep 30 [in /tmp] [let CI finish]',
+    'sleep 30 [in /tmp] while waiting for [CI]',
     'Use `sleep 30` to let the deployment settle',
   ])('keeps prose that mentions the command: %s', (description) => {
     const args = {
