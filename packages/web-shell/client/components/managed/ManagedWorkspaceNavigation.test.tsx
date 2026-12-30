@@ -899,7 +899,10 @@ describe('Managed workspace navigation', () => {
       });
       await act(async () => item('Copy workspace ID')!.click());
       expect(writeText).toHaveBeenCalledWith('a');
-      expect(document.querySelector('[role="status"]')?.textContent).toBe(
+      const status = document.querySelector('[role="status"]');
+      expect(status?.textContent).toBe('Copied!');
+      expect(status?.closest('[role="menu"]')).toBeNull();
+      expect(document.querySelector('[role="menu"]')?.textContent).toContain(
         'Copied!',
       );
     } finally {
@@ -1112,6 +1115,20 @@ describe('Managed workspace navigation', () => {
     );
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(removed);
+    });
+  });
+
+  it('does not leave focus on the body when removal succeeds without restore support', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { remove: true } }],
+    });
+    await render();
+    await choose('Remove workspace');
+    await act(async () => submit().click());
+    await vi.waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
     });
   });
 

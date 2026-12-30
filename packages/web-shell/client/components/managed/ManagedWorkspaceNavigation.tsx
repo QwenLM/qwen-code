@@ -52,6 +52,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -169,17 +170,25 @@ export function ManagedWorkspaceNavigation({
     };
   }, [provider, clientId]);
   const removedButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackFocusRef = useRef<HTMLSpanElement>(null);
   const restoreFocusAfterMutation = () => {
     // Radix restores focus from a timeout scheduled during unmount, so a
     // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
       setTimeout(() => {
         const removed = removedButtonRef.current;
-        if (removed?.isConnected) removed.focus();
-        else
-          document
-            .querySelector<HTMLElement>('[data-managed-workspace-menu]')
-            ?.focus();
+        if (removed?.isConnected) {
+          removed.focus();
+          return;
+        }
+        const visibleMenu = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-managed-workspace-menu]',
+          ),
+        ).find((el) => el.isConnected && !el.closest('[hidden]'));
+        if (visibleMenu) visibleMenu.focus();
+        else if (fallbackFocusRef.current?.isConnected)
+          fallbackFocusRef.current.focus();
       }, 0);
     }, 0);
   };
@@ -583,6 +592,7 @@ export function ManagedWorkspaceNavigation({
             )}
           </>
         )}
+      <span ref={fallbackFocusRef} tabIndex={-1} className="sr-only" />
     </>
   );
 }
@@ -923,12 +933,9 @@ function ManagedWorkspaceGroup({
                   {t('managed.workspaceCopyId')}
                 </DropdownMenuItem>
                 {copyStatus && (
-                  <p
-                    role="status"
-                    className="px-2 py-1 text-sm text-muted-foreground"
-                  >
+                  <DropdownMenuLabel className="max-w-64 whitespace-normal text-xs">
                     {copyStatus}
-                  </p>
+                  </DropdownMenuLabel>
                 )}
                 {rename && (
                   <DropdownMenuItem onSelect={() => showDialog('rename')}>
@@ -963,6 +970,11 @@ function ManagedWorkspaceGroup({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
+            {copyStatus && (
+              <span role="status" className="sr-only">
+                {copyStatus}
+              </span>
+            )}
             {action && (
               <ManagedWorkspaceActionDialog
                 action={action}

@@ -9,7 +9,10 @@ import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { ManagedDirectoryImport } from './ManagedWorkspaceRestore';
+import {
+  ManagedDirectoryImport,
+  ManagedWorkspaceRestore,
+} from './ManagedWorkspaceRestore';
 
 it.each(['cancel', 'restore', 'denied', 'lookup error'])(
   'checks removed workspaces before local import: %s',
@@ -90,3 +93,134 @@ it.each(['cancel', 'restore', 'denied', 'lookup error'])(
     }
   },
 );
+
+async function mount(element: React.ReactElement) {
+  const root = createRoot(document.createElement('div'));
+  await act(async () =>
+    root.render(<I18nProvider language="en">{element}</I18nProvider>),
+  );
+  return root;
+}
+
+async function clickButton(label: string) {
+  await act(async () =>
+    Array.from(document.querySelectorAll('button'))
+      .find((el) => el.textContent === label)!
+      .click(),
+  );
+}
+
+it('imports a fresh workspace instead when the user declines restore', async () => {
+  const localPath = '/Users/local/project';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+    restoreWorkspace: vi.fn(),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi.fn().mockResolvedValue(undefined);
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={`${localPath}/`}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(document.body.textContent).toContain('Previous · original-id');
+    await clickButton('Import without restoring');
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(binding.restoreWorkspace).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('offers retry and direct import after a lookup failure', async () => {
+  const localPath = '/Users/local/project';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Lookup failed'))
+      .mockResolvedValueOnce({ data: [old] }),
+    restoreWorkspace: vi.fn().mockResolvedValue(old),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi.fn();
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={`${localPath}/`}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(document.body.textContent).toContain('Lookup failed');
+    expect(document.body.textContent).not.toContain('Error:');
+    expect(onAdd).not.toHaveBeenCalled();
+    await clickButton('Try again');
+    expect(document.body.textContent).toContain('Previous · original-id');
+    await clickButton('Restore workspace');
+    expect(binding.restoreWorkspace).toHaveBeenCalledTimes(1);
+    expect(onAdd).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('retries loading removed workspaces in place and formats error messages cleanly', async () => {
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({ data: [old] }),
+    restoreWorkspace: vi.fn(),
+  };
+  const root = await mount(
+    <ManagedWorkspaceRestore
+      binding={binding}
+      clientId="client-a"
+      onRestored={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  try {
+    expect(document.body.textContent).toContain('Network down');
+    expect(document.body.textContent).not.toContain('Error:');
+    await clickButton('Try again');
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Previous'),
+    );
+    expect(binding.listRemovedWorkspaces).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

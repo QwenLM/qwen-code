@@ -31,6 +31,21 @@ type RestoreProps = {
   onRestored: (workspace: ManagedAgentWorkspace) => void;
 };
 
+type Handoff =
+  | { kind: 'match'; localPath: string; data: Removed[] }
+  | { kind: 'lookup-error'; message: string };
+
+const formatError = (err: unknown) =>
+  err instanceof Error ? err.message : String(err);
+
+function focusFirstVisibleWorkspaceMenu() {
+  Array.from(
+    document.querySelectorAll<HTMLElement>('[data-managed-workspace-menu]'),
+  )
+    .find((el) => el.isConnected && !el.closest('[hidden]'))
+    ?.focus();
+}
+
 export function ManagedDirectoryImport({
   binding,
   clientId,
@@ -40,20 +55,85 @@ export function ManagedDirectoryImport({
   ...props
 }: RestoreProps &
   ComponentProps<typeof AddWorkspaceDialog> & { canRestore: boolean }) {
-  const [match, setMatch] = useState<{ localPath: string; data: Removed[] }>();
+  const [handoff, setHandoff] = useState<Handoff>();
+  const pendingAdd = useRef<
+    { path: string; persist: boolean; name?: string } | undefined
+  >(undefined);
   const lookup = useRef<AbortController | undefined>(undefined);
   const restoring = useRef(false);
-  useEffect(() => () => lookup.current?.abort(), [binding, clientId]);
-  if (match)
+  useEffect(
+    () => () => {
+      lookup.current?.abort();
+    },
+    [binding, clientId],
+  );
+
+  async function runLookup() {
+    const add = pendingAdd.current;
+    if (!add) return;
+    const abort = new AbortController();
+    lookup.current?.abort();
+    lookup.current = abort;
+    const localPath = add.path.replace(/\/+$/, '') || '/';
+    let data: Removed[];
+    try {
+      data = (
+        await binding.listRemovedWorkspaces!(
+          { localPath },
+          { clientId, signal: abort.signal },
+        )
+      ).data;
+    } catch (err) {
+      if (abort.signal.aborted) return;
+      // AddWorkspaceDialog closes after a resolved submit; keep this handoff mounted.
+      restoring.current = true;
+      setHandoff({ kind: 'lookup-error', message: formatError(err) });
+      return;
+    }
+    if (abort.signal.aborted) return;
+    if (data.length) {
+      restoring.current = true;
+      setHandoff({ kind: 'match', localPath, data });
+      return;
+    }
+    restoring.current = false;
+    setHandoff(undefined);
+    await onAdd(add.path, add.persist, add.name);
+  }
+
+  async function createAnyway() {
+    const add = pendingAdd.current;
+    if (!add) return;
+    restoring.current = false;
+    lookup.current?.abort();
+    await onAdd(add.path, add.persist, add.name);
+    props.onClose();
+  }
+
+  if (handoff) {
     return (
       <ManagedWorkspaceRestore
+        key={
+          handoff.kind === 'match'
+            ? `match:${handoff.localPath}`
+            : 'lookup-error'
+        }
         binding={binding}
         clientId={clientId}
         onRestored={onRestored}
-        onClose={props.onClose}
-        match={match}
+        onClose={() => {
+          restoring.current = false;
+          props.onClose();
+        }}
+        match={handoff.kind === 'match' ? handoff : undefined}
+        lookupError={
+          handoff.kind === 'lookup-error' ? handoff.message : undefined
+        }
+        onCreateAnyway={createAnyway}
+        onRetryLookup={handoff.kind === 'lookup-error' ? runLookup : undefined}
       />
     );
+  }
   if (!canRestore) return <AddWorkspaceDialog {...props} onAdd={onAdd} />;
   return (
     <AddWorkspaceDialog
@@ -62,22 +142,9 @@ export function ManagedDirectoryImport({
         lookup.current?.abort();
         if (!restoring.current) props.onClose();
       }}
-      onAdd={async (path, persist, name) => {
-        const abort = new AbortController();
-        lookup.current = abort;
-        const localPath = path.replace(/\/+$/, '') || '/';
-        const { data } = await binding.listRemovedWorkspaces!(
-          { localPath },
-          { clientId, signal: abort.signal },
-        );
-        if (abort.signal.aborted) return;
-        if (data.length) {
-          // AddWorkspaceDialog closes after every resolved submission, including this handoff.
-          restoring.current = true;
-          setMatch({ localPath, data });
-          return;
-        }
-        await onAdd(path, persist, name);
+      onAdd={(path, persist, name) => {
+        pendingAdd.current = { path, persist, name };
+        return runLookup();
       }}
     />
   );
@@ -89,9 +156,15 @@ export function ManagedWorkspaceRestore({
   onRestored,
   onClose,
   match,
+  lookupError,
+  onCreateAnyway,
+  onRetryLookup,
 }: RestoreProps & {
   onClose: () => void;
   match?: { localPath: string; data: Removed[] };
+  lookupError?: string;
+  onCreateAnyway?: () => Promise<void>;
+  onRetryLookup?: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const [items, setItems] = useState(match?.data);
@@ -100,11 +173,13 @@ export function ManagedWorkspaceRestore({
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  const [retryRevision, setRetryRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
-    if (!match)
+    setError(undefined);
+    if (!match && !lookupError)
       void binding.listRemovedWorkspaces!(
         {},
         { clientId, signal: abort.signal },
@@ -113,11 +188,12 @@ export function ManagedWorkspaceRestore({
           if (!abort.signal.aborted) setItems(data);
         },
         (err: unknown) => {
-          if (!abort.signal.aborted) setError(String(err));
+          if (!abort.signal.aborted) setError(formatError(err));
         },
       );
     return () => abort.abort();
-  }, [binding, clientId, match]);
+  }, [binding, clientId, match, lookupError, retryRevision]);
+
   async function restore() {
     const abort = lifetime.current;
     if (!selected || pending || !abort || abort.signal.aborted) return;
@@ -133,19 +209,44 @@ export function ManagedWorkspaceRestore({
       );
       if (!abort.signal.aborted) onRestored(item);
     } catch (err) {
-      setError(String(err));
+      setError(formatError(err));
       setPending(false);
     }
   }
+
   const [previouslyFocused] = useState(
     () => document.activeElement as HTMLElement | null,
   );
   useEffect(
     () => () => {
-      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+      setTimeout(() => {
+        if (previouslyFocused?.isConnected) previouslyFocused.focus();
+        else focusFirstVisibleWorkspaceMenu();
+      }, 0);
     },
     [previouslyFocused],
   );
+
+  const displayError = error ?? lookupError;
+  const createAnywayButton =
+    onCreateAnyway && (match || lookupError) ? (
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={pending}
+        onClick={() => {
+          setPending(true);
+          setError(undefined);
+          void onCreateAnyway().catch((err: unknown) => {
+            setError(formatError(err));
+            setPending(false);
+          });
+        }}
+      >
+        {t('managed.workspaceCreateAnyway')}
+      </Button>
+    ) : undefined;
+
   return (
     <Dialog
       open
@@ -180,7 +281,9 @@ export function ManagedWorkspaceRestore({
           </div>
         ) : (
           <div className="grid max-h-[45dvh] gap-1 overflow-y-auto">
-            {!items && !error && <p role="status">{t('managed.loading')}</p>}
+            {!items && !displayError && (
+              <p role="status">{t('managed.loading')}</p>
+            )}
             {items?.length === 0 && <p>{t('managed.workspaceEmpty')}</p>}
             {items?.map((item) => (
               <Button
@@ -194,16 +297,42 @@ export function ManagedWorkspaceRestore({
             ))}
           </div>
         )}
-        {error && (
+        {displayError && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {displayError}
           </p>
         )}
-        <DialogFooter>
+        <DialogFooter className="flex-wrap">
           <Button variant="outline" disabled={pending} onClick={onClose}>
             {t('sidebar.addWorkspaceCancel')}
           </Button>
-          {selected && (
+          {displayError && !pending && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={pending}
+              onClick={() => {
+                if (onRetryLookup) {
+                  setPending(true);
+                  setError(undefined);
+                  void onRetryLookup().then(
+                    () => setPending(false),
+                    (err: unknown) => {
+                      setError(formatError(err));
+                      setPending(false);
+                    },
+                  );
+                } else {
+                  setItems(undefined);
+                  setRetryRevision((value) => value + 1);
+                }
+              }}
+            >
+              {t('common.retry')}
+            </Button>
+          )}
+          {createAnywayButton}
+          {selected && !lookupError && (
             <Button disabled={pending} onClick={() => void restore()}>
               {t(pending ? 'managed.loading' : 'managed.workspaceRestore')}
             </Button>
