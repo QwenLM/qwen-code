@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../../i18n';
+import { makeWorkerNode, setInputValue } from './personal-worker-test-fixtures';
+import { WorkspaceExecutionTargetSection } from './WorkspaceExecutionTargetSection';
+import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser';
+import { WorkerDirectorySpace } from './PersonalWorkerResources';
+
+let container: HTMLDivElement;
+let root: Root;
+const GiB = 1024 ** 3;
+beforeEach(() => {
+  vi.useFakeTimers();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+});
+
+it('keeps specs after expiry, never shows offline usage or multi-root estimates and allows selection under load', () => {
+  const resources = {
+    arch: 'arm64',
+    cpuCount: 8,
+    cpuPercent: 91,
+    totalMemoryBytes: 16 * GiB,
+    availableMemoryBytes: 0,
+    singleRootFreeBytes: GiB,
+    sampledAt: new Date().toISOString(),
+  };
+  const nodes = [
+    makeWorkerNode({ resources }),
+    makeWorkerNode({
+      nodeId: 'off',
+      platform: 'win32',
+      online: false,
+      onlineState: 'OFFLINE',
+      resources,
+    }),
+    makeWorkerNode({
+      nodeId: 'multi',
+      platform: 'linux',
+      allowedRoots: ['/a', '/b'],
+      resources,
+    }),
+    makeWorkerNode({ nodeId: 'old' }),
+  ];
+  const select = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkspaceExecutionTargetSection
+          target="remote-worker"
+          onTargetChange={vi.fn()}
+          selectedNodeId="old"
+          onSelectedNodeIdChange={select}
+          nodes={nodes}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const option = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-node-id="${id}"]`)!;
+  const first = option(nodes[0].nodeId);
+  expect(first.textContent).toContain('macOS');
+  expect(first.textContent).toContain('CPU 91%');
+  expect(first.textContent).toContain('0 KiB RAM available');
+  expect(first.textContent).toContain('Root: 1.0 GiB free');
+  expect(first.textContent).toContain('Low resources');
+  expect(option('off').textContent).toContain('Windows');
+  expect(option('off').textContent).toContain('8 CPUs');
+  expect(option('off').textContent).not.toMatch(
+    /%|available|free|Low resources/,
+  );
+  expect(option('multi').textContent).toContain('Linux');
+  expect(option('multi').textContent).not.toContain('Root:');
+  expect(option('old').textContent).not.toMatch(/CPU|RAM|free/);
+  act(() => first.click());
+  expect(select).toHaveBeenCalledWith(nodes[0].nodeId);
+  act(() => {
+    vi.advanceTimersByTime(90_001);
+  });
+  expect(first.textContent).toContain('arm64 · 8 CPUs · 16.0 GiB RAM');
+  expect(first.textContent).not.toMatch(/%|available|free|Low resources/);
+});
+
+it('falls back to fresh root space when the directory measurement expires', () => {
+  const node = makeWorkerNode({
+    allowedRoots: ['/work'],
+    resources: { singleRootFreeBytes: 0, sampledAt: new Date().toISOString() },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerDirectorySpace
+          node={node}
+          measurement={{ bytes: 9 * GiB, sampledAt: Date.now() - 89_000 }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toBe('Folder: 9.0 GiB free');
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
+  expect(container.textContent).toBe('Root: 0 KiB free · Low resources');
+});
+
+it('replaces root space with list and probe observations only for the selected path, without polling', async () => {
+  const node = makeWorkerNode({
+    allowedRoots: ['/work'],
+    capabilities: [],
+    resources: {
+      singleRootFreeBytes: GiB,
+      sampledAt: new Date().toISOString(),
+    },
+  });
+  const dir = {
+    exists: true,
+    isDirectory: true,
+    allowed: true,
+    canonicalPath: '/work',
+  };
+  const client = {
+    listDirectory: vi.fn(async () => ({
+      ...dir,
+      directories: [],
+      truncated: false,
+      diskFreeBytes: 9 * GiB,
+    })),
+    probeDirectory: vi.fn(async () => ({ ...dir, diskFreeBytes: 0 })),
+  };
+  function Browser() {
+    const [path, setPath] = useState('/work');
+    return (
+      <PersonalWorkerDirectoryBrowser
+        node={node}
+        client={client}
+        path={path}
+        onPathChange={setPath}
+        isolationClass="session"
+        onIsolationClassChange={vi.fn()}
+        onProbeErrorChange={vi.fn()}
+      />
+    );
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <Browser />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('Folder: 9.0 GiB free');
+  expect(container.textContent).not.toMatch(/Root:|Low resources/);
+  await act(async () => {
+    [...container.querySelectorAll('button')]
+      .find((b) => b.textContent === 'Probe directory')!
+      .click();
+  });
+  expect(container.textContent).toContain('Folder: 0 KiB free · Low resources');
+  act(() => setInputValue(container.querySelector('input')!, '/work/sub'));
+  expect(container.textContent).not.toContain('Folder:');
+  expect(container.textContent).toContain('Root: 1.0 GiB free');
+  act(() => {
+    vi.advanceTimersByTime(90_001);
+  });
+  expect(container.textContent).not.toContain('Root:');
+  expect(client.listDirectory).toHaveBeenCalledTimes(1);
+  expect(client.probeDirectory).toHaveBeenCalledTimes(1);
+});

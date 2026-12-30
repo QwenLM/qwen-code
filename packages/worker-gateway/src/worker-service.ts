@@ -40,8 +40,10 @@ import type {
   PersonalWorkspaceRecord,
   PublicWorkerNode,
   WorkerNodeRecord,
+  WorkerResources,
   WorkspaceIsolationClass,
 } from './types.js';
+import { directorySpace, sanitizeResources } from './worker-resources.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
 const MAX_CONNECTION_ID_LENGTH = 64;
@@ -113,8 +115,10 @@ export interface EnrollResult {
 export function toPublicWorkerNode(
   node: WorkerNodeRecord,
   isOnline: boolean,
+  resources?: WorkerResources,
 ): PublicWorkerNode {
   return {
+    ...(resources && { resources }),
     nodeId: node.nodeId,
     displayName: node.displayName,
     status: node.status,
@@ -151,6 +155,7 @@ export class WorkerService {
   readonly #offlineGraceMs: number;
   readonly #controlTimeoutMs: number;
   readonly #now: () => number;
+  readonly #resources = new Map<string, WorkerResources>();
   readonly #revocationListeners = new Set<RevocationListener>();
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
   readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
@@ -649,9 +654,16 @@ export class WorkerService {
     return this.#now() - node.lastHeartbeatAt <= this.#offlineGraceMs;
   }
 
+  getResources(node: WorkerNodeRecord): WorkerResources | undefined {
+    return node.status === 'ACTIVE'
+      ? this.#resources.get(`${node.tenantId}\0${node.nodeId}`)
+      : undefined;
+  }
+
   recordHeartbeat(
     worker: AuthenticatedWorkerNode,
     command: {
+      resources?: unknown;
       connectionId: string;
       agentBootId?: string;
       hostBootId?: string;
@@ -706,6 +718,14 @@ export class WorkerService {
         'Worker credential is no longer active.',
       );
     }
+    const key = `${node.tenantId}\0${node.nodeId}`;
+    const resources = sanitizeResources(
+      command.resources,
+      node.allowedRoots.length,
+      now,
+    );
+    if (resources) this.#resources.set(key, resources);
+    else this.#resources.delete(key);
     void this.#scheduleNodeShellCapabilitySync(
       node.tenantId,
       node.nodeId,
@@ -1006,6 +1026,7 @@ export class WorkerService {
       ...(typeof body['canonicalPath'] === 'string'
         ? { canonicalPath: body['canonicalPath'] }
         : {}),
+      ...directorySpace(body),
       ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
     };
   }
@@ -1159,6 +1180,7 @@ export class WorkerService {
       isDirectory: body['isDirectory'],
       allowed: body['allowed'],
       ...(canonicalPath ? { canonicalPath } : {}),
+      ...directorySpace(body),
       ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
       directories,
       truncated: body['truncated'],
@@ -1401,6 +1423,7 @@ export class WorkerService {
   }
 
   #notifyRevoked(tenantId: string, nodeId: string): void {
+    this.#resources.delete(`${tenantId}\0${nodeId}`);
     for (const listener of this.#revocationListeners) {
       try {
         listener(tenantId, nodeId);

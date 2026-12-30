@@ -1083,6 +1083,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
           isDirectory: true,
           allowed: true,
           canonicalPath: '/srv/repos/app',
+          diskFreeBytes: 0,
         });
       }
       if (
@@ -1149,6 +1150,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       dialog.querySelector('[data-testid="directory-probe-result"]')
         ?.textContent,
     ).toContain('/srv/repos/app');
+    expect(dialog.textContent).toContain('Folder: 0 KiB free · Low resources');
 
     await act(async () => {
       findButtonByText(dialog, 'workspace')!.click();

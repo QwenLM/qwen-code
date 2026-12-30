@@ -46,6 +46,60 @@ function makeNode(
   };
 }
 
+it('maps only valid resource fields, including zero space, on nodes and directories', async () => {
+  const valid = {
+    arch: 'arm64',
+    cpuCount: 8,
+    cpuPercent: 0,
+    totalMemoryBytes: 8192,
+    availableMemoryBytes: 0,
+    singleRootFreeBytes: 0,
+    sampledAt: new Date().toISOString(),
+  };
+  const directory = {
+    exists: true,
+    isDirectory: true,
+    allowed: true,
+    canonicalPath: '/work',
+    diskFreeBytes: 0,
+  };
+  const client = createWorkerGatewayClient({
+    request: async () =>
+      jsonResponse({
+        nodes: [
+          { nodeId: 'one', resources: { ...valid, extra: 'drop' } },
+          {
+            nodeId: 'two',
+            resources: {
+              arch: 'arm64',
+              cpuCount: 0,
+              cpuPercent: 101,
+              totalMemoryBytes: 1,
+              availableMemoryBytes: 2,
+              singleRootFreeBytes: -1,
+              sampledAt: 'invalid',
+            },
+          },
+          { nodeId: 'legacy' },
+        ],
+        ...directory,
+        directories: [],
+      }),
+  });
+  const { nodes } = await client.listNodes();
+  expect(nodes.map((n) => n.resources)).toEqual([
+    valid,
+    { arch: 'arm64', totalMemoryBytes: 1 },
+    undefined,
+  ]);
+  expect(await client.probeDirectory('one', '/work')).toEqual(directory);
+  expect(await client.listDirectory('one', '/work')).toEqual({
+    ...directory,
+    directories: [],
+    truncated: false,
+  });
+});
+
 function parseMsvcCommandLine(commandLine: string): string[] {
   const args: string[] = [];
   let i = 0;
