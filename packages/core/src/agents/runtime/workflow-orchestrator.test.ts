@@ -2192,10 +2192,7 @@ describe('createProductionDispatch', () => {
   });
 
   it('reports the late answer of a timed-out workflow agent while settling it to null', async () => {
-    // The answer is long, multi-line and carries a right-to-left override and
-    // two join controls: reported on one line, without the override, with the
-    // join controls, and bounded so the whole message takes exactly what the
-    // run registry keeps of a dispatch error.
+    // Two lines, an override, join controls and 6,000 units, in exactly 4,096.
     nextTerminateMode.value = 'TIMEOUT';
     nextFinalText.value = `Summary:\n- fixed the retry \u202Eمی\u200Cرود 👩\u200D👧 ${'x'.repeat(6_000)}`;
     const agentCompleted = vi.fn();
