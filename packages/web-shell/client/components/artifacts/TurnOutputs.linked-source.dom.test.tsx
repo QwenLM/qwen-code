@@ -358,6 +358,7 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     );
 
     expect(container.textContent).toContain('report.html');
+    expect(container.textContent).toContain('Current workspace file');
     expect(container.textContent).toContain('HTML · Saved version · 1.0 KB');
 
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -583,8 +584,12 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
       id: 'snap-unlinked',
       linkedSource: undefined,
     };
+    const listOnly: WebShellSessionArtifact = {
+      ...unlinked,
+      id: 'snap-list-only',
+    };
     const map = buildLinkedSourcesByArtifactId(
-      [linked, unlinked],
+      [linked, unlinked, listOnly],
       new Map([
         ['turn-1', [linked]],
         ['turn-2', [{ ...linked, linkedSource: undefined }, unlinked]],
@@ -593,5 +598,7 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     expect(map.get('snap-report')).toEqual(linked.linkedSource);
     expect(map.has('snap-unlinked')).toBe(true);
     expect(map.get('snap-unlinked')).toBeUndefined();
+    expect(map.has('snap-list-only')).toBe(true);
+    expect(map.get('snap-list-only')).toBeUndefined();
   });
 });

@@ -5,7 +5,6 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   isArtifactContentReadBlocked,
-  type WebShellLinkedSourceArtifact,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { sanitizeInsertText } from '../../hooks/useAtMentionSources';
@@ -153,7 +152,6 @@ export type TurnOutputOpenRequest = (
       workspaceCwd?: string;
       workspaceId?: string;
       previewContent?: string;
-      linkedSource?: WebShellLinkedSourceArtifact;
     }
   | {
       id: string;
@@ -296,9 +294,6 @@ function TurnOutputsComponent({
           ...(workspaceCwd ? { workspaceCwd } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           ...(previewContent !== undefined ? { previewContent } : {}),
-          ...(artifact.linkedSource
-            ? { linkedSource: artifact.linkedSource }
-            : {}),
         });
         return;
       }

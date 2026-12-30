@@ -83,6 +83,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function waitForCheck(check: () => void, attempts = 40): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+    }
+  }
+}
+
 describe('SavedWebPreview', () => {
   it('reads the original session and cannot display a stale response in another version', async () => {
     container = document.createElement('div');
@@ -282,7 +296,10 @@ describe('SavedWebPreview', () => {
       if (originalRevokeObjectURL) {
         Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL);
       } else {
-        Reflect.deleteProperty(URL, 'revokeObjectURL');
+        Object.defineProperty(URL, 'revokeObjectURL', {
+          configurable: true,
+          value: vi.fn(),
+        });
       }
     }
   });
@@ -428,15 +445,19 @@ describe('SavedWebPreview', () => {
 
   it('does not expose source actions for missing or unavailable states', async () => {
     readContent.mockResolvedValue('<h1>Saved</h1>');
-    for (const state of ['missing', 'unavailable'] as const) {
+    for (const [state, expected] of [
+      ['missing', 'missing'],
+      ['current', 'unavailable'],
+    ] as const) {
       container = document.createElement('div');
       document.body.appendChild(container);
       root = createRoot(container);
       await act(async () => root.render(sourceView(state)));
       expect(
-        container.querySelector(`[data-source-state="${state}"]`),
+        container.querySelector(`[data-source-state="${expected}"]`),
       ).not.toBeNull();
       expect(container.textContent).not.toContain('View current source');
+      expect(container.textContent).not.toContain('Download current source');
       act(() => root.unmount());
       container.remove();
     }
@@ -505,7 +526,13 @@ describe('SavedWebPreview', () => {
         sizeBytes: 16,
       }),
       stat: vi.fn(async () => {
-        if (deleted) throw new Error('source deleted');
+        if (deleted) {
+          throw new DaemonHttpError(
+            404,
+            { error: 'source deleted' },
+            'source deleted',
+          );
+        }
         return { type: 'file' as const, sizeBytes: 16, modifiedMs: 1 };
       }),
     };
@@ -534,9 +561,159 @@ describe('SavedWebPreview', () => {
       container.querySelector('[data-source-state="unavailable"]'),
     ).not.toBeNull();
     expect(container.textContent).not.toContain('View saved preview');
+    expect(container.textContent).not.toContain('View current source');
+    expect(container.textContent).not.toContain('Download current source');
     expect(container.textContent).toContain('source deleted');
     expect(container.querySelectorAll('iframe')).toHaveLength(1);
     expect(container.querySelector('iframe')?.srcdoc).toContain('Saved');
+  });
+
+  it('keeps source actions after a transient source failure and retries', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    let failOnce = true;
+    const stat = vi.fn(async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('File changed while loading. Please retry.');
+      }
+      return { type: 'file' as const, sizeBytes: 16, modifiedMs: 1 };
+    });
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Current</h1>'),
+        offset: 0,
+        returnedBytes: 16,
+        sizeBytes: 16,
+      }),
+      stat,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      container.querySelector('[data-source-state="current"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('File changed while loading');
+    const callsAfterFailure = stat.mock.calls.length;
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      retry?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(stat.mock.calls.length).toBeGreaterThan(callsAfterFailure);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current');
+  });
+
+  it('retries a failed saved snapshot while current source is displayed', async () => {
+    readContent
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce('<h1>Recovered</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Current</h1>'),
+        offset: 0,
+        returnedBytes: 16,
+        sizeBytes: 16,
+      }),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: 16,
+        modifiedMs: 1,
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current');
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Try again',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      retry?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(readContent).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Try again');
+  });
+
+  it('requires explicit confirmation before rendering a large linked source', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const largeHtml = `<h1>Large source</h1><p>${'x'.repeat(1024 * 1024)}</p>`;
+    const largeBytes = new TextEncoder().encode(largeHtml);
+    const workspaceActions = {
+      readFileBytes: vi.fn(
+        async (
+          _path: string,
+          opts?: { offset?: number; maxBytes?: number },
+        ) => {
+          const offset = opts?.offset ?? 0;
+          const maxBytes = opts?.maxBytes ?? largeBytes.length;
+          const chunk = largeBytes.slice(offset, offset + maxBytes);
+          return {
+            contentBase64: Buffer.from(chunk).toString('base64'),
+            offset,
+            returnedBytes: chunk.length,
+            sizeBytes: largeBytes.length,
+          };
+        },
+      ),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: largeBytes.length,
+        modifiedMs: 1,
+      }),
+    };
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const parseCallsAfterSaved = parse.mock.calls.length;
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    act(() => preview?.click());
+    await waitForCheck(() =>
+      expect(container.textContent).toContain(
+        'File is large. Source is shown by default.',
+      ),
+    );
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(parse).toHaveBeenCalledTimes(parseCallsAfterSaved);
+    const render = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('Render full preview'),
+    );
+    expect(render).toBeDefined();
+    act(() => render?.click());
+    await waitForCheck(() =>
+      expect(container.querySelector('iframe')?.srcdoc).toContain(
+        'Large source',
+      ),
+    );
+    expect(container.querySelector('iframe')?.getAttribute('sandbox')).toBe(
+      'allow-scripts',
+    );
+    expect(parse).toHaveBeenCalledTimes(parseCallsAfterSaved + 1);
   });
 
   it('fails closed to unavailable for unsafe linked workspace paths', async () => {

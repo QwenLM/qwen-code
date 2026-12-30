@@ -23,7 +23,7 @@ In scope:
 
 - `TurnOutputs`, `ArtifactPanel`, `SavedWebPreview`, selectors/contracts, related CSS, i18n, and collocated tests.
 - Passing the already verified `linkedSource` projection through the in-memory artifact tab.
-- Runtime downgrade to `unavailable` after a source read or download receives an unavailable response.
+- Runtime downgrade to `unavailable` after a source read or download receives an unavailable response (403/404); transient failures keep source actions available and show an inline error for retry.
 
 Out of scope:
 
@@ -35,11 +35,11 @@ Out of scope:
 
 ## Design
 
-`TurnOutputs` continues to consume the selector's trusted source link. It renders a visible status label, with `current` coming from the selector and `unavailable` taking precedence when content access is blocked or an operation fails. The existing download hook still verifies the bytes about to be saved against `sourceSha256` before allowing a `current` download; a mismatch changes the displayed state to `changed` and requires a second explicit click.
+`TurnOutputs` continues to consume the selector's trusted source link. It renders a visible status label, with `current` coming from the selector and `unavailable` taking precedence when content access is blocked or an unavailable response is received. The existing download hook still verifies the bytes about to be saved against `sourceSha256` before allowing a `current` download; a mismatch changes the displayed state to `changed` and requires a second explicit click.
 
-When opening a linked snapshot, the request may carry a data-only `linkedSource` projection, but the panel prefers the live `artifactsByTurn` projection so artifact-list tabs and refreshed files do not retain stale state.
+When opening a linked snapshot, the artifact tab keeps the data-only `linkedSource` projection from the artifact card, while the panel prefers the live `artifactsByTurn` projection so artifact-list tabs and refreshed files do not retain stale state.
 
-`SavedWebPreview` always reads and renders the saved snapshot through `readSessionArtifactContent`. Its source strip is separate: it starts in the linked state, reads the workspace path only after the user asks to view or download it, verifies a `current` read against `sourceSha256`, and changes to `changed` or `unavailable` when the observation requires it. The same iframe switches between the saved snapshot and the latest source; `missing` never presents current-file actions.
+`SavedWebPreview` always reads and renders the saved snapshot through `readSessionArtifactContent`. Its source strip is separate: it starts in the linked state, reads the workspace path only after the user asks to view or download it, verifies a `current` read against `sourceSha256`, and changes to `changed` or `unavailable` when the observation requires it. The same iframe switches between the saved snapshot and the latest source; `missing` never presents current-file actions. A transient source error shows an inline message without removing the actions, while an explicit retry in source mode continues to retry the saved snapshot read when the snapshot itself failed.
 
 ## Safety and failure semantics
 
@@ -47,13 +47,14 @@ When opening a linked snapshot, the request may carry a data-only `linkedSource`
 - A `current` source is not called current after a hash mismatch. The UI changes to `changed` before offering the current-file download again.
 - The source path is the server-verified relative path carried by `linkedSource`; the client does not scan or infer paths.
 - Workspace reads and downloads are scoped through the existing workspace owner resolver. If that owner or read capability is absent, the source state is `unavailable` and actions are disabled.
-- HTML source viewing continues through the existing `artifactPreviewDocument` and `sandbox="allow-scripts"` iframe path.
+- Only an unavailable response (403/404) downgrades an observed source to `unavailable`; transient read failures leave the source state and actions intact for retry.
+- HTML source viewing uses the existing asynchronous `loadArtifactPreviewDocument` path and `sandbox="allow-scripts"` iframe wrapper; sources larger than 1 MiB require an explicit `Render full preview` confirmation before the document is parsed.
 
 ## Validation plan
 
 - Selector tests continue to cover trusted link state and revision/hash transitions.
 - `TurnOutputs.linked-source.dom.test.tsx` covers all four visible states and confirms preview remains the saved snapshot path.
-- `SavedWebPreview.test.tsx` covers source status, safe read/hash behavior, download, unavailable fallback, single-frame switching, and request isolation.
+- `SavedWebPreview.test.tsx` covers source status, safe read/hash behavior, download, unavailable fallback, transient-error retry, large-source confirmation, single-frame switching, and request isolation.
 - Run focused Web Shell tests, package build, package typecheck, repository bundle, lint, formatting, and `git diff --check`.
 - If a browser is available, perform a minimal Chromium check at desktop and narrow widths. If the runtime or dependencies are unavailable, report that fact rather than substituting a mock browser result.
 
@@ -64,4 +65,5 @@ When opening a linked snapshot, the request may carry a data-only `linkedSource`
 3. `current` source download is blocked until the actual bytes match `sourceSha256`; a mismatch is shown as `changed`.
 4. `missing` and `unavailable` never expose view or download actions for the source, but do not remove the saved preview.
 5. Readable source exposes view and download actions without adding an endpoint or scan.
-6. Existing HTML sandbox/security behavior and workspace library behavior are unchanged.
+6. Transient source failures keep source actions available for retry; large source previews require explicit confirmation before rendering.
+7. Existing HTML sandbox/security behavior and workspace library behavior are unchanged.

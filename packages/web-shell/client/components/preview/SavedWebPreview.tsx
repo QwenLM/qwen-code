@@ -15,6 +15,8 @@ import {
   artifactPreviewDocument,
   isArtifactSnapshotUnavailableError,
   isSessionNotFoundArtifactError,
+  loadArtifactPreviewDocument,
+  readDaemonHttpErrorInfo,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
 import type { ArtifactWorkspaceActions } from '../artifacts/artifact-workspace-target';
@@ -30,6 +32,7 @@ import type {
 } from '../artifacts/session-artifact-contract';
 
 const DOWNLOAD_CONFIRMED_MS = 1500;
+const LARGE_SOURCE_PREVIEW_BYTES = 1024 * 1024;
 
 export type SavedWebPreviewSource = WebShellLinkedSourceArtifact;
 
@@ -83,9 +86,12 @@ export function SavedWebPreview({
     useState<WebShellLinkedSourceDisplayState>(computedInitialSourceState);
   const [sourceBusy, setSourceBusy] = useState(false);
   const [sourceError, setSourceError] = useState<string>();
+  const [sourcePreviewText, setSourcePreviewText] = useState<string>();
+  const [sourcePreviewLarge, setSourcePreviewLarge] = useState(false);
   const [sourcePreviewDocument, setSourcePreviewDocument] = useState<string>();
   const [previewMode, setPreviewMode] = useState<'saved' | 'source'>('saved');
   const sourceRequestRef = useRef(0);
+  const sourceAbortRef = useRef<AbortController | undefined>(undefined);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -111,13 +117,19 @@ export function SavedWebPreview({
   }, [key]);
   useEffect(() => {
     sourceRequestRef.current += 1;
+    sourceAbortRef.current?.abort();
+    sourceAbortRef.current = undefined;
     setSourceState(computedInitialSourceState);
     setSourceError(undefined);
+    setSourcePreviewText(undefined);
+    setSourcePreviewLarge(false);
     setSourcePreviewDocument(undefined);
     setPreviewMode('saved');
     setSourceBusy(false);
     return () => {
       sourceRequestRef.current += 1;
+      sourceAbortRef.current?.abort();
+      sourceAbortRef.current = undefined;
     };
   }, [computedInitialSourceState, sourceKey, workspaceActions]);
   useEffect(() => {
@@ -176,9 +188,12 @@ export function SavedWebPreview({
         workspaceActions,
       ),
   );
-  const showingCurrentSource = Boolean(
-    previewMode === 'source' && sourcePreviewDocument && sourceActionsAvailable,
+  const sourceViewOpen = Boolean(
+    previewMode === 'source' &&
+      sourceActionsAvailable &&
+      (sourcePreviewDocument !== undefined || sourcePreviewLarge),
   );
+  const showingCurrentSource = Boolean(sourceViewOpen && sourcePreviewDocument);
   const sourceMimeType = linkedSource?.artifact?.mimeType ?? 'text/html';
   const sourceLabel =
     sourceState === 'current'
@@ -199,7 +214,11 @@ export function SavedWebPreview({
       return;
     }
     const requestId = ++sourceRequestRef.current;
-    const isCurrentRequest = () => sourceRequestRef.current === requestId;
+    sourceAbortRef.current?.abort();
+    const controller = new AbortController();
+    sourceAbortRef.current = controller;
+    const isCurrentRequest = () =>
+      sourceRequestRef.current === requestId && !controller.signal.aborted;
     setSourceBusy(true);
     setSourceError(undefined);
     try {
@@ -227,17 +246,78 @@ export function SavedWebPreview({
         if (result.changed) setSourceState('changed');
         const text = await readBlobText(result.blob);
         if (!isCurrentRequest()) return;
-        setSourcePreviewDocument(artifactPreviewDocument(text, sourcePath));
+        const large = result.blob.size > LARGE_SOURCE_PREVIEW_BYTES;
+        setSourcePreviewText(text);
+        setSourcePreviewLarge(large);
+        if (large) {
+          setSourcePreviewDocument(undefined);
+        } else {
+          const document = await loadArtifactPreviewDocument(
+            text,
+            sourcePath,
+            controller.signal,
+          );
+          if (!isCurrentRequest()) return;
+          setSourcePreviewDocument(document);
+        }
         setPreviewMode('source');
       }
     } catch (error) {
       if (!isCurrentRequest()) return;
-      setSourceState('unavailable');
-      setPreviewMode('saved');
-      setSourcePreviewDocument(undefined);
+      const { status } = readDaemonHttpErrorInfo(error);
+      if (status === 403 || status === 404) {
+        setSourceState('unavailable');
+        setPreviewMode('saved');
+        setSourcePreviewText(undefined);
+        setSourcePreviewLarge(false);
+        setSourcePreviewDocument(undefined);
+      }
       setSourceError(extractErrorDetail(error));
     } finally {
-      if (isCurrentRequest()) setSourceBusy(false);
+      if (isCurrentRequest()) {
+        setSourceBusy(false);
+        if (sourceAbortRef.current === controller) {
+          sourceAbortRef.current = undefined;
+        }
+      }
+    }
+  };
+  const renderLargeSourcePreview = async () => {
+    if (
+      !linkedSource ||
+      !workspaceActions ||
+      !sourcePath ||
+      !sourcePreviewText ||
+      sourceBusy
+    ) {
+      return;
+    }
+    const requestId = ++sourceRequestRef.current;
+    sourceAbortRef.current?.abort();
+    const controller = new AbortController();
+    sourceAbortRef.current = controller;
+    const isCurrentRequest = () =>
+      sourceRequestRef.current === requestId && !controller.signal.aborted;
+    setSourceBusy(true);
+    setSourceError(undefined);
+    try {
+      const document = await loadArtifactPreviewDocument(
+        sourcePreviewText,
+        sourcePath,
+        controller.signal,
+      );
+      if (!isCurrentRequest()) return;
+      setSourcePreviewDocument(document);
+    } catch (error) {
+      if (!isCurrentRequest()) return;
+      setSourceError(extractErrorDetail(error));
+    } finally {
+      if (isCurrentRequest()) {
+        setSourceBusy(false);
+        if (sourceAbortRef.current === controller) {
+          sourceAbortRef.current = undefined;
+        }
+      }
     }
   };
 
@@ -273,14 +353,14 @@ export function SavedWebPreview({
                 className="[@media(any-pointer:coarse)]:h-8"
                 disabled={sourceBusy}
                 onClick={() =>
-                  showingCurrentSource
+                  sourceViewOpen
                     ? setPreviewMode('saved')
                     : void observeSource(false)
                 }
               >
                 <EyeIcon aria-hidden="true" />
                 {t(
-                  showingCurrentSource
+                  sourceViewOpen
                     ? 'turnOutputs.previewSavedSnapshot'
                     : 'turnOutputs.previewCurrentSource',
                 )}
@@ -314,7 +394,12 @@ export function SavedWebPreview({
               size="sm"
               className="[@media(any-pointer:coarse)]:h-8"
               onClick={() => {
-                if (showingCurrentSource || current?.html !== undefined) {
+                if (current?.failed) {
+                  setAttempt((value) => value + 1);
+                } else if (
+                  showingCurrentSource ||
+                  current?.html !== undefined
+                ) {
                   setFrameRevision((value) => value + 1);
                 } else {
                   setAttempt((value) => value + 1);
@@ -359,7 +444,20 @@ export function SavedWebPreview({
           </div>
         )}
       </div>
-      {showingCurrentSource || current?.html !== undefined ? (
+      {sourceViewOpen && !showingCurrentSource ? (
+        <div className="flex min-h-0 flex-1 flex-col items-start gap-2 rounded-lg border border-border p-3 text-sm">
+          <p className="text-muted-foreground">{t('artifact.longDocument')}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="[@media(any-pointer:coarse)]:h-8"
+            disabled={sourceBusy}
+            onClick={() => void renderLargeSourcePreview()}
+          >
+            {t('artifact.renderFullPreview')}
+          </Button>
+        </div>
+      ) : showingCurrentSource || current?.html !== undefined ? (
         <iframe
           key={frameRevision}
           className="min-h-0 w-full flex-1 rounded-lg border border-border bg-white"
