@@ -218,10 +218,10 @@ export function useWorkspacePrSessionLinks(
         const sessionsOk = sessionResult.ok;
         if (!prLinksUsable && !sessionsOk) return;
         const prLinksRes = prLinksUsable ? prLinksResult.value : null;
+        const sessionsAuthoritative =
+          sessionsOk && sessionResult.value.complete === true;
         const preserveSessionState =
-          sessionsOk &&
-          sessionResult.value.interrupted === true &&
-          snapshotCompleteRef.current;
+          snapshotCompleteRef.current && !sessionsAuthoritative;
         const sessionsApplied = sessionsOk && !preserveSessionState;
         const sessions = sessionsOk ? sessionResult.value.sessions : [];
         if (sessionsApplied) {
@@ -264,7 +264,7 @@ export function useWorkspacePrSessionLinks(
             .get(entry.key)
             ?.some((item) => item.sessionId === entry.sessionId);
           if (confirmed) continue;
-          if (entry.fresh || preserveSessionState) {
+          if (entry.fresh || !sessionsAuthoritative) {
             appendUniqueSession(finalLinks, entry.key, {
               sessionId: entry.sessionId,
               label: shortSessionLabel(
@@ -273,7 +273,7 @@ export function useWorkspacePrSessionLinks(
               ),
             });
             retainedOptimistic.push(
-              preserveSessionState ? entry : { ...entry, fresh: false },
+              sessionsAuthoritative ? { ...entry, fresh: false } : entry,
             );
           }
         }

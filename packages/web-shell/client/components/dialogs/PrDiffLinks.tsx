@@ -33,7 +33,13 @@ function identity(pr: { number: number; url: string }) {
     pr.url.includes('\\')
   )
     return;
-  return parsed;
+  if (parsed.host !== 'www.github.com') return parsed;
+  return {
+    ...parsed,
+    host: 'github.com',
+    repoSlug: `github.com/${parsed.owner}/${parsed.repo}`,
+    url: `https://github.com/${parsed.owner}/${parsed.repo}/pull/${parsed.number}`,
+  };
 }
 
 function fullSha(value?: unknown) {
@@ -111,8 +117,8 @@ function resolveLayer(
   if (listedComplete === false) return null;
   const deliveries = sessions.map((s) => ({
     ...s,
-    prs: s.prs
-      ?.filter((bound) => isDelivery(bound) && isActiveBinding(bound.state))
+    prs: (Array.isArray(s.prs) ? s.prs : [])
+      .filter((bound) => isDelivery(bound) && isActiveBinding(bound.state))
       .map((bound) => ({ ...bound })),
   }));
   const bindings = deliveries.flatMap((session) =>
@@ -372,7 +378,11 @@ export function PrDiffLinks({
   };
   const layer = sessions
     ? resolveLayer(
-        sessions.filter((s) => s.workspaceCwd === workspaceCwd),
+        sessions.filter(
+          (s) =>
+            Boolean(s && typeof s === 'object') &&
+            s.workspaceCwd === workspaceCwd,
+        ),
         url,
         current,
         listedPrs,

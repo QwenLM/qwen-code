@@ -860,6 +860,56 @@ describe('PR layer diff', () => {
       detail([up, malformedDown])?.querySelectorAll('a'),
     ).not.toThrow();
     expect(detail([up, malformedDown])?.querySelectorAll('a')).toHaveLength(1);
+
+    for (const malformedPrs of [[null as never], {} as never]) {
+      const badDown = { ...down, prs: malformedPrs };
+      expect(() => detail([up, badDown])).not.toThrow();
+      expect(detail([up, badDown])?.querySelectorAll('a')).toHaveLength(1);
+    }
+    expect(
+      detail([up, null as never, down])?.querySelectorAll('a'),
+    ).toHaveLength(3);
+  });
+
+  it('folds www.github.com bindings and declarations to github.com', () => {
+    const gh = 'https://github.com/o/r';
+    const ghLower = { ...lower, url: `${gh}/pull/1` };
+    const ghPr = {
+      ...pr,
+      url: `${gh}/pull/2`,
+      headSha: head,
+      headRefName: 'upper',
+      baseRefName: 'lower',
+    };
+    const ghUp: DaemonSessionSummary = {
+      sessionId: 'a',
+      workspaceCwd: '/repo',
+      prs: [{ ...ghLower, url: 'https://www.github.com/o/r/pull/1' }],
+    };
+    const ghDown: DaemonSessionSummary = {
+      sessionId: 'b',
+      workspaceCwd: '/repo',
+      prs: [
+        {
+          ...ghLower,
+          number: 2,
+          url: `${gh}/pull/2`,
+          headRefName: 'upper',
+          baseRefName: 'lower',
+          activity: { ...ghLower.activity, headSha: head },
+        },
+      ],
+    };
+    expect(detail([ghUp, ghDown], ghPr)?.querySelectorAll('a')).toHaveLength(3);
+    const wwwDeclared = {
+      ...ghDown.prs![0]!,
+      dependsOnPrs: [{ number: 1, url: 'https://www.github.com/o/r/pull/1' }],
+    };
+    expect(
+      detail([ghUp, { ...ghDown, prs: [wwwDeclared] }], ghPr)?.querySelectorAll(
+        'a',
+      ),
+    ).toHaveLength(3);
   });
 
   it('keeps comparisons for draft PRs and draft bindings', () => {

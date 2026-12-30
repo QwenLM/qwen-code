@@ -749,6 +749,10 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       .mockResolvedValueOnce({
         sessions: [firstPage],
         nextCursor: 'cursor-2',
+      })
+      .mockResolvedValueOnce({
+        sessions: [firstPage],
+        truncated: true,
       });
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
@@ -785,7 +789,15 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(
       result.current.stackSessions?.map((session) => session.sessionId),
     ).toEqual(['sess-1']);
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(5);
+
+    rerender({ refreshNonce: 3 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      result.current.stackSessions?.map((session) => session.sessionId),
+    ).toEqual(['sess-1']);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(6);
   });
 
   it('keeps optimistic bindings across interrupted refreshes', async () => {
@@ -808,6 +820,8 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
         sessions: [existing],
         nextCursor: 'cursor-2',
       })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
       .mockRejectedValueOnce(new Error('offline'));
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
@@ -830,7 +844,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
       { sessionId: 'sess-9', label: 'sess-9' },
     ]);
-    for (const refreshNonce of [1, 2]) {
+    for (const refreshNonce of [1, 2, 3, 4]) {
       rerender({ refreshNonce });
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -839,7 +853,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
         { sessionId: 'sess-9', label: 'sess-9' },
       ]);
     }
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(5);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(7);
   });
 
   it('aborts an in-flight session page request on unmount', async () => {

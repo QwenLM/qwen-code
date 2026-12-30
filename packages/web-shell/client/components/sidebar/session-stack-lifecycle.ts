@@ -103,7 +103,7 @@ function nonEmpty(value: unknown): string | undefined {
  * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (isDelivery(pr) && isActivePr(pr)) return pr;
@@ -177,7 +177,7 @@ function matchingUpstreamPr(
   targetBase: string,
   targetRepo: string,
 ): StackPrInfo | undefined {
-  const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(candidate);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
@@ -198,12 +198,23 @@ interface UpstreamEdge {
   dependencyAmbiguous?: boolean;
 }
 
+function isStackSession(value: unknown): value is StackSession {
+  return Boolean(value && typeof value === 'object');
+}
+
+function sessionPrs(session: StackSession): readonly StackPrInfo[] {
+  return (
+    Array.isArray(session?.prs) ? session.prs : []
+  ) as readonly StackPrInfo[];
+}
+
 function isActivePr(pr: StackPrInfo): boolean {
-  return pr.state === undefined || pr.state === 'open';
+  const state: unknown = pr.state;
+  return state === undefined || state === 'open' || state === 'draft';
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(isDelivery);
+  return sessionPrs(session).filter(isDelivery);
 }
 
 function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
@@ -243,7 +254,7 @@ function bindingForBranch(
   session: StackSession,
   branch: string,
 ): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
@@ -262,7 +273,7 @@ function bindingForBranch(
  * binding — the pill would show a stack the sync card cannot see.
  */
 function baseNamingPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
@@ -291,6 +302,52 @@ function explicitEdgeHasGitEvidence(
   );
 }
 
+function normalizedBranchName(value: unknown): string {
+  const branch = nonEmpty(value);
+  return branch ? shortBranchName(branch) : '';
+}
+
+function sameActivitySnapshot(
+  first: StackPrInfo['activity'],
+  second: StackPrInfo['activity'],
+): boolean {
+  if (!first && !second) return true;
+  if (!first || !second) return false;
+  const firstSha = normalizeSha(first.headSha);
+  const secondSha = normalizeSha(second.headSha);
+  const sameHead =
+    firstSha && secondSha
+      ? sameCommit(firstSha, secondSha)
+      : firstSha === secondSha;
+  return (
+    sameHead &&
+    first.checks === second.checks &&
+    first.reviewDecision === second.reviewDecision &&
+    first.mergeable === second.mergeable
+  );
+}
+
+function samePrSnapshot(first: StackPrInfo, second: StackPrInfo): boolean {
+  return (
+    (first.state ?? 'open') === (second.state ?? 'open') &&
+    normalizedBranchName(first.headRefName) ===
+      normalizedBranchName(second.headRefName) &&
+    normalizedBranchName(first.baseRefName) ===
+      normalizedBranchName(second.baseRefName) &&
+    sameActivitySnapshot(first.activity, second.activity)
+  );
+}
+
+function targetOwnsReferencedPr(
+  target: StackSession,
+  refs: ReadonlySet<string>,
+): boolean {
+  return deliveryPrs(target).some((pr) => {
+    const identity = prBindingIdentity(pr);
+    return Boolean(identity && refs.has(identity.url));
+  });
+}
+
 function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
@@ -317,6 +374,7 @@ function explicitPrDependency(
   const validDeclaring = validEntries.map((entry) => entry.pr);
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
+    if (targetOwnsReferencedPr(target, uniqueRefs)) return null;
     const owners = new Map<string, StackSession>();
     for (const upstream of candidates) {
       for (const pr of deliveryPrs(upstream)) {
@@ -334,6 +392,7 @@ function explicitPrDependency(
       dependencyAmbiguous: true,
     };
   }
+  if (targetOwnsReferencedPr(target, uniqueRefs)) return null;
   const refUrl = [...uniqueRefs][0]!;
   const targetPr =
     [...validDeclaring].reverse().find(isActivePr) ??
@@ -347,14 +406,7 @@ function explicitPrDependency(
       const key = `${upstream.sessionId}\u0000${identity.url}`;
       const existing = seen.get(key);
       if (existing) {
-        if (
-          existing.state === pr.state &&
-          existing.headRefName === pr.headRefName &&
-          existing.baseRefName === pr.baseRefName &&
-          existing.activity?.headSha === pr.activity?.headSha
-        ) {
-          continue;
-        }
+        if (samePrSnapshot(existing, pr)) continue;
         matches.push({ upstream, matchedPr: pr });
         continue;
       }
@@ -406,11 +458,13 @@ function resolveUpstreamEdge(
   const targetPr = baseNamingPr(target);
   const targetBase = nonEmpty(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
-  const candidates = sessions.filter(
-    (session) =>
-      session.sessionId !== target.sessionId &&
-      session.workspaceCwd === target.workspaceCwd,
-  );
+  const candidates = sessions
+    .filter(isStackSession)
+    .filter(
+      (session) =>
+        session.sessionId !== target.sessionId &&
+        session.workspaceCwd === target.workspaceCwd,
+    );
 
   const explicitPr = explicitPrDependency(candidates, target);
   const suppressInferred = explicitPr === null;
@@ -620,9 +674,9 @@ export function collectStackDownstream(
   sessions: readonly StackSession[],
   anchor: StackSession,
 ): StackDownstream[] {
-  const workspace = sessions.filter(
-    (session) => session.workspaceCwd === anchor.workspaceCwd,
-  );
+  const workspace = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === anchor.workspaceCwd);
   // Display order drops one edge per cycle. Exclusion needs every path,
   // including weaker evidence and the header's own snapshot of the anchor.
   const { edges } = collectStackCandidates(
