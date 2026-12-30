@@ -10,7 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
-import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import {
+  TranscriptDocumentExpandedProvider,
+  TranscriptRenderModeProvider,
+} from '../../transcriptRenderMode';
 
 vi.mock('../../WebShellContexts', async () => {
   const { createContext } = await import('react');
@@ -46,7 +49,9 @@ function render(
     root.render(
       <I18nProvider language="en">
         <TranscriptRenderModeProvider value={mode}>
-          <ToolGroup tools={[tool]} />
+          <TranscriptDocumentExpandedProvider value={false}>
+            <ToolGroup tools={[tool]} />
+          </TranscriptDocumentExpandedProvider>
         </TranscriptRenderModeProvider>
       </I18nProvider>,
     ),
