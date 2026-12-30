@@ -49,6 +49,8 @@ describe('getWaitReason', () => {
     ' sleep  6 ',
     'Shell: sleep 6 # private',
     'Shell command: sleep 6 # private',
+    'Shell：sleep 6 # private',
+    'Bash：`sleep 6` [in ~/src] [timeout: 9000ms]',
     'Bash sleep 6',
     '`sleep 6`',
     'sleep 6 [timeout: 9000ms]',
@@ -73,6 +75,8 @@ describe('getWaitReason', () => {
   it.each([
     'Briefly sleep 30s for DNS propagation',
     'sleep 30 [in case CI is slow]',
+    'sleep 30 [in .NET build]',
+    'sleep 30 [in ~6 seconds]',
     'sleep 30 seconds before retrying',
     'sleep 30 [let CI finish]',
     'sleep 30 [in /tmp] [let CI finish]',

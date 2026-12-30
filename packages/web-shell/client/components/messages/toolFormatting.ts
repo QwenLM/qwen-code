@@ -770,7 +770,7 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
     .trim()
     .toLowerCase()
     .replace(
-      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?: ?| )/,
+      /^(?:shell(?: command)?|bash|run_shell_command|execute_command)(?: ?[:：] ?| )/,
       '',
     );
   if (!candidate.startsWith(core)) return description;
@@ -782,7 +782,7 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   if (directory && suffix.startsWith(marker)) {
     suffix = suffix.slice(marker.length);
   } else {
-    suffix = suffix.replace(/^ \[in (?:[a-z]:)?[./~\\][^\]]*\]/, '');
+    suffix = suffix.replace(/^ \[in (?:[a-z]:|\.{1,2}|~)?[/\\][^\]]*\]/, '');
   }
   return /^(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(suffix)
     ? undefined
