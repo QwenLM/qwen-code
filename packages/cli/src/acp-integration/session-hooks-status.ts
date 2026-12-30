@@ -17,7 +17,7 @@ import {
   type ServeSessionHooksStatus,
   type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
-import { serializeHookConfig } from './hooks-wire.js';
+import { hasUrlCredentials, serializeHookConfig } from './hooks-wire.js';
 import {
   getHookOriginalText,
   HOOK_ORIGINAL_VALUES,
@@ -46,7 +46,10 @@ function mayContainExpandedHookSecrets(config: HookConfig): boolean {
         config.command.includes('$') ||
         hasMapEntries(config.env))) ||
     (config.type === 'http' &&
-      ('urlForDisplay' in config || hasMapEntries(config.headers))) ||
+      ('urlForDisplay' in config ||
+        hasMapEntries(config.headers) ||
+        // The error of a refused request repeats the URL.
+        hasUrlCredentials(config.url))) ||
     (config.type === 'prompt' && 'promptForDisplay' in config)
   );
 }

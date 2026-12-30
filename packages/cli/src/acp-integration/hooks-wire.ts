@@ -15,6 +15,7 @@
  * The settings-facing hook listing in
  * acpAgent already masks the same two fields via `redactHookSecrets`
  * (restored on write), so omitting them here loses no consumer.
+ * Credentials in an http `url` are replaced by a marker.
  */
 
 import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
@@ -23,6 +24,7 @@ import {
   hookFiniteNumber,
   hookShell,
 } from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
+import { REDACTED_URL_CREDENTIAL } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import {
   getHookOriginalStringArray,
   getHookOriginalText,
@@ -31,6 +33,20 @@ import {
   formatCommandHook,
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+
+// Matches the text, not a parsed URL: placeholders can make it unparsable.
+const URL_CREDENTIALS = /^((?:[^:\\/?#]*:)?[\\/]*)([^\\/?#]*)@/;
+const PLACEHOLDERS = /^\$\{\w+\}(?::\$\{\w+\})?$/;
+
+export function hasUrlCredentials(url: string): boolean {
+  return URL_CREDENTIALS.test(url);
+}
+
+function redactHookUrl(url: string): string {
+  return url.replace(URL_CREDENTIALS, (text, start: string, value: string) =>
+    PLACEHOLDERS.test(value) ? text : `${start}${REDACTED_URL_CREDENTIAL}@`,
+  );
+}
 
 function displayHookText(
   config: HookConfig,
@@ -121,12 +137,13 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       };
       return {
         type: 'http',
-        url:
+        url: redactHookUrl(
           displayHookText(
             config,
             'url',
             typeof urlForDisplay === 'string' ? urlForDisplay : config.url,
           ) ?? '',
+        ),
         ...definedFields({
           name: displayHookText(config, 'name', config.name),
           description: displayHookText(

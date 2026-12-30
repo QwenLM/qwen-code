@@ -189,6 +189,31 @@ describe('serializeHookConfig wire boundary', () => {
     }
   });
 
+  it.each([
+    [
+      'https://user:s3cret@h.invalid/a@b',
+      'https://***REDACTED***@h.invalid/a@b',
+    ],
+    ['https://s3cret@h.invalid', 'https://***REDACTED***@h.invalid'],
+    ['https://user:s3@cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    ['https://user:s3 cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    ['https:user:s3cret@h.invalid/', 'https:***REDACTED***@h.invalid/'],
+    ['https://user:s3cret@${HOST}/x', 'https://***REDACTED***@${HOST}/x'],
+    ['https://${USER}:s3cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    [
+      'https://${USER}:${PASS}@h.invalid/',
+      'https://${USER}:${PASS}@h.invalid/',
+    ],
+    ['https://h.invalid/a@b?to=c@d', 'https://h.invalid/a@b?to=c@d'],
+    ['https://h.invalid?to=c@d', 'https://h.invalid?to=c@d'],
+    ['${BASE_URL}/hook', '${BASE_URL}/hook'],
+  ])('shows the HTTP URL %s as %s', (url, shown) => {
+    expect(serializeHookConfig({ type: HookType.Http, url })).toEqual({
+      type: 'http',
+      url: shown,
+    });
+  });
+
   it('omits commandText for a shell-form command and passes other types through', () => {
     expect(
       serializeHookConfig({
