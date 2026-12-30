@@ -14,6 +14,8 @@ import {
 } from '@qwen-code/core';
 import {
   STATUS_SCHEMA_VERSION,
+  URL_AUTHORITY_RE,
+  URL_PLACEHOLDER_USERINFO_RE,
   type ServeStatusCell,
 } from './workspace-mcp-status.js';
 
@@ -22,12 +24,6 @@ export const REDACTED_URL_CREDENTIAL = '***REDACTED***';
 
 const HOOK_ORIGINAL_VALUES = '__qwenOriginalValues';
 
-// Locate the authority in the original text so redaction preserves formatting
-// even when `${VAR}` placeholders or variable ports make `new URL()` throw.
-const URL_AUTHORITY =
-  // eslint-disable-next-line no-control-regex
-  /^([\x00-\x20]*(?:(?:[a-z][a-z\d+.\x00\t\r\n-]*|\$(?:\{\w+\}|\w+)):|\$(?:\{\w+\}|\w+))?[\\/\x00\t\r\n]*)([^\\/?#]*)/i;
-const PLACEHOLDERS = /^\$\{\w+\}(?::\$\{\w+\})?$/;
 const HOST_PLACEHOLDERS = /^\$(?:\{\w+\}|\w+)(?::(?:\d+|\$(?:\{\w+\}|\w+)))?$/;
 const ENV_VAR_REFERENCE = /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/;
 const DANGEROUS_VAR_NAMES = new Set([
@@ -290,7 +286,7 @@ export function hasUrlCredentials(url: string): boolean {
   if (typeof url !== 'string') return false;
   const parsed = parsedUrlHasCredentials(url);
   if (parsed !== undefined) return parsed;
-  const [, , authority = ''] = URL_AUTHORITY.exec(url) ?? [];
+  const [, , authority = ''] = URL_AUTHORITY_RE.exec(url) ?? [];
   const at = authority.lastIndexOf('@');
   if (at < 0) return false;
   const userinfo = authority.slice(0, at);
@@ -314,7 +310,7 @@ export function redactHookUrl(
   const hasCredentials =
     runtimeUrl === config.url ||
     (configuredCredentials === true &&
-      URL_AUTHORITY.exec(runtimeUrl)?.[2]?.includes('@'))
+      URL_AUTHORITY_RE.exec(runtimeUrl)?.[2]?.includes('@'))
       ? configuredCredentials
       : (parsedUrlHasCredentials(runtimeUrl) ?? configuredCredentials);
   if (hasCredentials === false) return url;
@@ -344,11 +340,11 @@ export function redactHookUrl(
     }
   }
 
-  const [, prefix = '', authority = ''] = URL_AUTHORITY.exec(url) ?? [];
+  const [, prefix = '', authority = ''] = URL_AUTHORITY_RE.exec(url) ?? [];
   const at = authority.lastIndexOf('@');
   const userinfo = at < 0 ? authority : authority.slice(0, at);
   const host = authority.slice(at + 1);
-  const placeholderUserinfo = PLACEHOLDERS.test(userinfo);
+  const placeholderUserinfo = URL_PLACEHOLDER_USERINFO_RE.test(userinfo);
   // A fully templated authority has no literal credentials to conceal.
   if (at >= 0 && placeholderUserinfo && HOST_PLACEHOLDERS.test(host)) {
     return url;
@@ -366,7 +362,7 @@ export function redactHookUrl(
     const hostParts = host.split(/\$(?:\{[^}]+\}|\w+)/);
     const hostPrefix = hostParts[0] ?? '';
     const [, configuredPrefix = '', configuredAuthority = ''] =
-      URL_AUTHORITY.exec(config.url) ?? [];
+      URL_AUTHORITY_RE.exec(config.url) ?? [];
     const configuredAt = configuredAuthority.lastIndexOf('@');
     // With a fixed scheme, the userinfo's literal colon precedes its separator.
     const searchStart =
@@ -396,7 +392,7 @@ export function redactHookUrl(
     if (
       [config.url, runtimeUrl].some((expanded) => {
         const expandedAuthority =
-          URL_AUTHORITY.exec(sanitizeControlChars(expanded))?.[2] ?? '';
+          URL_AUTHORITY_RE.exec(sanitizeControlChars(expanded))?.[2] ?? '';
         if (expandedAuthority.split('@').length <= parts) return false;
         if (!placeholderUserinfo) return true;
         if (runtimeHost !== undefined) return runtimeHost.includes('@');

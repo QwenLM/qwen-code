@@ -62,6 +62,8 @@ import {
   type AcpServerParams,
 } from '@qwen-code/cli/acp';
 import {
+  clearSessionPromptCaches,
+  Config,
   CoreEvent,
   coreEvents,
   getInFlightDrainBatch,
@@ -72,7 +74,10 @@ import {
   isSafeSessionFileStem,
   mergeModelConfig,
   runSideQuestion,
+  runWithShellSession,
   sessionIdContext,
+  setCwd,
+  setOriginalCwd,
   spawnForkSubtask,
   subscribeCommandQueueChanges,
   type SendMcpMessageCallback,
@@ -1535,14 +1540,28 @@ export class QwenAcpServer extends AcpServer {
     params: NewSessionRequest,
   ): Promise<NewSessionResponse> {
     const initialCwd = await this.resolveInitialCwd(params);
-    const effectiveParams =
-      initialCwd !== undefined ? { ...params, cwd: initialCwd } : params;
-    const sessionId = requestedSessionId(effectiveParams);
+    const canonicalWorkspace =
+      initialCwd !== undefined
+        ? await realpath(params.cwd).catch(() => path.resolve(params.cwd))
+        : undefined;
+    const sessionId = requestedSessionId(params);
     if (sessionId === undefined) {
-      const response = await super.newSession(effectiveParams);
+      const response = await super.newSession(params);
+      if (initialCwd !== undefined) {
+        await this.applyInitialCwdToLiveSession(
+          response.sessionId,
+          params.cwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        response.sessionId,
+        initialCwd,
+        initialCwd !== undefined && initialCwd === canonicalWorkspace,
+      );
       return withInitialCwdMeta(
         this.normalizeSessionStateResponse(response.sessionId, response),
-        initialCwd,
+        appliedInitialCwd,
       );
     }
     if (
@@ -1554,18 +1573,29 @@ export class QwenAcpServer extends AcpServer {
     this.startingSessionIds.add(sessionId);
     try {
       if (
-        (await exists(
-          getSessionTranscriptPath(effectiveParams.cwd, sessionId),
-        )) ||
-        (effectiveParams.cwd !== params.cwd &&
-          (await exists(getSessionTranscriptPath(params.cwd, sessionId))))
+        (await exists(getSessionTranscriptPath(params.cwd, sessionId))) ||
+        (initialCwd !== undefined &&
+          initialCwd !== params.cwd &&
+          (await exists(getSessionTranscriptPath(initialCwd, sessionId))))
       ) {
         throw sessionIdConflict(sessionId, 'already exists');
       }
-      const response = await super.newSession(effectiveParams);
+      const response = await super.newSession(params);
+      if (initialCwd !== undefined) {
+        await this.applyInitialCwdToLiveSession(
+          response.sessionId,
+          params.cwd,
+          initialCwd,
+        );
+      }
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        response.sessionId,
+        initialCwd,
+        initialCwd !== undefined && initialCwd === canonicalWorkspace,
+      );
       return withInitialCwdMeta(
         this.normalizeSessionStateResponse(response.sessionId, response),
-        initialCwd,
+        appliedInitialCwd,
       );
     } finally {
       this.startingSessionIds.delete(sessionId);
@@ -1585,10 +1615,21 @@ export class QwenAcpServer extends AcpServer {
       effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     try {
       const response = await super.loadSession(effectiveParams);
+      const canonicalEffective =
+        initialCwd !== undefined
+          ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
+          : undefined;
+      if (initialCwd !== undefined && canonicalEffective !== initialCwd) {
+        await this.applyInitialCwdToLiveSession(
+          params.sessionId,
+          effectiveCwd,
+          initialCwd,
+        );
+      }
       const appliedInitialCwd = await this.confirmAppliedInitialCwd(
         params.sessionId,
         initialCwd,
-        effectiveCwd === initialCwd,
+        initialCwd !== undefined && canonicalEffective === initialCwd,
       );
       return withInitialCwdMeta(
         this.normalizeSessionStateResponse(params.sessionId, response),
@@ -1612,10 +1653,21 @@ export class QwenAcpServer extends AcpServer {
       effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     try {
       const response = await super.resumeSession(effectiveParams);
+      const canonicalEffective =
+        initialCwd !== undefined
+          ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
+          : undefined;
+      if (initialCwd !== undefined && canonicalEffective !== initialCwd) {
+        await this.applyInitialCwdToLiveSession(
+          params.sessionId,
+          effectiveCwd,
+          initialCwd,
+        );
+      }
       const appliedInitialCwd = await this.confirmAppliedInitialCwd(
         params.sessionId,
         initialCwd,
-        effectiveCwd === initialCwd,
+        initialCwd !== undefined && canonicalEffective === initialCwd,
       );
       return withInitialCwdMeta(
         this.normalizeSessionStateResponse(params.sessionId, response),
@@ -2902,20 +2954,64 @@ export class QwenAcpServer extends AcpServer {
     sessionId: string,
     initialCwd: string | undefined,
   ): Promise<string> {
-    if (initialCwd === undefined || initialCwd === workspaceCwd) {
-      return initialCwd ?? workspaceCwd;
-    }
-    // Prefer initialCwd when the transcript lives in its bucket; if the
-    // transcript only exists under workspaceCwd (e.g. a legacy non-git session
-    // created at root), keep workspaceCwd so Harness can find it.
-    const inInitial = await exists(
-      getSessionTranscriptPath(initialCwd, sessionId),
-    ).catch(() => false);
-    if (inInitial) return initialCwd;
+    if (initialCwd === undefined) return workspaceCwd;
+    const canonicalWorkspace = await realpath(workspaceCwd).catch(() =>
+      path.resolve(workspaceCwd),
+    );
+    if (initialCwd === canonicalWorkspace) return workspaceCwd;
+    // Sessions anchor transcript storage to workspaceCwd; only fall back to
+    // initialCwd when a legacy transcript lives exclusively in that bucket.
     const inWorkspace = await exists(
       getSessionTranscriptPath(workspaceCwd, sessionId),
     ).catch(() => false);
-    return inWorkspace ? workspaceCwd : initialCwd;
+    if (inWorkspace) return workspaceCwd;
+    const inInitial = await exists(
+      getSessionTranscriptPath(initialCwd, sessionId),
+    ).catch(() => false);
+    return inInitial ? initialCwd : workspaceCwd;
+  }
+
+  private async applyInitialCwdToLiveSession(
+    sessionId: string,
+    storageBaseCwd: string,
+    initialCwd: string,
+  ): Promise<void> {
+    const config = this.getLiveSessionConfig(sessionId);
+    if (!config) return;
+    const canonicalBase = await realpath(storageBaseCwd).catch(() =>
+      path.resolve(storageBaseCwd),
+    );
+    if (initialCwd === canonicalBase) return;
+    // Move the live session's working/target directory while keeping
+    // config.storage and the transcript writer anchored to the workspace root.
+    const storageRoot = config.storage?.getProjectRoot?.() ?? canonicalBase;
+    const existingDirs =
+      config.getWorkspaceContext?.()?.getDirectories?.() ?? [];
+    const retainedDirs = existingDirs
+      .slice(1)
+      .filter((dir) => dir !== initialCwd);
+    config.setTargetDir?.(initialCwd);
+    config.setWorkingDir?.(initialCwd);
+    if (config instanceof Config) {
+      runWithShellSession(config, () => {
+        setCwd(initialCwd);
+        setOriginalCwd(initialCwd);
+      });
+    }
+    config
+      .getWorkspaceContext?.()
+      ?.setDirectories?.([initialCwd, ...retainedDirs]);
+    config.refreshRuntimeWorkspaceServices?.();
+    config.getFileHistoryManager?.()?.rebaseCwd?.(initialCwd);
+    if (config instanceof Config) {
+      clearSessionPromptCaches(config);
+    }
+    if (typeof config.getSessionArtifactProjectRoot === 'function') {
+      Object.defineProperty(config, 'getSessionArtifactProjectRoot', {
+        configurable: true,
+        value: () => storageRoot,
+      });
+    }
   }
 
   private async confirmAppliedInitialCwd(

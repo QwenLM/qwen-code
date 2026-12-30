@@ -68,6 +68,18 @@ describe('workspace MCP status projections', () => {
     expect(
       sanitizeUrlCredentials('https://example.com:${PORT}/a@b?to=c@d'),
     ).toBe('https://example.com:${PORT}/a@b?to=c@d');
+    expect(sanitizeUrlCredentials('${PREFIX}user:s3cret@h.invalid/hook')).toBe(
+      '${PREFIX}h.invalid/hook',
+    );
+    expect(sanitizeUrlCredentials('${SCHEME}:user:s3cret@h.invalid/hook')).toBe(
+      '${SCHEME}:h.invalid/hook',
+    );
+    expect(
+      sanitizeUrlCredentials('${PREFIX}${USER}:${PASS}@h.invalid/hook'),
+    ).toBe('${PREFIX}${USER}:${PASS}@h.invalid/hook');
+    expect(sanitizeUrlCredentials('${BASE_URL}/users/alice@example.com')).toBe(
+      '${BASE_URL}/users/alice@example.com',
+    );
     expect(sanitizeUrlCredentials('git@github.com:org/repo.git')).toBe(
       'git@github.com:org/repo.git',
     );

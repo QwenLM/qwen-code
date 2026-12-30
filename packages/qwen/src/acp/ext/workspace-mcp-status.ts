@@ -202,21 +202,26 @@ export interface WorkspaceMcpHost {
 
 // Locate the authority in the original text so redaction works even on
 // templated URLs (e.g. `${HOST}` or `:${PORT}`) where `new URL()` throws.
-const URL_AUTHORITY_RE =
+export const URL_AUTHORITY_RE =
   // eslint-disable-next-line no-control-regex
   /^([\x00-\x20]*(?:(?:[a-z][a-z\d+.\x00\t\r\n-]*|\$(?:\{\w+\}|\w+)):|\$(?:\{\w+\}|\w+))?[\\/\x00\t\r\n]*)([^\\/?#]*)/i;
-const URL_PLACEHOLDER_USERINFO_RE = /^\$\{\w+\}(?::\$\{\w+\})?$/;
+export const URL_PLACEHOLDER_USERINFO_RE = /^\$\{\w+\}(?::\$\{\w+\})?$/;
 
 const URL_SPECIAL_SCHEME_PREFIX_RE =
   // eslint-disable-next-line no-control-regex
   /^[\x00-\x20]*(?:https?|wss?|ftp):/i;
+const URL_PLACEHOLDER_SCHEME_PREFIX_RE =
+  // eslint-disable-next-line no-control-regex
+  /^[\x00-\x20]*\$(?:\{\w+\}|\w+):?[\x00\t\r\n]*$/;
 
 export function sanitizeUrlCredentials(raw: string): string {
   const [, prefix = '', authority = ''] = URL_AUTHORITY_RE.exec(raw) ?? [];
   const at = authority.lastIndexOf('@');
   const hasAuthorityPrefix =
     prefix.length > 0 &&
-    (/[\\/]{2}/.test(prefix) || URL_SPECIAL_SCHEME_PREFIX_RE.test(prefix));
+    (/[\\/]{2}/.test(prefix) ||
+      URL_SPECIAL_SCHEME_PREFIX_RE.test(prefix) ||
+      URL_PLACEHOLDER_SCHEME_PREFIX_RE.test(prefix));
   if (hasAuthorityPrefix && at >= 0) {
     const userinfo = authority.slice(0, at);
     if (
