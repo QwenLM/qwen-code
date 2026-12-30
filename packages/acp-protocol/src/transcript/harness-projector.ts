@@ -28,7 +28,10 @@ function normalizeTimestamp(candidate: unknown, fallbackIso: string): string {
     return candidate;
   }
   if (typeof candidate === 'number' && Number.isFinite(candidate)) {
-    return new Date(candidate).toISOString();
+    const date = new Date(candidate);
+    if (Number.isFinite(date.getTime())) {
+      return date.toISOString();
+    }
   }
   return fallbackIso;
 }

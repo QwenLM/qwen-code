@@ -91,7 +91,7 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
         sessionId: SESSION_ID,
         model: 'model-b',
         reasoningEffort: 'low',
-        timestamp: Date.parse('2026-04-01T10:00:07.000Z'),
+        timestamp: 1e20,
       },
       // Duplicate emitted right after ModelChanged + ReasoningEffortChanged.
       {
@@ -130,6 +130,9 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
       previousModelId: 'model-a',
       reasoningEffort: 'low',
     });
+    expect(Number.isFinite(Date.parse(projected.records[5]!.timestamp))).toBe(
+      true,
+    );
   });
 
   it('ignores runtime-config entries from rewound abandoned branches', () => {
