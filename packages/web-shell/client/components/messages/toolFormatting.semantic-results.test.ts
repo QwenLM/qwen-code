@@ -60,6 +60,8 @@ describe('collapsed single-tool evidence', () => {
     expect(
       collapsedReadDescription({ ...tool, titleIsMachine: false }, title),
     ).toBe(title);
+    const literal = { ...tool, args: { ...tool.args, file_path: title } };
+    expect(collapsedReadDescription(literal, title)).toBe(title);
     const other = 'probe.txt (lines 11-15)';
     expect(collapsedReadDescription(tool, other)).toBe(other);
   });
