@@ -36,6 +36,7 @@ import type {
   ToolConfirmationPayload,
 } from './tools.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import { matchesCommandPattern } from '../permissions/rule-parser.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { ToolErrorType } from '../utils/tool-error-type.js';
@@ -184,14 +185,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
     const canRead = canReadWithoutApproval(this.config);
+    const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
     const listsEveryPart =
-      hasNonPlainMonitorWrapper(normalized) ||
-      (await needsRuleForEveryPart(
-        normalized.safetyCommand,
-        subCommands,
-        cwd,
-        canRead,
-      ));
+      nonPlainWrapper ||
+      (await needsRuleForEveryPart(normalized.safetyCommand, cwd, canRead));
     const confirmableSubCommands: string[] = [];
 
     for (const sub of subCommands) {
@@ -233,18 +230,30 @@ class MonitorToolInvocation extends BaseToolInvocation<
     ];
 
     let permissionRules: string[] = [];
+    let hideAlwaysAllow = false;
     try {
       const allRules: string[] = [];
       for (const sub of effectiveSubCommands) {
         const rules = await extractCommandRules(sub);
         allRules.push(...rules);
       }
-      permissionRules = [...new Set(allRules)].map(
-        (rule) => `Monitor(${rule})`,
-      );
+      hideAlwaysAllow =
+        listsEveryPart &&
+        !nonPlainWrapper &&
+        effectiveSubCommands.some(
+          (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
+        );
+      if (!hideAlwaysAllow) {
+        permissionRules = [...new Set(allRules)].map(
+          (rule) => `Monitor(${rule})`,
+        );
+      }
     } catch (e) {
+      hideAlwaysAllow = listsEveryPart && !nonPlainWrapper;
       debugLogger.warn('Failed to extract monitor command rules:', e);
-      permissionRules = [`Monitor(${normalized.safetyCommand})`];
+      if (!hideAlwaysAllow) {
+        permissionRules = [`Monitor(${normalized.safetyCommand})`];
+      }
     }
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
@@ -272,6 +281,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         rootCommands.join(', ') ||
         (getCommandRoot(normalized.safetyCommand) ?? normalized.spawnCommand),
       permissionRules,
+      ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,

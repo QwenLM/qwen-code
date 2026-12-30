@@ -367,10 +367,14 @@ describe('checkCommandPermissions', () => {
 
     it('checks relative reads against the directory changes and original text', async () => {
       const cwd = fs.realpathSync(process.cwd());
-      const canRead = vi.fn(() => true);
+      const canRead = vi.fn<(file: string) => boolean>(() => true);
       const pm = new PermissionManager(
         {
-          getPermissionsAllow: () => ['Bash(npm test)'],
+          getPermissionsAllow: () => [
+            'Bash(npm test)',
+            'Bash(command npm test)',
+            'Bash(command cd example)',
+          ],
           getPermissionsAsk: () => [],
           getPermissionsDeny: () => [],
           getCwd: () => cwd,
@@ -381,7 +385,7 @@ describe('checkCommandPermissions', () => {
       pm.initialize();
       config.getPermissionManager = () => pm;
       const result = await checkCommandPermissions(
-        'cd example && cat "sample  report.txt"',
+        '! cd example; command npm test && pwd && cat "sample  report.txt"',
         config,
         new Set(),
       );
@@ -396,6 +400,31 @@ describe('checkCommandPermissions', () => {
           new Set(),
         ),
       ).toMatchObject({ allAllowed: true });
+
+      canRead.mockImplementation(
+        (file) =>
+          !['sample  report.txt', 'sample.txt\u00a0'].includes(
+            path.basename(file),
+          ),
+      );
+      for (const command of [
+        'cat "sample  report.txt"',
+        'cd example && cat "sample  report.txt"',
+        'command cd example && cat "sample  report.txt"',
+      ]) {
+        expect(
+          await checkCommandPermissions(command, config, new Set()),
+        ).toMatchObject({ allAllowed: false, disallowedCommands: [command] });
+        expect(
+          await checkCommandPermissions(command, config, new Set([command])),
+        ).toMatchObject({ allAllowed: true });
+      }
+      if (getShellConfiguration().shell === 'bash') {
+        const read = 'cat sample.txt\u00a0';
+        expect(
+          await checkCommandPermissions(`${read}; pwd`, config, new Set()),
+        ).toMatchObject({ allAllowed: false, disallowedCommands: [read] });
+      }
     });
 
     it('applies the heredoc prefix-allow floor and full-command deny rules through PermissionManager (R3-4)', async () => {

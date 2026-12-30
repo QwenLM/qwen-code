@@ -381,7 +381,7 @@ describe('isUnpromptedShellRead', () => {
 
 describe('needsRuleForEveryPart', () => {
   const needs = (command: string) =>
-    needsRuleForEveryPart(command, command.split(' && '), workspace, (file) =>
+    needsRuleForEveryPart(command, workspace, (file) =>
       isSubpath(workspace, file),
     );
 

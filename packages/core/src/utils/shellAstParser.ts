@@ -758,6 +758,71 @@ export function getCommandName(commandNode: SyntaxNode): string | null {
   return nameNode.text.toLowerCase();
 }
 
+const READ_CONTEXT_NODES = new Set([
+  'command',
+  'variable_assignment',
+  'declaration_command',
+  'unset_command',
+  'function_definition',
+]);
+const READ_CONTEXT_COMMANDS = new Set(
+  '. source eval exec alias unalias enable set shopt trap export unset declare typeset readonly'.split(
+    ' ',
+  ),
+);
+const DIRECTORY_COMMANDS = new Set(['cd', 'pushd', 'popd']);
+
+function readContextCommandWord(node: SyntaxNode): SyntaxNode | null {
+  const nameNode = node.childForFieldName('name');
+  let word = nameNode?.firstNamedChild ?? nameNode;
+  if (!word) return null;
+  let name = getWordValue(word);
+  if (name !== 'command' && name !== 'builtin') return word;
+  for (const arg of getArgumentNodes(node)) {
+    const value = getWordValue(arg);
+    if (value === '--' || (name === 'command' && value === '-p')) continue;
+    word = arg;
+    name = value;
+    if (name !== 'command' && name !== 'builtin') break;
+  }
+  return word;
+}
+
+/** Identify statements to keep when checking a read after a directory change. */
+export async function getShellReadContextChange(
+  command: string,
+): Promise<'directory' | 'shell' | undefined> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      let affectsShell = false;
+      for (const node of collectDescendants(
+        tree.rootNode,
+        READ_CONTEXT_NODES,
+      )) {
+        if (node.type !== 'command') {
+          affectsShell ||=
+            node.type !== 'variable_assignment' ||
+            node.parent?.type !== 'command';
+          continue;
+        }
+        const word = readContextCommandWord(node);
+        if (!word) continue;
+        const name = getWordValue(word).toLowerCase();
+        if (DIRECTORY_COMMANDS.has(name)) return 'directory';
+        affectsShell ||=
+          READ_CONTEXT_COMMANDS.has(name) ||
+          collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0;
+      }
+      return affectsShell ? 'shell' : undefined;
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return 'shell';
+  }
+}
+
 /**
  * Argument node extraction using field name iteration.
  */

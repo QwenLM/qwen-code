@@ -26,7 +26,10 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
-import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
+import {
+  classifyShellCommandSafetyInDirectory,
+  getShellReadContextChange,
+} from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
   hasNonPlainMonitorWrapper,
@@ -787,11 +790,18 @@ export class PermissionManager {
     };
 
     let mostRestrictive: ResolvedDecision = 'allow';
+    // In interpreter heredocs, the rule splitter can expose directory changes
+    // that the outer Bash tree sees as heredoc text.
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
     const wholeReadCommand =
-      ctx.shellReadCommand ?? (changesDirectory ? ctx.command : undefined);
+      ctx.shellReadCommand ??
+      (ctx.command !== undefined &&
+      (changesDirectory ||
+        (await getShellReadContextChange(ctx.command)) === 'directory')
+        ? ctx.command
+        : undefined);
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
 
     for (const subCmd of subCommands) {

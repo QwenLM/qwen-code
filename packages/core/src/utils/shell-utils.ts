@@ -11,6 +11,7 @@ import path from 'node:path';
 import { parse, quote } from 'shell-quote';
 import { isTool } from './is-tool.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
+import { getShellReadContextChange } from './shellAstParser.js';
 import {
   execFile,
   execFileSync,
@@ -290,14 +291,38 @@ export function escapeShellArg(arg: string, shell: ShellType): string {
 }
 
 /**
+ * Trim Bash's separator spaces and tabs in linear time while preserving word
+ * characters that JavaScript treats as whitespace.
+ */
+export function trimBashSpaces(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value[start] === ' ' || value[start] === '\t')) {
+    start++;
+  }
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) {
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/**
  * Splits a shell command into a list of individual commands, respecting quotes.
  * This is used to separate chained commands (e.g., using &&, ||, ;).
  * @param command The shell command string to parse
+ * @param trimPart Which whitespace to remove at each segment boundary
  * @returns An array of individual command strings
  */
-export function splitCommands(command: string): string[] {
+export function splitCommands(
+  command: string,
+  trimPart: (part: string) => string = (part) => part.trim(),
+): string[] {
   const commands: string[] = [];
   let currentCommand = '';
+  const finishPart = () => {
+    commands.push(trimPart(currentCommand));
+    currentCommand = '';
+  };
   let inSingleQuotes = false;
   let inDoubleQuotes = false;
   let inBackticks = false;
@@ -392,37 +417,31 @@ export function splitCommands(command: string): string[] {
         (char === '&' && nextChar === '&') ||
         (char === '|' && (nextChar === '|' || nextChar === '&'))
       ) {
-        commands.push(currentCommand.trim());
-        currentCommand = '';
+        finishPart();
         i++; // Skip the next character
       } else if (char === ';') {
-        commands.push(currentCommand.trim());
-        currentCommand = '';
+        finishPart();
       } else if (char === '&') {
         const prevChar = previousNonWhitespaceChar(i);
         if (prevChar === '>' || prevChar === '<') {
           currentCommand += char;
         } else {
-          commands.push(currentCommand.trim());
-          currentCommand = '';
+          finishPart();
         }
       } else if (char === '|') {
         const prevChar = previousNonWhitespaceChar(i);
         if (prevChar === '>') {
           currentCommand += char;
         } else {
-          commands.push(currentCommand.trim());
-          currentCommand = '';
+          finishPart();
         }
       } else if (char === '\r' && nextChar === '\n') {
         // Windows-style \r\n newline - treat as command separator
-        commands.push(currentCommand.trim());
-        currentCommand = '';
+        finishPart();
         i++; // Skip the \n
       } else if (char === '\n') {
         // Unix-style \n newline - treat as command separator
-        commands.push(currentCommand.trim());
-        currentCommand = '';
+        finishPart();
       } else {
         currentCommand += char;
       }
@@ -432,10 +451,7 @@ export function splitCommands(command: string): string[] {
     i++;
   }
 
-  if (currentCommand.trim()) {
-    commands.push(currentCommand.trim());
-  }
-
+  finishPart();
   return commands.filter(Boolean); // Filter out any empty strings
 }
 
@@ -2868,30 +2884,31 @@ export async function checkCommandPermissions(
     };
   }
 
+  const pm = config.getPermissionManager?.();
+  const partitioned = pm?.isPartitionedDataSinkHeredoc?.(command);
   const normalize = (cmd: string): string => cmd.trim().replace(/\s+/g, ' ');
-  const originalParts = splitCommands(command);
+  const originalParts = splitCommands(
+    command,
+    pm && !partitioned && getShellConfiguration().shell === 'bash'
+      ? trimBashSpaces
+      : undefined,
+  );
   const commandsToValidate = originalParts.map(normalize);
   const invocation: AnyToolInvocation & { params: { command: string } } = {
     params: { command: '' },
   } as AnyToolInvocation & { params: { command: string } };
-
-  const pm = config.getPermissionManager?.();
 
   // When PermissionManager is available, use PM-based evaluation.
   if (pm) {
     // When `command` is a partitioned data-sink heredoc, `splitCommands()`
     // strips newlines before per-segment checks, bypassing `PermissionManager`'s
     // heredoc prefix-allow floor and cross-line outer deny/ask checks (R3-4).
-    // Non-partitioned commands stay untouched at exact baseline parity.
-    let fullPartitionedDecision:
-      | 'allow'
-      | 'ask'
-      | 'deny'
-      | 'default'
-      | undefined;
-    if (pm.isPartitionedDataSinkHeredoc?.(command)) {
-      fullPartitionedDecision = await pm.isCommandAllowed(command);
-      if (fullPartitionedDecision === 'deny') {
+    let fullPartitionedDecision: 'allow' | 'ask' | 'default' | undefined;
+    const approvedWholeCommand =
+      originalParts.length > 1 && sessionAllowlist?.has(command);
+    if (partitioned || approvedWholeCommand) {
+      const decision = await pm.isCommandAllowed(command);
+      if (decision === 'deny') {
         return {
           allAllowed: false,
           disallowedCommands: [command],
@@ -2899,17 +2916,31 @@ export async function checkCommandPermissions(
           isHardDenial: true,
         };
       }
+      if (partitioned) fullPartitionedDecision = decision;
     }
 
     const disallowedCommands: string[] = [];
-    const firstDirectoryChange = commandsToValidate.findIndex((part) =>
-      /^\s*(?:cd|pushd)(?:\s|$)/.test(part),
-    );
+    const readContext: string[] = [];
+    let changesDirectory = false;
+    let confirmWholeCommand = false;
 
     for (const [index, cmd] of commandsToValidate.entries()) {
+      const originalPart = originalParts[index]!;
+      const contextChange =
+        !partitioned && originalParts.length > 1
+          ? await getShellReadContextChange(originalPart)
+          : undefined;
+      changesDirectory ||= contextChange === 'directory';
+      const usesPreviousContext = changesDirectory && readContext.length > 0;
+      // Carry the shell state without reclassifying independent steps.
+      const readCommand = usesPreviousContext
+        ? [...readContext, originalPart].join('\n')
+        : originalPart;
+      if (contextChange) readContext.push(originalPart);
+
       // 1. Session allowlist always wins (checked first regardless of PM rules)
       if (sessionAllowlist) {
-        invocation.params['command'] = cmd;
+        invocation.params['command'] = partitioned ? cmd : originalPart;
         const isSessionAllowed = doesToolInvocationMatch(
           'run_shell_command',
           invocation,
@@ -2920,18 +2951,10 @@ export async function checkCommandPermissions(
         if (isSessionAllowed) continue;
       }
 
-      let readCommand: string | undefined;
-      // The full partitioned command has already been checked above.
-      if (fullPartitionedDecision === undefined) {
-        readCommand =
-          firstDirectoryChange >= 0 && index > firstDirectoryChange
-            ? command
-            : originalParts[index];
-      }
       const decision = await pm.isCommandAllowed(
         cmd,
         undefined,
-        readCommand === cmd ? undefined : readCommand,
+        partitioned || readCommand === cmd ? undefined : readCommand,
       );
 
       if (decision === 'deny') {
@@ -2943,20 +2966,17 @@ export async function checkCommandPermissions(
         };
       }
 
-      if (decision === 'allow') continue;
-
-      // 'ask' → always requires confirmation
-      if (decision === 'ask') {
-        disallowedCommands.push(cmd);
-        continue;
+      if (decision === 'ask' || (decision === 'default' && sessionAllowlist)) {
+        confirmWholeCommand ||= usesPreviousContext;
+        disallowedCommands.push(partitioned ? cmd : originalPart);
       }
+    }
 
-      // 'default': behaviour depends on mode
-      if (sessionAllowlist !== undefined) {
-        // Default Deny mode: unrecognised commands require confirmation
-        disallowedCommands.push(cmd);
+    if (confirmWholeCommand) {
+      if (approvedWholeCommand) {
+        return { allAllowed: true, disallowedCommands: [] };
       }
-      // Default Allow mode: not matched by any rule → allowed
+      disallowedCommands.splice(0, disallowedCommands.length, command);
     }
 
     // After both full-command and per-segment hard-deny checks have passed,

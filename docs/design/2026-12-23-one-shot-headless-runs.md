@@ -157,9 +157,9 @@ A command runs without approval when it passes three checks. Otherwise the resul
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. For a read-only command that asks and runs without a wrapper, the prompt offers rules for all of its parts.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. A Shell or Monitor tool invocation that contains `cd` is judged as a whole. When an unwrapped read needs approval, the prompt offers rules if the generated rules match all of its original parts. A read whose rules do not match can be approved once. In a custom command, each unmatched part of `!{...}` is checked with the preceding directory changes. When a part after a directory change needs approval, the prompt shows the original script, including the directory changes.
 
-A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks when rules do not cover it. When a Shell read with `cd` in a plain wrapper asks, the prompt offers one-time approval. When a Monitor call with another wrapper asks, the prompt offers rules for all script parts.
+A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks when rules do not cover it. When a read-only Shell call in a plain wrapper asks, the prompt offers one-time approval. When a Monitor call with another wrapper asks, the prompt offers rules for all script parts.
 
 ### Who uses the checks
 

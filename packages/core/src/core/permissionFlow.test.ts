@@ -964,17 +964,27 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command, permissionRules)).toBe('allow');
     });
 
-    it.runIf(toolName === ToolNames.SHELL)(
-      'offers only one-time approval for a wrapped read with cd',
-      async () => {
-        const command = "bash -c 'cd src && cat ../notes.txt'";
-        const { invocation } = build(command, []);
-        expect(await invocation.getDefaultPermission()).toBe('ask');
-        expect(
-          await invocation.getConfirmationDetails(new AbortController().signal),
-        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
-      },
-    );
+    it
+      .runIf(toolName === ToolNames.SHELL)
+      .each([
+        "bash -c 'cat ../notes.txt'",
+        "bash -c 'cd src && cat ../notes.txt'",
+      ])('offers only one-time approval for %s', async (command) => {
+      const { invocation } = build(command, []);
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect(
+        await invocation.getConfirmationDetails(new AbortController().signal),
+      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+    });
+
+    it('offers one-time approval when rules would miss a directory change', async () => {
+      const command = '! cd src; cat ../notes.txt';
+      const { invocation } = build(command, []);
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect(
+        await invocation.getConfirmationDetails(new AbortController().signal),
+      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+    });
 
     it('does not take a Read rule for permission to run a command', async () => {
       const allow = ['Read(//other/**)'];

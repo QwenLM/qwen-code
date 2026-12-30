@@ -125,6 +125,7 @@ import {
   isUnpromptedShellRead,
   needsRuleForEveryPart,
 } from '../permissions/shell-read-scope.js';
+import { matchesCommandPattern } from '../permissions/rule-parser.js';
 import { canReadWithoutApproval } from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
@@ -3420,12 +3421,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Split compound command and filter out already-allowed (read-only) sub-commands
     const subCommands = splitCommands(command);
     const canRead = canReadWithoutApproval(this.config);
-    const listsEveryPart = await needsRuleForEveryPart(
-      command,
-      subCommands,
-      cwd,
-      canRead,
-    );
+    const listsEveryPart = await needsRuleForEveryPart(command, cwd, canRead);
     const confirmableSubCommands: string[] = [];
     for (const sub of subCommands) {
       if (listsEveryPart || this.config.getShellExecutionSandbox?.()) {
@@ -3470,9 +3466,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ];
 
     // Rules from the script do not match the original wrapper.
-    const hideAlwaysAllow =
-      listsEveryPart &&
-      unwrapPlainShell(this.params.command) !== this.params.command;
+    const plainScript = unwrapPlainShell(this.params.command);
+    let hideAlwaysAllow =
+      plainScript !== this.params.command &&
+      (listsEveryPart ||
+        (await isShellCommandReadOnlyASTInDirectory(plainScript, cwd)));
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
       try {
@@ -3481,8 +3479,18 @@ export class ShellToolInvocation extends BaseToolInvocation<
           const rules = await extractCommandRules(sub);
           allRules.push(...rules);
         }
-        permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
+        hideAlwaysAllow =
+          listsEveryPart &&
+          effectiveSubCommands.some(
+            (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
+          );
+        if (!hideAlwaysAllow) {
+          permissionRules = [...new Set(allRules)].map(
+            (rule) => `Bash(${rule})`,
+          );
+        }
       } catch (e) {
+        hideAlwaysAllow = listsEveryPart;
         debugLogger.warn('Failed to extract command rules:', e);
       }
     }

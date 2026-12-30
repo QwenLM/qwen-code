@@ -14,6 +14,7 @@ import {
   collectDescendants,
   getArgumentNodes,
   getCommandName,
+  getShellReadContextChange,
   getWordValue,
   hasUnreadQuoting,
   isShellCommandReadOnlyASTInDirectory,
@@ -566,17 +567,15 @@ export async function isUnpromptedShellRead(
 }
 
 /**
- * Whether a command that only reads asks because of a `cd`. It is judged as a
- * whole, so only rules for all of its parts stop the prompt.
+ * Whether a read with directory context needs rules for all of its parts.
  */
 export async function needsRuleForEveryPart(
   command: string,
-  parts: string[],
   cwd: string,
   canRead: CanRead,
 ): Promise<boolean> {
   return (
-    parts.some((part) => /^\s*cd(?:\s|$)/.test(part)) &&
+    (await getShellReadContextChange(command)) === 'directory' &&
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&
     !(await isUnpromptedShellRead(command, cwd, canRead).catch(() => false))
   );
