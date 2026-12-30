@@ -166,6 +166,25 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     return objects;
   }
 
+  it('checks key ancestors before generating a key or initializing OSS', async () => {
+    mockOss();
+    const outer = path.join(root, 'outer');
+    key = path.join(outer, 'private', 'key');
+    await fs.mkdir(path.dirname(key), { recursive: true, mode: 0o700 });
+    const init = () => run('init', '--to', uri, '--generate-key', ...flags());
+
+    await fs.chmod(outer, 0o770);
+    await expect(init()).rejects.toThrow(
+      /^Backup failed to create a new private key file outside data and backup directories\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(fs.lstat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.chmod(outer, 0o700);
+    await init();
+    await expect(run('list', '--from', uri, ...flags())).resolves.toEqual([]);
+  });
+
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());

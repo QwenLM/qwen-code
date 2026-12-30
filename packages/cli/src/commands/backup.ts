@@ -206,7 +206,12 @@ async function privateFile(
   }
 }
 
-async function generateKey(file: string, roots: string[], key: Buffer) {
+async function generateKey(
+  file: string,
+  roots: string[],
+  key: Buffer,
+  oss: boolean,
+) {
   if (!process.geteuid)
     throw new Error('Key generation requires a POSIX environment');
   if (path.resolve(file) !== file)
@@ -214,6 +219,7 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       `Key generation requires a canonical absolute key-file path: ${file}`,
     );
   await outsideRoots(file, roots);
+  if (oss) await checkPrivateAncestors(file, process.geteuid());
   const handle = await open(file, 'wx', 0o600);
   const created = await handle.stat();
   let written = false;
@@ -504,7 +510,7 @@ async function run(options: Options) {
       if (generate) {
         step =
           'create a new private key file outside data and backup directories';
-        await generateKey(keyFile, excluded, key);
+        await generateKey(keyFile, excluded, key, !!oss);
         process.stderr.write(
           `Keep the recovery key even if initialization fails. Save a separate secure copy outside Qwen data and the backup repository before backing up. Repository ID: ${repositoryId}\n`,
         );
