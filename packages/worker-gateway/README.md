@@ -5,8 +5,8 @@ Standalone Node.js/TypeScript NAT Worker Gateway bridging Java `managed-agent-se
 ## Surfaces
 
 1. **Public / Management Server** (`publicHost:publicPort`, default `127.0.0.1:8780`)
-   - Outbound worker endpoints (`/v1/worker/v1/**`): `pairing/start`, `pairing/poll`, `enroll`, `poll`, `requests/:id:reply`, `token:rotate`, and `WS /v1/worker/v1/stream`.
-   - Management endpoints (`/v1/personal-workers/**`, actor-isolated by `X-Qwen-Tenant-Id` + `X-Qwen-Actor-Id`): `device-codes`, `device-codes/approve` (alias `pairings/approve`), `device-codes/deny` (alias `pairings/deny`), `device-codes/poll`, `enrollment-tokens`, `nodes`, `nodes/:id`, `nodes/:id/revoke`, `nodes/:id/rotate-token`, `probe-directory`, and `workspaces`.
+   - Outbound worker endpoints (`/v1/worker/v1/**`): `pairing/start`, `pairing/poll`, `enroll`, `runner-report`, `poll`, `requests/:id:reply`, `token:rotate`, and `WS /v1/worker/v1/stream`.
+   - Management endpoints (`/v1/personal-workers/**`, actor-isolated by `X-Qwen-Tenant-Id` + `X-Qwen-Actor-Id`): `device-codes`, `device-codes/approve` (alias `pairings/approve`), `device-codes/deny` (alias `pairings/deny`), `device-codes/poll`, `enrollment-tokens`, `nodes`, `nodes/:id`, `nodes/:id/runner`, `nodes/:id/revoke`, `nodes/:id/rotate-token`, `probe-directory`, and `workspaces`.
    - **Management Authentication (Fail-Closed on Non-Loopback):** set `WORKER_GATEWAY_MANAGEMENT_TOKEN` (sent by trusted control-plane callers as `X-Qwen-Management-Token`). Starting with a non-loopback `WORKER_GATEWAY_PUBLIC_HOST` (anything other than `127.x.y.z`, `::1`, or `localhost`) without `WORKER_GATEWAY_MANAGEMENT_TOKEN` fails closed at startup. Only trusted operator/control-plane proxies holding the management token may assert `X-Qwen-Tenant-Id` and `X-Qwen-Actor-Id`.
 2. **External Provider Server** (`providerHost:providerPort`, default `127.0.0.1:8781`)
    - Authenticated with `Authorization: Bearer <providerToken>` (constant-time compare).

@@ -977,6 +977,69 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     );
   });
 
+  it('opens the filtered stack header without inferring verdicts or revealing hidden sessions', async () => {
+    sessionsState.sessions = [
+      makeSession('root', { displayName: 'Root', hasTurnError: true }),
+      makeSession('left', {
+        displayName: 'Left',
+        hasTurnError: true,
+        dependsOnSessionIds: ['root'],
+      }),
+      makeSession('right', {
+        displayName: 'Hidden sibling',
+        dependsOnSessionIds: ['root'],
+      }),
+      makeSession('join', {
+        displayName: 'Join',
+        hasTurnError: true,
+        dependsOnSessionIds: ['left', 'right'],
+      }),
+    ];
+    renderPanel();
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="error"]')!,
+      ),
+    );
+    expect(rowTitles()).toEqual(['Root']);
+    const selector = '[data-web-shell-overview-stack-details]';
+    expect(document.querySelector(selector)).toBeNull();
+    act(() =>
+      click(
+        rowByTitle('Root').querySelector('[data-web-shell-overview-stack]')!,
+      ),
+    );
+    await flushAsync();
+    const details = document.querySelector(selector)!;
+    expect(details.textContent).toContain('3 stacked sessions');
+    expect(details.textContent).toContain('Downstream: Left · —');
+    expect(details.textContent).toContain('Upstream: Left · —');
+    expect(details.textContent).not.toMatch(
+      /Hidden sibling|right|blocked|satisfied|unknown/i,
+    );
+    expect(details.querySelectorAll('li')).toHaveLength(3);
+    expect(rowTitles()).toEqual(['Root']);
+    act(() =>
+      click(
+        details.querySelector('[aria-label="Open stacked session: Join"]')!,
+      ),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'join',
+      '/ws-primary',
+      undefined,
+    );
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+  });
+
   it('switches between flat, parent, and stack grouping with stack-wide aggregates', async () => {
     const stackPr = (number: number, head: string, base: string) => ({
       number,
@@ -1074,6 +1137,22 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     )!;
     act(() => click(stackOnly));
     expect(rowTitles()).toEqual(['Base Task', 'Middle Task', 'Top Task']);
+    const filter = (name: string) =>
+      container!.querySelector(`[data-web-shell-overview-filter="${name}"]`)!;
+    act(() => click(filter('error')));
+    expect(rowTitles()).toEqual(['Middle Task']);
+    const pill = rowByTitle('Middle Task').querySelector(
+      '[data-web-shell-overview-stack]',
+    )!;
+    act(() => click(pill));
+    await flushAsync();
+    const chain = document.querySelector(
+      '[data-web-shell-overview-stack-chain]',
+    )!;
+    expect(chain.textContent).toContain('#702');
+    expect(chain.textContent).not.toMatch(/#701|#703|base|top/i);
+    expect(chain.querySelector('button')).toBeNull();
+    act(() => click(filter('all')));
     act(() => click(stackToggle()));
     expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
     expect(parentToggle().getAttribute('aria-pressed')).toBe('false');

@@ -1166,11 +1166,7 @@ describe('SkillTool', () => {
       expect(recordAutoSkillUsage).not.toHaveBeenCalled();
     });
 
-    it("L3 default is 'ask' so AUTO mode routes through the classifier", async () => {
-      // Skills load user-defined code that runs with the agent's tool access (a
-      // privileged sink). This used to be 'allow'; the AUTO scheduler
-      // short-circuits at L4 on 'allow', so the classifier projection from
-      // PR #4151 was never reached and skill invocations bypassed its review.
+    it('leaves interactive Skill loads on ask by default', async () => {
       const permission = await inv('code-review').getDefaultPermission();
       expect(permission).toBe('ask');
     });

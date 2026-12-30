@@ -69,7 +69,11 @@ export type LinkedLaunchEvent =
   | { type: 'waiting'; waitingForInput: boolean }
   | { type: 'first_turn'; result: string; stopReason: string }
   | { type: 'completion'; notification: Record<string, unknown> }
-  | { type: 'settled'; status: 'completed' | 'failed' | 'cancelled' };
+  | {
+      type: 'settled';
+      status: 'completed' | 'failed' | 'cancelled';
+      lostContact?: boolean;
+    };
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
@@ -383,7 +387,11 @@ function parseEvent(
       return status === 'completed' ||
         status === 'failed' ||
         status === 'cancelled'
-        ? { type: 'settled', status }
+        ? {
+            type: 'settled',
+            status,
+            ...(value['lostContact'] === true ? { lostContact: true } : {}),
+          }
         : undefined;
     }
     case 'error':

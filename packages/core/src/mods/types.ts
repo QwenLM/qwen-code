@@ -81,6 +81,8 @@ export interface ModPlugin {
 export interface ModLog {
   text: string;
   to: 'debug' | 'transcript';
+  /** Set where the text tells of a hook that failed and was skipped. */
+  hookFailed?: true;
 }
 
 export interface ModSessionUsage {
@@ -90,9 +92,19 @@ export interface ModSessionUsage {
   rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string }>;
 }
 
+/** What one Mod registers and calls, as its module says. */
+export interface ModInspection {
+  /** Each hook's event pattern, and the sites a `ui.render` hook may hear. */
+  hooks: Array<{ pattern: string; sites: ModRenderSite[] | null }>;
+  /** The `$.noun.method` calls written in its source. */
+  calls: string[];
+}
+
 /** Read on the main thread when a dispatch starts; `$.session` answers from it. */
 export interface ModSessionFacts {
   id: string;
+  /** Changes on conversation adoption even if no Mod hook runs. */
+  generation?: number;
   cwd: string;
   root: string;
   model: string;
@@ -313,6 +325,8 @@ export type ModRequest =
       /** Whether the host answers `$.env.get` and `$.settings.read`. */
       reads?: boolean;
     }
+  /** Loads one Mod and says what it registers; no hook runs. */
+  | { type: 'inspect'; plugins: [ModPlugin] }
   | {
       type: 'command';
       command: string;
@@ -374,6 +388,7 @@ export type ModReply =
     }
   | { type: 'read'; id: number; read: ModHostRead }
   | { type: 'invalidate'; plugin: string; event: string }
+  | { type: 'skipped'; pluginId: string; patterns: string[] }
   | ({ type: 'log'; plugin: string } & ModLog);
 
 export type ModWorkerRequest = ModRequest & {

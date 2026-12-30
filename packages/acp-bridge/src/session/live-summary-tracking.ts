@@ -31,6 +31,7 @@ export const LIVE_SUMMARY_ENTRY_KEYS: ReadonlySet<PropertyKey> = new Set([
   'pendingPromptCount',
   'pendingAgentNotificationCount',
   'sideRequestCount',
+  'checkoutSideRequestCount',
   'backgroundTurn',
   'hasRunningBackgroundTasks',
   'turnError',
