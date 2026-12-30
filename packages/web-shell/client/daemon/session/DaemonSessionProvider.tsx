@@ -3931,6 +3931,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             // The session is open here; the metadata refresh below may lag.
             transcriptTooLarge: undefined,
             loadingTranscript: undefined,
+            replayCursor: undefined,
             catchingUp: replayInjected
               ? current.catchingUp
               : isSameSessionReconnect ||
@@ -4950,7 +4951,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   // event up to replay_complete (e.g. a buffered
                   // state_resync_required from this same burst).
                   flushTranscriptSync();
-                  setConnection((c) => ({ ...c, catchingUp: undefined }));
+                  const replayCursor = Math.max(
+                    store.getSnapshot().lastEventId ?? 0,
+                    uiEvent.lastReplayedEventId ?? 0,
+                  );
+                  setConnection((c) => ({
+                    ...c,
+                    catchingUp: undefined,
+                    replayCursor,
+                  }));
                   if (store.getSnapshot().awaitingResync) {
                     store.clearAwaitingResync();
                   }

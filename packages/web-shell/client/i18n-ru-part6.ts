@@ -212,6 +212,13 @@ export const RU_PART6: Record<
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': 'Введите поисковый запрос.',
+        'tool.skill.conflict':
+          'При поиске нельзя указать имя навыка или аргументы.',
+        'tool.skill.invalidName': 'Введите имя навыка.',
+        'tool.skill.invalidArgs': 'Аргументы навыка должны быть текстом.',
+        'tool.skill.edit': 'Изменить вызов',
+        'tool.skill.manage': 'Управление навыками',
         'tool.skill.loaded': 'Загружен',
         'tool.skill.reused': 'Повторно',
         'tool.skill.command': 'Передано команде',
