@@ -234,6 +234,21 @@ describe('artifact-composer', () => {
     };
 
     expect(resolveArtifactEditHandler(base)).toBe(editArtifact);
+    for (const patch of [
+      { artifactsLoading: true },
+      { artifactsError: 'load failed' },
+      { artifactsProvider: {} },
+      { artifact: { renderActions: () => null } },
+      { filterArtifact: () => true },
+      { hostOwnsArtifactPreview: true },
+      { sessionId: undefined },
+      { fileScope: null },
+      { tableComposerEnabled: false },
+      { composerWorkspaceCwd: undefined },
+      { artifactWorkspaceTarget: undefined },
+    ]) {
+      expect(resolveArtifactEditHandler({ ...base, ...patch })).toBeUndefined();
+    }
     expect(
       resolveArtifactEditHandler({ ...base, composerWorkspaceCwd: '/other' }),
     ).toBeUndefined();
