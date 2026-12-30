@@ -3285,7 +3285,7 @@ export class HostedWorkspaceToolTurn {
     recovering = false,
     signal?: AbortSignal,
     call?: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (this.retiredOwnerResults) {
       this.uncertain = false;
       throw new Error(
@@ -3364,6 +3364,7 @@ export class HostedWorkspaceToolTurn {
         }
       }
       this.acquired = true;
+      const reportedWait = endWait !== undefined;
       endWait?.();
       endWait = undefined;
       if (this.fileBackupsEnabled) {
@@ -3379,6 +3380,7 @@ export class HostedWorkspaceToolTurn {
           );
         }
       }
+      return reportedWait;
     } catch (cause) {
       endWait?.();
       if (
@@ -4325,11 +4327,16 @@ export class HostedWorkspaceToolTurn {
             !(await this.questionWaitAdmitted())
           )
             throw new Error('Original question Session is not qualified.');
+          const call = plan.calls[0]!.call;
           if (
             !(await acquireHostedQuestionRuntime(
               this.broker,
               plan.runtime,
               signal,
+              {
+                onWait: () => this.onWorkspaceWait?.(call),
+                clearPersistedWait: () => this.onWorkspaceWaitResolved?.(call),
+              },
             ))
           )
             return refuseCancelled();
@@ -9414,16 +9421,9 @@ export class HostedWorkspaceToolTurn {
       const run = runs.find(
         (entry) => !entry.folded && !journaled.has(entry.functionCallId),
       );
-      await this.acquire(
-        false,
-        signal,
-        run && { callId: run.functionCallId, name: run.toolName },
-      );
-      if (run)
-        this.onWorkspaceWaitResolved?.({
-          callId: run.functionCallId,
-          name: run.toolName,
-        });
+      const call = run && { callId: run.functionCallId, name: run.toolName };
+      const reportedWait = await this.acquire(false, signal, call);
+      if (call && !reportedWait) this.onWorkspaceWaitResolved?.(call);
     }
     await this.syncCommandTimedOutFromDurable();
     for (const run of runs) {
@@ -11090,6 +11090,7 @@ export class HostedWorkspaceToolTurn {
             this.broker,
             originalRuntime,
             signal,
+            { onWait: () => this.onWorkspaceWait?.(call) },
           );
           if (!acquired) return APPROVAL_REFUSALS.cancelled;
           this.acquired = true;

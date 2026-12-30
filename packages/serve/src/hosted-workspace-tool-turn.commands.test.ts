@@ -34,6 +34,7 @@ import {
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
+import { HostedPromptDeltaBuffer } from './hosted-ephemeral-deltas.js';
 import {
   answerResumedTurnCalls,
   settleCancelledCommandWaitRuns,
@@ -415,30 +416,48 @@ it('reports a resumed command wait while reacquiring its held mount is busy', as
   expect(end).toHaveBeenCalledOnce();
 });
 
-it('clears a persisted wait with real tool progress when takeover reacquires a free mount', async () => {
-  await seedFirstInput(
-    teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
-      'write the board',
-  );
-  const [run] = await parkCalls(
-    [{ callId: 'call-hold', toolName: 'task_create' }],
-    true,
-  );
-  const start = vi.fn();
-  const resolved = vi.fn();
-  await createTurn(
-    'prompt',
-    false,
-    undefined,
-    start,
-    resolved,
-  ).resumeCommandWaitRuns([run!], true, 'model', new AbortController().signal);
-  expect(start).not.toHaveBeenCalled();
-  expect(resolved).toHaveBeenCalledExactlyOnceWith({
-    callId: 'call-hold',
-    name: 'task_create',
-  });
-});
+it.each([false, true])(
+  'clears the mount wait for an unsent command on takeover (busy: %s)',
+  async (busy) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'write the board',
+    );
+    const [run] = await parkCalls(
+      [{ callId: 'call-hold', toolName: 'task_create' }],
+      true,
+    );
+    if (busy)
+      broker.acquire.mockRejectedValueOnce(
+        new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
+      );
+    const buffer = new HostedPromptDeltaBuffer();
+    const anchor = () => session.authority.committedSequence;
+    const wake = () => {};
+    await createTurn(
+      'prompt',
+      false,
+      undefined,
+      (call) => buffer.workspaceWait(call, anchor, wake),
+      (call) => buffer.workspaceWaitResolved(call, anchor, wake),
+    ).resumeCommandWaitRuns(
+      [run!],
+      true,
+      'model',
+      new AbortController().signal,
+    );
+    expect(
+      buffer.unacknowledged(0, 0).map((delta) => delta.toolUpdate),
+    ).toEqual(
+      (busy ? ['queued', 'pending'] : ['pending']).map((status) => ({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-hold',
+        name: 'task_create',
+        status,
+      })),
+    );
+  },
+);
 
 it('does not report progress for a resumed command whose result is already journaled', async () => {
   await seedFirstInput(

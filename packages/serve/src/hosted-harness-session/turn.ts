@@ -649,6 +649,23 @@ export async function executeHostedTurn(
   const ephemeralDeltasEnabled =
     (admitted === undefined || admitted.eventDelivery === 'ingest') &&
     session.stores?.supportsEphemeralTextDeltas?.() === true;
+  const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+  const deltaBuffer = () =>
+    ephemeralDeltasEnabled
+      ? ensureHostedPromptDeltaBuffer(session, promptId)
+      : undefined;
+  const onWorkspaceWait = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWait(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
+  const onWorkspaceWaitResolved = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWaitResolved(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
@@ -770,11 +787,19 @@ export async function executeHostedTurn(
             promptId,
             questionRecoveryBroker,
           );
+          const call = {
+            callId: options.functionCallId,
+            name: options.toolName,
+          };
           const acquired = await acquireHostedQuestionRuntime(
             questionRecoveryBroker,
             plan.runtime,
             abort.signal,
-            options.expiresAt,
+            {
+              expiresAt: options.expiresAt,
+              onWait: () => onWorkspaceWait(call),
+              clearPersistedWait: () => onWorkspaceWaitResolved(call),
+            },
           );
           if (acquired)
             await waitForHostedQuestion({
@@ -1050,15 +1075,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
-        const buffer = ephemeralDeltasEnabled
-          ? ensureHostedPromptDeltaBuffer(session, promptId)
-          : undefined;
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
           wakeIngest,
-          buffer,
+          deltaBuffer(),
           wakeIngest,
         );
         const commit = async (
@@ -1108,18 +1129,8 @@ export async function executeHostedTurn(
                 session.shell,
                 await hostedApprovalForTurn(session, promptId, admitted),
                 {
-                  onWorkspaceWait: (call) =>
-                    buffer?.workspaceWait(
-                      call,
-                      () => authority.committedSequence,
-                      wakeIngest,
-                    ),
-                  onWorkspaceWaitResolved: (call) =>
-                    buffer?.workspaceWaitResolved(
-                      call,
-                      () => authority.committedSequence,
-                      wakeIngest,
-                    ),
+                  onWorkspaceWait,
+                  onWorkspaceWaitResolved,
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,

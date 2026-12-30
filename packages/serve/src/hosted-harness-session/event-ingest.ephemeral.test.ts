@@ -175,7 +175,7 @@ describe('startHostedEventIngest with ephemeral text deltas', () => {
     buffer.close();
   });
 
-  it('clears a persisted mount wait with real in-progress tool progress', async () => {
+  it('clears a persisted mount wait with a wait-only update', async () => {
     const { buffer, requests, start } = ephemeralFixture([]);
     const handle = start();
     try {
@@ -197,7 +197,7 @@ describe('startHostedEventIngest with ephemeral text deltas', () => {
               sessionUpdate: 'tool_call_update',
               toolCallId: call.callId,
               name: call.name,
-              status: 'in_progress',
+              status: 'pending',
             },
           },
         }),

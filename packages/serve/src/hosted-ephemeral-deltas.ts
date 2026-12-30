@@ -19,7 +19,7 @@ export interface HostedEphemeralDelta {
     sessionUpdate: 'tool_call_update';
     toolCallId: string;
     name: string;
-    status: 'queued' | 'pending' | 'in_progress';
+    status: 'queued' | 'pending';
   };
   readonly byteLength: number;
 }
@@ -99,7 +99,7 @@ export class HostedPromptDeltaBuffer {
       sessionUpdate: 'tool_call_update' as const,
       toolCallId: callId,
       name,
-      status: 'in_progress' as const,
+      status: 'pending' as const,
     };
     const byteLength = Buffer.byteLength(JSON.stringify(update));
     if (
