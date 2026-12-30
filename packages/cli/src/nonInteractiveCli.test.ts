@@ -6752,7 +6752,8 @@ describe('runNonInteractive', () => {
       mockConfig.getMessageBus = () => undefined;
       mockConfig.getDisableAllHooks = () => true;
       if (mixed) {
-        useSharedLoopWithModToolHooks((name) => name === ToolNames.WRITE_FILE);
+        const hearsWriteFile = (name: string) => name === ToolNames.WRITE_FILE;
+        useSharedLoopWithModToolHooks(undefined, hearsWriteFile);
         mockCoreExecuteToolCall.mockResolvedValue({
           responseParts: [{ text: 'ok' }],
           resultDisplay: 'ok',

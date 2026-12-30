@@ -57,6 +57,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -237,6 +238,62 @@ it('cancels an in-flight stream through close and warns with Backup cancelled', 
     expect(scheduler.list()[0].status).toBe('failed');
   } finally {
     createStream.mockRestore();
+  }
+});
+
+it('merges per-request transport timeout signals with scheduler cancellation', async () => {
+  const requestController = new AbortController();
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValue(requestController.signal);
+  let fetchSignal: AbortSignal | null | undefined;
+  const transport = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        fetchSignal = init?.signal;
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new Error('transport aborted')),
+          { once: true },
+        );
+      }),
+  );
+  vi.stubGlobal('fetch', transport);
+  const warn = vi.fn();
+  try {
+    const scheduler = createBackupScheduler(
+      [
+        {
+          id: 'cloud',
+          name: 'Cloud',
+          intervalMinutes: 5,
+          type: 'oss',
+          bucket: 'synthetic-bucket',
+          region: 'cn-hangzhou',
+          prefix: 'daily',
+          repositoryId: target.repositoryId,
+          loadRecoveryKey: async () => key,
+          loadCredentials: async () => ({
+            accessKeyId: 'id',
+            accessKeySecret: 'secret',
+            securityToken: 'token',
+          }),
+        },
+      ],
+      roots,
+      warn,
+    );
+    scheduler.start();
+    expect(scheduler.run('cloud')).toBe('accepted');
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    expect(scheduler.list()[0].status).toBe('running');
+    requestController.abort();
+    await vi.waitFor(() => expect(scheduler.list()[0].status).toBe('failed'));
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(warn.mock.calls).toEqual([['cloud', 'Backup failed']]);
+    await scheduler.close();
+  } finally {
+    timeoutSpy.mockRestore();
   }
 });
 

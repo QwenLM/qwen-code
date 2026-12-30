@@ -76,6 +76,7 @@ export interface ServeCommandHookConfig {
   hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
+  requiresCheckout?: boolean;
   statusMessage?: string;
 }
 

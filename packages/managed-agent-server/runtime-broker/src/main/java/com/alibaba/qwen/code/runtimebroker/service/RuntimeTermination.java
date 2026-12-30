@@ -64,6 +64,11 @@ final class RuntimeTermination {
         return unwrap(error) instanceof RuntimeBrokerException failure && LOST.equals(failure.getCode());
     }
 
+    private static boolean isEvidenceRefusal(Throwable error) {
+        return unwrap(error) instanceof RuntimeBrokerException failure
+                && "runtime_deployment_evidence_required".equals(failure.getCode());
+    }
+
     static RuntimeBrokerException lost() {
         return unavailable(LOST, "The Worker of this Runtime generation was terminated");
     }
@@ -162,7 +167,9 @@ final class RuntimeTermination {
                         return terminated.apply(binding);
                     }
                     if (!isLost(error)) {
-                        workerFailed(binding.getBindingId());
+                        if (!isEvidenceRefusal(error)) {
+                            workerFailed(binding.getBindingId());
+                        }
                         return failed(unwrap(error));
                     }
                     return record(binding).handle((recorded, failure) -> recorded)

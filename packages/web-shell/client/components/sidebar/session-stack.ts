@@ -75,21 +75,35 @@ interface StackEdge {
   source: SessionStackRelationSource;
 }
 
+export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  const match =
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+      url.trim(),
+    );
+  if (!match || Number(match[2]) !== number) return url;
+  const parent = `${match[1]}/pull/${number}`;
+  const suffix = match[3] ?? '';
+  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+}
+
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
-export function prRepoKey(url: string): string | undefined {
+export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(stackDeliveryUrl(pr));
   } catch {
     return undefined;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
+  if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/i.exec(path);
-  if (!match) return undefined;
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
+      path,
+    );
+  if (!match || Number(match[3]) !== pr.number) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
@@ -140,10 +154,10 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const base = pr.baseRefName?.trim();
     if (!isBranchName(base)) continue;
-    const repo = prRepoKey(pr.url);
+    const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
   }
@@ -272,10 +286,10 @@ export function collectStackCandidates(
       );
     }
     for (const pr of session.prs ?? []) {
-      if (pr.source === 'review') continue;
+      if (!isDelivery(pr)) continue;
       const head = pr.headRefName?.trim();
       if (!isBranchName(head)) continue;
-      const repo = prRepoKey(pr.url);
+      const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
         headRefOwners,
