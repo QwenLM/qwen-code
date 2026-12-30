@@ -144,6 +144,12 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(jump.take(key, [tab])).toBe(tab.id);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
+  expect(jump.take(key, [tab], true)).toBeUndefined();
+  expect(jump.take(key, [tab])).toBeUndefined();
+  remote.locate('other', tab.id);
+  jump.cancel();
+  expect(jump.take(key, [tab])).toBeUndefined();
+  remote.locate('other', tab.id);
   invocation.current++;
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);

@@ -103,11 +103,14 @@ export function createTerminalJump() {
         },
       };
     },
-    take(key: string, tabs: ArtifactPanelTab[]) {
+    cancel() {
+      pending = undefined;
+    },
+    take(key: string, tabs: ArtifactPanelTab[], superseded = false) {
       const jump = pending;
       if (!jump || jump.key !== key) return;
       pending = undefined;
-      if (!jump.current()) return;
+      if (superseded || !jump.current()) return;
       return tabs.find(
         (tab) =>
           tab.kind === 'terminal' &&

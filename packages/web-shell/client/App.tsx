@@ -8935,9 +8935,11 @@ export function App({
       });
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
+      const active = activeArtifactPanelTabIdRef.current;
       const requested =
-        terminalWorkspace && terminalJump.take(nextSessionId, mergedTabs);
-      const preferred = requested || activeArtifactPanelTabIdRef.current;
+        terminalWorkspace &&
+        terminalJump.take(nextSessionId, mergedTabs, !!active);
+      const preferred = requested || active;
       const activeTabId = mergedTabs.some((tab) => tab.id === preferred)
         ? preferred
         : mergedTabs.some((tab) => tab.id === desiredActiveTabId)
@@ -9575,6 +9577,7 @@ export function App({
     [workspace, pushToast, t],
   );
   const closeArtifactPanel = useCallback(() => {
+    terminalJump.cancel();
     setArtifactPanelOpen(false);
     // Reset fullscreen in the same commit: while it stays true the covered
     // shells keep display:none, and deferring the reset to the management
@@ -9584,7 +9587,7 @@ export function App({
     setSideTaskCatalog((catalog) =>
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
-  }, []);
+  }, [terminalJump]);
   const openRemoteSession = useOpenRemoteSession(
     openSessionPanel,
     {
