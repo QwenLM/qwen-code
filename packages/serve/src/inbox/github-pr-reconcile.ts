@@ -20,8 +20,6 @@ interface Dependencies {
     identity: PrWatchIdentity,
   ) => Promise<Pick<PrWatchObservation, 'state' | 'headSha'> | undefined>;
   observe: (event: GitHubPrObservation) => Promise<void>;
-  onMerged?: (event: GitHubPrObservation) => Promise<void>;
-  isClosed?: (repository: string, prNumber: number) => boolean;
 }
 
 const snapshot = z.object({
@@ -30,10 +28,26 @@ const snapshot = z.object({
 });
 
 interface Admission {
+  order: number;
   state: z.infer<typeof snapshot>['state'];
   kind: GitHubPrObservation['kind'];
   sha: string;
   done: Promise<void>;
+}
+
+interface PrEntry {
+  pending: Map<number, Admission>;
+  accepted: Admission | undefined;
+}
+
+function latestAdmission(entry: PrEntry | undefined): Admission | undefined {
+  let latest = entry?.accepted;
+  if (entry) {
+    for (const admission of entry.pending.values()) {
+      if (!latest || admission.order > latest.order) latest = admission;
+    }
+  }
+  return latest;
 }
 
 function remember<T>(cache: Map<string, T>, key: string, value: T) {
@@ -46,8 +60,6 @@ export function createGitHubPrReconciler({
   repositories,
   read,
   observe,
-  onMerged = observe,
-  isClosed,
 }: Dependencies) {
   const allowed = new Set<string>();
   for (const repository of repositories) {
@@ -56,7 +68,8 @@ export function createGitHubPrReconciler({
     allowed.add(key);
   }
   const deliveries = new Map<string, Promise<void>>();
-  const last = new Map<string, Admission>();
+  const last = new Map<string, PrEntry>();
+  let nextOrder = 0;
   const reads = new Map<
     string,
     {
@@ -92,7 +105,7 @@ export function createGitHubPrReconciler({
         }),
       );
       const closed = current.state !== 'open';
-      const previous = last.get(key);
+      const previous = latestAdmission(last.get(key));
       // A rejected webhook still fences other heads, but cannot admit its own snapshot.
       if (
         sequence < cursor.completed ||
@@ -111,8 +124,8 @@ export function createGitHubPrReconciler({
         return;
       }
       cursor.completed = sequence;
-      const wasClosed =
-        isClosed?.(repository, prNumber) ?? previous?.state === 'closed';
+      if (previous?.state === 'merged') return previous.done;
+      const wasClosed = previous?.state === 'closed';
       if (
         !(wasClosed && !closed) &&
         previous?.state === current.state &&
@@ -132,17 +145,39 @@ export function createGitHubPrReconciler({
         headSha: current.headSha,
         deliveryId: hook?.deliveryId ?? `poll:${randomUUID()}`,
       };
-      const admission = {
+      const admission: Admission = {
+        order: ++nextOrder,
         state: current.state,
         kind: event.kind,
         sha: current.headSha,
-        done: current.state === 'merged' ? onMerged(event) : observe(event),
+        done: observe(event),
       };
-      remember(last, key, admission);
+      const entry = last.get(key) ?? {
+        pending: new Map<number, Admission>(),
+        accepted: undefined,
+      };
+      entry.pending.set(admission.order, admission);
+      remember(last, key, entry);
       try {
         await admission.done;
+        const currentEntry = last.get(key);
+        if (currentEntry?.pending.delete(admission.order)) {
+          if (
+            !currentEntry.accepted ||
+            admission.order > currentEntry.accepted.order
+          ) {
+            currentEntry.accepted = admission;
+          }
+        }
       } catch (error) {
-        if (last.get(key) === admission) last.delete(key);
+        const currentEntry = last.get(key);
+        if (
+          currentEntry?.pending.delete(admission.order) &&
+          currentEntry.pending.size === 0 &&
+          !currentEntry.accepted
+        ) {
+          last.delete(key);
+        }
         throw error;
       }
     } finally {

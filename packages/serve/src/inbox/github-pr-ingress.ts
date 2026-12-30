@@ -28,6 +28,9 @@ export const repositoryKey = z
   )
   .toLowerCase();
 
+const deliveryIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const supportedActions = new Set(['synchronize', 'closed', 'reopened']);
+
 const repository = z.object({
   full_name: z.string(),
   html_url: z.string().regex(/^https:\/\//i),
@@ -45,23 +48,59 @@ const payload = z.object({
   }),
 });
 
-export function parseGitHubPrWebhook(
-  body: Buffer,
-  deliveryId: string,
-): GitHubPrObservation | undefined {
-  if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(deliveryId)) {
-    return undefined;
-  }
-  let value: unknown;
+export type GitHubPrWebhookResult =
+  | { kind: 'event'; event: GitHubPrObservation }
+  | { kind: 'ignored' }
+  | { kind: 'invalid' };
+
+function decodeBody(body: Buffer): { value: unknown } | undefined {
   try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+    return {
+      value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)),
+    };
   } catch {
     return undefined;
   }
+}
+
+export function classifyGitHubPrWebhook(
+  body: Buffer,
+  deliveryId: string,
+): GitHubPrWebhookResult {
+  if (!deliveryIdPattern.test(deliveryId)) return { kind: 'invalid' };
+  const decoded = decodeBody(body);
+  if (!decoded) return { kind: 'invalid' };
+  const value = decoded.value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { action?: unknown }).action === 'string' &&
+    !supportedActions.has((value as { action: string }).action)
+  ) {
+    return { kind: 'ignored' };
+  }
   const result = payload.safeParse(value);
-  if (!result.success) return undefined;
+  if (!result.success) return { kind: 'invalid' };
   const { action, number, repository: repo, pull_request: pr } = result.data;
-  const key = repositoryKey.safeParse(repo.html_url.slice(8));
+  let url: URL;
+  try {
+    url = new URL(repo.html_url);
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    return { kind: 'invalid' };
+  }
+  const key = repositoryKey.safeParse(
+    `${url.hostname.replace(/^www\./, '')}${url.pathname}`,
+  );
   if (
     !key.success ||
     key.data.split('/').slice(1).join('/') !== repo.full_name.toLowerCase() ||
@@ -71,18 +110,29 @@ export function parseGitHubPrWebhook(
     (action === 'closed') !== (pr.state === 'closed') ||
     (pr.merged && action !== 'closed')
   ) {
-    return undefined;
+    return { kind: 'invalid' };
   }
   return {
-    kind:
-      action === 'closed'
-        ? 'pr_closed'
-        : action === 'reopened'
-          ? 'pr_reopened'
-          : 'pr_push',
-    deliveryId: deliveryId.toLowerCase(),
-    repository: key.data,
-    prNumber: number,
-    headSha: pr.head.sha,
+    kind: 'event',
+    event: {
+      kind:
+        action === 'closed'
+          ? 'pr_closed'
+          : action === 'reopened'
+            ? 'pr_reopened'
+            : 'pr_push',
+      deliveryId: deliveryId.toLowerCase(),
+      repository: key.data,
+      prNumber: number,
+      headSha: pr.head.sha,
+    },
   };
+}
+
+export function parseGitHubPrWebhook(
+  body: Buffer,
+  deliveryId: string,
+): GitHubPrObservation | undefined {
+  const result = classifyGitHubPrWebhook(body, deliveryId);
+  return result.kind === 'event' ? result.event : undefined;
 }

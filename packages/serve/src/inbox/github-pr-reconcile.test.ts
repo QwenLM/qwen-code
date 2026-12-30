@@ -26,10 +26,12 @@ const merged = { state: 'merged', headSha: b } as const;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function fixture() {
@@ -119,6 +121,24 @@ it('repairs missed close and reopen, including the same SHA', async () => {
   ).toBe(3);
 });
 
+it('re-admits a push following a reopen even at the same SHA', async () => {
+  const { poll, webhook, read, observe } = fixture();
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  read.mockResolvedValue(open);
+  await poll(identity);
+  const followUp = { ...push, deliveryId: randomUUID() };
+  await webhook(followUp);
+  expect(observe.mock.calls.map(([event]) => event.kind)).toEqual([
+    'pr_push',
+    'pr_closed',
+    'pr_reopened',
+    'pr_push',
+  ]);
+  expect(observe).toHaveBeenLastCalledWith(followUp);
+});
+
 it('fences a delayed open read after a newer terminal observation', async () => {
   const { poll, webhook, read, observe } = fixture();
   const slow = deferred<typeof open>();
@@ -150,6 +170,167 @@ it('does not queue a close behind an unresolved ordinary admission or another re
   slow.resolve(merged);
   await Promise.all([pending, later]);
   expect(observe).toHaveBeenCalledTimes(2);
+});
+
+it('restores the last admitted state when an observation fails and allows retry', async () => {
+  const { poll, read, observe } = fixture();
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  read.mockResolvedValue(open);
+  observe.mockRejectedValueOnce(new Error('reopen failed'));
+  await expect(poll(identity)).rejects.toThrow('reopen failed');
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(3);
+  read.mockResolvedValue(open);
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(4);
+  expect(observe.mock.calls.map(([event]) => event.kind)).toEqual([
+    'pr_push',
+    'pr_closed',
+    'pr_reopened',
+    'pr_reopened',
+  ]);
+});
+
+it('restores only successful admissions after concurrent observation failures', async () => {
+  let readCalls = 0;
+  const read = vi.fn(async () => {
+    readCalls += 1;
+    if (readCalls === 2) return { ...open, state: 'closed' as const };
+    return open;
+  });
+  const first = deferred<void>();
+  const second = deferred<void>();
+  let observeCalls = 0;
+  const observe = vi.fn((_event: GitHubPrObservation) => {
+    observeCalls += 1;
+    if (observeCalls === 1) return first.promise;
+    if (observeCalls === 2) return second.promise;
+    return Promise.resolve();
+  });
+  const { poll, webhook } = createGitHubPrReconciler({
+    repositories: [repository],
+    read,
+    observe,
+  });
+  const firstPoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+  const closeWebhook = webhook(close);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+  first.reject(new Error('push observe failed'));
+  await expect(firstPoll).rejects.toThrow('push observe failed');
+  second.reject(new Error('close observe failed'));
+  await expect(closeWebhook).rejects.toThrow('close observe failed');
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(3);
+  expect(observe.mock.calls[2]![0]).toMatchObject({ kind: 'pr_push' });
+});
+
+it('falls back to a newer pending admission after a later observation fails', async () => {
+  let readCalls = 0;
+  const read = vi.fn<Parameters<typeof createGitHubPrReconciler>[0]['read']>(
+    async () => {
+      readCalls += 1;
+      if (readCalls === 1) return open;
+      if (readCalls === 2) return { ...open, state: 'closed' };
+      if (readCalls === 3) return { state: 'merged', headSha: a };
+      return { ...open, state: 'closed' };
+    },
+  );
+  const pendingClose = deferred<void>();
+  const pendingMerged = deferred<void>();
+  let observeCalls = 0;
+  const observe = vi.fn((_event: GitHubPrObservation) => {
+    observeCalls += 1;
+    if (observeCalls === 2) return pendingClose.promise;
+    if (observeCalls === 3) return pendingMerged.promise;
+    return Promise.resolve();
+  });
+  const { poll } = createGitHubPrReconciler({
+    repositories: [repository],
+    read,
+    observe,
+  });
+  await poll(identity);
+  const closePoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+  const mergedPoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(3));
+  pendingMerged.reject(new Error('merged observe failed'));
+  await expect(mergedPoll).rejects.toThrow('merged observe failed');
+  const duplicateClosePoll = poll(identity);
+  await Promise.resolve();
+  expect(observe).toHaveBeenCalledTimes(3);
+  pendingClose.resolve();
+  await Promise.all([closePoll, duplicateClosePoll]);
+  expect(observe).toHaveBeenCalledTimes(3);
+});
+
+it('does not revive a pending admission after its cache entry was evicted', async () => {
+  let prOneReads = 0;
+  const read = vi.fn<Parameters<typeof createGitHubPrReconciler>[0]['read']>(
+    async ({ number }) => {
+      if (number !== 1) return open;
+      prOneReads += 1;
+      if (prOneReads === 1) return open;
+      if (prOneReads === 2) return { state: 'merged', headSha: a };
+      return open;
+    },
+  );
+  const pendingOpen = deferred<void>();
+  let prOneObserves = 0;
+  const observe = vi.fn<(event: GitHubPrObservation) => Promise<void>>(
+    (event) => {
+      if (event.prNumber !== 1) return Promise.resolve();
+      prOneObserves += 1;
+      return prOneObserves === 1 ? pendingOpen.promise : Promise.resolve();
+    },
+  );
+  const { poll } = createGitHubPrReconciler({
+    repositories: [repository],
+    read,
+    observe,
+  });
+  const firstPoll = poll({ ...identity, number: 1 });
+  await vi.waitFor(() => expect(prOneObserves).toBe(1));
+  await poll({ ...identity, number: 1 });
+  for (let number = 2; number <= 4097; number++) {
+    await poll({ ...identity, number });
+  }
+  pendingOpen.resolve();
+  await firstPoll;
+  await poll({ ...identity, number: 1 });
+  expect(prOneObserves).toBe(3);
+});
+
+it('keeps a merged observation terminal', async () => {
+  const { poll, read, observe } = fixture();
+  read.mockResolvedValue({ state: 'merged', headSha: a });
+  await poll(identity);
+  read.mockResolvedValue(open);
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(observe.mock.calls[0]![0]).toMatchObject({
+    kind: 'pr_closed',
+    headSha: a,
+  });
+});
+
+it('keeps delivery deduplication bounded to 4096 entries', async () => {
+  const { webhook, read, observe } = fixture();
+  const deliveries = Array.from({ length: 4097 }, () => randomUUID());
+  for (const deliveryId of deliveries) {
+    await webhook({ ...push, deliveryId });
+  }
+  expect(read).toHaveBeenCalledTimes(4097);
+  expect(observe).toHaveBeenCalledTimes(1);
+  await webhook({ ...push, deliveryId: deliveries[0] });
+  expect(read).toHaveBeenCalledTimes(4098);
+  expect(observe).toHaveBeenCalledTimes(1);
 });
 
 it('fails closed on unavailable or malformed snapshots and allows retries', async () => {
