@@ -59,6 +59,54 @@ test('an orphan rejected marker above configured capacity does not block start',
   );
 });
 
+test('normal start retires a marker-only slot above reduced capacity', async (t) => {
+  const f = await managerFixture(t);
+  const { createHash } = await import('node:crypto');
+  const markerName = 'ecs-qwen-trial-3-cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const markerRunner = 'ecs-qwen-trial-03-cccccccc';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-3.${digest}.rejected.json`);
+  await writeFile(
+    marker,
+    JSON.stringify({
+      name: markerName,
+      runnerName: markerRunner,
+      runnerId: 3,
+      rejected: true,
+    }),
+  );
+  f.setRunner({ id: 3, name: markerRunner, status: 'offline' });
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    sleep: async () => {
+      manager.stop();
+    },
+  });
+  const running = manager.start();
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      await readFile(marker);
+    } catch (error) {
+      if (error.code === 'ENOENT') break;
+      throw error;
+    }
+    if (Date.now() > deadline)
+      throw new Error('overflow rejected marker was not retired');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  manager.stop();
+  await running;
+  assert.equal(
+    f.runnerList().some((runner) => runner.id === 3),
+    false,
+  );
+});
+
 for (const quotaSlot of [1, 2])
   test(`resource-anchored quota error and real cleanup error both surface (quota slot ${quotaSlot})`, async (t) => {
     const f = await managerFixture(t);
@@ -1523,7 +1571,10 @@ test('stale rate-limited JIT with a replaced slot persists an identity marker', 
   });
   await assert.rejects(
     manager.cycle(1),
-    (error) => error.status === 503 && error.retryAt === undefined,
+    (error) =>
+      error.status === 503 &&
+      error.retryAt === undefined &&
+      error.slotReplaced === true,
   );
   const markers = (await readdir(f.config.stateDir)).filter((name) =>
     name.endsWith('.rejected.json'),
@@ -1541,6 +1592,103 @@ test('stale rate-limited JIT with a replaced slot persists an identity marker', 
       await f.command('docker', ['ps', '-aq', '--filter', 'label=qwen.slot=1'])
     ).trim(),
     containerId,
+  );
+});
+
+test('start treats stale rate-limited JIT slot replacement as fatal', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = { left: 5, resetAt: 1_005_000, resetSynthetic: false };
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const successor = {
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  f.setRunner({ id: 2, name: successor.runnerName, status: 'offline' });
+  let jits = 0;
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    quota,
+    sleep: async () => {
+      manager.stop();
+    },
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        jits++;
+        await writeFile(slot, JSON.stringify(successor));
+        advance(6000);
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), {
+          status: 503,
+          remaining: 0,
+          retry: 60,
+          reset: 1005,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.start(), (error) => {
+    assert.equal(error.status, 503);
+    assert.equal(error.slotReplaced, true);
+    return true;
+  });
+  assert.equal(jits, 1);
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [2],
+  );
+});
+
+test('cleanup failure after rejected JIT still detects a successor slot record', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const successor = {
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+          status: 422,
+        });
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        await writeFile(slot, JSON.stringify(successor));
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), {
+          status: 503,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 503);
+    assert.equal(error.slotReplaced, true);
+    return true;
+  });
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
+  assert.equal(
+    (await readdir(f.config.stateDir)).filter((name) =>
+      name.endsWith('.rejected.json'),
+    ).length,
+    1,
   );
 });
 

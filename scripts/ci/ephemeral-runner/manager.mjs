@@ -2425,10 +2425,13 @@ export function createManager(config, dependencies = {}) {
         let rejectedSaved = false;
         let slotStillOwned = false;
         try {
-          if ((await ownedSlotName(slot)) === state.name) {
+          const current = await ownedSlotName(slot);
+          if (current === state.name) {
             slotStillOwned = true;
             await saveSlotOwned(slot, state);
             rejectedSaved = true;
+          } else if (current !== undefined) {
+            replaced = true;
           }
         } catch (caught) {
           if (caught?.ownershipLost) {
@@ -2489,6 +2492,11 @@ export function createManager(config, dependencies = {}) {
             if (cleanupError.retryAt !== undefined)
               failure.retryAt = cleanupError.retryAt;
             if (cleanupError.quotaPaused) failure.quotaPaused = true;
+            const current = await ownedSlotName(slot).catch(() => undefined);
+            if (current !== undefined && current !== state.name) {
+              failure.slotReplaced = true;
+              await markOwnershipLostRejected(slot, state);
+            }
             throw failure;
           }
         } else if (!rejectedSaved && !slotStillOwned) {
@@ -3155,14 +3163,12 @@ export function createManager(config, dependencies = {}) {
       );
       // Recovery must retire old slots even if the operator lowered capacity.
       // Marker-only slots hold no resources and cannot block normal capacity.
-      const localSlots = [
-        ...new Set([
-          ...slots,
-          ...states,
-          ...networkSlots,
-          ...(cleanupOnly ? markerSlots : []),
-        ]),
+      const resourceSlots = [
+        ...new Set([...slots, ...states, ...networkSlots]),
       ];
+      const localSlots = cleanupOnly
+        ? [...new Set([...resourceSlots, ...markerSlots])]
+        : resourceSlots;
       const limit = cleanupOnly ? MAX_SLOTS : config.slots;
       if (
         localSlots.some(
@@ -3173,14 +3179,27 @@ export function createManager(config, dependencies = {}) {
           'Pool contains resources outside configured slots; reconcile before starting',
         );
       }
+      const markerOnlySlots = [
+        ...new Set(
+          markerSlots
+            .map(Number)
+            .filter(
+              (slot) =>
+                Number.isSafeInteger(slot) && slot > 0 && slot > config.slots,
+            ),
+        ),
+      ];
       // A failed slot must not clear the ownership check while sibling slots
       // are still returning from GitHub or Docker.
       const targetSlots = cleanupOnly
         ? localSlots.map(Number)
-        : Array.from({ length: config.slots }, (_, i) => i + 1);
+        : [
+            ...Array.from({ length: config.slots }, (_, i) => i + 1),
+            ...markerOnlySlots,
+          ];
       const results = await Promise.allSettled(
         targetSlots.map(async (slot) => {
-          if (cleanupOnly) {
+          if (cleanupOnly || slot > config.slots) {
             try {
               await assertStillOwner();
               await cleanup(slot, await load(slot), true);
