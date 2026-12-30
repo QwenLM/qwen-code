@@ -2876,6 +2876,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Code review artifacts must be readable workspace files.',
   'sideTask.title': 'Side task',
   'sideTask.description': 'View or create side tasks',
+  'sideTask.listLoadFailed': 'Could not load active side tasks',
   'sideTask.new': 'New',
   'sideTask.create': 'New side task',
   'sideTask.archiveCompleted': 'Archive completed',

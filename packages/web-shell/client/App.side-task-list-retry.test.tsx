@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { act } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  flush,
+  mockConnection,
+  mockWorkspace,
+  overloadPauseStub,
+  renderApp,
+  testState,
+} from './test/app-fixture';
+
+const failure = 'Could not load active side tasks';
+const task = { sessionId: 'child', displayName: 'Cached child' };
+const trigger = () =>
+  Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="right-panel-empty-actions"] button',
+    ),
+  ).find((item) => item.textContent?.includes('Side task'))!;
+const menuItem = (text: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (item) => item.textContent?.includes(text),
+  );
+
+async function setup(archiveFailure = false) {
+  mockConnection.capabilities.features = [
+    'session_side_task',
+    'session_archive',
+  ];
+  const active = vi.fn(async (_parent?: string) => ({ sessions: [task] }));
+  active.mockRejectedValueOnce(new Error('offline'));
+  const archived = vi.fn(async () => ({ sessions: [] }));
+  if (archiveFailure) archived.mockRejectedValue(new Error('archive offline'));
+  mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+    async (
+      _cwd: string,
+      options?: { archiveState?: string; sourceId?: string },
+    ) => {
+      if (!options?.sourceId) return { sessions: [] };
+      return options.archiveState === 'archived'
+        ? archived()
+        : active(options.sourceId);
+    },
+  );
+  const open = { open: true, tabs: [], activeTabId: null };
+  window.localStorage.setItem(
+    'qwen-code-web-shell-right-panel-state',
+    JSON.stringify({
+      '/tmp/project\0session-1': open,
+      '/tmp/project\0session-2': open,
+    }),
+  );
+  const { rerender } = renderApp();
+  await flush();
+  expect(trigger().textContent).toContain(failure);
+  act(() => {
+    trigger().dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  await flush();
+  expect(active).toHaveBeenCalledExactlyOnceWith('session-1');
+  return { active, archived, rerender };
+}
+
+describe('active side task catalog recovery', () => {
+  it('keeps the menu open for a single retry and retains rows on failed refresh', async () => {
+    const { active } = await setup();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    active.mockImplementationOnce(async () => {
+      await pending;
+      return { sessions: [task] };
+    });
+    const retry = menuItem('Try again')!;
+    expect(retry.textContent).toContain(failure);
+    await act(async () => {
+      retry.click();
+      retry.click();
+    });
+    expect(menuItem('Loading...')?.getAttribute('aria-disabled')).toBe('true');
+    act(() => menuItem('Loading...')!.click());
+    expect(active).toHaveBeenCalledTimes(2);
+    release();
+    await flush();
+    expect(trigger().textContent).not.toContain(failure);
+    expect(menuItem('Cached child')).toBeDefined();
+    expect(active).toHaveBeenCalledTimes(2);
+    active.mockRejectedValueOnce(new Error('refresh failed'));
+    await act(async () => {
+      testState.latestArtifactPanelProps?.onSideTaskMenuOpen?.();
+    });
+    expect(menuItem('Cached child')).toBeDefined();
+    expect(menuItem(failure)).toBeDefined();
+    active.mockResolvedValueOnce({ sessions: [] });
+    await act(async () => menuItem('Try again')!.click());
+    expect(trigger().getAttribute('aria-haspopup')).toBeNull();
+    expect(trigger().textContent).toContain('View or create side tasks');
+    expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
+  });
+
+  it('keeps archive recovery independent and disables retry while paused', async () => {
+    overloadPauseStub.paused = true;
+    const { active, archived, rerender } = await setup(true);
+    expect(menuItem('Click to retry')).toBeDefined();
+    expect(menuItem('Try again')?.getAttribute('aria-disabled')).toBe('true');
+    act(() => menuItem('Try again')!.click());
+    expect(active).toHaveBeenCalledTimes(1);
+    overloadPauseStub.paused = false;
+    rerender();
+    const archiveCalls = archived.mock.calls.length;
+    await act(async () => menuItem('Try again')!.click());
+    expect(menuItem('Click to retry')).toBeDefined();
+    expect(menuItem(failure)).toBeUndefined();
+    expect(archived).toHaveBeenCalledTimes(archiveCalls);
+  });
+
+  it.each(['resolve', 'reject'])(
+    'ignores a late %s after switching parents',
+    async (result) => {
+      const { active, rerender } = await setup();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      active.mockImplementationOnce(async () => {
+        await pending;
+        if (result === 'reject') throw new Error('old parent');
+        return { sessions: [] };
+      });
+      await act(async () => menuItem('Try again')!.click());
+      mockConnection.sessionId = 'session-2';
+      rerender();
+      await flush();
+      expect(active).toHaveBeenLastCalledWith('session-2');
+      release();
+      await flush();
+      expect(trigger().textContent).not.toContain(failure);
+      expect(testState.latestArtifactPanelProps?.sideTasks).toMatchObject([
+        { sessionId: 'child' },
+      ]);
+    },
+  );
+});

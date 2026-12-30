@@ -617,6 +617,7 @@ interface ArtifactPanelProps {
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskListError?: { retrying: boolean; retry: () => void };
   sideTaskArchiveLoadFailed?: boolean;
   sideTaskArchiveRetrying?: boolean;
   onRetrySideTaskArchive?: () => void;
@@ -892,6 +893,7 @@ export function ArtifactPanel({
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskListError,
   sideTaskArchiveLoadFailed = false,
   sideTaskArchiveRetrying = false,
   onRetrySideTaskArchive,
@@ -969,9 +971,14 @@ export function ArtifactPanel({
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
+  const menuWasOpen = useRef(false);
+  const listFailed = Boolean(sideTaskListError);
   useEffect(() => {
-    if (sideTaskMenuOpen) onSideTaskMenuOpen?.();
-  }, [onSideTaskMenuOpen, sideTaskMenuOpen]);
+    if (sideTaskMenuOpen && !menuWasOpen.current && !listFailed) {
+      onSideTaskMenuOpen?.();
+    }
+    menuWasOpen.current = sideTaskMenuOpen;
+  }, [onSideTaskMenuOpen, sideTaskMenuOpen, listFailed]);
   useEffect(
     () => () => {
       if (sideTaskMenuCloseTimerRef.current) {
@@ -1034,6 +1041,21 @@ export function ArtifactPanel({
     items.includes('sideTask') &&
     sideTaskAvailable &&
     Boolean(onCreateSideTask);
+  const sideTaskRetryItem = sideTaskListError && (
+    <DropdownMenuItem
+      aria-busy={sideTaskListError.retrying}
+      disabled={sideTaskListError.retrying || overloadPaused}
+      onSelect={(event) => {
+        event.preventDefault();
+        sideTaskListError.retry();
+      }}
+    >
+      <span aria-live="polite">
+        {t('sideTask.listLoadFailed')} ·{' '}
+        {t(sideTaskListError.retrying ? 'common.loading' : 'common.retry')}
+      </span>
+    </DropdownMenuItem>
+  );
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
   );
@@ -1295,6 +1317,7 @@ export function ArtifactPanel({
       ? [
           sideTasks.length === 0 &&
           archivedSideTasks.length === 0 &&
+          !sideTaskListError &&
           !sideTaskArchiveLoadFailed &&
           !sideTaskArchiveRetrying
             ? {
@@ -1331,9 +1354,15 @@ export function ArtifactPanel({
                         <span className={styles.emptyActionTitle}>
                           {t('sideTask.title')}
                         </span>
-                        <span className={styles.emptyActionHint}>
-                          {t('sideTask.description')}
-                        </span>
+                        {sideTaskListError ? (
+                          <span className="ms-auto text-xs text-destructive">
+                            {t('sideTask.listLoadFailed')}
+                          </span>
+                        ) : (
+                          <span className={styles.emptyActionHint}>
+                            {t('sideTask.description')}
+                          </span>
+                        )}
                         <ChevronRightIcon
                           className={styles.emptyActionChevron}
                           strokeWidth={1.6}
@@ -1347,6 +1376,7 @@ export function ArtifactPanel({
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
+                      {sideTaskRetryItem}
                       {sideTasks.map((sideTask) => {
                         const content = (
                           <>

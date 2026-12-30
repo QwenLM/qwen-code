@@ -2813,6 +2813,7 @@ export const ZH: Messages = {
   'codeReview.workspaceRequired': '代码审查制品必须是可读取的工作区文件。',
   'sideTask.title': '侧边任务',
   'sideTask.description': '查看或新增侧边任务',
+  'sideTask.listLoadFailed': '活动侧边任务加载失败',
   'sideTask.new': '新增',
   'sideTask.create': '新建侧边任务',
   'sideTask.archiveCompleted': '归档已完成任务',

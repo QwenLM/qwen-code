@@ -3218,6 +3218,7 @@ interface SideTaskCatalogState {
   parentSessionId?: string;
   items: SideTaskListItem[];
   loaded: boolean;
+  failedGeneration?: number;
 }
 
 export function canArchiveSideTaskSummary(
@@ -6810,7 +6811,7 @@ export function App({
         if (!requestIsCurrent()) return;
         setSideTaskCatalog((catalog) =>
           catalog.parentSessionId === parentSessionId
-            ? { ...catalog, loaded: true }
+            ? { ...catalog, loaded: true, failedGeneration: requestGeneration }
             : catalog,
         );
       });
@@ -28443,6 +28444,23 @@ export function App({
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
+    sideTaskListError:
+      sideTaskCatalog.parentSessionId === connection.sessionId &&
+      sideTaskCatalog.failedGeneration !== undefined
+        ? {
+            retrying: !sideTaskCatalog.loaded,
+            retry: () => {
+              if (
+                (overloadPaused && !managedMode) ||
+                sideTaskCatalogRequestGenerationRef.current !==
+                  sideTaskCatalog.failedGeneration
+              )
+                return;
+              sideTaskCatalogRequestGenerationRef.current += 1;
+              refreshSideTaskCatalog();
+            },
+          }
+        : undefined,
     sideTaskArchiveLoadFailed,
     sideTaskArchiveRetrying: archivedSideTaskCatalog.retrying,
     onRetrySideTaskArchive: retrySideTaskArchive,
