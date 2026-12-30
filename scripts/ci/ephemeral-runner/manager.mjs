@@ -722,6 +722,7 @@ export function createManager(config, dependencies = {}) {
   // preflight intent was rejected or never sent; keeps retries from being
   // misread as an ambiguous lost JIT response.
   const knownRejected = dependencies.knownRejected ?? new Map();
+  const knownRateLimited = dependencies.knownRateLimited ?? new Map();
 
   function expireWindow(now) {
     if (quota.resetAt !== undefined && quota.resetAt <= now) {
@@ -1245,11 +1246,23 @@ export function createManager(config, dependencies = {}) {
       if (state.uncertain && !state.rejected) {
         if (knownRejected.get(slot) === state.name) {
           state.rejected = true;
+          if (knownRateLimited.get(slot) === state.name)
+            state.rateLimited = true;
         } else {
           try {
-            await readFile(rejectedMarkerPath(slot, state.name), 'utf8');
+            const raw = await readFile(
+              rejectedMarkerPath(slot, state.name),
+              'utf8',
+            );
             state.rejected = true;
             knownRejected.set(slot, state.name);
+            try {
+              const marker = JSON.parse(raw);
+              if (marker?.rateLimited === true) {
+                state.rateLimited = true;
+                knownRateLimited.set(slot, state.name);
+              }
+            } catch {}
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
           }
@@ -1283,6 +1296,7 @@ export function createManager(config, dependencies = {}) {
         await writeState(path, {
           name: state.name,
           rejected: true,
+          ...(state.rateLimited && { rateLimited: true }),
           ...(state.runnerName && { runnerName: state.runnerName }),
           ...(state.runnerId && { runnerId: state.runnerId }),
         });
@@ -1292,6 +1306,7 @@ export function createManager(config, dependencies = {}) {
       }
     }
     knownRejected.set(slot, state.name);
+    if (state.rateLimited) knownRateLimited.set(slot, state.name);
     log(
       `slot ${slot}: could not record rejected JIT (${caught?.code ?? 'error'})`,
     );
@@ -1736,6 +1751,7 @@ export function createManager(config, dependencies = {}) {
               name: marker.name,
               rejected: true,
               identityMarker: true,
+              ...(marker.rateLimited === true && { rateLimited: true }),
               uncertain: false,
               ...(typeof marker.runnerName === 'string' && {
                 runnerName: marker.runnerName,
@@ -1885,7 +1901,7 @@ export function createManager(config, dependencies = {}) {
           const retryAt = now + delay;
           progress.phase = 'local';
           await assertStillOwner();
-          await saveSlotOwned(slot, {
+          const deferredState = {
             ...scope(slot),
             name: state.name,
             runnerName: state.runnerName,
@@ -1897,7 +1913,11 @@ export function createManager(config, dependencies = {}) {
               retryAt,
               updatedAt: now,
             },
-          });
+          };
+          if (state.identityMarker) {
+            if (!(await saveSlotIfAbsent(slot, deferredState)))
+              throw slotReplacedError();
+          } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         }
         throw settlement(deferred);
@@ -1985,14 +2005,18 @@ export function createManager(config, dependencies = {}) {
           const retryAt = effectiveNow + delay;
           progress.phase = 'local';
           await assertStillOwner();
-          await saveSlotOwned(slot, {
+          const deferredState = {
             ...scope(slot),
             name: state.name,
             runnerName: runner.name,
             runnerId: runner.id,
             uncertain: false,
             deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
-          });
+          };
+          if (state.identityMarker) {
+            if (!(await saveSlotIfAbsent(slot, deferredState)))
+              throw slotReplacedError();
+          } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         };
         if (deferred && runner.busy === true) await defer();
@@ -2163,7 +2187,10 @@ export function createManager(config, dependencies = {}) {
       await rm(rejectedMarkerPath(slot, state.name), { force: true }).catch(
         () => {},
       );
-      if (knownRejected.get(slot) === state.name) knownRejected.delete(slot);
+      if (knownRejected.get(slot) === state.name) {
+        knownRejected.delete(slot);
+        knownRateLimited.delete(slot);
+      }
     }
     for (const entry of await readdir(stateDir).catch(() => [])) {
       if (
@@ -2275,6 +2302,7 @@ export function createManager(config, dependencies = {}) {
         error.status === 429 ||
         (!error.status && rateLimited);
       if (ownershipError) {
+        if (rateLimited) state.rateLimited = true;
         let stillOwned = false;
         try {
           stillOwned = (await ownedSlotName(slot)) === state.name;
@@ -2303,6 +2331,7 @@ export function createManager(config, dependencies = {}) {
           }
           if (caught?.slotReplaced) slotStillOwned = false;
           knownRejected.set(slot, state.name);
+          if (state.rateLimited) knownRateLimited.set(slot, state.name);
           log(
             `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
           );
@@ -2331,6 +2360,7 @@ export function createManager(config, dependencies = {}) {
                 if (caught?.slotReplaced)
                   await markOwnershipLostRejected(slot, state);
                 knownRejected.set(slot, state.name);
+                if (state.rateLimited) knownRateLimited.set(slot, state.name);
                 log(
                   `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
                 );

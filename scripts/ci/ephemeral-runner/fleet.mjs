@@ -179,6 +179,7 @@ export async function runFleet(
     throw new Error('Fleet requires local Docker');
   const quota = {};
   const knownRejected = new Map();
+  const knownRateLimited = new Map();
   const storage = {};
   let wake = new AbortController();
   const newManager = () =>
@@ -186,6 +187,7 @@ export async function runFleet(
       fleetNodeId: worker.nodeId,
       quota,
       knownRejected,
+      knownRateLimited,
       storage,
       observeSlots: true,
       onJobsReady: () => wake.abort(),
@@ -216,6 +218,7 @@ export async function runFleet(
       requestTimeout,
     );
     try {
+      const now = Date.now();
       const response = await request(url, {
         method: 'POST',
         headers: {
@@ -225,7 +228,7 @@ export async function runFleet(
         redirect: 'error',
         signal: controller.signal,
         body: encodeReport({
-          sampledAt: Date.now(),
+          sampledAt: now,
           resources: {
             cpuCount: Math.max(1, os.availableParallelism()),
             memoryBytes: Math.max(1, os.totalmem()),
@@ -239,6 +242,12 @@ export async function runFleet(
               draining: slots,
             },
             budget: {
+              ...(quota.resetAt > now && {
+                remaining: quota.left,
+                windowMs: quota.resetAt - now,
+                reset: quota.headerResetAt === quota.resetAt,
+              }),
+              ...(quota.until > now && { cooldownMs: quota.until - now }),
               ...unresolved,
               ...(cleanupFailed && { cleanupFailed }),
             },
@@ -559,6 +568,7 @@ export async function runFleet(
         if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
         if (error?.pending && !currentCleanup.cleanupIssue) {
           shutdownDeferred = true;
+          cleanupFailed = false;
           console.error(
             'fleet: shutdown cleanup deferred; record retained',
             error?.message,
