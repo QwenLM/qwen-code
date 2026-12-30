@@ -454,7 +454,7 @@ describe('TerminalPanel', () => {
     );
   });
 
-  it('keeps the mounted surface when a live terminal becomes unavailable', async () => {
+  it('keeps the mounted surface but stays inert after becoming unavailable', async () => {
     const ws = await render();
     const count = terminalInstances.length;
     act(() => {
@@ -470,6 +470,30 @@ describe('TerminalPanel', () => {
     expect(ws.close).not.toHaveBeenCalled();
     expect(terminalInstances).toHaveLength(count);
     expect(terminalInstances[0]!.dispose).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          enabled={false}
+          unavailable
+        />,
+      );
+    });
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(container.textContent).toContain(
+      'This terminal is no longer available.',
+    );
   });
 
   it('keeps a reconnect eligible and restores it without reporting unavailable', async () => {
