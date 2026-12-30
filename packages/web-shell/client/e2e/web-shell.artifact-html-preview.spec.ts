@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -13,10 +13,21 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
+async function embeddedViewport(workbench: Locator) {
+  const handle = await workbench.locator('iframe').elementHandle();
+  const contentFrame = await handle?.contentFrame();
+  return contentFrame
+    ? contentFrame.evaluate(() => ({
+        width: document.documentElement.clientWidth,
+        height: document.documentElement.clientHeight,
+      }))
+    : null;
+}
+
 async function openHtmlFile(
   page: Page,
   baseURL: string,
-  language: 'en' | 'zh-CN',
+  language: 'en' | 'zh-CN' | 'ar',
   viewport = { width: 960, height: 900 },
 ) {
   const workspaceCwd = '/tmp/qwen-html-preview-workbench-e2e';
@@ -102,7 +113,7 @@ async function openHtmlFile(
 }
 
 test.describe('HTML artifact preview workbench', () => {
-  test('switches device viewports and keeps the frame secure', async ({
+  test('switches device viewports and keeps the frame secure @smoke', async ({
     page,
     baseURL,
   }, testInfo) => {
@@ -123,9 +134,37 @@ test.describe('HTML artifact preview workbench', () => {
       fullPage: true,
     });
     await workbench.getByTestId('html-preview-viewport-tablet').click();
-    await expect(workbench).toContainText('Tablet');
+    await expect(
+      workbench.getByTestId('html-preview-viewport-tablet'),
+    ).toHaveAttribute('aria-pressed', 'true');
     await expect(workbench).toContainText('768 × 1024px');
+    await expect
+      .poll(() => embeddedViewport(workbench))
+      .toEqual({
+        width: 768,
+        height: 1024,
+      });
+    const scaled = workbench.getByTestId('html-preview-scaled');
+    const frameContainer = workbench.getByTestId('html-preview-frame');
+    expect(
+      await scaled.evaluate(
+        (element) => getComputedStyle(element).borderTopWidth,
+      ),
+    ).toBe('0px');
+    expect(
+      await frameContainer.evaluate(
+        (element) => getComputedStyle(element, '::after').borderTopWidth,
+      ),
+    ).toBe('1px');
+    const stage = workbench.getByTestId('html-workbench-stage');
+    expect(await stage.getAttribute('role')).toBe('region');
+    expect(await stage.getAttribute('tabindex')).toBe('0');
+    await stage.focus();
+    expect(
+      await stage.evaluate((element) => document.activeElement === element),
+    ).toBe(true);
     const frame = workbench.locator('iframe');
+    await expect(frame).toHaveCSS('border-top-width', '0px');
     await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
     await expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
     await expect(frame).not.toHaveAttribute('allow');
@@ -133,11 +172,31 @@ test.describe('HTML artifact preview workbench', () => {
     await expect(
       workbench.getByTestId('html-preview-source-toggle'),
     ).toHaveCount(0);
+    await workbench.getByTestId('html-preview-viewport-custom').click();
+    await expect(
+      workbench.getByTestId('html-preview-viewport-custom'),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(workbench).toContainText('1024 × 768px');
+    await expect
+      .poll(() => embeddedViewport(workbench))
+      .toEqual({
+        width: 1024,
+        height: 768,
+      });
     await workbench.getByTestId('html-preview-viewport-mobile').click();
-    await expect(workbench).toContainText('Mobile');
+    await expect(
+      workbench.getByTestId('html-preview-viewport-mobile'),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(workbench).toContainText('390 × 844px');
+    await expect
+      .poll(() => embeddedViewport(workbench))
+      .toEqual({
+        width: 390,
+        height: 844,
+      });
   });
 
-  test('keeps the custom workbench usable at 320px', async ({
+  test('keeps the custom workbench usable at 320px @smoke', async ({
     page,
     baseURL,
   }) => {
@@ -174,7 +233,7 @@ test.describe('HTML artifact preview workbench', () => {
     expect(overflow).toBe(0);
   });
 
-  test('wraps controls and avoids panel overflow on a narrow screen in zh-CN', async ({
+  test('wraps controls and avoids panel overflow on a narrow screen in zh-CN @smoke', async ({
     page,
     baseURL,
   }, testInfo) => {
@@ -197,6 +256,12 @@ test.describe('HTML artifact preview workbench', () => {
     await width.press('Enter');
     await height.press('Enter');
     await expect(workbench).toContainText('1440 × 900px');
+    await expect
+      .poll(() => embeddedViewport(workbench))
+      .toEqual({
+        width: 1440,
+        height: 900,
+      });
     const frame = workbench.getByTestId('html-preview-frame');
     const stage = workbench.getByTestId('html-workbench-stage');
     const customBox = await frame.boundingBox();
@@ -254,5 +319,82 @@ test.describe('HTML artifact preview workbench', () => {
           : `${screenshotDir}/html-preview-mobile.png`,
       fullPage: true,
     });
+  });
+
+  test('fills a wide panel with the desktop preview @smoke', async ({
+    page,
+    baseURL,
+  }) => {
+    await openHtmlFile(page, String(baseURL), 'en', {
+      width: 2000,
+      height: 900,
+    });
+    const workbench = page.getByTestId('html-preview-workbench');
+    const fullscreen = page.getByRole('button', { name: 'Fullscreen' });
+    await expect(fullscreen).toBeVisible();
+    await fullscreen.click();
+    const stage = workbench.getByTestId('html-workbench-stage');
+    const frame = workbench.getByTestId('html-preview-frame');
+    await expect
+      .poll(async () =>
+        stage.evaluate((element) => {
+          const style = getComputedStyle(element);
+          return (
+            element.clientWidth -
+            parseFloat(style.paddingLeft) -
+            parseFloat(style.paddingRight)
+          );
+        }),
+      )
+      .toBeGreaterThan(1200);
+    const contentWidth = await stage.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        element.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight)
+      );
+    });
+    const frameBox = await frame.boundingBox();
+    expect(frameBox).not.toBeNull();
+    expect(frameBox!.width).toBeCloseTo(contentWidth, 0);
+  });
+
+  test('keeps a scaled frame aligned in RTL @smoke', async ({
+    page,
+    baseURL,
+  }) => {
+    await openHtmlFile(page, String(baseURL), 'ar');
+    const workbench = page.getByTestId('html-preview-workbench');
+    await workbench.getByTestId('html-preview-viewport-tablet').click();
+    const scale = workbench.locator('input[type="range"]');
+    await scale.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '50');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(workbench.locator('output')).toHaveText('50%');
+    const frameBox = await workbench
+      .getByTestId('html-preview-frame')
+      .boundingBox();
+    const scaledBox = await workbench
+      .getByTestId('html-preview-scaled')
+      .boundingBox();
+    expect(frameBox).not.toBeNull();
+    expect(scaledBox).not.toBeNull();
+    expect(scaledBox!.x).toBeCloseTo(frameBox!.x, 0);
+    expect(scaledBox!.width).toBeCloseTo(frameBox!.width, 0);
+    await expect
+      .poll(async () => {
+        const handle = await workbench.locator('iframe').elementHandle();
+        const contentFrame = await handle?.contentFrame();
+        return contentFrame
+          ? contentFrame.evaluate(() => document.documentElement.clientWidth)
+          : null;
+      })
+      .toBe(768);
   });
 });

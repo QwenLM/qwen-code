@@ -1403,19 +1403,38 @@ button.treeRow:hover {
   border-radius: 8px;
 }
 
+.htmlPreviewScaled {
+  min-width: 0;
+  min-height: 0;
+}
+
 .htmlPreviewFrame {
   position: relative;
   width: 100%;
-  max-width: 1200px;
   min-width: 0;
   min-height: 0;
   height: 100%;
   flex: 0 0 auto;
   margin: auto;
+  overflow: hidden;
+  border-radius: 8px;
 }
 
-.htmlPreviewFrame > .htmlPreview {
-  max-width: none;
+.htmlPreviewFrame::after {
+  box-sizing: border-box;
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.htmlPreview.htmlWorkbenchPreview {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .htmlWorkbenchSource {

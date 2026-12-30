@@ -57,7 +57,7 @@ HTML 工作区产物当前通过 `packages/web-shell/client/components/artifacts
 | Tablet  |           768 px |          1024 px |
 | Mobile  |           390 px |           844 px |
 
-Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在空间充足时居中，超出舞台宽度时从起点对齐，确保可在横向滚动的舞台中访问全部像素。Custom 使用校验后的宽高字段。Scale 限制在可读范围内，并作用于舞台框，而不是 iframe 的安全上下文。
+Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在空间充足时居中，超出舞台宽度时从起点对齐，确保可在横向滚动的舞台中访问全部像素。Custom 使用校验后的宽高字段。固定视口会把精确的逻辑宽高交给 iframe：可见边框绘制在外层舞台框上，不会占用 iframe 视口空间。Scale 限制在可读范围内，并作用于舞台框，而不是 iframe 的安全上下文；缩放原点跟随书写方向（LTR 使用 `top left`，RTL 使用 `top right`）。
 
 ### 工具栏与控件
 
@@ -69,7 +69,7 @@ Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在空间
 - 仅在调用方没有拥有这些操作时显示刷新与 Preview/Source。`WorkspaceFileBrowser` 传入隐藏参数，因为它的顶栏已经拥有源码/刷新并负责 source/version；仅预览附件 tab 会隐藏工作台源码按钮，因为附件预览按钮负责源码切换，而刷新仍由工作台本地负责；`LargeDocumentPreview` 在完整预览按钮负责源码时隐藏工作台源码按钮；`ArtifactDetail` 保留工作台控件。刷新只改变本地 revision，不改变内容加载权限或 HTML wrapper。
 - 简短状态行，说明当前视口和缩放，因此无需悬停即可获得状态。
 
-窄屏下工具栏分行，控件保持适合触摸的尺寸，横向溢出由舞台负责。右侧面板本身必须保持在视口内。CSS 定位需要时使用逻辑属性。
+窄屏下工具栏分行，控件保持适合触摸的尺寸，横向溢出由舞台负责。舞台是可聚焦的 `region`（`tabIndex={0}`，并以视口标签命名），因此键盘用户也可以在 WebKit 中平移宽预览。右侧面板本身必须保持在视口内。CSS 定位需要时使用逻辑属性。
 
 继续把现有 `RightPanelShell` 全屏控件作为唯一全屏入口。工作台不创建第二个全屏表面。
 

@@ -82,7 +82,7 @@ function RenderedHtmlPreview({
     return <div className={styles.empty}>{t('attachment.loadingPreview')}</div>;
   return (
     <iframe
-      className={styles.htmlPreview}
+      className={`${styles.htmlPreview} ${styles.htmlWorkbenchPreview}`}
       referrerPolicy="no-referrer"
       sandbox="allow-scripts"
       srcDoc={document}

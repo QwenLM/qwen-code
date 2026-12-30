@@ -51,7 +51,7 @@ export function HtmlArtifactPreviewWorkbench({
   showRefreshControl?: boolean;
   showSourceControl?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [viewport, setViewport] = useState<HtmlArtifactViewport>('desktop');
   const [customWidth, setCustomWidth] = useState(1024);
   const [customHeight, setCustomHeight] = useState(768);
@@ -62,6 +62,7 @@ export function HtmlArtifactPreviewWorkbench({
   const [customHeightDraft, setCustomHeightDraft] = useState('768');
 
   const title = t('artifact.previewTitle', { path: workspacePath });
+  const transformOrigin = isRtl ? 'top right' : 'top left';
   const fixedSize =
     viewport === 'custom'
       ? { width: customWidth, height: customHeight }
@@ -230,6 +231,9 @@ export function HtmlArtifactPreviewWorkbench({
       <div
         className={styles.htmlWorkbenchStage}
         data-testid="html-workbench-stage"
+        tabIndex={0}
+        role="region"
+        aria-label={t('artifact.previewViewport')}
       >
         {sourceMode ? (
           <div className={styles.htmlWorkbenchSource}>
@@ -243,14 +247,13 @@ export function HtmlArtifactPreviewWorkbench({
               fixedSize
                 ? {
                     width: `${fixedSize.width * scaleFactor}px`,
-                    maxWidth: 'none',
                     height: `${fixedSize.height * scaleFactor}px`,
                   }
                 : undefined
             }
           >
             <div
-              className={styles.htmlPreview}
+              className={styles.htmlPreviewScaled}
               data-testid="html-preview-scaled"
               style={
                 fixedSize
@@ -258,13 +261,13 @@ export function HtmlArtifactPreviewWorkbench({
                       width: `${fixedSize.width}px`,
                       height: `${fixedSize.height}px`,
                       transform: `scale(${scaleFactor})`,
-                      transformOrigin: 'top left',
+                      transformOrigin,
                     }
                   : {
                       width: `${100 / scaleFactor}%`,
                       height: `${100 / scaleFactor}%`,
                       transform: `scale(${scaleFactor})`,
-                      transformOrigin: 'top left',
+                      transformOrigin,
                     }
               }
             >

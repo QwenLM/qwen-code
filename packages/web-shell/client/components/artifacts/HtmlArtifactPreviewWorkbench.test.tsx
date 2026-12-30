@@ -12,11 +12,8 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk';
 import { I18nProvider } from '../../i18n';
-import {
-  ArtifactPanel,
-  type ArtifactPanelTab,
-  type ArtifactWorkspaceActions,
-} from './ArtifactPanel';
+import { ArtifactPanel, type ArtifactPanelTab } from './ArtifactPanel';
+import { HtmlArtifactPreviewSurface } from './HtmlArtifactPreviewSurface';
 import { HtmlArtifactPreviewWorkbench } from './HtmlArtifactPreviewWorkbench';
 import * as workbenchMessages from './html-preview-workbench-messages';
 import * as workbenchMessagesStub from './html-preview-workbench-messages.transcript-stub';
@@ -70,7 +67,7 @@ async function flush() {
 }
 
 function renderWorkbench(
-  language: 'en' | 'zh-CN' = 'en',
+  language: 'en' | 'zh-CN' | 'ar' = 'en',
   options: {
     showRefreshControl?: boolean;
     showSourceControl?: boolean;
@@ -107,32 +104,6 @@ function renderWorkbench(
   return container;
 }
 
-function makeWorkspaceActions(content: string): ArtifactWorkspaceActions {
-  return {
-    listDirectory: vi.fn(async () => ({
-      path: '',
-      entries: [],
-      truncated: false,
-    })),
-    stat: vi.fn(async () => ({
-      type: 'file' as const,
-      sizeBytes: content.length,
-      modifiedMs: 1,
-    })),
-    readWorkspaceFile: vi.fn(async () => ({
-      content,
-      encoding: 'utf-8',
-      truncated: false,
-    })),
-    readFileBytes: vi.fn(async () => ({
-      data: '',
-      bytesRead: 0,
-      sizeBytes: content.length,
-      eof: true,
-    })),
-  };
-}
-
 afterEach(() => {
   for (const { root, container } of mounted) {
     act(() => root.unmount());
@@ -152,6 +123,12 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(frame?.hasAttribute('allow')).toBe(false);
     expect(frame?.getAttribute('srcdoc')).toContain('Hello preview');
+    const stage = container.querySelector<HTMLElement>(
+      '[data-testid="html-workbench-stage"]',
+    );
+    expect(stage?.tabIndex).toBe(0);
+    expect(stage?.getAttribute('role')).toBe('region');
+    expect(stage?.getAttribute('aria-label')).toBe('Preview viewport');
     expect(
       container
         .querySelector<HTMLButtonElement>(
@@ -174,6 +151,12 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     );
     expect(frameBox?.style.width).toBe('768px');
     expect(frameBox?.style.height).toBe('1024px');
+    const scaledBox = container.querySelector<HTMLElement>(
+      '[data-testid="html-preview-scaled"]',
+    );
+    expect(scaledBox?.style.width).toBe('768px');
+    expect(scaledBox?.style.height).toBe('1024px');
+    expect(scaledBox?.style.transformOrigin).toBe('top left');
     expect(
       container
         .querySelector<HTMLButtonElement>(
@@ -252,7 +235,11 @@ describe('HtmlArtifactPreviewWorkbench', () => {
       '[data-testid="html-preview-frame"]',
     );
     expect(frameBox?.style.width).toBe('1440px');
-    expect(frameBox?.style.maxWidth).toBe('none');
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-testid="html-preview-scaled"]',
+      )?.style.width,
+    ).toBe('1440px');
 
     const scale = container.querySelector<HTMLInputElement>(
       'input[aria-label="Scale"]',
@@ -296,6 +283,33 @@ describe('HtmlArtifactPreviewWorkbench', () => {
       width.blur();
     });
     expect(width.value).toBe('320');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(height, 'abc');
+      height.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      height.focus();
+      height.blur();
+    });
+    expect(height.value).toBe('768');
+    expect(container.textContent).toContain('320 × 768px');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(height, '   ');
+      height.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      height.focus();
+      height.blur();
+    });
+    expect(height.value).toBe('768');
   });
 
   it('hides outer-owned source and refresh controls', async () => {
@@ -338,6 +352,98 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     expect(firstFrame?.getAttribute('sandbox')).toBe('allow-scripts');
   });
 
+  it('renders the production surface with safe iframe attributes and remounts on refresh', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <HtmlArtifactPreviewSurface
+            content="<!doctype html><html><body><h1>Surface</h1></body></html>"
+            workspacePath="index.html"
+            renderSource={() => <div data-testid="source-view" />}
+          />
+        </I18nProvider>,
+      ),
+    );
+    for (let i = 0; i < 5 && !container.querySelector('iframe'); i++) {
+      await flush();
+    }
+    const firstFrame = container.querySelector<HTMLIFrameElement>('iframe');
+    expect(firstFrame).not.toBeNull();
+    expect(firstFrame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(firstFrame?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(firstFrame?.hasAttribute('allow')).toBe(false);
+    expect(firstFrame?.getAttribute('srcdoc')).toContain("frame-src 'none'");
+    expect(firstFrame?.getAttribute('srcdoc')).toContain('Surface');
+    expect(firstFrame?.getAttribute('title')).toBe('Preview index.html');
+
+    const refresh = container.querySelector<HTMLButtonElement>(
+      '[data-testid="html-preview-refresh"]',
+    );
+    expect(refresh).not.toBeNull();
+    act(() => refresh?.click());
+    for (
+      let i = 0;
+      i < 5 &&
+      (!container.querySelector('iframe') ||
+        container.querySelector('iframe') === firstFrame);
+      i++
+    ) {
+      await flush();
+    }
+    const secondFrame = container.querySelector<HTMLIFrameElement>('iframe');
+    expect(secondFrame).not.toBeNull();
+    expect(secondFrame).not.toBe(firstFrame);
+    expect(secondFrame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(secondFrame?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(secondFrame?.hasAttribute('allow')).toBe(false);
+  });
+
+  it('flips the scaled transform origin for RTL locales', async () => {
+    const container = renderWorkbench('ar');
+    await flush();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="html-preview-viewport-tablet"]',
+        )
+        ?.click(),
+    );
+    const scale = container.querySelector<HTMLInputElement>(
+      'input[type="range"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(scale, '50');
+      scale.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+    const scaled = container.querySelector<HTMLElement>(
+      '[data-testid="html-preview-scaled"]',
+    );
+    expect(scaled?.style.transformOrigin).toBe('top right');
+    expect(scaled?.style.transform).toContain('scale(0.5)');
+
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="html-preview-viewport-desktop"]',
+        )
+        ?.click(),
+    );
+    await flush();
+    const desktopScaled = container.querySelector<HTMLElement>(
+      '[data-testid="html-preview-scaled"]',
+    );
+    expect(desktopScaled?.style.transformOrigin).toBe('top right');
+    expect(desktopScaled?.style.transform).toContain('scale(0.5)');
+  });
+
   it('hides the workbench source toggle when outer attachment preview or large-document toggle owns source', async () => {
     const html = '<!doctype html><html><body><p>Attachment</p></body></html>';
 
@@ -369,7 +475,6 @@ describe('HtmlArtifactPreviewWorkbench', () => {
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
             onClose={() => {}}
-            workspaceActions={makeWorkspaceActions(html)}
           />
         </I18nProvider>,
       ),
@@ -403,6 +508,8 @@ describe('HtmlArtifactPreviewWorkbench', () => {
       storage: 'workspace',
       status: 'available',
       source: 'tool',
+      retention: 'ephemeral',
+      clientRetained: false,
       workspacePath: 'landing.html',
       mimeType: 'text/html',
       sizeBytes: largeHtml.length,
@@ -435,7 +542,6 @@ describe('HtmlArtifactPreviewWorkbench', () => {
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
             onClose={() => {}}
-            workspaceActions={makeWorkspaceActions(largeHtml)}
           />
         </I18nProvider>,
       ),
@@ -471,6 +577,8 @@ describe('HtmlArtifactPreviewWorkbench', () => {
       storage: 'workspace',
       status: 'available',
       source: 'tool',
+      retention: 'ephemeral',
+      clientRetained: false,
       workspacePath: 'small.html',
       mimeType: 'text/html',
       sizeBytes: html.length,
@@ -503,7 +611,6 @@ describe('HtmlArtifactPreviewWorkbench', () => {
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
             onClose={() => {}}
-            workspaceActions={makeWorkspaceActions(html)}
           />
         </I18nProvider>,
       ),

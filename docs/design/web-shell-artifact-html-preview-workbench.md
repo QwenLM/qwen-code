@@ -57,7 +57,7 @@ Use these viewport sizes:
 | Tablet  |                       768 px |                       1024 px |
 | Mobile  |                       390 px |                        844 px |
 
-Desktop remains fluid. Tablet and Mobile are fixed logical viewports centered when space allows and start-aligned when wider than the stage, keeping every pixel reachable in the horizontally scrollable stage. Custom uses the validated width and height fields. Scale is clamped to a readable range and applied to the stage frame, not to the iframe security context.
+Desktop remains fluid. Tablet and Mobile are fixed logical viewports centered when space allows and start-aligned when wider than the stage, keeping every pixel reachable in the horizontally scrollable stage. Custom uses the validated width and height fields. Fixed viewports give the iframe its exact logical width and height: the visible border is drawn on the outer stage frame rather than consuming iframe viewport space. Scale is clamped to a readable range and applied to the stage frame, not to the iframe security context; its transform origin follows the writing direction (`top left` in LTR, `top right` in RTL).
 
 ### Toolbar and controls
 
@@ -69,7 +69,7 @@ Render a toolbar above the stage with:
 - Refresh and Preview/Source actions render only when the caller does not own them. `WorkspaceFileBrowser` passes both controls as hidden because its top bar owns source/refresh and supplies `source`/`version`; preview-only attachment tabs hide the workbench source action because the attachment preview button owns the source toggle, while refresh remains local to the workbench; `LargeDocumentPreview` hides the workbench source action while its full-preview toggle owns source; `ArtifactDetail` keeps the workbench controls. Refresh only changes the local revision; it does not change the content-loading authority or HTML wrapper.
 - A concise status line naming the active viewport and scale so the state is available without hover.
 
-On narrow screens the toolbar wraps into rows, controls retain touch-sized targets, and the stage owns horizontal overflow. The panel itself must remain within the viewport. Directional layout uses logical properties where CSS positioning is needed.
+On narrow screens the toolbar wraps into rows, controls retain touch-sized targets, and the stage owns horizontal overflow. The stage is a focusable `region` (`tabIndex={0}`, labelled by the viewport label) so keyboard users can pan wide previews, including in WebKit. The panel itself must remain within the viewport. Directional layout uses logical properties where CSS positioning is needed.
 
 The existing `RightPanelShell` fullscreen control remains the only fullscreen entry point. The workbench does not create a second fullscreen surface.
 
