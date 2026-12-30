@@ -994,6 +994,21 @@ export function createDaemonSessionActions({
     return addNotice;
   };
 
+  function savedWorkflowNotice(
+    session: DaemonSessionClient,
+    message: string,
+  ): AddDaemonSessionNotice {
+    return ({ severity, category, operation, code, recoverable }) =>
+      noticeForSession(session)({
+        severity,
+        category,
+        operation,
+        code,
+        recoverable,
+        message,
+      });
+  }
+
   function clearActiveSessionState(retainedPrompt?: ActivePrompt) {
     clearLiveJournalRepair();
     silentHardFailureNoticeKeys.clear();
@@ -4570,7 +4585,7 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          dedup.fetchSessionWorkflowTasksDeduped(session),
+          dedup.fetchSessionWorkflowTasksDeduped(session, opts?.forceRefresh),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4689,15 +4704,7 @@ export function createDaemonSessionActions({
         return { started: changed, ...result };
       } catch (error) {
         throw dispatchActionError(
-          ({ severity, category, operation, code, recoverable }) =>
-            noticeForSession(session)({
-              severity,
-              category,
-              operation,
-              code,
-              recoverable,
-              message: 'Run saved workflow failed',
-            }),
+          savedWorkflowNotice(session, 'Run saved workflow failed'),
           'Run saved workflow failed',
           error,
           'run_saved_workflow',
@@ -4720,7 +4727,7 @@ export function createDaemonSessionActions({
         return status.workflow;
       } catch (error) {
         throw dispatchActionError(
-          noticeForSession(session),
+          savedWorkflowNotice(session, 'Read saved workflow failed'),
           'Read saved workflow failed',
           error,
           'read_saved_workflow',

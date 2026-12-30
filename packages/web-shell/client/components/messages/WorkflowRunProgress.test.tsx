@@ -64,6 +64,26 @@ function render(task: Partial<DaemonSessionWorkflowTaskStatus>) {
   return container.querySelector('[data-workflow-summary]')?.textContent;
 }
 
+it.each(['completed', 'running'] as const)(
+  'keeps phase-only %s runs distinct from missing graphs',
+  (status) => {
+    const text = render({
+      status,
+      isHistorical: status === 'completed',
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      phaseVisits: [{ id: 'v1', title: 'Inspect', index: 0, startedAt: 1 }],
+    });
+    expect(text).toContain('Inspect');
+    expect(container.textContent).not.toContain('No execution graph was saved');
+    expect(container.textContent).toContain(
+      status === 'running'
+        ? 'Waiting for the first agent dispatch'
+        : 'No agent dispatches recorded',
+    );
+  },
+);
+
 it('shows visits, agent settlements, budget and approval even before graph data arrives', () => {
   const text = render({
     status: 'paused',

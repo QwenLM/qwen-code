@@ -5318,47 +5318,51 @@ describe('createDaemonSessionActions', () => {
     expect(addNotice).not.toHaveBeenCalled();
   });
 
-  it('keeps run-saved error details out of notices but rethrows for classification', async () => {
-    const session = createMockSession('session-a');
-    const error = new DaemonHttpError(
-      400,
-      { code: 'workflow_invalid_params', error: '/private/path' },
-      'Rejected input: secret-input',
+  describe.each([
+    ['runSavedWorkflow', 'run_saved_workflow', 'Run saved workflow failed'],
+    ['readSavedWorkflow', 'read_saved_workflow', 'Read saved workflow failed'],
+  ] as const)('%s', (method, operation, message) => {
+    it.each([false, true])(
+      'redacts notices and rethrows after session switch: %s',
+      async (switched) => {
+        const session = createMockSession('session-a');
+        const pending = createDeferred<never>();
+        const request =
+          method === 'readSavedWorkflow'
+            ? session.savedWorkflow
+            : session.client.sessionWorkflowTaskAction;
+        request.mockReturnValueOnce(pending.promise);
+        const addNotice = vi.fn((notice) => notice);
+        const { actions, sessionRef } = createActionsHarness({
+          session,
+          addNotice,
+        });
+        const result = actions[method]('deep-review');
+        if (switched)
+          sessionRef.current = createMockSession(
+            'session-b',
+          ) as unknown as DaemonSessionClient;
+        const error = new DaemonHttpError(
+          400,
+          { code: 'workflow_invalid_params', error: '/private/path' },
+          'Rejected input: secret-input',
+        );
+        pending.reject(error);
+        await expect(result).rejects.toBe(error);
+        if (switched) {
+          expect(addNotice).not.toHaveBeenCalled();
+        } else {
+          expect(addNotice).toHaveBeenCalledExactlyOnceWith({
+            category: 'user_action',
+            severity: 'error',
+            operation,
+            code: `daemon.${operation}.failed`,
+            message,
+            recoverable: true,
+          });
+        }
+      },
     );
-    session.client.sessionWorkflowTaskAction.mockRejectedValueOnce(error);
-    const addNotice = vi.fn((notice) => notice);
-    const { actions } = createActionsHarness({ session, addNotice });
-
-    await expect(actions.runSavedWorkflow('deep-review')).rejects.toBe(error);
-    expect(addNotice).toHaveBeenCalledExactlyOnceWith({
-      category: 'user_action',
-      severity: 'error',
-      operation: 'run_saved_workflow',
-      code: 'daemon.run_saved_workflow.failed',
-      message: 'Run saved workflow failed',
-      recoverable: true,
-    });
-  });
-
-  it('suppresses a stale saved-workflow failure after switching sessions', async () => {
-    const sessionA = createMockSession('session-a');
-    const sessionB = createMockSession('session-b');
-    const pending = createDeferred<never>();
-    sessionA.client.sessionWorkflowTaskAction.mockReturnValueOnce(
-      pending.promise,
-    );
-    const addNotice = vi.fn((notice) => notice);
-    const { actions, sessionRef } = createActionsHarness({
-      addNotice,
-      session: sessionA,
-    });
-
-    const result = actions.runSavedWorkflow('deep-review');
-    sessionRef.current = sessionB as unknown as DaemonSessionClient;
-    pending.reject(new Error('old saved workflow failed'));
-
-    await expect(result).rejects.toThrow('old saved workflow failed');
-    expect(addNotice).not.toHaveBeenCalled();
   });
 
   it('aborts active prompts and rejects pending session loads when clearing', async () => {

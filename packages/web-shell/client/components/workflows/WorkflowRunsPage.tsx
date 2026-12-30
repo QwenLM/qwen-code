@@ -85,55 +85,60 @@ export function WorkflowRunsPage({
   const detailGenerationRef = useRef(0);
   activeSessionIdRef.current = connection.sessionId;
 
-  const reload = useCallback(async () => {
-    const sessionId = connection.sessionId;
-    const generation = ++reloadGenerationRef.current;
-    if (!sessionId) {
-      setSnapshot(null);
-      setLoadError(false);
-      setLoading(false);
-      return;
-    }
-    setSnapshot((current) =>
-      current?.sessionId === sessionId ? current : null,
-    );
-    setLoading(true);
-    try {
-      // Only the task fetch gates the page. A supported-commands refresh
-      // is auxiliary — in the same Promise.all its rejection discarded an
-      // already-fetched snapshot and hid all three tabs behind the load
-      // banner, and a persistently failing refresh made the page unusable
-      // while task status worked fine. The user still hears about it:
-      // refreshCommands dispatches its own notice before throwing.
-      void actions.refreshCommands().catch(() => {});
-      const nextSnapshot = await actions.getWorkflowTasks();
-      if (
-        reloadGenerationRef.current !== generation ||
-        activeSessionIdRef.current !== sessionId ||
-        nextSnapshot.sessionId !== sessionId
-      ) {
-        return;
-      }
-      setSnapshot(nextSnapshot);
-      setLoadError(false);
-    } catch (error: unknown) {
-      if (
-        reloadGenerationRef.current !== generation ||
-        activeSessionIdRef.current !== sessionId
-      ) {
-        return;
-      }
-      console.warn('[web-shell] failed to load workflow runs:', error);
-      setLoadError(true);
-    } finally {
-      if (
-        reloadGenerationRef.current === generation &&
-        activeSessionIdRef.current === sessionId
-      ) {
+  const reload = useCallback(
+    async (fresh = false) => {
+      const sessionId = connection.sessionId;
+      const generation = ++reloadGenerationRef.current;
+      if (!sessionId) {
+        setSnapshot(null);
+        setLoadError(false);
         setLoading(false);
+        return;
       }
-    }
-  }, [actions, connection.sessionId]);
+      setSnapshot((current) =>
+        current?.sessionId === sessionId ? current : null,
+      );
+      setLoading(true);
+      try {
+        // Only the task fetch gates the page. A supported-commands refresh
+        // is auxiliary — in the same Promise.all its rejection discarded an
+        // already-fetched snapshot and hid all three tabs behind the load
+        // banner, and a persistently failing refresh made the page unusable
+        // while task status worked fine. The user still hears about it:
+        // refreshCommands dispatches its own notice before throwing.
+        void actions.refreshCommands().catch(() => {});
+        const nextSnapshot = await actions.getWorkflowTasks({
+          forceRefresh: fresh,
+        });
+        if (
+          reloadGenerationRef.current !== generation ||
+          activeSessionIdRef.current !== sessionId ||
+          nextSnapshot.sessionId !== sessionId
+        ) {
+          return;
+        }
+        setSnapshot(nextSnapshot);
+        setLoadError(false);
+      } catch (error: unknown) {
+        if (
+          reloadGenerationRef.current !== generation ||
+          activeSessionIdRef.current !== sessionId
+        ) {
+          return;
+        }
+        console.warn('[web-shell] failed to load workflow runs:', error);
+        setLoadError(true);
+      } finally {
+        if (
+          reloadGenerationRef.current === generation &&
+          activeSessionIdRef.current === sessionId
+        ) {
+          setLoading(false);
+        }
+      }
+    },
+    [actions, connection.sessionId],
+  );
 
   useEffect(() => {
     void reload();
@@ -283,7 +288,7 @@ export function WorkflowRunsPage({
           return;
         }
         handleWorkflowRunStarted();
-        await reload();
+        await reload(true);
       } catch (error: unknown) {
         if (isCurrent()) setStartError(classifyWorkflowStartError(error));
       } finally {
@@ -327,7 +332,7 @@ export function WorkflowRunsPage({
               type="button"
               variant="outline"
               size="icon-sm"
-              onClick={() => void reload()}
+              onClick={() => void reload(true)}
               disabled={loading || !connection.sessionId}
               aria-label={t('workflowRuns.refresh')}
               title={t('workflowRuns.refresh')}
@@ -460,6 +465,7 @@ export function WorkflowRunsPage({
                   keyboardShortcuts={false}
                   manageActiveEvent={false}
                   syncSnapshot
+                  reloadGenerationRef={reloadGenerationRef}
                   taskView="workflow-active"
                   emptyLabel={t('workflowRuns.emptyActive')}
                   onTasksChange={handleTasksChange}
@@ -478,6 +484,7 @@ export function WorkflowRunsPage({
                   keyboardShortcuts={false}
                   manageActiveEvent={false}
                   syncSnapshot
+                  reloadGenerationRef={reloadGenerationRef}
                   taskView="workflow-history"
                   emptyLabel={t('workflowRuns.emptyHistory')}
                   onTasksChange={handleTasksChange}

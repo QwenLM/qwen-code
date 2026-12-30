@@ -5535,7 +5535,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
-  'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
+  'workflow.graph.notRecorded': 'No agent dispatches recorded.',
   'workflow.inline.loading': 'Loading live workflow execution…',
   'workflow.inline.unavailable':
     'This workflow run is no longer available in the current session.',

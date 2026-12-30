@@ -402,6 +402,7 @@ export function TasksStatusMessage({
   manageActiveEvent = true,
   keyboardShortcuts = true,
   syncSnapshot = false,
+  reloadGenerationRef,
   includeWorkflows = false,
   taskView = 'all',
   emptyLabel,
@@ -418,6 +419,7 @@ export function TasksStatusMessage({
   manageActiveEvent?: boolean;
   keyboardShortcuts?: boolean;
   syncSnapshot?: boolean;
+  reloadGenerationRef?: React.RefObject<number>;
   includeWorkflows?: boolean;
   taskView?: TasksStatusView;
   emptyLabel?: string;
@@ -517,9 +519,11 @@ export function TasksStatusMessage({
         return;
       refreshInFlightRef.current = true;
       const requestedSessionId = expectedSessionIdRef.current;
+      const generation = reloadGenerationRef?.current;
       loadTasks()
         .then((snapshot) => {
           if (
+            generation !== reloadGenerationRef?.current ||
             expectedSessionIdRef.current !== requestedSessionId ||
             snapshot.sessionId !== requestedSessionId
           ) {
@@ -532,6 +536,7 @@ export function TasksStatusMessage({
         })
         .catch((error: unknown) => {
           if (
+            generation !== reloadGenerationRef?.current ||
             expectedSessionIdRef.current !== requestedSessionId ||
             isDaemonUnavailableError(error) ||
             (availability && availability.getSnapshot() !== 'available')
@@ -561,6 +566,7 @@ export function TasksStatusMessage({
     isOpen,
     loadTasks,
     onTasksChange,
+    reloadGenerationRef,
     supportsTasks,
   ]);
 

@@ -8,6 +8,10 @@ import type {
   DaemonSessionWorkflowTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import {
+  createActionsHarness,
+  createMockSession,
+} from '../../test/daemon-session-actions';
 
 type DaemonSessionTasksStatus = DaemonSessionWorkflowTasksStatus;
 
@@ -600,6 +604,67 @@ describe('WorkflowRunsPage', () => {
     expect(container.textContent).not.toContain('Failed to load');
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(getTasksMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes after a timeout without reusing or applying a pre-start poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createMockSession('session-1');
+      const { actions } = createActionsHarness({ session });
+      const old = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+      const fresh = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+      const empty: DaemonSessionWorkflowTasksStatus = {
+        v: 1,
+        sessionId: 'session-1',
+        now: 1000,
+        tasks: [],
+      };
+      const get = vi
+        .fn<() => Promise<DaemonSessionWorkflowTasksStatus>>()
+        .mockResolvedValueOnce(empty)
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(fresh.promise);
+      Object.assign(session, { workflowTasks: get });
+      getWorkflowTasksMock.mockImplementation(actions.getWorkflowTasks);
+      refreshCommandsMock.mockResolvedValue(undefined);
+      connectionMock.supportedCommands.savedWorkflows = [
+        { name: 'audit', source: 'project' },
+      ];
+      const container = await mountPage();
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(getWorkflowTasksMock).toHaveBeenCalledTimes(3);
+      expect(get).toHaveBeenCalledTimes(2);
+      runSavedWorkflowMock.mockRejectedValueOnce(
+        new DOMException('timeout', 'TimeoutError'),
+      );
+      const click = (name: string) =>
+        act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+            .click(),
+        );
+      await click('Run audit');
+      expect(container.textContent).toContain('timed out');
+      await click('Refresh');
+      expect(get).toHaveBeenCalledTimes(3);
+      await act(async () =>
+        fresh.resolve({ ...empty, tasks: [workflowTask('new', 'new-review')] }),
+      );
+      await selectTab(container, 'Running');
+      expect(container.textContent).toContain('new-review');
+      await act(async () => old.resolve(empty));
+      expect(container.textContent).toContain('Running1');
+      expect(
+        container.querySelector(
+          '[data-slot="tabs-content"][data-state="active"]',
+        )?.textContent,
+      ).toContain('new-review');
+      expect(runSavedWorkflowMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('replaces the visible run list after a manual refresh', async () => {
