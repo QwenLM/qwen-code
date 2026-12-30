@@ -235,7 +235,6 @@ export class ManagedRuntimeTerminals {
       const result = await this.registry.create({
         terminalId: id,
         workspaceCwd: cwd,
-        sessionRoot: this.workspaceCwd,
         env: this.env,
         command: {
           file: shell.executable,
