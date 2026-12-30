@@ -7,6 +7,13 @@
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { DaemonLogger } from './daemon-logger.js';
 
+export async function holdCliHistoryOwner(root: string, cwd: string) {
+  const { holdHistoryOwner } = await import(
+    '@qwen-code/qwen-code-core/services/history-ownership.js'
+  );
+  return holdHistoryOwner(root, cwd);
+}
+
 export function createRuntimeHistoryOwners(options: {
   injectedBridge: AcpSessionBridge | undefined;
   shutdownBridges: WeakSet<AcpSessionBridge>;

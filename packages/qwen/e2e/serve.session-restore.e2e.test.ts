@@ -5,15 +5,23 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { reply, startFakeModel } from './helpers/fake-model.js';
+import { reply, startFakeModel, toolCall } from './helpers/fake-model.js';
 import {
   fakeProviderSettings,
   killGroup,
   newSandbox,
   qwen,
+  runQwen,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
@@ -107,6 +115,76 @@ function findFilesBySuffix(dir: string, suffix: string): string[] {
 }
 
 describe('qwen serve missing-session load and archive-generation cleanup', () => {
+  it('reads and archives a native Harness conversation after its checkout disappears', async () => {
+    const sandbox = await newSandbox();
+    const cwd = path.join(sandbox.root, 'secondary');
+    mkdirSync(cwd);
+    const note = path.join(cwd, 'note.txt');
+    writeFileSync(note, 'history tool output');
+    const recorded = await runQwen({
+      sandbox: { ...sandbox, project: cwd },
+      args: ['-p', 'history prompt', '--output-format', 'json'],
+      model: [toolCall('Read', { file_path: note }), reply('history reply')],
+    });
+    expect(recorded.exitCode).toBe(0);
+    expect(JSON.stringify(recorded.model.requests[1]?.messages)).toContain(
+      'history tool output',
+    );
+    const { session_id: id } = JSON.parse(recorded.stdout) as {
+      session_id: string;
+    };
+    expect(id).toBeTruthy();
+    const [file] = findFilesBySuffix(
+      path.join(sandbox.home, '.qwen', 'projects'),
+      id + '.jsonl',
+    );
+    const before = readFileSync(file!);
+    const initial = await startServe(sandbox);
+    const added = await until('workspace registration', async () => {
+      const response = await request(initial.url + '/workspaces', 'POST', {
+        cwd,
+        persist: true,
+      });
+      return response.status === 503 ? undefined : response;
+    });
+    expect(added.status).toBe(201);
+    const workspace = ((await added.json()) as { id: string }).id;
+    initial.child.kill('SIGTERM');
+    await until('Serve shutdown', () =>
+      initial.child.exitCode !== null || initial.child.signalCode !== null
+        ? true
+        : undefined,
+    );
+    renameSync(cwd, cwd + '-moved');
+    const restarted = await startServe(sandbox);
+    const base = restarted.url + '/workspaces/' + workspace;
+    const listed = await until('history', async () => {
+      const response = await request(base + '/sessions', 'GET');
+      return response.status === 503 ? undefined : response;
+    });
+    expect(await listed.json()).toMatchObject({
+      sessions: [{ sessionId: id }],
+    });
+    const replay = () =>
+      request(base + '/session/' + id + '/transcript', 'GET');
+    expect(await (await replay()).text()).toContain('history reply');
+    const move = async (action: string) =>
+      (
+        await request(base + '/sessions/' + action, 'POST', {
+          sessionIds: [id],
+        })
+      ).json();
+    expect(await move('archive')).toMatchObject({ archived: [id], errors: [] });
+    expect((await replay()).status).toBe(409);
+    expect(await move('unarchive')).toMatchObject({
+      unarchived: [id],
+      errors: [],
+    });
+    expect(await (await replay()).text()).toContain('history reply');
+    expect(readFileSync(file!)).toEqual(before);
+    expect(existsSync(cwd)).toBe(false);
+  });
+
   it('returns 404 without killing the ACP channel and cleans up archive-generation on delete', async () => {
     const sandbox = await newSandbox();
     const fake = await startFakeModel([reply('ok')]);

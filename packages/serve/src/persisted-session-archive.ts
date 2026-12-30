@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isHarnessEntryObject } from '@qwen-code/acp-protocol/transcript/index.js';
 import {
   getCronFilePath,
   parseCronTasks,
@@ -61,6 +62,97 @@ import type { WorkspaceRegistry } from './workspace-registry.js';
 import { runWithWorkspaceRuntimeStorage } from './workspace-runtime-storage.js';
 
 class HistoryWriteError extends Error {}
+
+// The replay projection omits stop reasons. For maintenance we need positive
+// evidence of a finished turn, even when the transcript ends in a title.
+async function completedHarnessReply(file: string, id: string, cwd: string) {
+  const handle = await openNoFollow(file, { nonBlocking: true });
+  try {
+    let leaf: string | undefined;
+    let completed = false;
+    const pending = new Set<string>();
+    for await (const line of handle.readLines()) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line) as Record<string, unknown>;
+      if (
+        !isHarnessEntryObject(entry) ||
+        (entry['sessionId'] !== undefined && entry['sessionId'] !== id) ||
+        (entry['cwd'] !== undefined && entry['cwd'] !== cwd) ||
+        entry['type'] === 'worktree-state' ||
+        entry['type'] === 'relocated' ||
+        entry['isSidechain'] === true
+      )
+        return false;
+      const type = entry['type'];
+      if (
+        type === 'active-leaf' &&
+        (!leaf || entry['leafUuid'] !== leaf || entry['rewound'])
+      )
+        return false;
+      if (type === 'system' && entry['subtype'] === 'compact_boundary')
+        completed = false;
+      if (
+        (type === 'system' || type === 'attachment') &&
+        typeof entry['uuid'] === 'string'
+      )
+        leaf = entry['uuid'];
+      if (type !== 'user' && type !== 'assistant') continue;
+      if (
+        entry['sessionId'] !== id ||
+        typeof entry['uuid'] !== 'string' ||
+        !entry['uuid']
+      )
+        return false;
+      leaf = entry['uuid'];
+      completed = false;
+      const message = entry['message'] as {
+        role?: string;
+        stop_reason?: string;
+        content?: unknown;
+      };
+      if (message?.role !== type) return false;
+      if (type === 'user' && typeof message.content === 'string') continue;
+      if (!Array.isArray(message.content)) return false;
+      let text = false;
+      for (const block of message.content as Array<Record<string, unknown>>) {
+        if (block['type'] === 'tool_use') {
+          const call = block['id'];
+          if (
+            type !== 'assistant' ||
+            typeof call !== 'string' ||
+            !call ||
+            pending.has(call)
+          )
+            return false;
+          pending.add(call);
+        }
+        if (block['type'] === 'tool_result') {
+          const call = block['tool_use_id'];
+          if (
+            type !== 'user' ||
+            typeof call !== 'string' ||
+            !pending.delete(call)
+          )
+            return false;
+        }
+        if (
+          block['type'] === 'text' &&
+          typeof block['text'] === 'string' &&
+          block['text'].trim()
+        )
+          text = true;
+      }
+      completed =
+        type === 'assistant' &&
+        message.stop_reason === 'end_turn' &&
+        text &&
+        !pending.size;
+    }
+    return completed;
+  } finally {
+    await handle.close();
+  }
+}
 
 // Older headless recorders can be awaiting a model without a writer lease
 // or runtime file. Never move a pending prompt or an in-flight tool call.
@@ -211,6 +303,7 @@ function checkMaintenance(
   history: PersistedWorkspaceHistory,
   id: string,
   source: string,
+  from: SessionArchiveState,
   sourceSidecarNames: Map<string, string>,
 ) {
   history.assertAvailable();
@@ -222,14 +315,21 @@ function checkMaintenance(
       path.resolve(path.join(root, 'daemon')),
     ]),
   ];
+  const legacyArchive = path.join(history.chats, 'archive');
+  const harnessArchive = path.join(history.harness, 'archive');
+  const transcriptDirs = [
+    history.chats,
+    legacyArchive,
+    history.harness,
+    harnessArchive,
+  ];
   for (const dir of [
     path.join(root, 'tmp'),
     path.dirname(tasks),
     ...discoveryDirs,
     path.dirname(path.dirname(history.chats)),
     path.dirname(history.chats),
-    history.chats,
-    path.join(history.chats, 'archive'),
+    ...transcriptDirs,
   ]) {
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory())
@@ -254,18 +354,16 @@ function checkMaintenance(
   if (readManagedExecutionEvidenceSync(source) !== false)
     throw new HistoryWriteError('Session requires online maintenance');
   sourceSidecarNames.clear();
-  for (const dir of [history.chats, path.join(history.chats, 'archive')]) {
+  const sidecars = from === 'active' ? history.chats : legacyArchive;
+  for (const dir of transcriptDirs) {
+    const active = dir === history.chats || dir === history.harness;
     if (!fs.lstatSync(dir, { throwIfNoEntry: false })) continue;
     const seen = new Set<string>();
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const name = entry.name.toLowerCase();
       if (!name.startsWith(id + '.')) continue;
       const generation = id + '.jsonl.archive-generation';
-      if (
-        dir === history.chats &&
-        entry.name === generation + '.lock' &&
-        entry.isDirectory()
-      )
+      if (active && entry.name === generation + '.lock' && entry.isDirectory())
         continue;
       const file = path.join(dir, entry.name);
       const suffix = entry.name.slice(id.length);
@@ -281,7 +379,13 @@ function checkMaintenance(
       )
         throw new HistoryWriteError('Conflicting or unsafe session sidecar');
       seen.add(name);
-      if (dir === history.chats && name === generation) continue;
+      if (active && name === generation) continue;
+      if (name === id + '.jsonl') {
+        if (file !== source) throw new SessionConflictError(id);
+        continue;
+      }
+      if (dir === history.harness || dir === harnessArchive)
+        throw new HistoryWriteError('Unexpected Harness session sidecar');
       if (name === id + '.runtime.json') {
         if (
           dir !== history.chats ||
@@ -290,7 +394,7 @@ function checkMaintenance(
           throw new HistoryWriteError('Session may be in use');
         continue;
       }
-      if (dir !== path.dirname(source))
+      if (dir !== sidecars)
         throw new HistoryWriteError('Conflicting session sidecar');
       if (name !== entry.name)
         sourceSidecarNames.set(path.join(dir, name), entry.name);
@@ -326,6 +430,7 @@ export async function changeHistoryArchive(
     if (located.storedId !== id) {
       throw new HistoryWriteError('Session requires online maintenance');
     }
+    if (located.shadowed) throw new SessionConflictError(id);
     const from = await service.getSessionTranscriptLocationForLifecycle(id);
     if (!from) {
       notFound.push(id);
@@ -341,7 +446,7 @@ export async function changeHistoryArchive(
       throw new HistoryWriteError(
         'Worktree sessions require online maintenance',
       );
-    checkMaintenance(history, id, file, sourceSidecarNames);
+    checkMaintenance(history, id, file, from, sourceSidecarNames);
     await withHistoryMaintenance(
       runtimeBaseDir,
       workspaceCwd,
@@ -358,21 +463,26 @@ export async function changeHistoryArchive(
           const assertCanMutate = () => {
             lease.assertCleanupOwned();
             assertExclusive();
-            checkMaintenance(history, id, file, sourceSidecarNames);
+            checkMaintenance(history, id, file, from, sourceSidecarNames);
             if (registry.resolveLiveSessionOwner(id).kind !== 'not_found')
               throw new HistoryWriteError('Session may be in use');
             assertSessionArchiveReadIdentity(file, identity, true);
           };
           const assertStorageUnchanged = async () => {
-            await history.assertCurrent(id);
+            const current = await history.assertCurrent(id);
+            if (current?.root !== located.root || current.shadowed)
+              throw new SessionConflictError(id);
             if ((await verifyHistorySession(history, id, from)).worktree)
               throw new HistoryWriteError(
                 'Worktree sessions require online maintenance',
               );
             await lease.assertOwnedAndUnchanged();
           };
-          if (!(await hasCompletedReply(file, id)))
-            throw new HistoryWriteError('Session may be in use');
+          const completed =
+            located.root === history.harness
+              ? await completedHarnessReply(file, id, workspaceCwd)
+              : await hasCompletedReply(file, id);
+          if (!completed) throw new HistoryWriteError('Session may be in use');
           await assertStorageUnchanged();
           assertCanMutate();
           if (from === target) {

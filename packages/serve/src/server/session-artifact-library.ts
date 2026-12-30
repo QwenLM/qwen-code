@@ -204,20 +204,33 @@ export async function readPersistedWorkspaceArtifactLibrary(
   if (!location) throw new SessionNotFoundError(sessionId);
   if (location === 'conflict') throw new SessionConflictError(sessionId);
   const snapshot = await service.readSessionArtifactSnapshot(sessionId);
-  if (!snapshot) throw new SessionNotFoundError(sessionId);
+  if (!snapshot) {
+    // Native Harness transcripts do not carry legacy artifact snapshots.
+    if ('bridge' in runtime) throw new SessionNotFoundError(sessionId);
+    const selected = await runtime.assertCurrent(sessionId);
+    if (
+      selected?.root !== runtime.harness ||
+      selected.shadowed ||
+      selected.state !== location
+    )
+      throw new SessionNotFoundError(sessionId);
+  }
   const metadata =
     'bridge' in runtime
       ? await service.getSessionListItem(sessionId, location)
       : await service.getSessionListItem(sessionId, location, false);
   if (!metadata) throw new SessionNotFoundError(sessionId);
-  const envelope = await new SessionArtifactStore({
+  const store = new SessionArtifactStore({
     sessionId,
     workspaceCwd: runtime.workspaceCwd,
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
     ...('bridge' in runtime
       ? { worktreeRoot: () => tryReadRuntimeWorktreeRoot(runtime)?.normalized }
       : {}),
-  }).readPersistedLibrary(snapshot);
+  });
+  const envelope = snapshot
+    ? await store.readPersistedLibrary(snapshot)
+    : await store.list();
   const displayName = metadata.customTitle || metadata.prompt;
   return {
     ...envelope,

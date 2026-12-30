@@ -115,6 +115,40 @@ invalidate both lists even on failure. A draining daemon returns HTTP 503
 with `daemon_draining` and stops the batch. This assumes cooperating processes on one local
 filesystem. Stop older clients without admission markers before writing.
 
+## H3 · Harness history reads
+
+Use the runtime root already bound to the missing workspace. Check both
+the legacy chats directory and Core's Harness project directory, including
+their archives. Never search another config home. Resolve the Harness bucket
+independently because its spelling can differ for long paths and on Windows.
+Core reads the transcript identity even when metadata precedes the first
+message. Require the stored session ID and workspace ownership before
+including the session in a result.
+
+For two copies with identical ID spelling and state, verify both and prefer
+Harness for replay. A foreign copy, ambiguous spelling or conflicting state
+cannot authorize a read. Check the selected layout and file identities
+again before returning replay or details. Read archive generations beside
+the active file in that layout. A verified Harness-only session has no
+legacy artifact snapshot and returns an empty library.
+
+## H4 · Harness archive and restore
+
+Apply H2 to the actual Harness source. The Qwen CLI host publishes a claim
+for the startup workspace and Harness config home when creating a session
+framework, through process exit. Older writers without claims must be
+stopped first. A single writer lease cannot protect two transcripts, so
+leave same-ID pairs read-only. Check both layouts again under the lock.
+Keep legacy sidecars in the corresponding chats directory.
+
+Stream the original entries under the lease. Require an assistant text
+reply ending in `end_turn`, no unresolved tool calls and consistent leaf
+markers. Refuse uncertain records, rewinds, sidechains and worktree or
+relocation evidence. Preserve Core's duplicate-title handling. Verify with
+a native CLI conversation including a tool call, a restart after the
+checkout disappears, archive, denied replay and restore. Without a title
+collision the restored bytes must match and the checkout must stay absent.
+
 ## Verification and decisions
 
 Use an earlier CLI to record three sessions. Persist the secondary, archive

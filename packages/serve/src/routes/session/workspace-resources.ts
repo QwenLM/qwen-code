@@ -8,10 +8,7 @@ import { lstatSync } from 'node:fs';
 import * as path from 'node:path';
 import type { Application, RequestHandler, Response } from 'express';
 import { HistoryAttachmentUnsafeError } from '@qwen-code/acp-bridge/sessionAttachments';
-import {
-  assertSessionArchiveReadIdentity,
-  readSessionArchiveGeneration,
-} from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
+import { readSessionArchiveGeneration } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { SessionNotFoundError } from '../../acp-session-bridge.js';
@@ -74,9 +71,9 @@ async function readHistoryResource(
   if (!selected) throw new SessionNotFoundError(sessionId);
   const { storedId, state } = selected;
   // Archive generations always live beside the active transcript.
-  const active = path.join(source.chats, storedId + '.jsonl');
+  const active = path.join(selected.root, storedId + '.jsonl');
   const generation = readSessionArchiveGeneration(active);
-  const { file, identity } = await verifyHistorySession(
+  const { file, assertUnchanged } = await verifyHistorySession(
     source,
     storedId,
     state,
@@ -102,6 +99,8 @@ async function readHistoryResource(
   const after = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (
     latest?.storedId !== storedId ||
+    latest.root !== selected.root ||
+    latest.shadowed !== selected.shadowed ||
     latest.state !== state ||
     !after?.isFile() ||
     after.nlink !== 1n ||
@@ -110,7 +109,7 @@ async function readHistoryResource(
   ) {
     throw new SessionTranscriptChangedError();
   }
-  assertSessionArchiveReadIdentity(file, identity, true);
+  assertUnchanged();
   return result;
 }
 
