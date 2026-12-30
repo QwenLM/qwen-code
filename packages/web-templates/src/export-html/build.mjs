@@ -1033,9 +1033,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 713 / 1,713 margins.
 // Merging main 5886cab2c9a (release 0.35.0, Event Inbox model settings
 // rework, session overview running tasks, and the #23155 background-marker
-// ownership helpers on top of the row above) re-measures below; the pin is
-// set from that measurement.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_390;
+// ownership helpers on top of the row above) measures 2,198,682 JS bytes
+// (+856) and 2,075,086 component CSS bytes (+303) on this host (macOS arm64,
+// Node 26.13.0) over the 2,197,826 JS / 2,074,783 CSS main-alone row,
+// third-party top inputs unchanged and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_682;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
