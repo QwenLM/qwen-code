@@ -8,8 +8,11 @@ import { randomBytes } from 'node:crypto';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
-import { z } from 'zod';
-import { OssBackupStorage } from '@qwen-code/serve/backup/oss.js';
+import {
+  MAX_OSS_PREFIX_BYTES,
+  OssBackupStorage,
+  ossCredentialsSchema,
+} from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getMemoryBaseDir,
@@ -113,28 +116,69 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
-async function privateFile(file: string, roots: string[], oss = false) {
+async function checkPrivateAncestors(file: string, uid: number) {
+  const parent = path.dirname(file);
+  for (let dir = parent; ; dir = path.dirname(dir)) {
+    const info = await lstat(dir);
+    if (
+      !info.isDirectory() ||
+      (info.uid !== uid && info.uid !== 0) ||
+      ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+    )
+      throw new Error('Private file has an unsafe ancestor directory');
+    if (dir === path.dirname(dir)) break;
+  }
+}
+
+async function privateFile(
+  file: string,
+  roots: string[],
+  requireOwnership = false,
+) {
   await outsideRoots(file, roots);
+  const uid = requireOwnership
+    ? process.geteuid
+      ? process.geteuid()
+      : undefined
+    : undefined;
+  if (requireOwnership) {
+    if (uid === undefined)
+      throw new Error('Private file checks require a POSIX environment');
+    await checkPrivateAncestors(file, uid);
+  }
+  const leafBefore = requireOwnership ? await lstat(file) : undefined;
   const opened = await openNoFollowRegularFileForRead(file);
   if (!opened.ok)
-    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
+    throw new Error(
+      `Private file failed no-follow open (${opened.kind}): ${file}`,
+    );
   const { handle, stat } = opened;
   let bytes: Buffer | undefined;
   let closed = false;
   try {
+    if (
+      leafBefore &&
+      (leafBefore.dev !== stat.dev || leafBefore.ino !== stat.ino)
+    )
+      throw new Error('Private file identity changed before open');
+    if (requireOwnership) {
+      const leafAfter = await lstat(file);
+      if (leafAfter.dev !== stat.dev || leafAfter.ino !== stat.ino)
+        throw new Error('Private file identity changed during open');
+    }
     if (stat.nlink !== 1)
       throw new Error(
-        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+        `Private file must have exactly one link (nlink=${stat.nlink}): ${file}`,
       );
     if (stat.size > 65536)
       throw new Error(
-        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+        `Private file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
       );
     if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
       throw new Error(
-        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+        `Private file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
       );
-    if (oss && (!process.geteuid || stat.uid !== process.geteuid()))
+    if (uid !== undefined && (!process.geteuid || stat.uid !== uid))
       throw new Error();
     bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
@@ -162,7 +206,12 @@ async function privateFile(file: string, roots: string[], oss = false) {
   }
 }
 
-async function generateKey(file: string, roots: string[], key: Buffer) {
+async function generateKey(
+  file: string,
+  roots: string[],
+  key: Buffer,
+  oss: boolean,
+) {
   if (!process.geteuid)
     throw new Error('Key generation requires a POSIX environment');
   if (path.resolve(file) !== file)
@@ -170,6 +219,7 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       `Key generation requires a canonical absolute key-file path: ${file}`,
     );
   await outsideRoots(file, roots);
+  if (oss) await checkPrivateAncestors(file, process.geteuid());
   const handle = await open(file, 'wx', 0o600);
   const created = await handle.stat();
   let written = false;
@@ -280,6 +330,11 @@ async function run(options: Options) {
   }
   let step = 'validate repository ID and target';
   try {
+    step = 'validate --key-file';
+    if (typeof keyFile !== 'string' || !keyFile) {
+      throw new Error('Pass --key-file once with a path');
+    }
+    step = 'validate repository ID and target';
     if (
       typeof repositoryId !== 'string' ||
       !/^[0-9a-f]{32}$/.test(repositoryId)
@@ -418,23 +473,17 @@ async function run(options: Options) {
         step = 'validate OSS credential and key file separation';
         throw new Error();
       }
-      const root = `${oss[2] ? `${oss[2]}/` : ''}qwen-code/${repositoryId}/`;
-      const blockObjectName = `${root}objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
-      if (Buffer.byteLength(blockObjectName) > 1023) {
-        step = 'validate OSS prefix length (max 906 bytes)';
+      if (Buffer.byteLength(oss[2]) > MAX_OSS_PREFIX_BYTES) {
+        step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
         throw new Error();
       }
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
       try {
-        const credentials = z
-          .object({
-            accessKeyId: z.string(),
-            accessKeySecret: z.string(),
-            securityToken: z.string(),
-          })
-          .parse(JSON.parse(bytes.toString()));
+        const credentials = ossCredentialsSchema.parse(
+          JSON.parse(bytes.toString()),
+        );
         remote = new OssBackupStorage({
           bucket: oss[1],
           prefix: oss[2],
@@ -453,6 +502,7 @@ async function run(options: Options) {
       : await privateFile(keyFile, excluded, !!oss);
     let service: BackupService;
     try {
+      if (oss) step = 'validate recovery key length (expected 32 bytes)';
       if (key.length !== 32)
         throw new Error(
           `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
@@ -460,7 +510,7 @@ async function run(options: Options) {
       if (generate) {
         step =
           'create a new private key file outside data and backup directories';
-        await generateKey(keyFile, excluded, key);
+        await generateKey(keyFile, excluded, key, !!oss);
         process.stderr.write(
           `Keep the recovery key even if initialization fails. Save a separate secure copy outside Qwen data and the backup repository before backing up. Repository ID: ${repositoryId}\n`,
         );
