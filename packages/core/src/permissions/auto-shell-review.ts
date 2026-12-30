@@ -1770,11 +1770,14 @@ function isProtectedQwenRootTarget(
   );
 }
 
-/** A search of a credential's parent can return the same bytes as a direct read. */
-export function isProtectedExternalRead(
-  filePath: string,
+/**
+ * Precomputes canonical home and Qwen/runtime roots once for batch external-read
+ * filtering within a single tool execution, reusing a caller-supplied canonical
+ * target when available to avoid redundant synchronous `realpathSync` calls.
+ */
+export function createProtectedExternalReadChecker(
   toolName: string,
-): boolean {
+): (filePath: string, preResolvedCanonical?: string) => boolean {
   const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
   const homes = getCanonicalHomes();
   const globalQwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
@@ -1787,8 +1790,18 @@ export function isProtectedExternalRead(
       ...getCanonicalPathAliases(Storage.getRuntimeBaseDir()),
     ]),
   ];
-  return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(
-    (target) => {
+  return (filePath: string, preResolvedCanonical?: string): boolean => {
+    let targets: string[];
+    if (preResolvedCanonical !== undefined) {
+      const lexical = canonicalPath(filePath);
+      const real = canonicalPath(preResolvedCanonical);
+      targets = lexical === real ? [lexical] : [lexical, real];
+    } else {
+      targets = getCanonicalPathAliases(
+        path.resolve(expandHomePrefix(filePath)),
+      );
+    }
+    return targets.some((target) => {
       const lower = target.toLowerCase();
       if (
         isSensitiveCredentialPath(target, homes, qwenRoots) ||
@@ -1825,8 +1838,16 @@ export function isProtectedExternalRead(
             ))
         );
       });
-    },
-  );
+    });
+  };
+}
+
+/** A search of a credential's parent can return the same bytes as a direct read. */
+export function isProtectedExternalRead(
+  filePath: string,
+  toolName: string,
+): boolean {
+  return createProtectedExternalReadChecker(toolName)(filePath);
 }
 
 function isSensitiveReadOperation(op: ShellOperation): boolean {

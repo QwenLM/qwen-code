@@ -9,7 +9,10 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { ApprovalMode } from '../config/approval-mode.js';
-import { isProtectedExternalRead } from '../permissions/auto-shell-review.js';
+import {
+  createProtectedExternalReadChecker,
+  isProtectedExternalRead,
+} from '../permissions/auto-shell-review.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
@@ -23,6 +26,7 @@ import {
 } from '../utils/paths.js';
 import { isPathWithinRoot } from '../utils/workspaceContext.js';
 import {
+  createManagedSearchPathMatcher,
   getGlobExternalTargets,
   getSearchDefaultPermission,
   globPatternEscapesExplicitPath,
@@ -473,21 +477,26 @@ class GlobToolInvocation extends BaseToolInvocation<
         unreviewedProtectedAuto &&
         Boolean(this.config.requireExternalReadApprovalInAuto) &&
         (await this.getDefaultPermission()) === 'allow';
-      const filteredEntries = unreviewedProtectedAuto
-        ? allFilteredEntries.filter((entry) => {
-            const full = entry.fullpath();
-            if (getSearchDefaultPermission(this.config, full) === 'allow') {
-              return true;
-            }
-            if (unreviewedImplicitHeadlessAuto) {
-              return false;
-            }
-            return (
-              !isProtectedExternalRead(full, ToolNames.GLOB) &&
-              !isNetworkReadOutsideWorkspace(this.config, full)
-            );
-          })
-        : allFilteredEntries;
+      let filteredEntries = allFilteredEntries;
+      if (unreviewedProtectedAuto && allFilteredEntries.length > 0) {
+        const matchSearchPath = createManagedSearchPathMatcher(this.config);
+        const isProtected = unreviewedImplicitHeadlessAuto
+          ? undefined
+          : createProtectedExternalReadChecker(ToolNames.GLOB);
+        filteredEntries = allFilteredEntries.filter((entry) => {
+          const matched = matchSearchPath(entry.fullpath());
+          if (matched.allowed) {
+            return true;
+          }
+          if (
+            unreviewedImplicitHeadlessAuto ||
+            matched.networkOutsideWorkspace
+          ) {
+            return false;
+          }
+          return !isProtected!(matched.resolved, matched.canonical);
+        });
+      }
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {

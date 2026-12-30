@@ -208,22 +208,41 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     }
   });
 
-  it.skipIf(skipOnWindows)('checks network workspace case and symlinks', () => {
-    const root = '/net/team/project';
-    const config = makeConfig();
-    vi.spyOn(config.getWorkspaceContext(), 'getDirectories').mockReturnValue([
-      root,
-    ]);
-    const realpath = vi
-      .spyOn(fs.realpathSync, 'native')
-      .mockReturnValueOnce(root + '/src')
-      .mockReturnValue(layout.secretFile);
-    const read = (file: string) => getFileReadDefaultPermission(config, file);
-    expect(read(root + '/src')).toBe('allow');
-    expect(read(root + '/link')).toBe('ask');
-    expect(read('/net/team/PROJECT/file')).toBe('ask');
-    expect(realpath).toHaveBeenCalledTimes(2);
-  });
+  it.skipIf(skipOnWindows)(
+    'checks network workspace case, symlinks, and ENOENT/EACCES handling',
+    () => {
+      const root = '/net/team/project';
+      const config = makeConfig();
+      vi.spyOn(config.getWorkspaceContext(), 'getDirectories').mockReturnValue([
+        root,
+      ]);
+      const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      const eacces = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      const realpath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation((target) => {
+          const p = String(target);
+          if (p === root + '/src') return root + '/src';
+          if (p === root + '/link') return layout.secretFile;
+          if (p === root + '/new-file.ts') throw enoent;
+          if (p === root + '/unreadable') throw eacces;
+          return p;
+        });
+      const read = (file: string) => getFileReadDefaultPermission(config, file);
+      expect(read(root + '/src')).toBe('allow');
+      expect(read(root + '/link')).toBe('ask');
+      expect(read('/net/team/PROJECT/file')).toBe('ask');
+      // Missing leaf inside the network root falls back to nearest-existing resolution.
+      expect(read(root + '/new-file.ts')).toBe('allow');
+      // Non-ENOENT errors fail closed.
+      expect(read(root + '/unreadable')).toBe('ask');
+      expect(
+        realpath.mock.calls.some(
+          ([p]) => String(p) === '/net/team/PROJECT/file',
+        ),
+      ).toBe(false);
+    },
+  );
 
   it.skipIf(skipOnWindows)(
     'resolves hop/.. nested symlinks consistently across default permissions, block mode, and AUTO mode',
@@ -784,6 +803,45 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       ).toEqual({ via: 'fallback', reason: 'external_read' });
     }
   });
+
+  it.skipIf(skipOnWindows)(
+    'reuses precomputed roots per AUTO glob execution instead of re-resolving roots per match',
+    async () => {
+      const bulkDir = path.join(layout.base, 'bulk-external');
+      const fakeHome = path.join(layout.base, 'bulk-home');
+      const fakeSsh = path.join(fakeHome, '.ssh');
+      fs.mkdirSync(bulkDir, { recursive: true });
+      fs.mkdirSync(fakeSsh, { recursive: true });
+      const fileCount = 25;
+      for (let i = 0; i < fileCount; i += 1) {
+        fs.writeFileSync(path.join(bulkDir, `item-${i}.md`), `# ${i}`, 'utf8');
+      }
+      fs.writeFileSync(path.join(fakeSsh, 'id_rsa'), 'KEY', 'utf8');
+      fs.symlinkSync(
+        path.join(fakeSsh, 'id_rsa'),
+        path.join(bulkDir, 'leak.md'),
+      );
+      vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+
+      const autoConfig = Object.assign(makeConfig(), {
+        getApprovalMode: () => ApprovalMode.AUTO,
+        requireExternalReadApprovalInAuto: false,
+        getUseRipgrep: () => false,
+      });
+      const inv = new GlobTool(autoConfig).build({
+        path: bulkDir,
+        pattern: '*.md',
+      });
+      const realpathSpy = vi.spyOn(fs.realpathSync, 'native');
+      const res = await inv.execute(new AbortController().signal);
+      expect(res.collectedFilePaths?.length).toBe(fileCount);
+      expect(String(res.llmContent)).not.toContain('leak.md');
+      // Pre-fix code re-resolved all workspace/managed/home/qwen roots per match
+      // (>20 calls per match = 500+ calls for 25 matches); per-execute reuse keeps
+      // it bounded to one setup pass plus ~1 canonical lookup per entry.
+      expect(realpathSpy.mock.calls.length).toBeLessThan(fileCount * 4);
+    },
+  );
 });
 
 describe('managed read root alignment across search and list tools', () => {

@@ -168,6 +168,66 @@ describe('persistPermissionOutcome', () => {
     expect(addPersistentRule).not.toHaveBeenCalled();
   });
 
+  it('keeps pathless glob approvals one-time instead of persisting the workspace root, while preserving explicit-path glob rules', async () => {
+    const workspace = '/repo/deploy';
+    for (const params of [
+      { pattern: '../docs/design/*.md' },
+      { pattern: '/repo/docs/design/*.md' },
+    ]) {
+      const pmCtx = buildPermissionCheckContext('glob', params, workspace);
+      expect(pmCtx.filePath).toBe(workspace);
+      const details = {
+        type: 'info' as const,
+        title: 'Confirm glob',
+        prompt: 'Glob external files',
+        onConfirm: async () => undefined,
+      };
+      injectPermissionRulesIfMissing(details, pmCtx);
+      expect(details).toMatchObject({ permissionRules: [] });
+
+      const persist = vi.fn();
+      const addPersistentRule = vi.fn();
+      await persistPermissionOutcome(
+        ToolConfirmationOutcome.ProceedAlwaysProject,
+        details,
+        persist,
+        { addPersistentRule } as never,
+      );
+      expect(persist).not.toHaveBeenCalled();
+      expect(addPersistentRule).not.toHaveBeenCalled();
+    }
+
+    const explicitCtx = buildPermissionCheckContext(
+      'glob',
+      { path: '/repo/docs/design', pattern: '*.md' },
+      workspace,
+    );
+    const explicitDetails = {
+      type: 'info' as const,
+      title: 'Confirm glob',
+      prompt: 'Glob explicit dir',
+      onConfirm: async () => undefined,
+    };
+    injectPermissionRulesIfMissing(explicitDetails, explicitCtx);
+    const persist = vi.fn();
+    const addPersistentRule = vi.fn();
+    await persistPermissionOutcome(
+      ToolConfirmationOutcome.ProceedAlwaysProject,
+      explicitDetails,
+      persist,
+      { addPersistentRule } as never,
+    );
+    expect(persist).toHaveBeenCalledWith(
+      'project',
+      'allow',
+      'Read(//repo/docs/design/**)',
+    );
+    expect(addPersistentRule).toHaveBeenCalledWith(
+      'Read(//repo/docs/design/**)',
+      'allow',
+    );
+  });
+
   it('never treats edit always-allow as a persistent project rule', async () => {
     const persist = vi.fn();
     const addPersistentRule = vi.fn();

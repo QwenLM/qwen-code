@@ -62,6 +62,13 @@ export function isPathWithinPosixWorkspace(
   return rel === '' || (!rel.startsWith('..') && !path.posix.isAbsolute(rel));
 }
 
+function isWithinNetworkRoot(candidate: string, root: string): boolean {
+  if (process.platform === 'win32') {
+    return isPathWithinRoot(candidate.toLowerCase(), root.toLowerCase());
+  }
+  return isPathWithinRoot(candidate, root);
+}
+
 function isWithinNetworkWorkspace(config: Config, target: string): boolean {
   const ws = config.getWorkspaceContext?.();
   if (!ws) return false;
@@ -69,11 +76,15 @@ function isWithinNetworkWorkspace(config: Config, target: string): boolean {
   if (!dirs) return ws.isPathWithinWorkspace?.(target) ?? false;
   const roots = dirs.filter(isNetworkPathSpelling);
   const withinRoot = (candidate: string) =>
-    roots.some((root) => isPathWithinRoot(candidate, root));
+    roots.some((root) => isWithinNetworkRoot(candidate, root));
   if (!withinRoot(target)) return false;
   try {
-    return withinRoot(fs.realpathSync.native(target));
-  } catch {
+    const realpath = fs.realpathSync.native ?? fs.realpathSync;
+    return withinRoot(realpath(target));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return withinRoot(realpathNearestExisting(target));
+    }
     return false;
   }
 }
@@ -227,6 +238,69 @@ export function getSearchDefaultPermission(
   requestedPath: string,
 ): PermissionDecision {
   return isAllowedManagedReadPath(config, requestedPath) ? 'allow' : 'ask';
+}
+
+export interface ManagedSearchPathMatch {
+  allowed: boolean;
+  networkOutsideWorkspace: boolean;
+  resolved: string;
+  canonical: string;
+}
+
+/**
+ * Per-operation matcher that computes workspace, managed-read, and network
+ * roots once and resolves each candidate path's canonical target at most once.
+ * Keep the matcher scoped to a single tool execution; do not cache across calls.
+ */
+export function createManagedSearchPathMatcher(
+  config: Config,
+): (requestedPath: string) => ManagedSearchPathMatch {
+  const ws = config.getWorkspaceContext?.();
+  const rawDirs = ws?.getDirectories?.();
+  const networkRoots = (rawDirs ?? []).filter(isNetworkPathSpelling);
+  const wsCanonicalDirs = rawDirs?.map((dir) =>
+    realpathNearestExisting(path.resolve(dir)),
+  );
+  const managedRoots = getManagedReadRoots(config);
+  const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const memoryOwner = config.getProjectMemoryOwner?.();
+  const withinNetworkRoots = (candidate: string): boolean =>
+    networkRoots.some((root) => isWithinNetworkRoot(candidate, root));
+
+  return (requestedPath: string): ManagedSearchPathMatch => {
+    const resolved = path.resolve(requestedPath);
+    const canonical = realpathNearestExisting(resolved);
+    if (
+      isNetworkPathSpelling(requestedPath) ||
+      isNetworkPathSpelling(canonical)
+    ) {
+      const inNetworkWs =
+        rawDirs !== undefined
+          ? withinNetworkRoots(requestedPath) && withinNetworkRoots(canonical)
+          : (ws?.isPathWithinWorkspace?.(canonical) ?? false);
+      return {
+        allowed: inNetworkWs,
+        networkOutsideWorkspace: !inNetworkWs,
+        resolved,
+        canonical,
+      };
+    }
+    const inWorkspace =
+      wsCanonicalDirs !== undefined
+        ? wsCanonicalDirs.some((dir) => isPathWithinRoot(canonical, dir))
+        : (ws?.isPathWithinWorkspace?.(canonical) ?? false);
+    const allowed =
+      inWorkspace ||
+      isSubpaths(managedRoots, canonical) ||
+      (Boolean(targetDir) &&
+        isAnyAutoMemPath(canonical, targetDir, memoryOwner));
+    return {
+      allowed,
+      networkOutsideWorkspace: false,
+      resolved,
+      canonical,
+    };
+  };
 }
 
 export function getFileReadDefaultPermission(

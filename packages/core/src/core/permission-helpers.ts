@@ -24,6 +24,7 @@ import { ToolConfirmationOutcome } from '../tools/tools.js';
 import {
   buildPermissionRules,
   normalizeDomainHostname,
+  resolveToolName,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -219,7 +220,19 @@ export function injectPermissionRulesIfMissing(
       confirmationDetails.type === 'info') &&
     !confirmationDetails.permissionRules
   ) {
-    confirmationDetails.permissionRules = buildPermissionRules(pmCtx);
+    // A pathless glob resolves `pmCtx.filePath` to the workspace root for rule
+    // matching, while its pattern can reach an external target. Persisting a
+    // rule from `pmCtx.filePath` would grant the wrong directory, so keep it a
+    // one-time confirmation.
+    const isPathlessGlob =
+      !pmCtx.mcpIdentity &&
+      resolveToolName(pmCtx.toolName) === ToolNames.GLOB &&
+      pmCtx.toolParams !== undefined &&
+      (typeof pmCtx.toolParams['path'] !== 'string' ||
+        pmCtx.toolParams['path'].trim() === '');
+    confirmationDetails.permissionRules = isPathlessGlob
+      ? []
+      : buildPermissionRules(pmCtx);
   }
 }
 
