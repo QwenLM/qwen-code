@@ -234,11 +234,17 @@ describe('artifact-composer', () => {
     };
 
     expect(resolveArtifactEditHandler(base)).toBe(editArtifact);
+    expect(
+      resolveArtifactEditHandler({
+        ...base,
+        artifact: { renderActions: () => undefined },
+      }),
+    ).toBe(editArtifact);
     for (const patch of [
       { artifactsLoading: true },
       { artifactsError: 'load failed' },
       { artifactsProvider: {} },
-      { artifact: { renderActions: () => null } },
+      { artifact: { onClick: () => true } },
       { filterArtifact: () => true },
       { hostOwnsArtifactPreview: true },
       { sessionId: undefined },

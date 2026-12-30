@@ -632,6 +632,7 @@ export function ChatPane({
     loading: artifactsLoading,
     error: artifactsError,
     refresh,
+    markSourceUnavailable,
   } = useSessionArtifacts();
   const handleProviderArtifactDownload = useMemo(
     () =>
@@ -3199,6 +3200,7 @@ export function ChatPane({
                         onTurnOutputOpen: handleRightPanelOpen,
                         onDownloadArtifact: handleProviderArtifactDownload,
                         onEditArtifact: paneOnEditArtifact,
+                        onArtifactUnavailable: markSourceUnavailable,
                         onImagePreview: handleImagePreview,
                         onAttachmentPreview: handleAttachmentPreview,
                         onError: reportError,

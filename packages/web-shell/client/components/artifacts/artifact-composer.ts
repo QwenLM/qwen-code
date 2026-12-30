@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, type MutableRefObject, type RefObject } from 'react';
+import type { WebShellArtifactCustomization } from '../../customization';
 import {
   createComposerTagForItem,
   fileReferenceInsertText,
@@ -157,7 +158,7 @@ export function resolveArtifactEditHandler({
   artifactsHydrated: boolean;
   artifactsLoading: boolean;
   artifactsProvider?: unknown;
-  artifact?: unknown;
+  artifact?: WebShellArtifactCustomization;
   composerWorkspaceCwd?: string;
   dialogOpen: boolean;
   editArtifact: (path: string) => void;
@@ -171,7 +172,7 @@ export function resolveArtifactEditHandler({
   return tableComposerEnabled &&
     !dialogOpen &&
     !artifactsProvider &&
-    !artifact &&
+    !artifact?.onClick &&
     !filterArtifact &&
     !hostOwnsArtifactPreview &&
     artifactsHydrated &&

@@ -149,6 +149,29 @@ afterEach(async () => {
 });
 
 describe('useSessionArtifacts', () => {
+  it('limits a failed source read to the current session snapshot', async () => {
+    const source = artifact('report');
+    const other = artifact('other');
+    const fresh = { ...source };
+    sdkMock.actions.loadArtifacts
+      .mockResolvedValueOnce({ artifacts: [source, other] })
+      .mockResolvedValueOnce({ artifacts: [fresh, other] });
+    await renderHookHost();
+    const report = latestState!.markSourceUnavailable!;
+    act(() => report(source));
+    expect(latestState!.artifactById.get(source.id)?.canReadContent).toBe(
+      false,
+    );
+    expect(latestState!.artifactById.get(other.id)).toBe(other);
+    expect(source).not.toHaveProperty('canReadContent');
+    await act(async () => latestState!.refresh());
+    act(() => report(source));
+    expect(latestState!.artifactById.get(source.id)).toBe(fresh);
+    sdkMock.ownerVersion++;
+    act(() => report(fresh));
+    expect(latestState!.artifactById.get(source.id)).toBe(fresh);
+  });
+
   it('refreshes concurrent registration conflicts without discarding successful checks', async () => {
     const exported = ['first', 'second'].map((id) => ({
       ...artifact(id),

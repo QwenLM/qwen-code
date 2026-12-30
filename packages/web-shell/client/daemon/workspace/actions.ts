@@ -1074,11 +1074,23 @@ export function createDaemonWorkspaceActions({
     },
 
     async stat(filePath) {
-      const client = requireClient(getClient, 'Stat file failed');
-      return withActionTimeout(
-        client.fileStat(filePath) as Promise<DaemonFileStat>,
+      requireClient(getClient, 'Stat file failed');
+      const url = createDaemonRequestUrl(baseUrl, '/stat');
+      url.searchParams.set('path', filePath);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          headers: createDaemonHeaders(token),
+        }),
         'Stat file timed out',
       );
+      if (!res.ok) {
+        const { body, message } = await readDaemonErrorDetails(
+          res,
+          'GET /stat',
+        );
+        throw new DaemonHttpError(res.status, body, message);
+      }
+      return (await res.json()) as DaemonFileStat;
     },
 
     async listDirectory(dirPath) {
@@ -2305,6 +2317,10 @@ async function readDaemonError(
   res: Response,
   fallback: string,
 ): Promise<string> {
+  return (await readDaemonErrorDetails(res, fallback)).message;
+}
+
+async function readDaemonErrorDetails(res: Response, fallback: string) {
   try {
     const data = (await res.json()) as { error?: unknown; message?: unknown };
     const message =
@@ -2313,10 +2329,13 @@ async function readDaemonError(
         : typeof data.message === 'string'
           ? data.message
           : undefined;
-    return message
-      ? `${fallback}: ${message}`
-      : `${fallback}: HTTP ${res.status}`;
+    return {
+      body: data,
+      message: message
+        ? `${fallback}: ${message}`
+        : `${fallback}: HTTP ${res.status}`,
+    };
   } catch {
-    return `${fallback}: HTTP ${res.status}`;
+    return { body: undefined, message: `${fallback}: HTTP ${res.status}` };
   }
 }

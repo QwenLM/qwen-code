@@ -5523,6 +5523,7 @@ export function App({
     loading: artifactsLoading,
     error: artifactsError,
     refresh: refreshArtifacts,
+    markSourceUnavailable,
     hydrated: artifactsHydrated,
     artifactCountHint,
   } = useSessionArtifacts({ artifactsProvider });
@@ -31592,6 +31593,7 @@ export function App({
                                 onReviewChanges={openReviewPanel}
                                 onOpenArtifact={openArtifactPanel}
                                 onEditArtifact={onEditArtifact}
+                                onArtifactUnavailable={markSourceUnavailable}
                                 onDownloadArtifact={handleProviderArtifactDownload}
                                 onOpenScheduledTask={openScheduledTaskPanel}
                                 onError={reportError}

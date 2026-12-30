@@ -47,6 +47,18 @@ it('preserves a prefixed daemon URL and encoded glob query on native REST', asyn
   expect(acpFetch).not.toHaveBeenCalled();
 });
 
+it('preserves the HTTP status and message when a workspace stat fails', async () => {
+  const { actions, restFetch } = setup('https://daemon/prefix');
+  restFetch.mockResolvedValueOnce(
+    Response.json({ error: 'Access denied' }, { status: 403 }),
+  );
+  await expect(actions.stat('report.html')).rejects.toMatchObject({
+    name: 'DaemonHttpError',
+    status: 403,
+    message: 'GET /stat: Access denied',
+  });
+});
+
 it('keeps a scheduled-task write scoped to its encoded non-primary workspace', async () => {
   const { actions, restFetch, acpFetch } = setup('https://daemon/prefix');
   await actions.updateScheduledTask(

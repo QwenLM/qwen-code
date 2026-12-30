@@ -217,6 +217,7 @@ interface TurnOutputsProps {
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
   onEditArtifact?: (path: string) => void;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask: (task: TurnOutputScheduledTask) => void;
   onError?: (error: unknown, fallback: string) => void;
@@ -234,6 +235,7 @@ function TurnOutputsComponent({
   onReviewChanges,
   onOpenArtifact,
   onEditArtifact,
+  onArtifactUnavailable,
   onDownloadArtifact,
   onOpenScheduledTask,
   onError,
@@ -502,6 +504,7 @@ function TurnOutputsComponent({
               onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
             onEditArtifact={onEditArtifact}
+            onArtifactUnavailable={onArtifactUnavailable}
             onDownloadArtifact={onDownloadArtifact}
             onError={onError}
           />
@@ -541,20 +544,17 @@ function isArtifactPath(path: string | undefined): path is string {
     path &&
       path === path.trim() &&
       !/[\\:\p{Cc}]/u.test(path) &&
+      sanitizeInsertText(path) === path &&
       path.split('/').every((part) => part && part !== '.' && part !== '..'),
   );
 }
 
-export function ArtifactEditButton({
-  artifact,
-  sessionId,
-  onEdit,
-}: {
-  artifact: WebShellSessionArtifact;
-  sessionId?: string;
-  onEdit: (path: string) => void;
-}) {
-  const { t } = useI18n();
+export function renderArtifactEditButton(
+  artifact: WebShellSessionArtifact,
+  sessionId: string | undefined,
+  onEdit: (path: string) => void,
+  t: (key: string) => string,
+) {
   const link = artifact.linkedSource;
   const source = link ? link.artifact : artifact;
   const path = source?.workspacePath;
@@ -567,7 +567,6 @@ export function ArtifactEditButton({
     !canOpenWorkspaceArtifact(source) ||
     isArtifactContentReadBlocked(source) ||
     !isArtifactPath(path) ||
-    sanitizeInsertText(path) !== path ||
     (link &&
       (link.state === 'missing' ||
         link.sourceArtifactId !== source.id ||
@@ -598,6 +597,7 @@ interface ArtifactCardProps {
   workspaceActions?: ArtifactWorkspaceActions;
   onOpenArtifact?: (artifact: WebShellSessionArtifact) => void;
   onEditArtifact?: (path: string) => void;
+  onArtifactUnavailable?: (source: WebShellSessionArtifact) => void;
   onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -611,6 +611,7 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
   workspaceActions,
   onOpenArtifact,
   onEditArtifact,
+  onArtifactUnavailable,
   onDownloadArtifact,
   onError,
 }: ArtifactCardProps) {
@@ -632,6 +633,7 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       workspaceCwd,
       workspaceActions,
       onDownloadArtifact,
+      onArtifactUnavailable,
       t,
       onError,
     });
@@ -828,13 +830,9 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       </button>
     ) : null;
   const editAction =
-    onEditArtifact && downloadable && workspaceActions ? (
-      <ArtifactEditButton
-        artifact={artifact}
-        sessionId={sourceSessionId}
-        onEdit={onEditArtifact}
-      />
-    ) : null;
+    onEditArtifact && downloadable && workspaceActions
+      ? renderArtifactEditButton(artifact, sourceSessionId, onEditArtifact, t)
+      : null;
   const defaultActions = (
     <>
       {defaultDownloadAction}
