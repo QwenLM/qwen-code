@@ -143,8 +143,18 @@ test('keeps mixed workspace names readable in the Russian filter @smoke', async 
   }
 });
 
-async function openManagedSession(page: Page) {
-  await installManagedBoot(page, true);
+async function openManagedSession(
+  page: Page,
+  { running = false, localOpsAvailable = true } = {},
+) {
+  await installManagedBoot(page, true, localOpsAvailable);
+  const workspace = {
+    workspaceId: 'project',
+    displayName: 'Project',
+    canCreateSession: true,
+    state: 'active',
+    defaultCwdRelative: '.',
+  };
   const sessions = ['one', 'two'].map((sessionId) => ({
     sessionId,
     title: `Task ${sessionId}`,
@@ -153,7 +163,10 @@ async function openManagedSession(page: Page) {
     createdAt: 1700000000000,
     updatedAt: 1700000000000,
     lastSequence: 0,
-    capabilities: {},
+    capabilities: { workspaceTurns: true },
+    activeTurn: running
+      ? { turnId: 'running-turn', status: 'running' }
+      : undefined,
   }));
   await page.route('**/managed/local/ops/status', (route) =>
     route.fulfill({ status: 503 }),
@@ -163,11 +176,23 @@ async function openManagedSession(page: Page) {
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
-          data: [{ workspaceId: 'project', displayName: 'Project' }],
+          data: [workspace],
+          defaultWorkspace: workspace,
           capabilities: {
             workspaceBinding: true,
             workspaceArtifactLibrary: true,
+            approvalModeSelection: true,
           },
+        },
+      });
+    if (path.endsWith('/workspaces/get'))
+      return route.fulfill({ json: workspace });
+    if (path.endsWith('/session-options/query'))
+      return route.fulfill({
+        json: {
+          approvalMode: 'default',
+          availableApprovalModes: ['default'],
+          planModeSupported: true,
         },
       });
     if (path.endsWith('/sessions/query'))
@@ -189,8 +214,99 @@ async function openManagedSession(page: Page) {
   await page.goto('/?managed=1&managedSession=one');
 }
 
+test('hides Worker management on a gateway without diagnostics @smoke', async ({
+  page,
+}) => {
+  await openManagedSession(page, { localOpsAvailable: false });
+  await expect(page.getByRole('button', { name: 'Home' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Worker management' }),
+  ).toHaveCount(0);
+});
+
+for (const running of [true, false]) {
+  test(`Worker management blocks ${running ? 'cancel' : 'retry'} until returning to chat @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, { running });
+    const requests: string[] = [];
+    await page.route(/\/turns\/(cancel|submit)$/, (route) => {
+      requests.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 503 });
+    });
+    if (running) {
+      await expect(
+        page.getByText('Thinking / responding', { exact: true }).first(),
+      ).toBeVisible();
+    } else {
+      const editor = page.locator(
+        '[data-web-shell-composer-editor] .cm-content',
+      );
+      await editor.fill('retry me');
+      await editor.press('Enter');
+      await expect(page.getByRole('button', { name: /Ctrl\+Y/ })).toBeVisible();
+      requests.length = 0;
+    }
+    const pressShortcut = async () => {
+      if (running) {
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+      } else await page.keyboard.press('Control+y');
+    };
+    await page.getByRole('button', { name: 'Worker management' }).click();
+    const workers = page.locator('section[aria-label="Worker management"]');
+    const refresh = workers.getByRole('button', { name: 'Refresh' });
+    await refresh.click();
+    await expect(workers.getByRole('alert')).toBeVisible();
+    await expect.soft(refresh).toBeFocused({ timeout: 2000 });
+    await refresh.blur();
+    await pressShortcut();
+    await workers.getByRole('button', { name: /close/i }).click();
+    await expect(page.locator('[data-web-shell-focus-region]')).toBeFocused();
+    expect(requests).toEqual([]);
+    await pressShortcut();
+    await expect
+      .poll(() => requests)
+      .toEqual([
+        `/api/agent/web-shell/v1/turns/${running ? 'cancel' : 'submit'}`,
+      ]);
+  });
+}
+
+test('Worker management preserves the new task directory and Plan mode @smoke', async ({
+  page,
+}) => {
+  await openManagedSession(page);
+  await page.route('**/sessions/create', (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.fill('inspect this package');
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByText('Working directory', { exact: true }).click();
+  await page.locator('#managed-workspace-cwd').fill('packages/web-shell');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Add to message' }).click();
+  await page.getByRole('menuitemcheckbox', { name: /Plan mode/ }).click();
+  await page.getByRole('button', { name: 'Worker management' }).click();
+  await expect(editor).toBeHidden();
+  await page
+    .locator('section[aria-label="Worker management"]')
+    .getByRole('button', { name: /close/i })
+    .click();
+  await expect(editor).toHaveText('inspect this package');
+  const creation = page.waitForRequest('**/sessions/create');
+  await editor.press('Enter');
+  expect((await creation).postDataJSON()).toMatchObject({
+    workspace: { workspaceId: 'project', cwdRelative: 'packages/web-shell' },
+    planMode: true,
+    input: [{ type: 'input_text', text: 'inspect this package' }],
+  });
+});
+
 for (const managedOnly of [false, true]) {
-  test(`Worker management in ${managedOnly ? 'managed-only' : 'dual'} mode`, async ({
+  test(`Worker management in ${managedOnly ? 'managed-only' : 'dual'} mode @smoke`, async ({
     page,
   }, testInfo) => {
     const items = Array.from({ length: 9 }, (_, i) => ({
@@ -232,7 +348,7 @@ for (const managedOnly of [false, true]) {
           }),
     );
     await page
-      .locator('aside')
+      .locator('aside nav')
       .getByRole('button', { name: 'Worker management', exact: true })
       .click();
     const view = page
@@ -316,6 +432,30 @@ for (const managedOnly of [false, true]) {
   });
 }
 
+test('leaves Worker management for sidebar actions in the current session @smoke', async ({
+  page,
+}) => {
+  await openManagedSession(page);
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  const workers = page.getByRole('heading', { name: 'Worker management' });
+  for (const name of [
+    'Managed sessions',
+    'Artifact library',
+    'Pull requests',
+  ]) {
+    await nav.getByRole('button', { name: 'Worker management' }).click();
+    await expect(workers).toBeVisible();
+    await nav.getByRole('button', { name, exact: true }).click();
+    await expect(workers).toHaveCount(0);
+    if (name === 'Managed sessions') continue;
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+  await expect(page).toHaveURL(/managedSession=one/);
+});
+
 test('keeps sessions reachable in a short Managed drawer @smoke', async ({
   page,
 }) => {
@@ -325,7 +465,7 @@ test('keeps sessions reachable in a short Managed drawer @smoke', async ({
   const sidebar = page.locator('aside');
   await expect(
     sidebar.locator('[data-managed-primary-nav] button'),
-  ).toHaveCount(6);
+  ).toHaveCount(7);
   await sidebar
     .getByRole('button', { name: 'Managed sessions', exact: true })
     .click();
