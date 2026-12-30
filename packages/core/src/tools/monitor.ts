@@ -213,7 +213,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const confirmableSubCommands: string[] = [];
 
     for (const [index, sub] of subCommands.entries()) {
-      // Check existing read approvals in Monitor's permission context.
+      // Check existing approvals in Monitor's permission context.
       const context = { toolName: ToolNames.MONITOR, command: sub, cwd };
       let isAllowed = false;
       try {
@@ -226,11 +226,13 @@ class MonitorToolInvocation extends BaseToolInvocation<
               : (await pm?.hasMatchingAllowRule(context)) === true;
         } else if (!listsEveryPart && !shellSandbox) {
           isAllowed = await isUnpromptedShellRead(sub, cwd, canRead);
+          // Re-normalizing a nested wrapper can match a rule for different text.
           if (
             !isAllowed &&
             subCommands.length > 1 &&
             pm &&
-            (await isShellCommandReadOnlyASTInDirectory(sub, cwd))
+            (normalizeMonitorShellCommand(sub).safetyCommand === sub ||
+              (await isShellCommandReadOnlyASTInDirectory(sub, cwd)))
           ) {
             isAllowed = (await pm.evaluate(context)) === 'allow';
           }

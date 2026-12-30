@@ -977,9 +977,15 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       },
     );
 
-    it('offers rules for a read after an approved directory change', async () => {
-      const command = 'command cd /other && echo ready && tail -f notes.txt';
-      const allow = [rule('command cd /other')];
+    it.each([
+      ['command cd /other', 'echo ready && tail -f notes.txt'],
+      [
+        toolName === ToolNames.SHELL ? 'bash -c pwd' : 'npm run lint',
+        'tail -f ../logs/app.log',
+      ],
+    ])('offers only the pending read rule after %s', async (approved, rest) => {
+      const command = `${approved} && ${rest}`;
+      const allow = [rule(approved)];
       expect(await decide(command, allow)).toBe('ask');
       const { invocation } = build(command, allow);
       const details = await invocation.getConfirmationDetails(
@@ -1028,6 +1034,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       .each([
         "bash -c 'cat ../notes.txt'",
         "bash -c 'cd src && cat ../notes.txt'",
+        'bash -c pwd && tail -f ../logs/app.log',
       ])('offers only one-time approval for %s', async (command) => {
       const { invocation } = build(command, []);
       expect(await invocation.getDefaultPermission()).toBe('ask');

@@ -3365,16 +3365,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
     return 'ask';
   }
 
-  /**
-   * Constructs confirmation dialog details for a shell command that needs
-   * user approval.  For compound commands (e.g. `cd foo && npm run build`),
-   * sub-commands that are already allowed (read-only) are excluded from both
-   * the displayed root-command list and the suggested permission rules.
-   */
+  /** Show the pending commands and suggest permission rules for them. */
   override async getConfirmationDetails(
     _abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
-    const command = stripShellWrapper(this.params.command);
     const pm = this.config.getPermissionManager?.();
     const cwd = this.params.directory || this.config.getTargetDir();
     const sedInfo = this.getSedEditInfo();
@@ -3422,10 +3416,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
-    const subCommands = splitCommands(command);
+    const original = trimBashEdgeSeparators(this.params.command);
+    const topLevelParts = splitCommands(original);
+    // Stripping a leading wrapper would discard its top-level siblings.
+    const stripped = stripShellWrapper(original);
+    const command = topLevelParts.length > 1 ? original : stripped;
+    const isUnwrapped = command === original;
+    const subCommands = isUnwrapped ? topLevelParts : splitCommands(command);
     const canRead = canReadWithoutApproval(this.config);
     const shellSandbox = this.config.getShellExecutionSandbox?.();
-    const isUnwrapped = command === trimBashEdgeSeparators(this.params.command);
     const checksWholeRead =
       pm &&
       !shellSandbox &&
@@ -3466,7 +3465,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       effectiveSubCommands.map(getCommandRoot).filter(Boolean),
     );
 
-    // Rules from the script do not match the original wrapper.
+    // Script rules miss wrappers, and a wrapper wildcard is too broad.
     const plainScript = unwrapPlainShell(this.params.command);
     const isPlainWrapper = plainScript !== this.params.command;
     const isReadOnlyCommand =
@@ -3475,6 +3474,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         (await isShellCommandReadOnlyASTInDirectory(plainScript, cwd)));
     let hideAlwaysAllow =
       (isPlainWrapper && isReadOnlyCommand) ||
+      (command !== stripped && effectiveSubCommands[0] === topLevelParts[0]) ||
       (checksWholeRead === true && confirmableSubCommands.length === 0);
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
@@ -3507,7 +3507,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // and original command so wrappers like `bash -c "..."` are checked
     // along with their inner contents.
     const warnings = [
-      ...(buildShellExecWarnings(command, this.params.command) ?? []),
+      ...(buildShellExecWarnings(stripped, this.params.command) ?? []),
       ...(sedEditPreviewWarning ? [sedEditPreviewWarning] : []),
       ...(this.params.directory && this.isDirectoryOutsideWorkspace()
         ? [buildOutsideWorkspaceWarning(this.params.directory)]
