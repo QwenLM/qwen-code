@@ -370,6 +370,38 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
+  it('rejects malformed runner toggle responses', async () => {
+    const request = vi.fn(async () => jsonResponse({ enabled: 'true' }));
+    const client = createWorkerGatewayClient({ request });
+    await expect(
+      client.setRunnerEnabled('node-1', { enabled: true, revision: 'r1' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+    expect(request).toHaveBeenCalledWith(
+      '/v1/personal-workers/nodes/node-1/runner',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true, revision: 'r1' }),
+      }),
+    );
+  });
+
+  it('treats a node list containing malformed entries as unsupported', async () => {
+    const fetchMalformed = vi.fn(async () =>
+      jsonResponse({ nodes: [makeNode(), { nodeId: 123 }, null] }),
+    );
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMalformed,
+    });
+    await expect(client.listNodes()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),
