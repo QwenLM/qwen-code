@@ -87,6 +87,8 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12\nOrder: #3 → #13 → this PR.',
     'Depends on #12\nOrder: #3 → #12 → this PR. Depends on #13.',
     'Depends on #12\nWait, Order: #3 → #13 → this PR.',
+    'Depends on #12\nWait, Order: #3 → #12 → this PR, Order: #3 → #13 → this PR.',
+    'Depends on #12\nWait, Order: malformed.',
     'Depends on #12.\nWait, Order: #3 → #13 → this PR.',
     'Depends on #1*2',
     'Depends on #12_',
@@ -125,5 +127,12 @@ describe('prBodyDependencyCandidate', () => {
     expect(candidate(`Depends on #12. ${'_'.repeat(10_000)}`)).toBe(12);
     expect(candidate(`Depends on #12. __${'_'.repeat(10_000)}`)).toBe(12);
     expect(candidate(`Depends on #12. Wait,${' '.repeat(10_000)}x`)).toBe(12);
+    expect(
+      candidate(`**Depends on #12 ${'*'.repeat(60_000)}x`),
+    ).toBeUndefined();
+    expect(
+      candidate(`Depends on ${'.'.repeat(2_000) + '*'.repeat(20_000)}x`),
+    ).toBeUndefined();
+    expect(candidate(`Depends on #12. ${'*'.repeat(60_000)}`)).toBe(12);
   });
 });

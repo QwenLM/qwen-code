@@ -10,7 +10,6 @@ import { unified } from 'unified';
 const markdown = unified().use(remarkParse);
 const declaration = /^(?:draft,\s+)?(?:depends|stacked)\s+on(?:\s*:\s*|\s+)/i;
 const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
-const bareOrder = /^order:\s*/i;
 const reference =
   /^(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/)([1-9]\d*)$/i;
 
@@ -31,7 +30,43 @@ function stripClosingEmphasis(
   marker: string | undefined,
 ): string {
   if (!marker) return text;
-  return text.replace(new RegExp(`\\${marker}+$`), '').trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === marker) end -= 1;
+  return text.slice(0, end).trim();
+}
+
+function stripTrailingOrderMarkup(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const char = text[end - 1];
+    if (char !== '.' && char !== '_' && char !== '*') break;
+    end -= 1;
+  }
+  return text.slice(0, end).trim();
+}
+
+function splitSentences(text: string): string[] {
+  const result: string[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '.') continue;
+    let end = index + 1;
+    while (end < text.length && (text[end] === '*' || text[end] === '_'))
+      end += 1;
+    if (end === text.length) {
+      result.push(text.slice(start, index), '');
+      start = end;
+      break;
+    }
+    if (!/\s/.test(text[end] ?? '')) continue;
+    result.push(text.slice(start, index));
+    while (end < text.length && /\s/.test(text[end] ?? '')) end += 1;
+    start = end;
+    index = end - 1;
+  }
+  if (start < text.length || result.length === 0)
+    result.push(text.slice(start));
+  return result;
 }
 
 function orderClauseText(text: string): string | undefined {
@@ -42,11 +77,8 @@ function orderClauseText(text: string): string | undefined {
 function firstOrderTarget(text: string): string | undefined {
   const clause = orderClauseText(text);
   if (clause === undefined) return undefined;
-  const [target] = clause.split(/\.(?:[*_]*)(?:\s+|$)/);
-  return target
-    .trim()
-    .replace(/[._*]+$/, '')
-    .trim();
+  const [target] = splitSentences(clause);
+  return stripTrailingOrderMarkup(target.trim());
 }
 const excludedInlineTypes = new Set([
   'inlineCode',
@@ -110,7 +142,7 @@ export function prBodyDependencyCandidate(
       if (!prefix) {
         const clause = orderClauseText(line);
         if (clause !== undefined) {
-          const [target, ...notes] = clause.split(/\.(?:[*_]*)(?:\s+|$)/);
+          const [target, ...notes] = splitSentences(clause);
           if (
             notes.some((note) =>
               /(?:depends\s+on|stacked\s+on|merge order:)/i.test(note),
@@ -118,39 +150,33 @@ export function prBodyDependencyCandidate(
           )
             return undefined;
           const predecessor = directParent(
-            target
-              .trim()
-              .replace(/[._*]+$/, '')
-              .trim(),
+            stripTrailingOrderMarkup(target.trim()),
             true,
             baseRepository,
             childNumber,
           );
-          if (predecessor === undefined) {
-            if (bareOrder.test(line)) return undefined;
-          } else {
-            for (const note of notes) {
-              const noteTarget = firstOrderTarget(note);
-              if (
-                noteTarget !== undefined &&
-                directParent(noteTarget, true, baseRepository, childNumber) !==
-                  predecessor
-              )
-                return undefined;
-            }
+          if (predecessor === undefined) return undefined;
+          for (const note of notes) {
+            const noteTarget = firstOrderTarget(note);
             if (
-              (candidate !== undefined && candidate !== predecessor) ||
-              (orderConstraint !== undefined && orderConstraint !== predecessor)
+              noteTarget !== undefined &&
+              directParent(noteTarget, true, baseRepository, childNumber) !==
+                predecessor
             )
               return undefined;
-            orderConstraint = predecessor;
           }
+          if (
+            (candidate !== undefined && candidate !== predecessor) ||
+            (orderConstraint !== undefined && orderConstraint !== predecessor)
+          )
+            return undefined;
+          orderConstraint = predecessor;
         }
         continue;
       }
-      const [rawTarget, ...notes] = line
-        .slice(prefix[0].length)
-        .split(/\.(?:[*_]*)(?:\s+|$)/);
+      const [rawTarget, ...notes] = splitSentences(
+        line.slice(prefix[0].length),
+      );
       const target = stripClosingEmphasis(rawTarget.trim(), emphasized.marker);
       if (
         notes.some((note) =>
