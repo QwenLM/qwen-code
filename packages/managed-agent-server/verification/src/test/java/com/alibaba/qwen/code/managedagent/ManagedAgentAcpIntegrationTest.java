@@ -3585,24 +3585,24 @@ class ManagedAgentAcpIntegrationTest {
 
         PublicTask agentTask = new PublicTask("task-agent", "agent.task", SESSION, "child_agent", "running",
                 1L, "running", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
-                "child-s1", false, "default");
+                "child-s1", false, "default", null, null, null);
         PublicTask agentWaiting = new PublicTask("task-agent-wait", "agent.task", SESSION, "child_agent", "waiting",
                 1L, "awaiting input", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
-                "child-s2", false, "default");
+                "child-s2", false, "default", null, null, null);
         PublicTask agentBlocked = new PublicTask("task-agent-blocked", "agent.task", SESSION, "child_agent",
                 "recovery_blocked", 1L, "blocked", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(),
-                List.of(), "child-s3", false, "default");
+                List.of(), "child-s3", false, "default", null, null, null);
         PublicTask shellTask = new PublicTask("task-shell", "agent.task", SESSION, "background_shell", "completed",
                 1L, "exited", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_005_000L, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask shellDegraded = new PublicTask("task-shell-deg", "agent.task", SESSION, "background_shell",
                 "degraded", 1L, "degraded", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask monitorTask = new PublicTask("task-mon", "agent.task", SESSION, "monitor", "cancelled",
                 1L, "stopped", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_003_000L, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask internalTask = new PublicTask("task-chan", "agent.task", SESSION, "channel_delivery", "pending",
-                1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null);
+                1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null, null, null, null);
         when(tasks.listPublicTasks(TENANT, ACTOR, SESSION, null, 100))
                 .thenReturn(new PublicList<>("list",
                         List.of(agentTask, agentWaiting, agentBlocked, shellTask, shellDegraded,

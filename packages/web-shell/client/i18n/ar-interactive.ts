@@ -3298,11 +3298,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -5490,6 +5490,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.emptyDescription':
     'تظهر الأحداث فور استطلاع القناة أو تلقيها رسالة أو نشرها ردًا.',
   'channelEvents.errorTitle': 'تعذر تحميل أحداث القنوات',
+  'channelEvents.channelsErrorTitle': 'تعذر تحميل قائمة القنوات',
   'channelEvents.unavailable':
     'تتطلب أحداث القنوات إدارة القنوات في مساحة العمل هذه.',
   'channelEvents.truncated': 'الأحداث الأقدم غير معروضة.',

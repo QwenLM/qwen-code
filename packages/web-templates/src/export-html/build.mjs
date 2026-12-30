@@ -1011,11 +1011,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // arm64 Node 24.18.1) with D25's 49 managed.git* keys measures 2,194,330 JS
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
-// same 713 / 1,713 margins. This merged tree, also carrying the PR's settings
-// parity keys in the eager EN/ZH-CN catalogs, measures 2,195,947 injected JS
-// bytes on Node 26.12.1 (component CSS 2,076,227, third-party inputs unchanged,
-// forbidden-input guard passing). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_947;
+// same 713 / 1,713 margins.
+// Keeping the main prompt answer visible when later background updates land
+// (#23155) adds transcript-reachable background-marker ownership helpers in
+// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
+// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
+// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
+// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
+// third-party top inputs unchanged. This merged tree, also carrying the PR's
+// settings parity keys in the eager EN/ZH-CN catalogs, measures 2,197,283
+// injected JS bytes on Node 26.12.1 (component CSS 2,076,582, third-party
+// inputs unchanged, forbidden-input guard passing). Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_283;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

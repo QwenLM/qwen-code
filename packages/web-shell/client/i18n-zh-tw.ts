@@ -59,6 +59,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-poli
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
 
 type MessageValue =
   | string
@@ -3762,11 +3763,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
-  'prCommand.usage': '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'prCommand.usage':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -5046,6 +5048,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.emptyDescription':
     '頻道輪詢、收到訊息或發表回覆後，事件會出現在這裡。',
   'channelEvents.errorTitle': '無法載入頻道事件',
+  'channelEvents.channelsErrorTitle': '無法載入頻道列表',
   'channelEvents.unavailable': '當前工作區未啟用頻道管理，無法檢視頻道事件。',
   'channelEvents.truncated': '更早的事件未顯示。',
   'channelEvents.loading': '正在載入事件…',
@@ -7612,6 +7615,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.goalStages': 'Goal 階段化工作流',
   'settings.description.experimental.goalStages':
     '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。對新的 Web Shell 會話立即生效；執行中的會話與 CLI 需要重新啟動。',
+  'settings.label.experimental.swarm': '啟用 Swarm 蜂群協作',
+  'settings.description.experimental.swarm':
+    '啟用由 Daemon 託管的 Swarm 多會話協同編排（/swarm）及 Web Shell Swarm 面板。預設關閉；修改後立即生效，無須重新啟動。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
@@ -7714,6 +7720,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.kind.monitor': '監視',
   'managed.tasks.kind.automation_run': '自動化執行',
   'managed.tasks.kind.channel_delivery': 'channel 投遞',
+  'managed.tasks.kind.session_delegation': '跨工作區委派',
   'managed.tasks.kind.other': '任務',
   'managed.tasks.close': '關閉任務面板',
   'managed.tasks.back': '返回任務列表',
@@ -8289,6 +8296,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   ...GOAL_STAGES_MESSAGES_ZH_TW,
   ...TEAM_PANEL_MESSAGES_ZH_TW,
+  ...SWARM_PANEL_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

@@ -68,11 +68,13 @@ export function isBuiltinPrCommand(
  * through to the existing daemon prompt path.
  */
 export function canRunDirectPrCommand(params: {
+  rawArgs?: string;
   sessionContextKind?: string;
   workspaceCwd?: string;
   commands?: ReadonlyArray<Pick<DaemonCommandInfo, 'name' | 'source'>>;
 }): boolean {
-  if (!params.workspaceCwd) return false;
+  if (!params.workspaceCwd || /^\s*depends(?:\s|$)/.test(params.rawArgs ?? ''))
+    return false;
   if (
     params.sessionContextKind !== undefined &&
     params.sessionContextKind !== 'workspace'
@@ -154,6 +156,31 @@ export function canonicalSessionPrUrl(url: string): string {
   }
 }
 
+/**
+ * Dependency binding identity: matches core `canonicalDependencyBindingUrl`
+ * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
+ */
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i.exec(
+      parsed.pathname,
+    );
+  if (!match) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+export function canonicalSessionPrBindingUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
+}
+
 function parseSinglePrRef(
   raw: string,
 ):
@@ -221,9 +248,13 @@ function formatPrListMessage(
     return `${t('prCommand.noneBound')}\n${usage}`;
   }
   const list = prs
-    .map((entry) =>
-      entry.state ? `#${entry.number} (${entry.state})` : `#${entry.number}`,
-    )
+    .map((entry) => {
+      const label = entry.state
+        ? `#${entry.number} (${entry.state})`
+        : `#${entry.number}`;
+      const upstream = entry.dependsOnPrs?.[0];
+      return upstream ? `${label} ${entry.url} → ${upstream.url}` : label;
+    })
     .join(', ');
   return `${t('prCommand.boundList', { list })}\n${usage}`;
 }
