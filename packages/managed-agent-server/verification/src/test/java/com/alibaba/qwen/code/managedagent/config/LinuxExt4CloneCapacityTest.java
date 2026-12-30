@@ -18,7 +18,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -68,13 +71,19 @@ class LinuxExt4CloneCapacityTest {
     }
 
     @Test
-    void comparesWholeSectorsWithoutMultiplicationOrRoundingUp() {
-        var capacity = new LinuxExt4CloneCapacity(pin(1535, 2), () -> sample("2", MOUNT));
+    void comparesWholeSectorsWithoutMultiplicationOrRoundingUp() throws InterruptedException {
+        var probeThread = new AtomicReference<Thread>();
+        var capacity = new LinuxExt4CloneCapacity(pin(1535, 2), () -> {
+            probeThread.set(Thread.currentThread());
+            return sample("2", MOUNT);
+        });
         assertThat(capacity.hardLimit(ROOT, 1535)).isTrue();
+        probeThread.get().join();
         assertThat(capacity.hardLimit(ROOT, 1536)).isFalse();
         assertThat(capacity.hardLimit(ROOT.resolve("."), 1535)).isFalse();
         for (int attempt = 0; attempt < 5; attempt++) {
             assertThat(capacity.hardLimit(ROOT, 1535)).isTrue();
+            probeThread.get().join();
         }
         assertThat(new LinuxExt4CloneCapacity(null).hardLimit(ROOT, 1024)).isFalse();
         for (long count : new long[] {0, -1, 3, Long.MAX_VALUE}) {
@@ -141,6 +150,50 @@ class LinuxExt4CloneCapacityTest {
         mode.set("ok");
         release.countDown();
         assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
+    }
+
+    @Test
+    void rejectsEvidenceSampledAfterTheDeadline() throws Exception {
+        var probeThread = new AtomicReference<Thread>();
+        var started = new CountDownLatch(1);
+        var callerCalls = new AtomicLong();
+        LongSupplier clock = () -> {
+            if (Thread.currentThread() == probeThread.get()) {
+                return 600_000_000L;
+            }
+            if (callerCalls.getAndIncrement() == 0) {
+                return 0L;
+            }
+            try {
+                started.await();
+                probeThread.get().join();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 600_000_000L;
+        };
+        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
+            probeThread.set(Thread.currentThread());
+            started.countDown();
+            return sample("2", MOUNT);
+        }, clock);
+        assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+    }
+
+    @Test
+    void cancelledCallerSkipsTheProbe() {
+        var invoked = new AtomicBoolean();
+        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
+            invoked.set(true);
+            return sample("2", MOUNT);
+        });
+        try {
+            Thread.currentThread().interrupt();
+            assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+        } finally {
+            Thread.interrupted();
+        }
+        assertThat(invoked).isFalse();
     }
 
     @Test

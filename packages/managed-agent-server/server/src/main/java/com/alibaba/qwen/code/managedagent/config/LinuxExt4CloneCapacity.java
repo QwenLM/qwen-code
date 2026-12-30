@@ -15,6 +15,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 public final class LinuxExt4CloneCapacity implements CloneCapacity {
     public record Expected(Path root, long maxBytes, UUID boot, long mountNamespace, long mountId,
@@ -36,16 +37,24 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
     private static final System.Logger LOG = System.getLogger(LinuxExt4CloneCapacity.class.getName());
     private final Expected expected;
     private final Callable<Evidence> probe;
+    private final LongSupplier clock;
     private final Semaphore slots = new Semaphore(4);
+    private final AtomicLong lastSkip = new AtomicLong();
+    private final AtomicLong lastReject = new AtomicLong();
     private final AtomicLong lastFailure = new AtomicLong();
 
     public LinuxExt4CloneCapacity(Expected expected) {
-        this(expected, () -> inspect(expected));
+        this(expected, () -> inspect(expected), System::nanoTime);
     }
 
     LinuxExt4CloneCapacity(Expected expected, Callable<Evidence> probe) {
+        this(expected, probe, System::nanoTime);
+    }
+
+    LinuxExt4CloneCapacity(Expected expected, Callable<Evidence> probe, LongSupplier clock) {
         this.expected = expected;
         this.probe = probe;
+        this.clock = clock;
     }
 
     @Override
@@ -56,14 +65,14 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
         if (!creationRoot.equals(expected.root()) || maxBytes != expected.maxBytes()
                 || expected.sectors() <= 0 || expected.sectors() > maxBytes / 512
                 || Thread.currentThread().isInterrupted() || !slots.tryAcquire()) {
-            warn("Clone capacity check skipped: request mismatch, cancellation or saturation.", null);
+            warn(lastSkip, "Clone capacity check skipped: request mismatch, cancellation or saturation.", null);
             return false;
         }
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+        long deadline = clock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(500);
         var sampledAt = new AtomicLong(Long.MAX_VALUE);
         var task = new FutureTask<>(() -> {
             Evidence evidence = probe.call();
-            sampledAt.set(System.nanoTime());
+            sampledAt.set(clock.getAsLong());
             return evidence.matches(expected);
         });
         try {
@@ -80,27 +89,33 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
             return false;
         }
         try {
-            if (task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) && sampledAt.get() - deadline < 0
-                    && !Thread.currentThread().isInterrupted()) {
-                return true;
+            if (task.get(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS)) {
+                long sampled = sampledAt.get();
+                if (sampled - deadline < 0 && !Thread.currentThread().isInterrupted()) {
+                    return true;
+                }
+                warn(lastReject, sampled - deadline >= 0
+                        ? "Clone capacity denied: evidence was sampled after the deadline."
+                        : "Clone capacity denied: caller was cancelled after sampling.", null);
+            } else {
+                warn(lastReject, "Clone capacity denied: evidence does not match the pinned identity.", null);
             }
-            warn("Clone capacity evidence rejected.", null);
             return false;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return false;
         } catch (ExecutionException | TimeoutException unavailable) {
-            warn("Clone capacity probe failed.", unavailable);
+            warn(lastFailure, "Clone capacity probe failed.", unavailable);
             return false;
         } finally {
             task.cancel(true);
         }
     }
 
-    private void warn(String message, Throwable failure) {
+    private void warn(AtomicLong window, String message, Throwable failure) {
         long now = System.currentTimeMillis();
-        long last = lastFailure.get();
-        if (now - last >= TimeUnit.MINUTES.toMillis(1) && lastFailure.compareAndSet(last, now)) {
+        long last = window.get();
+        if (now - last >= TimeUnit.MINUTES.toMillis(1) && window.compareAndSet(last, now)) {
             if (failure == null) {
                 LOG.log(System.Logger.Level.WARNING, message);
             } else {
