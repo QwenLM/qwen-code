@@ -62,6 +62,7 @@ import {
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import {
+  canUseAutoReads,
   canUsePlanDefaultGrant,
   canUsePlanFullAccess,
 } from '../core/plan-execution-policy.js';
@@ -1098,15 +1099,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       : `Use skill: "${this.skillName}" with args: "${formatArgsForDescription(this.params.args)}"`;
   }
 
-  private usesAutoPolicy(): boolean {
-    return (
-      this.config.getApprovalMode?.() === ApprovalMode.AUTO ||
-      canUsePlanDefaultGrant(this.config, ToolNames.SKILL, ApprovalMode.AUTO)
-    );
-  }
-
   private canLoadInAuto(skill: SkillConfig): boolean {
-    if (!this.usesAutoPolicy() || this.params.args || skill.model) return false;
+    if (
+      !canUseAutoReads(this.config, ToolNames.SKILL) ||
+      this.params.args ||
+      skill.model
+    )
+      return false;
     if (skill.level === 'bundled')
       return skill.name !== 'review' && !isBundledAutofixPr(skill);
     if (skill.level === 'project' || !this.config.isTrustedFolder())
@@ -1127,11 +1126,15 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     );
   }
 
+  isReadOnlyForPlan(): boolean {
+    return this.textSkill !== undefined;
+  }
+
   override async getDefaultPermission(): Promise<PermissionDecision> {
     const headless = resolveInteractionMode(this.config) === 'headless';
     if (
       !headless &&
-      !this.usesAutoPolicy() &&
+      !canUseAutoReads(this.config, ToolNames.SKILL) &&
       !canUsePlanFullAccess(this.config, ToolNames.SKILL)
     ) {
       this.textSkill = undefined;
@@ -1140,21 +1143,30 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     const skill = await this.loadSkill().catch(() => null);
     // The user can change the policy while the skill loads. Pin the checked
     // content so execution cannot pick up new hooks or tool grants.
-    this.textSkill =
-      skill &&
-      isTextOnlySkill(skill) &&
-      (headless ||
-        canUsePlanFullAccess(this.config, ToolNames.SKILL) ||
-        this.canLoadInAuto(skill)) &&
-      !skillModelInvocationBlock(this.config, this.skillManager, skill)
-        ? structuredClone(skill)
-        : undefined;
-    return this.textSkill ? 'allow' : 'ask';
+    this.textSkill = undefined;
+    if (
+      !skill ||
+      !isTextOnlySkill(skill) ||
+      skillModelInvocationBlock(this.config, this.skillManager, skill)
+    )
+      return 'ask';
+    const direct =
+      headless ||
+      canUsePlanFullAccess(this.config, ToolNames.SKILL) ||
+      this.canLoadInAuto(skill);
+    const review =
+      canUsePlanDefaultGrant(this.config, ToolNames.SKILL, ApprovalMode.AUTO) &&
+      !(
+        skill.level === 'bundled' &&
+        (skill.name === 'review' || isBundledAutofixPr(skill))
+      );
+    if (direct || review) this.textSkill = structuredClone(skill);
+    return direct ? 'allow' : 'ask';
   }
 
   override async getConfirmationDetails(signal: AbortSignal) {
     const details = await super.getConfirmationDetails(signal);
-    const skill = await this.loadSkill().catch(() => null);
+    const skill = this.textSkill ?? (await this.loadSkill().catch(() => null));
     this.confirmedEffects = activeSkillEffects(skill, this.config);
     const { hooks, allowedTools } = this.confirmedEffects;
     if (details.type === 'info' && (hooks || allowedTools)) {

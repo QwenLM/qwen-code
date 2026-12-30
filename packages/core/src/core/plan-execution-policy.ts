@@ -22,7 +22,14 @@ export function canUsePlanFullAccess(
   return canUsePlanDefaultGrant(config, toolName, ApprovalMode.YOLO);
 }
 
-/** Only for calls eligible for a default grant before explicit rules run. */
+export function canUseAutoReads(config: Config, toolName: string): boolean {
+  return (
+    config.getApprovalMode?.() === ApprovalMode.AUTO ||
+    canUsePlanDefaultGrant(config, toolName, ApprovalMode.AUTO)
+  );
+}
+
+/** A selected policy never overrides host restrictions or explicit rules. */
 export function canUsePlanDefaultGrant(
   config: Config,
   toolName: string,

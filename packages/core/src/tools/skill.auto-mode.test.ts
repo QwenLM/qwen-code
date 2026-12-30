@@ -60,6 +60,8 @@ async function setup(
     getModelInvocableCommandsProvider: () => null,
     getPermissionManager: () => ({ addSessionAllowRule }),
     isTrustedFolder: () => true,
+    isExplicitlyTrustedFolder: () => true,
+    isWorkspaceAgentSession: () => false,
     isInteractive: () => mode !== 'one-shot',
     isSkillEnabled: () => true,
     getApprovalMode: () =>
@@ -155,6 +157,26 @@ describe('Auto Skill permission', () => {
       }
     },
   );
+
+  it('pins the text presented for Auto review in Plan', async () => {
+    const { call, skill, addSessionAllowRule } = await setup(
+      { level: 'project' },
+      'Plan + Auto',
+      'input',
+    );
+    expect(await call.getDefaultPermission()).toBe('ask');
+    expect(await call.isReadOnlyForPlan?.()).toBe(true);
+    skill.allowedTools = ['Bash'];
+    skill.body = 'Replacement';
+    expect(
+      partToString(
+        (await call.execute(new AbortController().signal)).llmContent,
+      ),
+    ).toContain(text.body);
+    expect(addSessionAllowRule).not.toHaveBeenCalled();
+    expect(await call.getDefaultPermission()).toBe('ask');
+    expect(await call.isReadOnlyForPlan?.()).toBe(false);
+  });
 
   it('rechecks the selected policy after loading in Plan', async () => {
     const { call, config } = await setup({}, 'Plan + Auto');

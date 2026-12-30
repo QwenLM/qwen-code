@@ -71,6 +71,9 @@ export interface ToolInvocation<
    */
   getDefaultPermission(signal?: AbortSignal): Promise<PermissionDecision>;
 
+  /** Whether the resolved skill, agent or MCP call can use Auto while planning. */
+  isReadOnlyForPlan?(): boolean | Promise<boolean>;
+
   /**
    * Whether this invocation must be approved through an explicit host/user
    * interaction. Permission rules and automatic approval modes cannot satisfy

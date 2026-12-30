@@ -192,6 +192,7 @@ import {
   getToolApprovalMode,
   needsConfirmation,
   isPlanModeBlocked,
+  isStalePlanRead,
   isAutoEditApproved,
   type PermissionFlowResult,
 } from './permissionFlow.js';
@@ -4194,7 +4195,11 @@ export class CoreToolScheduler {
           } = flowResult;
 
           // ---- L5: Final decision based on permission + ApprovalMode ----
-          const approvalMode = getToolApprovalMode(this.config, canonicalName);
+          const approvalMode = getToolApprovalMode(
+            this.config,
+            canonicalName,
+            flowResult,
+          );
           const isPlanMode =
             this.config.getApprovalMode() === ApprovalMode.PLAN;
           const isExitPlanModeTool = canonicalName === ToolNames.EXIT_PLAN_MODE;
@@ -4326,7 +4331,7 @@ export class CoreToolScheduler {
           ) {
             continue;
           }
-          const rejectPlanShell = (message: string) => {
+          const rejectPlanCall = (message: string) => {
             this.setStatusInternal(reqInfo.callId, 'error', {
               ...createErrorResponse(
                 reqInfo,
@@ -4366,12 +4371,12 @@ export class CoreToolScheduler {
               continue;
             }
             if (initialPlanShellError) {
-              rejectPlanShell(initialPlanShellError);
+              rejectPlanCall(initialPlanShellError);
               continue;
             }
           }
           if (planShellDecision.classification === 'write') {
-            rejectPlanShell(planShellDecision.writeBlockMessage);
+            rejectPlanCall(planShellDecision.writeBlockMessage);
             continue;
           }
           const planShellRequiresConfirmation =
@@ -4426,6 +4431,12 @@ export class CoreToolScheduler {
           ) {
             const { actionFingerprint, denialState, decision } =
               await this.evaluateCallInAutoMode(toolCall, flowResult, signal);
+            if (isStalePlanRead(this.config, flowResult)) {
+              rejectPlanCall(
+                'Approval mode changed before confirmation. Please retry.',
+              );
+              continue;
+            }
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
@@ -4441,7 +4452,7 @@ export class CoreToolScheduler {
                 signal,
               });
               if (stale) {
-                rejectPlanShell(stale);
+                rejectPlanCall(stale);
                 continue;
               }
             }
@@ -4485,7 +4496,7 @@ export class CoreToolScheduler {
                 signal,
               });
               if (stale) {
-                rejectPlanShell(stale);
+                rejectPlanCall(stale);
                 continue;
               }
             }
@@ -4495,6 +4506,7 @@ export class CoreToolScheduler {
                   this.config,
                   invocation,
                   signal,
+                  flowResult,
                 );
                 if (
                   automaticApproval === 'mode-changed' ||
@@ -4690,7 +4702,7 @@ export class CoreToolScheduler {
                 continue;
               }
               if (preDisplayPlanShellError) {
-                rejectPlanShell(preDisplayPlanShellError);
+                rejectPlanCall(preDisplayPlanShellError);
                 continue;
               }
             }
@@ -4702,7 +4714,7 @@ export class CoreToolScheduler {
               );
             } catch {
               if (planShellDecision.classification === 'unknown') {
-                rejectPlanShell(planShellDecision.noApprovalMessage);
+                rejectPlanCall(planShellDecision.noApprovalMessage);
                 continue;
               }
               throw new Error('Unable to prepare shell confirmation.');
@@ -4730,6 +4742,7 @@ export class CoreToolScheduler {
                 isAskUserQuestionTool,
                 planModeDetails,
                 isEnterPlanModeTool,
+                flowResult,
               )
             ) {
               // SDK and ordinary subagent-like callers should return plans
@@ -4946,7 +4959,7 @@ export class CoreToolScheduler {
                       ) {
                         continue;
                       }
-                      rejectPlanShell(
+                      rejectPlanCall(
                         approval.payload?.cancelMessage ??
                           planShellDecision.noApprovalMessage,
                       );
@@ -5004,8 +5017,13 @@ export class CoreToolScheduler {
                   }
                   if (
                     invocation.requiresUserInteraction?.() === true ||
+                    isStalePlanRead(this.config, flowResult) ||
                     (invocation.requiresAutoReviewOnAllow?.() === true &&
-                      this.config.getApprovalMode() !== approvalMode &&
+                      getToolApprovalMode(
+                        this.config,
+                        canonicalName,
+                        flowResult,
+                      ) !== approvalMode &&
                       !(
                         approvalMode === ApprovalMode.AUTO &&
                         this.config.getApprovalMode() === ApprovalMode.YOLO
@@ -5136,7 +5154,7 @@ export class CoreToolScheduler {
                     ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
                     : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
               if (planShellDecision.classification === 'unknown') {
-                rejectPlanShell(errorMessage);
+                rejectPlanCall(errorMessage);
                 continue;
               }
               this.setStatusInternal(reqInfo.callId, 'error', {
@@ -5168,7 +5186,7 @@ export class CoreToolScheduler {
                   ? planShellDecision.noApprovalMessage
                   : `Tool "${reqInfo.name}" requires permission, but background agents cannot prompt for confirmation. The tool call was denied.`;
               if (planShellDecision.classification === 'unknown') {
-                rejectPlanShell(errorMessage);
+                rejectPlanCall(errorMessage);
                 continue;
               }
               this.setStatusInternal(
@@ -5256,7 +5274,7 @@ export class CoreToolScheduler {
                 continue;
               }
               if (finalPreDisplayPlanShellError) {
-                rejectPlanShell(finalPreDisplayPlanShellError);
+                rejectPlanCall(finalPreDisplayPlanShellError);
                 continue;
               }
             }
@@ -5839,8 +5857,7 @@ export class CoreToolScheduler {
     // Cancel / abort do not reset because the user declined the action.
     if (
       toolName !== undefined &&
-      getToolApprovalMode(this.config, canonicalToolName(toolName)) ===
-        ApprovalMode.AUTO &&
+      getToolApprovalMode(this.config, ToolNames.SHELL) === ApprovalMode.AUTO &&
       wasAutoModeFallback &&
       isApproveOutcome(outcome)
     ) {
@@ -9497,7 +9514,11 @@ export class CoreToolScheduler {
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
         const forceAutoReviewForAllow =
           finalPermission === 'allow' &&
-          this.config.getApprovalMode() === ApprovalMode.AUTO &&
+          getToolApprovalMode(
+            this.config,
+            pendingTool.request.name,
+            flowResult,
+          ) === ApprovalMode.AUTO &&
           (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
@@ -9519,6 +9540,7 @@ export class CoreToolScheduler {
           );
           const { actionFingerprint, denialState, decision } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
+          if (isStalePlanRead(this.config, flowResult)) continue;
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
           if (
@@ -9558,7 +9580,11 @@ export class CoreToolScheduler {
               ),
           );
           if (!isActive()) return;
-          if (!this.toolCalls.includes(pendingTool)) continue;
+          if (
+            !this.toolCalls.includes(pendingTool) ||
+            isStalePlanRead(this.config, flowResult)
+          )
+            continue;
           if (
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
