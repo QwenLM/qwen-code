@@ -8,10 +8,34 @@ export const SWARM_COORDINATOR_NAME = 'coordinator' as const;
 export const SWARM_MAX_LIVE_WORKERS = 8;
 export const SWARM_MCP_SERVER_NAME = 'swarm' as const;
 export const SWARM_MEMBER_NAME_REGEX = /^[a-z0-9][a-z0-9-_]{0,23}$/;
+export const SWARM_REASONING_EFFORTS = [
+  'none',
+  'default',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
 
+export type SwarmReasoningEffort = (typeof SWARM_REASONING_EFFORTS)[number];
 export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor';
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 export type SwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
+export type SwarmBoardMessageType = 'post' | 'fact' | 'fail' | 'patch_summary';
+
+export interface SwarmOpenFailEntry {
+  seq: number;
+  agent: string;
+  scope?: string;
+  basis?: string;
+  text: string;
+}
+
+export interface SwarmActivateBudgetInput {
+  maxTokens?: number;
+  maxCostUsd?: number;
+}
 
 export interface SwarmMetadata {
   swarmId: string;
@@ -37,6 +61,7 @@ export interface SwarmMemberRecord {
   transcriptPath?: string;
   color?: string;
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspaceMode: SwarmWorkspaceMode;
   workspacePath: string;
   worktreePath?: string;
@@ -50,7 +75,6 @@ export interface SwarmMemberRecord {
   postsCount: number;
   lastPostSeq: number;
   lastReadSeq: number;
-  lastNudgedSeq: number;
   waitSince?: number;
   mentionsOnly?: boolean;
   createdAt: number;
@@ -65,6 +89,7 @@ export interface SwarmMemberStatusEntry {
   state: SwarmMemberState;
   addedBy?: string;
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspaceMode: SwarmWorkspaceMode;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -87,8 +112,23 @@ export interface SwarmBoardMessage {
   all: boolean;
   refs: number[];
   kind?: 'brief' | 'post' | 'system';
+  messageType?: SwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
   requestId?: string;
   waitingOn?: string[];
+  attachmentPath?: string;
+}
+
+export interface SwarmDirectMessageRecord {
+  seq: number;
+  ts: number;
+  from: string;
+  to: string;
+  text: string;
+  urgent?: boolean;
+  requestId?: string;
 }
 
 export type SwarmWorkItemStatus =
@@ -191,12 +231,14 @@ export type SwarmSnapshotResponse =
 
 export interface SwarmAddParams {
   name: string;
-  brief: string;
+  brief?: string;
   n?: number;
   tasks?: string[];
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspace?: SwarmWorkspaceMode;
   role?: Exclude<SwarmMemberRole, 'coordinator'>;
+  resume?: boolean;
 }
 
 export interface SwarmPostMessageParams {
@@ -204,12 +246,43 @@ export interface SwarmPostMessageParams {
   requestId?: string;
   waitingOn?: string[];
   kind?: 'brief' | 'post' | 'system';
+  messageType?: SwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
+}
+
+export interface SwarmSendDirectMessageParams {
+  to: string;
+  text: string;
+  requestId?: string;
+  urgent?: boolean;
+}
+
+export interface SwarmSearchBoardParams {
+  query: string;
+  topK?: number;
+  messageTypes?: SwarmBoardMessageType[];
+}
+
+export interface SwarmInspectWorkerDiffParams {
+  member: string;
+  paths?: string[];
+  maxChars?: number;
+}
+
+export interface SwarmApplyWorkerPatchParams {
+  member: string;
+  paths: string[];
 }
 
 export interface SwarmReadBoardParams {
   since?: number;
   limit?: number;
   seqs?: number[];
+  from?: string;
+  mentions?: string;
+  search?: string;
 }
 
 export interface SwarmWaitParams {
@@ -236,6 +309,7 @@ export interface SwarmActivateParams {
   title?: string;
   goal?: string;
   swarmId?: string;
+  budget?: SwarmActivateBudgetInput;
   budgetTokens?: number | null;
 }
 
