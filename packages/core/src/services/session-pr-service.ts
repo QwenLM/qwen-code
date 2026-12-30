@@ -1581,20 +1581,21 @@ export async function withSessionPrSidecarLock<T>(
 // predecessor must not block later mutations.
 const mutationQueue = new Map<string, Promise<unknown>>();
 
-function enqueuePrMutation<T>(
+async function enqueuePrMutation<T>(
   filePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const previous = mutationQueue.get(filePath) ?? Promise.resolve();
+  const key = await resolveSessionPrLockPath(filePath);
+  const previous = mutationQueue.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => withSessionPrSidecarLock(filePath, run));
-  mutationQueue.set(filePath, next);
+    .then(() => withSessionPrSidecarLock(key, run));
+  mutationQueue.set(key, next);
   // The cleanup chain must absorb `next`'s rejection too — a derived
   // finally/catch promise would otherwise reject unhandled whenever the
   // queued write fails, even though every caller awaits `next` itself.
   const cleanup = (): void => {
-    if (mutationQueue.get(filePath) === next) mutationQueue.delete(filePath);
+    if (mutationQueue.get(key) === next) mutationQueue.delete(key);
   };
   void next.then(cleanup, cleanup);
   return next;
@@ -2033,14 +2034,19 @@ export function updateSessionPrStates(
  * orphaned write) they are merged by PR number instead of wedging the pair
  * forever — no transition would ever reunite them otherwise.
  */
-export function moveSessionPrSidecar(
+export async function moveSessionPrSidecar(
   sourcePath: string,
   destinationPath: string,
   assertCanMutate?: () => void,
 ): Promise<void> {
   // An absent source has nothing to move: skip both locks — archive/restore
   // runs a move for EVERY session, and most never bound a PR.
-  if (!existsSync(sourcePath)) return Promise.resolve();
+  if (!existsSync(sourcePath)) return;
+  const [sourceLockPath, destinationLockPath] = await Promise.all([
+    resolveSessionPrLockPath(sourcePath),
+    resolveSessionPrLockPath(destinationPath),
+  ]);
+  if (sourceLockPath === destinationLockPath) return;
   return withSessionPrSidecarLocks(sourcePath, destinationPath, async () => {
     if (!existsSync(sourcePath)) return;
     await fs.mkdir(path.dirname(destinationPath), { recursive: true });
@@ -2067,7 +2073,9 @@ export function moveSessionPrSidecar(
   });
 }
 
-async function canonicalPrLockPath(filePath: string): Promise<string> {
+export async function resolveSessionPrLockPath(
+  filePath: string,
+): Promise<string> {
   const base = path.basename(filePath);
   const missing: string[] = [];
   let dir = path.dirname(filePath);
@@ -2076,7 +2084,7 @@ async function canonicalPrLockPath(filePath: string): Promise<string> {
       return path.join(await fs.realpath(dir), ...missing.reverse(), base);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT') return path.resolve(filePath);
+      if (code !== 'ENOENT') throw error;
       const parent = path.dirname(dir);
       if (parent === dir) return path.resolve(filePath);
       missing.push(path.basename(dir));
@@ -2089,8 +2097,7 @@ export async function withSessionPrSidecarLockQueued(
   filePath: string,
   run: () => Promise<void>,
 ): Promise<void> {
-  const lockPath = await canonicalPrLockPath(filePath);
-  return enqueuePrMutation(lockPath, run);
+  return enqueuePrMutation(filePath, run);
 }
 
 export async function withSessionPrSidecarLocks(
@@ -2100,8 +2107,8 @@ export async function withSessionPrSidecarLocks(
 ): Promise<void> {
   // Archive, restore and deletion must acquire the pair in the same order.
   const [aPath, bPath] = await Promise.all([
-    canonicalPrLockPath(a),
-    canonicalPrLockPath(b),
+    resolveSessionPrLockPath(a),
+    resolveSessionPrLockPath(b),
   ]);
   if (aPath === bPath) {
     return enqueuePrMutation(aPath, run);

@@ -39,6 +39,7 @@ import {
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
 import {
+  resolveSessionPrLockPath,
   withSessionPrSidecarLockQueued,
   withSessionPrSidecarLocks,
 } from './session-pr-service.js';
@@ -177,16 +178,43 @@ async function canCreateDirectory(dir: string): Promise<boolean> {
   }
 }
 
+function isUnusablePrPathError(code: string | undefined): boolean {
+  return (
+    code === 'ENOENT' ||
+    code === 'ENOTDIR' ||
+    code === 'ELOOP' ||
+    code === 'ENAMETOOLONG'
+  );
+}
+
+async function hasExistingPrEntry(file: string): Promise<boolean> {
+  for (const target of [file, `${file}.lock`]) {
+    try {
+      await fs.promises.lstat(target);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!isUnusablePrPathError(code)) throw error;
+    }
+  }
+  return false;
+}
+
 async function canHostLockPath(file: string): Promise<boolean> {
   try {
-    await fs.promises.lstat(`${file}.lock`);
-    return true;
+    const lockTarget = await resolveSessionPrLockPath(file);
+    try {
+      await fs.promises.lstat(`${lockTarget}.lock`);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return true;
+      if (!isUnusablePrPathError(code)) throw error;
+      return hasExistingPrEntry(file);
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return true;
-    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
-      return false;
-    }
+    if (isUnusablePrPathError(code)) return hasExistingPrEntry(file);
     throw error;
   }
 }

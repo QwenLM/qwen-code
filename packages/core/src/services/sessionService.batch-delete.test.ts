@@ -418,6 +418,8 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
       const aliased = path.join(aliasDir, `${id}.pr.json`);
       await upsertSessionPr(active, binding);
       try {
+        await moveSessionPrSidecar(active, aliased);
+        expect(await readSessionPrs(active)).toHaveLength(1);
         await withSessionPrSidecarLocks(active, aliased, async () => {
           expect(fsSync.existsSync(`${active}.lock`)).toBe(true);
           fsSync.unlinkSync(active);

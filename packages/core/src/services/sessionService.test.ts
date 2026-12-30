@@ -114,6 +114,7 @@ vi.mock('./session-archive-write-fence.js', () => ({
 vi.mock('./session-pr-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-pr-service.js')>()),
   moveSessionPrSidecar: vi.fn().mockResolvedValue(undefined),
+  resolveSessionPrLockPath: (file: string) => Promise.resolve(file),
   withSessionPrSidecarLocks: (
     _a: string,
     _b: string,
