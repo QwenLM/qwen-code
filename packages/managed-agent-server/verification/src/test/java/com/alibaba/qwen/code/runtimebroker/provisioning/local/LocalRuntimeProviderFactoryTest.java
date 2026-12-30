@@ -32,6 +32,30 @@ class LocalRuntimeProviderFactoryTest {
     }
 
     @Test
+    void validatesPhysicalPoolIdleLimitBeforeOpeningLocalState() {
+        var factory = new LocalRuntimeProviderFactory();
+        var settings = settings();
+        var broker = settings.getRuntimeBroker();
+        broker.setPhysicalWorkerPoolEnabled(true);
+        String key = "physical-worker-pool-max-idle";
+        for (String invalid : List.of("-1", "", "1.5", "2147483648")) {
+            broker.setProviderOptions(Map.of(key, invalid));
+            assertThatThrownBy(() -> factory.validate(settings))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining(key);
+        }
+        for (String valid : List.of("0", "1", "2147483647")) {
+            broker.setProviderOptions(Map.of(key, valid));
+            factory.validate(settings);
+        }
+        broker.setPhysicalWorkerPoolEnabled(false);
+        for (String ignored : List.of("-1", "invalid")) {
+            broker.setProviderOptions(Map.of(key, ignored));
+            factory.validate(settings);
+        }
+        assertThat(temporary.resolve("not-created")).doesNotExist();
+    }
+
+    @Test
     void validatesLocalWarmPoolSizeBounds() {
         var factory = new LocalRuntimeProviderFactory();
         for (int invalid : List.of(-1, LocalWarmWorkerPool.MAX_POOL_SIZE + 1)) {

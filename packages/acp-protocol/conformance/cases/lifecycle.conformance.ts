@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 import type { MethodName } from '../../src/child/contract.js';
@@ -23,6 +23,7 @@ import {
 } from '../../src/child/meta-keys.js';
 import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../../src/child/methods.js';
@@ -34,6 +35,7 @@ import initializeRequest from '../initialize-request.json' with { type: 'json' }
 import { directoryIdentityFromStat } from '../sandbox.js';
 
 const TEXT = expect.stringMatching(/./);
+const WAIT = { timeout: 30_000 };
 const OFFERED = initializeRequest._meta;
 
 // The answers that make the bridge use what it offered.
@@ -558,5 +560,36 @@ conformance.childToDaemonNotification(
         lists(kept)(params) &&
         !lists(closed)(params),
     );
+  },
+);
+
+conformance.daemonToChildRequest(
+  PREPARE_SHUTDOWN_EXT_METHOD,
+  async ({ daemon, project, act, take, restart }) => {
+    expect(await daemon.request(PREPARE_SHUTDOWN_EXT_METHOD, {})).toEqual({});
+    const next = await restart();
+    try {
+      // Without this the daemon would not send the request.
+      const { _meta } = await next.handshake;
+      expect(_meta?.[PREPARE_SHUTDOWN_EXT_METHOD]).toBe(1);
+
+      const sessionId = await next.newSession();
+      const pidFile = path.join(project, 'shell.pid');
+      const command = `echo $$ > '${pidFile}'; sleep 60`;
+      await take(sessionId, act('runInBackground', { command }));
+      const pid = await vi.waitFor(async () => {
+        const text = await readFile(pidFile, 'utf8');
+        expect(text).toMatch(/^\d+\n$/);
+        return Number(text);
+      }, WAIT);
+      await next.request(PREPARE_SHUTDOWN_EXT_METHOD, {});
+      await vi.waitFor(
+        () => expect(() => process.kill(pid, 0)).toThrow('ESRCH'),
+        WAIT,
+      );
+      await expect(next.newSession()).rejects.toBeDefined();
+    } finally {
+      await restart();
+    }
   },
 );

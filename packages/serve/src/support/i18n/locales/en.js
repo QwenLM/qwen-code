@@ -26,6 +26,8 @@ export default {
     'Auto mode could not classify consecutive actions. Review this action manually.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually.",
   'Media upload failed. No video generation request was sent.':
     'Media upload failed. No video generation request was sent.',
   'Video submission timed out.': 'Video submission timed out.',

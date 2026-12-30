@@ -24,6 +24,7 @@ import {
   HostedReasoningEffortUnsupportedError,
   isHostedReasoningEffortSupported,
   type HostedModelSelection,
+  type HostedReasoningSelection,
 } from './hosted-model-selection.js';
 export {
   applyHostedReasoningEffort,
@@ -56,7 +57,7 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -92,6 +93,7 @@ import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 import {
   HostedModelUnavailableError,
+  hostInstructionsSection,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
 import {
@@ -817,6 +819,8 @@ export async function runHostedHarnessTextTurn(input: {
   agentInstructions?: string;
   /** The user instructions the Session pinned; they precede the Workspace's. */
   userInstructions?: string;
+  /** The text the host set for this Turn; it is the last layer. */
+  hostInstructions?: string;
   extensionInstructions?: string;
   skills?: HostedSkillCatalog;
   textDeltas?: HostedHarnessTextDeltas;
@@ -963,7 +967,7 @@ async function runPreparedHostedHarnessTextTurn(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
-  requestedReasoningEffort?: ReasoningEffort,
+  requestedReasoningEffort?: HostedReasoningSelection,
   effectiveCatalogWindow?: number,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
@@ -972,6 +976,7 @@ async function runPreparedHostedHarnessTextTurn(
     input.excludedPromptIds,
   );
   let todoContext = await input.toolTurn?.todoInstructions?.();
+  const hostInstructions = hostInstructionsSection(input.hostInstructions);
   const contextWithInstructions = (context: string | undefined) =>
     [
       input.agentInstructions
@@ -985,6 +990,7 @@ async function runPreparedHostedHarnessTextTurn(
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       context,
+      hostInstructions,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1165,16 +1171,14 @@ async function runPreparedHostedHarnessTextTurn(
       ? undefined
       : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
-    if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(
-        config,
-        requestedReasoningEffort,
-        // The effort belongs to the origin model, whose pin is checked below.
-        origin
-          ? { reasoningEfforts: [requestedReasoningEffort] }
-          : catalogSelection,
-      );
-    }
+    applyHostedReasoningEffort(
+      config,
+      requestedReasoningEffort,
+      // The effort belongs to the origin model, whose pin is checked below.
+      origin
+        ? { ...catalogSelection, reasoningEfforts: [...REASONING_EFFORT_TIERS] }
+        : catalogSelection,
+    );
     if (origin) {
       const base = config.getContentGeneratorConfig();
       if (
@@ -2037,6 +2041,11 @@ async function runPreparedHostedHarnessTextTurn(
                   category: 'instructionFiles',
                   name: 'Workspace instructions',
                   text: input.workspaceContext?.read(),
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Additional instructions',
+                  text: hostInstructions,
                 },
                 {
                   category: 'skills',
