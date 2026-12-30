@@ -1028,7 +1028,10 @@ export interface DaemonSessionActions {
     options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
-    opts?: GetTasksActionOptions & { forceRefresh?: boolean },
+    opts?: GetTasksActionOptions & {
+      forceRefresh?: boolean;
+      isCurrent?: () => boolean;
+    },
   ): Promise<DaemonSessionWorkflowTasksStatus>;
   cancelTask(
     taskId: string,

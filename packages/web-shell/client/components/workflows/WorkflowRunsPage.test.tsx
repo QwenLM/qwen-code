@@ -89,6 +89,8 @@ afterEach(() => {
   connectionMock.supportedCommands.savedWorkflows = [];
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
+  actionsMock.controlWorkflowTask.mockReset();
+  actionsMock.cancelTask.mockReset();
   refreshCommandsMock.mockReset();
   runSavedWorkflowMock.mockReset();
   readSavedWorkflowMock.mockReset();
@@ -665,6 +667,169 @@ describe('WorkflowRunsPage', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ['retry', 'failed', 'Retry failed path'],
+    ['rerun', 'completed', 'Rerun all'],
+    ['pause', 'running', 'Pause'],
+    ['resume', 'paused', 'Resume'],
+    ['cancel', 'running', 'Stop'],
+    ['delete-history', 'completed', 'Delete saved run'],
+  ] as const)(
+    'ignores the pre-refresh poll shared by %s',
+    async (action, status, label) => {
+      vi.useFakeTimers();
+      try {
+        const session = createMockSession('session-1');
+        const addNotice = vi.fn((notice) => notice);
+        const { actions } = createActionsHarness({ session, addNotice });
+        const old = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+        const fresh = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+        const empty: DaemonSessionWorkflowTasksStatus = {
+          v: 1,
+          sessionId: 'session-1',
+          now: 1000,
+          tasks: [],
+        };
+        const task = workflowTask('original', 'old-review', {
+          status,
+          isHistorical: action === 'delete-history',
+        });
+        const get = vi
+          .fn<() => Promise<DaemonSessionWorkflowTasksStatus>>()
+          .mockResolvedValueOnce({ ...empty, tasks: [task] })
+          .mockReturnValueOnce(old.promise)
+          .mockReturnValueOnce(fresh.promise);
+        const cancel = vi.fn().mockResolvedValue({ cancelled: true });
+        Object.assign(session, { workflowTasks: get, cancelTask: cancel });
+        session.controlWorkflowTask.mockResolvedValue({
+          changed: true,
+          taskId: 'new',
+        });
+        actionsMock.controlWorkflowTask.mockImplementation(
+          actions.controlWorkflowTask,
+        );
+        actionsMock.cancelTask.mockImplementation(actions.cancelTask);
+        getWorkflowTasksMock.mockImplementation(actions.getWorkflowTasks);
+        refreshCommandsMock.mockResolvedValue(undefined);
+        const container = await mountPage();
+        const active = () =>
+          container.querySelector<HTMLElement>(
+            '[data-slot="tabs-content"][data-state="active"]',
+          )!;
+        const button = (text: string) =>
+          Array.from(active().querySelectorAll('button')).find(
+            (b) => b.textContent === text,
+          )!;
+        const running = status === 'running' || status === 'paused';
+        await selectTab(container, running ? 'Running' : 'History');
+        await act(async () =>
+          active()
+            .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+            .click(),
+        );
+        await act(async () => {
+          vi.advanceTimersByTime(3000);
+        });
+        expect(get).toHaveBeenCalledTimes(2);
+        await act(async () => button(label).click());
+        if (action === 'delete-history')
+          await act(async () => button('Confirm delete').click());
+        expect(getWorkflowTasksMock).toHaveBeenCalledTimes(4);
+        expect(get).toHaveBeenCalledTimes(2);
+        const started = action === 'retry' || action === 'rerun';
+        expect(workflowRunStartedMock).toHaveBeenCalledTimes(started ? 1 : 0);
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+            .click(),
+        );
+        expect(get).toHaveBeenCalledTimes(3);
+        await act(async () =>
+          fresh.resolve({
+            ...empty,
+            tasks: [workflowTask('new', 'new-review')],
+          }),
+        );
+        if (action === 'delete-history') await selectTab(container, 'Running');
+        expect(active().textContent).toContain('new-review');
+        await act(async () => {
+          if (action === 'pause') old.reject(new Error('stale read'));
+          else old.resolve(empty);
+        });
+        expect(container.textContent).toContain('Running1');
+        expect(active().textContent).toContain('new-review');
+        expect(container.textContent).not.toContain(
+          'Could not update the workflow',
+        );
+        expect(addNotice).not.toHaveBeenCalled();
+        if (action === 'cancel') {
+          expect(cancel).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            'workflow',
+            undefined,
+          );
+        } else {
+          expect(session.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            action,
+          );
+        }
+        if (running) {
+          await act(async () =>
+            active()
+              .querySelector<HTMLElement>(
+                '[aria-expanded="false"][role="button"]',
+              )!
+              .click(),
+          );
+          expect(button('Pause').disabled).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('uses the generation at read time when Retry itself finishes after refresh', async () => {
+    const retry = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.controlWorkflowTask.mockReturnValueOnce(retry.promise);
+    const snapshot: DaemonSessionWorkflowTasksStatus = {
+      v: 1,
+      sessionId: 'session-1',
+      now: 1000,
+      tasks: [workflowTask('original', 'original', { status: 'failed' })],
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Retry failed path',
+    )!;
+    await act(async () => button.click());
+    expect(button.disabled).toBe(true);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+        .click(),
+    );
+    expect(workflowRunStartedMock).not.toHaveBeenCalled();
+    getWorkflowTasksMock.mockResolvedValueOnce({
+      ...snapshot,
+      tasks: [workflowTask('new', 'after-retry')],
+    });
+    await act(async () => retry.resolve({ changed: true }));
+    expect(workflowRunStartedMock).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('Running1');
+    expect(
+      container.querySelector('[data-slot="tabs-content"][data-state="active"]')
+        ?.textContent,
+    ).toContain('after-retry');
   });
 
   it('replaces the visible run list after a manual refresh', async () => {

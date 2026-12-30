@@ -4589,6 +4589,7 @@ export function createDaemonSessionActions({
           'Get tasks timed out',
         );
       } catch (error) {
+        if (opts?.isCurrent?.() === false) throw error;
         if (
           error instanceof Error &&
           error.message === 'Daemon session is not connected'
