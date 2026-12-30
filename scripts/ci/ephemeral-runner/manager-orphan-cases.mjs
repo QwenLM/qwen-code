@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
 import { createManager } from './manager.mjs';
@@ -81,6 +82,12 @@ for (const status of ['online', undefined, null]) {
     assert.equal(f.calls.filter((c) => c.args[0] === 'rm').length, 2);
     const anchors = f.networkIds();
     assert.equal(anchors.length, 2);
+    assert.ok(
+      (await readdir(f.config.logDir)).some((name) =>
+        name.includes('-orphan-'),
+      ),
+      'container diagnostics are exported before removal',
+    );
 
     await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
     assert.deepEqual(f.networkIds(), anchors);
@@ -91,8 +98,60 @@ for (const status of ['online', undefined, null]) {
     await manager.start({ cleanupOnly: true });
     assert.deepEqual(f.runnerList(), []);
     assert.deepEqual(f.networkIds(), []);
+    assert.deepEqual(manager.cleanupStatus(), {});
   });
 }
+
+test('duplicate orphan identities create only one network anchor each', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer(labels);
+  f.addOrphanContainer(labels);
+  f.addOrphanContainer(otherLabels);
+  f.setRunner({ ...runner, status: 'online' });
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
+  assert.equal(f.networkIds().length, 2);
+});
+
+test('anchored cleanup fails when a container survives a successful rm', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer(labels);
+  f.addOrphanContainer(otherLabels);
+  f.setRunner({ ...runner, status: 'online' });
+  f.setKeepContainerAfterRemove(true);
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Container cleanup failed/);
+  assert.equal(f.networkIds().length, 2);
+});
+
+test('blocked orphan sweep keeps labelled networks as retry anchors', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer({
+    ...labels,
+    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+  });
+  const network = f.addForeignNetwork(labels);
+  f.setRunner(runner);
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(
+    manager.cycle(1),
+    /Orphaned resources carry no unambiguous/,
+  );
+  assert.deepEqual(f.networkIds(), [network]);
+});
+
+test('identity-less sweep refuses duplicate registration names before DELETE', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer(labels);
+  f.addOrphanContainer(otherLabels);
+  f.setRunner({ ...runner, status: 'offline' });
+  f.setExtraRunners([{ id: 78, name: runner.name }]);
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Ambiguous runner identity/);
+  assert.ok(
+    !f.calls.some((c) => c.program === 'gh' && c.args.includes('DELETE')),
+  );
+});
 
 test('a failed multi-identity runner list is a remote failure', async (t) => {
   const f = await managerFixture(t);

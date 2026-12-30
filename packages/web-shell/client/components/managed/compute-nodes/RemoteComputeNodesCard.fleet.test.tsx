@@ -1135,6 +1135,34 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(screen.getAllByText(/CPU usage: 90%/).length).toBeGreaterThan(0);
   });
 
+  it('hides the cleanup-failure line for a stopped runner', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: false,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 1,
+          budget: { cleanupFailed: true },
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'stopped',
+        },
+      },
+    };
+    const { container } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    expect(container.textContent).not.toContain('Cleanup incomplete');
+  });
+
   it('hides unsafe job text and exposes fallback, cleanup and slot-backoff diagnostics', () => {
     const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
       enabled: true,

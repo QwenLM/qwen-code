@@ -203,6 +203,56 @@ export async function runFleet(
   let lease;
   let pendingReport;
   let shutdownError;
+  let shutdownDeferred = false;
+  async function reportShutdownCleanup() {
+    if (!unresolved.pendingCleanup && !cleanupFailed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        controller.abort(new DOMException('request timeout', 'TimeoutError')),
+      requestTimeout,
+    );
+    try {
+      const response = await request(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${worker.deviceToken}`,
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: controller.signal,
+        body: encodeReport({
+          sampledAt: Date.now(),
+          resources: {
+            cpuCount: Math.max(1, os.availableParallelism()),
+            memoryBytes: Math.max(1, os.totalmem()),
+            freeDiskBytes: 0,
+            slots,
+            slotUsage: {
+              busy: 0,
+              idle: 0,
+              failed: 0,
+              unknown: slots,
+              draining: slots,
+            },
+            budget: {
+              ...unresolved,
+              ...(cleanupFailed && { cleanupFailed }),
+            },
+          },
+          runner: { repo, poolId, labels, state: 'draining' },
+        }),
+      });
+      if (!response?.ok)
+        console.error(
+          `fleet: shutdown cleanup report failed (HTTP ${response?.status})`,
+        );
+    } catch (error) {
+      console.error('fleet: shutdown cleanup report failed', error?.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -484,18 +534,22 @@ export async function runFleet(
       if (signal.aborted) manager.stop();
       try {
         await manager.start({ cleanupOnly: true });
+        unresolved = {};
+        cleanupFailed = false;
       } catch (error) {
         const currentCleanup = manager.cleanupStatus?.() ?? {};
         if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
-        if (error?.pending && !currentCleanup.cleanupIssue)
+        if (error?.pending && !currentCleanup.cleanupIssue) {
+          shutdownDeferred = true;
           console.error(
             'fleet: shutdown cleanup deferred; record retained',
             error?.message,
           );
-        else shutdownError = error;
+        } else shutdownError = error;
       }
     }
   }
+  if (shutdownDeferred) await reportShutdownCleanup();
   if (shutdownError) throw shutdownError;
 }
 

@@ -391,11 +391,10 @@ test('busy 422 releases local resources, persists bounded waits and rechecks bef
     await assert.rejects(restart(), { pending: true });
     assert.equal(requests().length, before);
     t.mock.timers.tick(1);
-    if (Date.now() < 1300000) {
-      await assert.rejects(restart(), { pending: true });
-      assert.equal(requests().length, before + 1);
-    }
+    await assert.rejects(restart(), { pending: true });
+    assert.equal(requests().length, before + 1);
   }
+  t.mock.timers.tick(60000);
   f.setRunner({ ...f.runnerList()[0], busy: false });
   const quota = {
     left: 2,
@@ -435,6 +434,78 @@ test('scope, exact pair and ambiguous names fail closed on restart', async (t) =
   f.setExtraRunners([{ id: 2, name: record.runnerName }]);
   await assert.rejects(restart(), /identity mismatch/);
   assert.equal(requests().filter((c) => c.args.includes('DELETE')).length, 1);
+});
+
+test('ambiguous exact runner matches reject before considering the recorded id', async (t) => {
+  const { f, path } = await setup(t);
+  await writeFile(
+    path,
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: f.config.poolId,
+      slot: 1,
+      name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      runnerName: 'ecs-qwen-trial-01-deadbeef',
+      uncertain: true,
+    }),
+  );
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-deadbeef',
+    status: 'offline',
+    busy: false,
+  });
+  f.setExtraRunners([
+    { id: 2, name: 'ecs-qwen-trial-01-deadbeef', status: 'offline' },
+  ]);
+  const deletes = () =>
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length;
+  const before = deletes();
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Ambiguous runner identity/);
+  assert.equal(deletes(), before);
+});
+
+test('DELETE 422 busy body defers even when the list reports not busy', async (t) => {
+  const f = await managerFixture(t);
+  const path = join(f.config.stateDir, 'slot-1.json');
+  await writeFile(
+    path,
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: f.config.poolId,
+      slot: 1,
+      name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      runnerName: 'ecs-qwen-trial-01-deadbeef',
+      runnerId: 1,
+      uncertain: false,
+    }),
+  );
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-deadbeef',
+    status: 'offline',
+    busy: false,
+  });
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2 422 Error\\n\\n{"message":"runner is currently running a job"}'
+exit 1\n`,
+    { mode: 0o755 },
+  );
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh' && args.includes('DELETE'))
+        return command('gh', [], { env: { PATH: f.config.stateDir } });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), { pending: true });
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  assert.ok(saved.deferred.attempts >= 1);
+  assert.deepEqual(manager.cleanupStatus(), { pendingCleanup: 1 });
 });
 
 test('fleet rotation retires a deferred slot only in its recorded predecessor repository', async (t) => {
@@ -544,6 +615,7 @@ test('shutdown during a pending settlement resolves without losing the record', 
   const f = await managerFixture(t);
   const shutdown = new AbortController();
   const log = [];
+  const bodies = [];
   t.mock.method(console, 'error', (...args) => log.push(args.join(' ')));
   let starts = 0;
   await runFleet(
@@ -567,7 +639,8 @@ test('shutdown during a pending settlement resolves without losing the record', 
         stop() {},
         cleanupStatus: () => ({ pendingCleanup: 1 }),
       }),
-      async request() {
+      async request(_, options) {
+        bodies.push(JSON.parse(options.body));
         return Response.json({ enabled: false });
       },
       async wait() {
@@ -576,6 +649,9 @@ test('shutdown during a pending settlement resolves without losing the record', 
     },
   );
   assert.equal(starts, 2);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies.at(-1).runner.state, 'draining');
+  assert.deepEqual(bodies.at(-1).resources.budget, { pendingCleanup: 1 });
   assert.ok(
     log.some((line) =>
       line.includes('shutdown cleanup deferred; record retained'),
