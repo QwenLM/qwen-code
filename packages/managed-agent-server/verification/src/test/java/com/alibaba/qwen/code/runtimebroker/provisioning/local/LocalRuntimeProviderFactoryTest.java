@@ -134,6 +134,7 @@ class LocalRuntimeProviderFactoryTest {
         broker.setProviderOptions(Map.of("private-rootfs", root.resolve("image").toString(),
                 "cgroup-root", "/sys/fs/cgroup/d30b1-test"));
         settings.getHarness().setWorkspaceFilesEnabled(true);
+        settings.getHarness().setWorkspaceChildAgentsEnabled(false);
         return settings;
     }
 
