@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   SWARM_COORDINATOR_NAME,
   SWARM_MAX_LIVE_WORKERS,
+  SWARM_REASONING_EFFORTS,
   type SwarmAddParams,
   type SwarmBoardMessage,
   type SwarmMemberRole,
@@ -15,6 +16,8 @@ import {
   type SwarmPlanPatch,
   type SwarmPostMessageParams,
   type SwarmReadBoardParams,
+  type SwarmReasoningEffort,
+  type SwarmSendDirectMessageParams,
   type SwarmWaitParams,
 } from './types.js';
 import { isPrototypeKey } from './swarm-store.js';
@@ -39,6 +42,8 @@ export interface SwarmMcpToolBackend {
     head: number;
     added: Array<{ name: string; sessionId?: string; worktreeBranch?: string }>;
     briefPosts: SwarmBoardMessage[];
+    failed?: Array<{ name: string; error: string }>;
+    resumed?: boolean;
   }>;
   getStatus(
     swarmId: string,
@@ -101,6 +106,18 @@ export interface SwarmMcpToolBackend {
     deduplicated: boolean;
     warnings?: string[];
   }>;
+  sendAgentDirectMessage(
+    swarmId: string,
+    callerName: string,
+    params: SwarmSendDirectMessageParams,
+  ): Promise<{
+    seq: number;
+    to: string;
+    delivered: boolean;
+    queued: boolean;
+    deduplicated: boolean;
+    warning?: string;
+  }>;
   readBoard(
     swarmId: string,
     callerName: string,
@@ -116,6 +133,8 @@ export interface SwarmMcpToolBackend {
     waitSince: number;
     mentionsOnly: boolean;
     messages: SwarmBoardMessage[];
+    digestMessages?: SwarmBoardMessage[];
+    omittedDigestCount?: number;
   }>;
   updatePlan(
     swarmId: string,
@@ -131,7 +150,7 @@ export interface SwarmMcpToolBackend {
 
 const SWARM_TOOL_DEF = {
   name: 'swarm',
-  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"branch", n, tasks, model), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
+  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s) or re-attach a stopped worker with resume: true, max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"branch", n, tasks, model, reasoning_effort), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -148,7 +167,7 @@ const SWARM_TOOL_DEF = {
       brief: {
         type: 'string',
         description:
-          'Public assignment brief for add (owned files, off-limits, done criteria).',
+          'Public assignment brief for add (owned files, off-limits, done criteria). Optional when resume is true.',
       },
       n: {
         type: 'integer',
@@ -166,6 +185,12 @@ const SWARM_TOOL_DEF = {
         type: 'string',
         description: 'Model ID to pin for add or switch to for model.',
       },
+      reasoning_effort: {
+        type: 'string',
+        enum: [...SWARM_REASONING_EFFORTS],
+        description:
+          'Optional reasoning effort tier for add (e.g. "high" for implementers/verifiers, "medium" for read-only scouts).',
+      },
       workspace: {
         type: 'string',
         enum: ['inherit', 'branch'],
@@ -176,6 +201,11 @@ const SWARM_TOOL_DEF = {
         type: 'string',
         enum: ['worker', 'verifier', 'monitor'],
         description: 'Optional worker role for add (default: worker).',
+      },
+      resume: {
+        type: 'boolean',
+        description:
+          'When true, re-attach a stopped worker by its existing roster name and sessionId instead of spawning a fresh worker.',
       },
       title: {
         type: 'string',
@@ -272,10 +302,36 @@ const POST_MESSAGE_TOOL_DEF = {
   },
 };
 
+const SEND_DIRECT_MESSAGE_TOOL_DEF = {
+  name: 'send_direct_message',
+  description:
+    'Send a private 1-on-1 direct message to a specific live Swarm peer (including "coordinator") without broadcasting to the public board. Use for focused review fixes, debugging back-and-forth, or private clarifications.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      to: {
+        type: 'string',
+        description:
+          'Target Swarm member name (e.g. "coordinator" or a worker roster name).',
+      },
+      text: {
+        type: 'string',
+        description: 'Private message body to send to the target member.',
+      },
+      request_id: {
+        type: 'string',
+        description: 'Optional idempotency key for retry-safe delivery.',
+      },
+    },
+    required: ['to', 'text'],
+    additionalProperties: false,
+  },
+};
+
 const READ_BOARD_TOOL_DEF = {
   name: 'read_board',
   description:
-    'Read messages from the shared Swarm message board in ascending seq order. Pass since to read only posts after your last seen seq, or seqs to read specific post numbers.',
+    'Read messages from the shared Swarm message board in ascending seq order. Pass since to read only posts after your last seen seq, seqs to read specific post numbers, or optional from/mentions/search filters.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -294,6 +350,21 @@ const READ_BOARD_TOOL_DEF = {
         type: 'array',
         items: { type: 'integer', minimum: 1 },
         description: 'Return only these exact post sequence numbers.',
+      },
+      from: {
+        type: 'string',
+        description:
+          'Optional filter: only return posts authored by this member name.',
+      },
+      mentions: {
+        type: 'string',
+        description:
+          'Optional filter: only return posts mentioning this member name (or "all" for @all broadcasts).',
+      },
+      search: {
+        type: 'string',
+        description:
+          'Optional filter: case-insensitive substring match against post text.',
       },
     },
     additionalProperties: false,
@@ -327,20 +398,67 @@ const SWARM_WAIT_TOOL_DEF = {
   },
 };
 
+export interface WakePostPartition {
+  fullPosts: SwarmBoardMessage[];
+  digestPosts: SwarmBoardMessage[];
+  omittedDigestCount: number;
+}
+
+const DIGEST_SNIPPET_MAX_CHARS = 80;
+
+function formatTargetsSuffix(m: SwarmBoardMessage): string {
+  return m.all
+    ? ' -> @all'
+    : m.mentions.length > 0
+      ? ` -> ${m.mentions.map((x) => `@${x}`).join(' ')}`
+      : '';
+}
+
 export function formatBoardMessages(
   messages: readonly SwarmBoardMessage[],
 ): string {
   if (messages.length === 0) return '(no matching posts)';
   return messages
-    .map((m) => {
-      const targets = m.all
-        ? ' -> @all'
-        : m.mentions.length > 0
-          ? ` -> ${m.mentions.map((x) => `@${x}`).join(' ')}`
-          : '';
-      return `#${m.seq} @${m.agent}${targets}:\n${m.text}`;
-    })
+    .map((m) => `#${m.seq} @${m.agent}${formatTargetsSuffix(m)}:\n${m.text}`)
     .join('\n\n');
+}
+
+export function formatDigestMessages(
+  digestPosts: readonly SwarmBoardMessage[],
+  omittedDigestCount = 0,
+): string {
+  const lines = digestPosts.map((m) => {
+    const singleLine = m.text.replace(/\s+/g, ' ').trim();
+    const snippet =
+      singleLine.length > DIGEST_SNIPPET_MAX_CHARS
+        ? `${singleLine.slice(0, DIGEST_SNIPPET_MAX_CHARS)}...`
+        : singleLine;
+    return `#${m.seq} @${m.agent}${formatTargetsSuffix(m)}: ${snippet}`;
+  });
+  if (omittedDigestCount > 0) {
+    lines.push(
+      `... and ${omittedDigestCount} older non-mention posts; call read_board(seqs) if needed`,
+    );
+  }
+  return lines.join('\n');
+}
+
+export function formatWakePartition(partition: WakePostPartition): string {
+  const hasDigest =
+    partition.digestPosts.length > 0 || partition.omittedDigestCount > 0;
+  if (!hasDigest) {
+    return formatBoardMessages(partition.fullPosts);
+  }
+  const sections: string[] = [];
+  if (partition.fullPosts.length > 0) {
+    sections.push(
+      `[Direct / Mentioned Messages]\n${formatBoardMessages(partition.fullPosts)}`,
+    );
+  }
+  sections.push(
+    `[Other Board Activity (digest only; call read_board(seqs) if relevant)]\n${formatDigestMessages(partition.digestPosts, partition.omittedDigestCount)}`,
+  );
+  return sections.join('\n\n');
 }
 
 function formatStatusLines(
@@ -402,12 +520,14 @@ export class SwarmMcpServer {
           SWARM_TOOL_DEF,
           SWARM_PLAN_TOOL_DEF,
           POST_MESSAGE_TOOL_DEF,
+          SEND_DIRECT_MESSAGE_TOOL_DEF,
           READ_BOARD_TOOL_DEF,
           SWARM_WAIT_TOOL_DEF,
         ]
       : [
           SWARM_TOOL_DEF,
           POST_MESSAGE_TOOL_DEF,
+          SEND_DIRECT_MESSAGE_TOOL_DEF,
           READ_BOARD_TOOL_DEF,
           SWARM_WAIT_TOOL_DEF,
         ];
@@ -495,6 +615,8 @@ export class SwarmMcpServer {
           return await this.handleSwarmPlanTool(args, context);
         case 'post_message':
           return await this.handlePostMessageTool(args, context);
+        case 'send_direct_message':
+          return await this.handleSendDirectMessageTool(args, context);
         case 'read_board':
           return await this.handleReadBoardTool(args, context);
         case 'swarm_wait':
@@ -524,8 +646,9 @@ export class SwarmMcpServer {
             `Invalid swarm member name "${trimmedName}". Reserved prototype key.`,
           );
         }
+        const resume = args['resume'] === true;
         const brief = typeof args['brief'] === 'string' ? args['brief'] : '';
-        if (!brief.trim()) {
+        if (!resume && !brief.trim()) {
           return toolError('`brief` is required for swarm action "add".');
         }
         if (args['fork'] !== undefined) {
@@ -540,12 +663,27 @@ export class SwarmMcpServer {
         ) {
           return toolError('Workspace must be "inherit" or "branch".');
         }
+        let reasoningEffort: SwarmReasoningEffort | undefined;
+        if (args['reasoning_effort'] !== undefined) {
+          if (
+            typeof args['reasoning_effort'] !== 'string' ||
+            !(SWARM_REASONING_EFFORTS as readonly string[]).includes(
+              args['reasoning_effort'],
+            )
+          ) {
+            return toolError(
+              `\`reasoning_effort\` must be one of: ${SWARM_REASONING_EFFORTS.join(', ')}.`,
+            );
+          }
+          reasoningEffort = args['reasoning_effort'] as SwarmReasoningEffort;
+        }
         const res = await this.backend.addWorkers(
           context.swarmId,
           context.memberName,
           {
             name: trimmedName,
-            brief,
+            ...(brief.trim() ? { brief } : {}),
+            ...(resume ? { resume: true } : {}),
             ...(typeof args['n'] === 'number' ? { n: args['n'] } : {}),
             ...(Array.isArray(args['tasks'])
               ? {
@@ -557,6 +695,7 @@ export class SwarmMcpServer {
             ...(typeof args['model'] === 'string'
               ? { model: args['model'] }
               : {}),
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
             ...(workspace !== undefined ? { workspace } : {}),
             ...(args['role'] === 'worker' ||
             args['role'] === 'verifier' ||
@@ -567,8 +706,16 @@ export class SwarmMcpServer {
         );
         const names = res.added.map((m) => m.name).join(', ');
         const seqs = res.briefPosts.map((p) => `#${p.seq}`).join(', ');
+        const verb = res.resumed
+          ? `Resumed worker ${names}`
+          : `Added ${res.added.length} worker(s): ${names}`;
+        const briefNote = seqs ? `brief ${seqs}, ` : '';
+        const failedNote =
+          res.failed && res.failed.length > 0
+            ? `\nFailed (${res.failed.length}): ${res.failed.map((f) => `${f.name} (${f.error})`).join('; ')}`
+            : '';
         return toolSuccess(
-          `Added ${res.added.length} worker(s): ${names} (brief ${seqs}, head #${res.head}, swarmId: ${res.swarmId}).`,
+          `${verb} (${briefNote}head #${res.head}, swarmId: ${res.swarmId}).${failedNote}`,
           {
             type: 'swarm_result',
             action: 'add',
@@ -770,6 +917,49 @@ export class SwarmMcpServer {
     return toolSuccess(lines.join('\n'));
   }
 
+  private async handleSendDirectMessageTool(
+    args: Record<string, unknown>,
+    context: SwarmMcpCallerContext,
+  ): Promise<unknown> {
+    const rawTo = typeof args['to'] === 'string' ? args['to'].trim() : '';
+    const to = rawTo.startsWith('@') ? rawTo.slice(1).trim() : rawTo;
+    if (!to) {
+      return toolError('`to` is required for send_direct_message.');
+    }
+    if (isPrototypeKey(to)) {
+      return toolError(
+        `Invalid swarm member name "${to}". Reserved prototype key.`,
+      );
+    }
+    if (to === context.memberName) {
+      return toolError('Cannot send a direct message to yourself.');
+    }
+    const text = typeof args['text'] === 'string' ? args['text'] : '';
+    if (!text.trim()) {
+      return toolError('`text` must be a non-empty string.');
+    }
+    const res = await this.backend.sendAgentDirectMessage(
+      context.swarmId,
+      context.memberName,
+      {
+        to,
+        text,
+        ...(typeof args['request_id'] === 'string' && args['request_id'].trim()
+          ? { requestId: args['request_id'].trim() }
+          : {}),
+      },
+    );
+    const status = res.deduplicated
+      ? 'deduplicated'
+      : res.delivered
+        ? 'delivered'
+        : 'queued for next turn';
+    const warningNote = res.warning ? `\nWarning: ${res.warning}` : '';
+    return toolSuccess(
+      `Direct message #${res.seq} to @${res.to} (${status}).${warningNote}`,
+    );
+  }
+
   private async handleReadBoardTool(
     args: Record<string, unknown>,
     context: SwarmMcpCallerContext,
@@ -787,6 +977,15 @@ export class SwarmMcpServer {
                   typeof s === 'number' && Number.isInteger(s),
               ),
             }
+          : {}),
+        ...(typeof args['from'] === 'string' && args['from'].trim()
+          ? { from: args['from'].trim() }
+          : {}),
+        ...(typeof args['mentions'] === 'string' && args['mentions'].trim()
+          ? { mentions: args['mentions'].trim() }
+          : {}),
+        ...(typeof args['search'] === 'string' && args['search'].trim()
+          ? { search: args['search'].trim() }
           : {}),
       },
     );
@@ -813,8 +1012,13 @@ export class SwarmMcpServer {
         : {}),
     });
     if (!res.parked && res.messages.length > 0) {
+      const formatted = formatWakePartition({
+        fullPosts: res.messages,
+        digestPosts: res.digestMessages ?? [],
+        omittedDigestCount: res.omittedDigestCount ?? 0,
+      });
       return toolSuccess(
-        `Qualifying board messages already arrived (head #${res.head}, waitSince #${res.waitSince}):\n\n${formatBoardMessages(res.messages)}`,
+        `Qualifying board messages already arrived (head #${res.head}, waitSince #${res.waitSince}):\n\n${formatted}`,
       );
     }
     const mode = res.mentionsOnly ? 'mentions-only' : 'all posts';

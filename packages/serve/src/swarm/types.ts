@@ -8,7 +8,17 @@ export const SWARM_COORDINATOR_NAME = 'coordinator' as const;
 export const SWARM_MAX_LIVE_WORKERS = 8;
 export const SWARM_MCP_SERVER_NAME = 'swarm' as const;
 export const SWARM_MEMBER_NAME_REGEX = /^[a-z0-9][a-z0-9-_]{0,23}$/;
+export const SWARM_REASONING_EFFORTS = [
+  'none',
+  'default',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
 
+export type SwarmReasoningEffort = (typeof SWARM_REASONING_EFFORTS)[number];
 export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor';
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 export type SwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
@@ -37,6 +47,7 @@ export interface SwarmMemberRecord {
   transcriptPath?: string;
   color?: string;
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspaceMode: SwarmWorkspaceMode;
   workspacePath: string;
   worktreePath?: string;
@@ -50,7 +61,6 @@ export interface SwarmMemberRecord {
   postsCount: number;
   lastPostSeq: number;
   lastReadSeq: number;
-  lastNudgedSeq: number;
   waitSince?: number;
   mentionsOnly?: boolean;
   createdAt: number;
@@ -65,6 +75,7 @@ export interface SwarmMemberStatusEntry {
   state: SwarmMemberState;
   addedBy?: string;
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspaceMode: SwarmWorkspaceMode;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -89,6 +100,16 @@ export interface SwarmBoardMessage {
   kind?: 'brief' | 'post' | 'system';
   requestId?: string;
   waitingOn?: string[];
+  attachmentPath?: string;
+}
+
+export interface SwarmDirectMessageRecord {
+  seq: number;
+  ts: number;
+  from: string;
+  to: string;
+  text: string;
+  requestId?: string;
 }
 
 export type SwarmWorkItemStatus =
@@ -190,12 +211,14 @@ export type SwarmSnapshotResponse =
 
 export interface SwarmAddParams {
   name: string;
-  brief: string;
+  brief?: string;
   n?: number;
   tasks?: string[];
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspace?: SwarmWorkspaceMode;
   role?: Exclude<SwarmMemberRole, 'coordinator'>;
+  resume?: boolean;
 }
 
 export interface SwarmPostMessageParams {
@@ -205,10 +228,19 @@ export interface SwarmPostMessageParams {
   kind?: 'brief' | 'post' | 'system';
 }
 
+export interface SwarmSendDirectMessageParams {
+  to: string;
+  text: string;
+  requestId?: string;
+}
+
 export interface SwarmReadBoardParams {
   since?: number;
   limit?: number;
   seqs?: number[];
+  from?: string;
+  mentions?: string;
+  search?: string;
 }
 
 export interface SwarmWaitParams {

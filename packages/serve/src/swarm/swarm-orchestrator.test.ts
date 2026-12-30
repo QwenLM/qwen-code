@@ -465,6 +465,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       'swarm',
       'swarm_plan',
       'post_message',
+      'send_direct_message',
       'read_board',
       'swarm_wait',
     ]);
@@ -554,6 +555,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(workerToolsResp.result.tools.map((t) => t.name)).toEqual([
       'swarm',
       'post_message',
+      'send_direct_message',
       'read_board',
       'swarm_wait',
     ]);

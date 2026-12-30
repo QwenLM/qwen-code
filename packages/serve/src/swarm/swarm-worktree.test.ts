@@ -276,4 +276,67 @@ describe('spawnSwarmWorker', () => {
     ).resolves.toBe('worker-throw-meta');
     expect(closeSession).not.toHaveBeenCalled();
   });
+
+  it('passes startupConfig without legacy modelServiceId when reasoningEffort is set', async () => {
+    const spawnOrAttach = vi.fn(async () => ({
+      sessionId: 'worker-effort-1',
+      modelApplied: true,
+    }));
+    const runtime = {
+      workspaceCwd: '/tmp/ws',
+      bridge: {
+        spawnOrAttach,
+        closeSession: vi.fn(async () => {}),
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      spawnSwarmWorker(
+        runtime,
+        noopOps,
+        {
+          parentSessionId: 'coord-1',
+          swarmId: 'swarm-abc',
+          model: 'anthropic/claude-sonnet-4',
+          reasoningEffort: 'high',
+        },
+        async () => {},
+      ),
+    ).resolves.toBe('worker-effort-1');
+
+    const callArg = (spawnOrAttach.mock.calls as unknown[][])[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(callArg['startupConfig']).toEqual({
+      modelServiceId: 'anthropic/claude-sonnet-4',
+      reasoningEffort: 'high',
+    });
+    expect(callArg['modelServiceId']).toBeUndefined();
+  });
+
+  it('rejects reasoningEffort when model is missing', async () => {
+    const spawnOrAttach = vi.fn();
+    const runtime = {
+      workspaceCwd: '/tmp/ws',
+      bridge: {
+        spawnOrAttach,
+        closeSession: vi.fn(async () => {}),
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      spawnSwarmWorker(
+        runtime,
+        noopOps,
+        {
+          parentSessionId: 'coord-1',
+          swarmId: 'swarm-abc',
+          reasoningEffort: 'high',
+        },
+        async () => {},
+      ),
+    ).rejects.toThrow('resolved modelServiceId');
+    expect(spawnOrAttach).not.toHaveBeenCalled();
+  });
 });

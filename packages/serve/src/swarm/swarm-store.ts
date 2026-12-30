@@ -15,6 +15,7 @@ import {
   SWARM_COORDINATOR_NAME,
   SWARM_MEMBER_NAME_REGEX,
   type SwarmBoardMessage,
+  type SwarmDirectMessageRecord,
   type SwarmMemberRecord,
   type SwarmMetadata,
   type SwarmPlanDocument,
@@ -22,6 +23,10 @@ import {
   type SwarmSnapshotResponse,
   type SwarmWorkItem,
 } from './types.js';
+
+export const SWARM_POST_WARN_CHARS = 1500;
+export const SWARM_POST_EXTERNALIZE_CHARS = 8000;
+export const SWARM_POST_SUMMARY_CHARS = 800;
 
 const SWARM_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SESSION_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -170,6 +175,16 @@ async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   await fs.rename(tmpPath, filePath);
 }
 
+async function atomicWriteText(
+  filePath: string,
+  content: string,
+): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  await fs.writeFile(tmpPath, content, 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
 async function readJsonOrNull<T>(filePath: string): Promise<T | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
@@ -194,7 +209,9 @@ export class SwarmStore {
   private readonly metaPath: string;
   private readonly rosterPath: string;
   private readonly boardPath: string;
+  private readonly dmPath: string;
   private readonly planPath: string;
+  private cachedHead: number | null = null;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -206,6 +223,7 @@ export class SwarmStore {
     this.metaPath = path.join(dir, 'meta.json');
     this.rosterPath = path.join(dir, 'roster.json');
     this.boardPath = path.join(dir, 'board.jsonl');
+    this.dmPath = path.join(dir, 'dm.jsonl');
     this.planPath = path.join(dir, 'plan.json');
   }
 
@@ -265,7 +283,6 @@ export class SwarmStore {
       postsCount: 0,
       lastPostSeq: 0,
       lastReadSeq: 0,
-      lastNudgedSeq: 0,
       lastDeliveredSeq: 0,
     };
     const initialPlan: SwarmPlanDocument = {
@@ -281,6 +298,7 @@ export class SwarmStore {
     await atomicWriteJson(store.rosterPath, [coordinator]);
     await atomicWriteJson(store.planPath, initialPlan);
     await fs.writeFile(store.boardPath, '', { flag: 'a' });
+    store.cachedHead = 0;
     return { store, meta };
   }
 
@@ -393,6 +411,17 @@ export class SwarmStore {
     });
   }
 
+  async getHead(): Promise<number> {
+    if (this.cachedHead !== null) return this.cachedHead;
+    return this.runSerialized(async () => {
+      if (this.cachedHead !== null) return this.cachedHead;
+      const { posts } = await this.readBoardFile();
+      const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+      this.cachedHead = head;
+      return head;
+    });
+  }
+
   async readBoard(): Promise<SwarmBoardMessage[]> {
     return (await this.readBoardFile()).posts;
   }
@@ -414,10 +443,14 @@ export class SwarmStore {
           // Ignore partial trailing line
         }
       }
+      const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+      this.cachedHead = Math.max(this.cachedHead ?? 0, head);
       return { posts, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT')
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        if (this.cachedHead === null) this.cachedHead = 0;
         return { posts: [], separator: '' };
+      }
       throw err;
     }
   }
@@ -432,6 +465,7 @@ export class SwarmStore {
     post: SwarmBoardMessage;
     head: number;
     deduplicated: boolean;
+    warnings?: string[];
   }> {
     return this.runSerialized(async () => {
       const { posts: existing, separator } = await this.readBoardFile();
@@ -442,17 +476,37 @@ export class SwarmStore {
         if (dup) {
           const head =
             existing.length > 0 ? existing[existing.length - 1]!.seq : 0;
+          this.cachedHead = head;
           return { post: dup, head, deduplicated: true };
         }
       }
       const nextSeq =
         existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 1;
       const { mentions, all, refs } = parseBoardMentions(input.text);
+      const warnings: string[] = [];
+      let storedText = input.text;
+      let attachmentPath: string | undefined;
+      if (input.text.length > SWARM_POST_EXTERNALIZE_CHARS) {
+        attachmentPath = path.join(
+          this.dir,
+          'attachments',
+          `post-${nextSeq}.txt`,
+        );
+        await atomicWriteText(attachmentPath, input.text);
+        storedText = `${input.text.slice(0, SWARM_POST_SUMMARY_CHARS)}\n[Full content (${input.text.length} chars) saved to ${attachmentPath}; read only if needed]`;
+        warnings.push(
+          `Post exceeded ${SWARM_POST_EXTERNALIZE_CHARS} chars (${input.text.length}); full content saved to ${attachmentPath}. Prefer concise summaries with file paths or #seq refs.`,
+        );
+      } else if (input.text.length > SWARM_POST_WARN_CHARS) {
+        warnings.push(
+          `Post is ${input.text.length} chars (recommended <= ${SWARM_POST_WARN_CHARS}); prefer concise summaries with file paths or #seq refs.`,
+        );
+      }
       const post: SwarmBoardMessage = {
         seq: nextSeq,
         ts: Date.now(),
         agent: input.agent,
-        text: input.text,
+        text: storedText,
         mentions,
         all,
         refs,
@@ -461,6 +515,7 @@ export class SwarmStore {
         ...(input.waitingOn && input.waitingOn.length > 0
           ? { waitingOn: [...input.waitingOn] }
           : {}),
+        ...(attachmentPath ? { attachmentPath } : {}),
       };
       await fs.mkdir(this.dir, { recursive: true });
       await fs.appendFile(
@@ -468,6 +523,7 @@ export class SwarmStore {
         `${separator}${JSON.stringify(post)}\n`,
         'utf8',
       );
+      this.cachedHead = nextSeq;
 
       const roster = await this.readRoster();
       const sender = roster.find((m) => m.name === input.agent);
@@ -478,7 +534,97 @@ export class SwarmStore {
         await atomicWriteJson(this.rosterPath, roster);
       }
 
-      return { post, head: nextSeq, deduplicated: false };
+      return {
+        post,
+        head: nextSeq,
+        deduplicated: false,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    });
+  }
+
+  private async readDirectMessageFile() {
+    try {
+      const raw = await fs.readFile(this.dmPath, 'utf8');
+      const messages: SwarmDirectMessageRecord[] = [];
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          messages.push(JSON.parse(trimmed) as SwarmDirectMessageRecord);
+        } catch {
+          // Ignore partial trailing line
+        }
+      }
+      return { messages, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { messages: [], separator: '' };
+      }
+      throw err;
+    }
+  }
+
+  async readDirectMessages(
+    memberName?: string,
+    since?: number,
+  ): Promise<SwarmDirectMessageRecord[]> {
+    const { messages } = await this.readDirectMessageFile();
+    return messages.filter((m) => {
+      if (
+        memberName !== undefined &&
+        m.to !== memberName &&
+        m.from !== memberName
+      ) {
+        return false;
+      }
+      if (since !== undefined && m.seq <= since) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async appendDirectMessage(input: {
+    from: string;
+    to: string;
+    text: string;
+    requestId?: string;
+  }): Promise<{
+    message: SwarmDirectMessageRecord;
+    head: number;
+    deduplicated: boolean;
+  }> {
+    return this.runSerialized(async () => {
+      const { messages: existing, separator } =
+        await this.readDirectMessageFile();
+      if (input.requestId) {
+        const dup = existing.find(
+          (m) => m.from === input.from && m.requestId === input.requestId,
+        );
+        if (dup) {
+          const head =
+            existing.length > 0 ? existing[existing.length - 1]!.seq : 0;
+          return { message: dup, head, deduplicated: true };
+        }
+      }
+      const nextSeq =
+        existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 1;
+      const message: SwarmDirectMessageRecord = {
+        seq: nextSeq,
+        ts: Date.now(),
+        from: input.from,
+        to: input.to,
+        text: input.text,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      };
+      await fs.mkdir(this.dir, { recursive: true });
+      await fs.appendFile(
+        this.dmPath,
+        `${separator}${JSON.stringify(message)}\n`,
+        'utf8',
+      );
+      return { message, head: nextSeq, deduplicated: false };
     });
   }
 
