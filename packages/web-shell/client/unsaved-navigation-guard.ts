@@ -8,13 +8,49 @@ type NavigationGuard = (proceed: () => void, cancel: () => void) => void;
 
 let activeGuard: NavigationGuard | null = null;
 let bypassDepth = 0;
+let guardRevision = 0;
+let guardStateEpoch = 0;
+const guardStateListeners = new Set<() => void>();
+
+export interface NavigationApproval {
+  readonly guard: NavigationGuard | null;
+  readonly revision: number;
+}
+
+function notifyGuardStateChange(): void {
+  guardStateEpoch += 1;
+  for (const listener of guardStateListeners) listener();
+}
+
+export function subscribeNavigationGuard(listener: () => void): () => void {
+  guardStateListeners.add(listener);
+  return () => {
+    guardStateListeners.delete(listener);
+  };
+}
+
+export function getNavigationGuardEpoch(): number {
+  return guardStateEpoch;
+}
+
+export function captureNavigationApproval(): NavigationApproval {
+  return { guard: activeGuard, revision: guardRevision };
+}
+
+export function invalidateNavigationApproval(): void {
+  guardRevision += 1;
+}
 
 export function registerUnsavedNavigationGuard(
   guard: NavigationGuard,
 ): () => void {
   activeGuard = guard;
+  notifyGuardStateChange();
   return () => {
-    if (activeGuard === guard) activeGuard = null;
+    if (activeGuard === guard) {
+      activeGuard = null;
+      notifyGuardStateChange();
+    }
   };
 }
 
@@ -86,6 +122,27 @@ export function runNavigationWithGuardAsync<T>(
     },
   );
   return completion;
+}
+
+function isNavigationApprovalCurrent(approval: NavigationApproval): boolean {
+  return approval.guard === activeGuard && approval.revision === guardRevision;
+}
+
+export function runWithNavigationApprovalAsync<T>(
+  approval: NavigationApproval,
+  proceed: () => T | Promise<T>,
+): Promise<T> {
+  if (!isNavigationApprovalCurrent(approval)) {
+    return runNavigationWithGuardAsync(proceed);
+  }
+  bypassDepth += 1;
+  try {
+    return Promise.resolve(proceed());
+  } catch (error) {
+    return Promise.reject(error);
+  } finally {
+    bypassDepth -= 1;
+  }
 }
 
 export function continueGuardedNavigation(proceed: () => void): void {

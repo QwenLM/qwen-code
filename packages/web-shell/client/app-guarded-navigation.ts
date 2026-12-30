@@ -6,16 +6,21 @@
 
 import { useCallback, type DependencyList } from 'react';
 import {
+  captureNavigationApproval,
   hasUnsavedNavigationGuard,
   runGuardedCreateSession,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
+  runWithNavigationApprovalAsync,
+  type NavigationApproval,
 } from './unsaved-navigation-guard';
 
 export {
+  captureNavigationApproval,
   hasUnsavedNavigationGuard,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
+  runWithNavigationApprovalAsync,
 };
 
 type PluginsTab = 'extensions' | 'mcp' | 'skills';
@@ -35,13 +40,17 @@ export function useGuardedCallback<Args extends unknown[]>(
 }
 
 export function useGuardedCallbackAsync<Args extends unknown[]>(
-  callback: (...args: Args) => Promise<void>,
+  callback: (approval: NavigationApproval, ...args: Args) => Promise<void>,
   deps: DependencyList,
 ): (...args: Args) => Promise<void> {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const guarded = useCallback(callback, deps);
   return useCallback(
-    (...args: Args) => runNavigationWithGuardAsync(() => guarded(...args)),
+    (...args: Args) =>
+      runNavigationWithGuardAsync(() => {
+        const approval = captureNavigationApproval();
+        return guarded(approval, ...args);
+      }),
     [guarded],
   );
 }

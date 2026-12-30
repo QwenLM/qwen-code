@@ -35,6 +35,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
+import { invalidateNavigationApproval } from '../../unsaved-navigation-guard';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription } from '../ui/alert';
 import {
@@ -237,6 +238,10 @@ export function SkillFilesEditor({
   useLayoutEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    invalidateNavigationApproval();
+  }, [draftContent]);
 
   const isBusy = saving || addingFile || deletingFile;
   useLayoutEffect(() => {

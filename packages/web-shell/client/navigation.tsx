@@ -13,11 +13,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
-import { runNavigationWithGuard } from './unsaved-navigation-guard';
+import {
+  getNavigationGuardEpoch,
+  runNavigationWithGuard,
+  subscribeNavigationGuard,
+} from './unsaved-navigation-guard';
 import { useOptionalWorkspaceRuntime } from './utils/workspace-context';
 import {
   buildNavigationUrl,
@@ -173,6 +178,10 @@ export function WebShellNavigationBoundary({
     onChange: NonNullable<WebShellProps['onSessionIdChange']>,
   ) => ReactNode;
 }) {
+  const guardEpoch = useSyncExternalStore(
+    subscribeNavigationGuard,
+    getNavigationGuardEpoch,
+  );
   const enabled = options !== undefined;
   const basePath = normalizeNavigationBasePath(options?.basePath);
   const daemonBaseUrl = useOptionalWorkspaceRuntime()?.baseUrl;
@@ -337,21 +346,23 @@ export function WebShellNavigationBoundary({
   useEffect(() => {
     if (!enabled) return;
     if (previousExternalKey.current !== externalKey) {
-      previousExternalKey.current = externalKey;
       if (
         JSON.stringify(sessionRoute(externalTarget)) ===
           JSON.stringify(sessionRoute(current.current.target)) &&
         (externalTarget.workspaceCwd === undefined ||
           externalTarget.workspaceCwd === current.current.target.workspaceCwd)
-      )
+      ) {
+        previousExternalKey.current = externalKey;
         return;
+      }
       const target = externalTarget;
       runNavigationWithGuard(() => {
+        previousExternalKey.current = externalKey;
         pendingSession.current = { sessionId: target.sessionId };
         commit(sessionRoute(target), target, 'replace');
       });
     }
-  }, [commit, enabled, externalKey, externalTarget]);
+  }, [commit, enabled, externalKey, externalTarget, guardEpoch]);
 
   const popStateHandlerRef = useRef<(event: PopStateEvent) => void>(
     () => undefined,

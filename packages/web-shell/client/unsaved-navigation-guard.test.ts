@@ -5,10 +5,12 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  captureNavigationApproval,
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
   runGuardedCreateSession,
   runNavigationWithGuardAsync,
+  runWithNavigationApprovalAsync,
 } from './unsaved-navigation-guard';
 describe('unsaved navigation guard', () => {
   it('returns the action promise directly when no guard is active', () => {
@@ -18,7 +20,11 @@ describe('unsaved navigation guard', () => {
     expect(runGuardedCreateSession(proceed)).toBe(pending);
   });
   it('keeps an async guarded action pending until navigation continues', async () => {
-    const proceed = vi.fn(async () => 'loaded');
+    const proceed = vi.fn(async () => {
+      const approval = captureNavigationApproval();
+      await Promise.resolve();
+      return runWithNavigationApprovalAsync(approval, () => 'loaded');
+    });
     const guarded: Array<() => void> = [];
     const unregister = registerUnsavedNavigationGuard((callback) => {
       guarded.push(callback);
@@ -34,6 +40,7 @@ describe('unsaved navigation guard', () => {
       continueGuardedNavigation(guarded[0]!);
       await expect(pending).resolves.toBe('loaded');
       expect(proceed).toHaveBeenCalledOnce();
+      expect(guarded).toHaveLength(1);
     } finally {
       unregister();
     }

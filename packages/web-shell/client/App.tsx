@@ -52,9 +52,10 @@ import {
   type WebShellSettingsRouteOptions,
 } from './navigation';
 import {
-  hasUnsavedNavigationGuard,
+  hasUnsavedNavigationGuard as hasUnsavedGuard,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
+  runWithNavigationApprovalAsync,
   useGuardedCallback,
   useGuardedCallbackAsync,
   useGuardedCreateSession,
@@ -9863,8 +9864,7 @@ export function App({
     (!managedMode &&
       canActOnPendingApproval &&
       transcriptSummary.rawPendingApproval !== null);
-  const preserveSkillsPanel =
-    approvalOverlayActive && hasUnsavedNavigationGuard();
+  const preserveSkillsPanel = approvalOverlayActive && hasUnsavedGuard();
   const panelCoveringChat = activePanel !== null && !preserveSkillsPanel;
   const floatingTodosState = useMemo(
     () => getFloatingTodos(toolActivityMessages),
@@ -20478,7 +20478,7 @@ export function App({
   }, [closeMobileDrawer, closePanel, returnToChat]);
 
   const handleSidebarBranchSession = useGuardedCallbackAsync(
-    async (sessionId: string, workspaceCwd: string) => {
+    async (branchApproval, sessionId: string, workspaceCwd: string) => {
       const current = connectionRef.current;
       if (
         workspaceContextActive &&
@@ -20520,7 +20520,7 @@ export function App({
               pushToast('warning', branch.sourceWarnings.join(' '));
             }
             try {
-              await runNavigationWithGuardAsync(async () => {
+              await runWithNavigationApprovalAsync(branchApproval, async () => {
                 showChat();
                 await loadSidebarSession(branch.sessionId, workspaceCwd);
               });
@@ -22010,7 +22010,7 @@ export function App({
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
   );
   const openAutofixPrWatch = useGuardedCallbackAsync(
-    async (entry: IndexedAutofixPrWatch) => {
+    async (openApproval, entry: IndexedAutofixPrWatch) => {
       const openSeq = sessionOpenInvocationRef.current;
       const startClient = workspaceClientRef.current;
       const taskLists = await Promise.all(
@@ -22033,37 +22033,39 @@ export function App({
       ) {
         return;
       }
-      closeMobileDrawer();
-      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
-      if (cronOwners.length === 1) {
-        showChat();
-        await loadSidebarSession(
-          cronOwners[0]!.sessionId,
-          cronOwners[0]!.cwd,
-        ).catch((error: unknown) => {
-          reportError(error, 'Failed to open session');
-        });
-        return;
-      }
-      if (cronOwners.length === 0) {
-        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
-          entry.watch,
-          entry.listRoot,
-          sharedAutofixPrWatches.lists,
-          autofixPrOperableWorkspaces,
-          autofixPrWatchesKey,
-        );
-        if (nativeOwnerCwd && entry.watch.session) {
+      await runWithNavigationApprovalAsync(openApproval, async () => {
+        closeMobileDrawer();
+        const cronOwners = findWatchCronOwners(taskLists, entry.watch);
+        if (cronOwners.length === 1) {
           showChat();
-          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
-            (error: unknown) => {
-              reportError(error, 'Failed to open session');
-            },
-          );
+          await loadSidebarSession(
+            cronOwners[0]!.sessionId,
+            cronOwners[0]!.cwd,
+          ).catch((error: unknown) => {
+            reportError(error, 'Failed to open session');
+          });
           return;
         }
-      }
-      openPrWatches(entry.watch.url);
+        if (cronOwners.length === 0) {
+          const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+            entry.watch,
+            entry.listRoot,
+            sharedAutofixPrWatches.lists,
+            autofixPrOperableWorkspaces,
+            autofixPrWatchesKey,
+          );
+          if (nativeOwnerCwd && entry.watch.session) {
+            showChat();
+            await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
+              (error: unknown) => {
+                reportError(error, 'Failed to open session');
+              },
+            );
+            return;
+          }
+        }
+        openPrWatches(entry.watch.url);
+      });
     },
     [
       autofixPrOperableWorkspaces,
@@ -22216,7 +22218,7 @@ export function App({
     ],
   );
   const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
-  const openCockpit = useCallback((): boolean => {
+  const expandWorkflowGraph = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
@@ -22267,7 +22269,6 @@ export function App({
     t,
   ]);
   const workflowCanvasEntryHandledRef = useRef(false);
-  const expandWorkflowGraph = openCockpit;
   useEffect(() => {
     if (mainView !== 'cockpit') {
       keepWorkflowDrawerClosedForCanvasRef.current = false;
@@ -25745,8 +25746,12 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
+  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
+    undefined,
+  );
   const openCustomSidebarPanel = useGuardedCallback(
-    (id: string) => {
+    (id: string, controlledId?: string) => {
+      if (controlledId) prevControlledCustomItemIdRef.current = controlledId;
       const key = toCustomSidebarPageKey(id);
       const currentNavigation = navigationRef.current;
       splitClassificationGenerationRef.current += 1;
@@ -25782,9 +25787,6 @@ export function App({
     [closeMobileDrawer, openCustomSidebarPanel],
   );
   const activeCustomPanelId = activeCustomPanel?.id ?? null;
-  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
-    undefined,
-  );
   useEffect(() => {
     if (activeCustomSidebarItemId === undefined) {
       prevControlledCustomItemIdRef.current = undefined;
@@ -25800,9 +25802,8 @@ export function App({
     }
     const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
     if (!targetItem?.renderContent) return;
-    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
     if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
-      openCustomSidebarPanel(targetItem.id);
+      openCustomSidebarPanel(targetItem.id, activeCustomSidebarItemId);
     }
   }, [
     activeCustomSidebarItemId,
