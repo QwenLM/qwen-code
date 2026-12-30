@@ -8,7 +8,9 @@ ToolGroup can print model instructions from content or fall back to titles conta
 
 ## Decision
 
-Share an identifier-only input and bounded one-line display summary in toolFormatting. Only consider string rawOutput from the display channel, not arbitrary content, failures or free-form parameters. Screen names and descriptions for provider and auth-scheme credentials before clipping. Bound valid names to 128 code points. Reject paths and Unicode-normalized argument echoes, including exact short echoes and compatibility forms. Portable HTML omits free-form Skill results because they are not certified for sharing. This trades detail for privacy; heuristics cannot certify arbitrary producer prose. Reuse the existing disclosure and localized argument/result sections for history and documents.
+Interactive and read-only history share an identifier and a bounded one-line summary from the display channel. Screen names and descriptions for provider and auth-scheme credentials after Unicode normalization and before clipping. Bound valid names to 128 code points. Reject paths and normalized argument echoes, including exact short echoes and compatibility forms. Preserve the original spelling for display. These checks can omit legitimate descriptions and cannot certify arbitrary producer prose.
+
+In document mode, including portable HTML, the SDK can derive a result preview from model instructions. Ignore Skill result previews and take only the `skill` row from the `key_value` input preview. Apply the same identifier checks. Never fall back to raw input, titles or content. This limits what the card renders and leaves the underlying records and export payload unchanged.
 
 ## Information density
 
@@ -16,4 +18,4 @@ ToolGroup keeps the status and name ahead of the summary. ToolChrome uses the av
 
 ## Acceptance and follow-up
 
-Test missing and malformed input, private text, long names and document mode. Replay fixtures in desktop and narrow Chromium and verify keyboard toggling. Activation semantics need separate producer evidence.
+Test missing and malformed input, private text and long names. Replay a command-backed Skill with different instructions and display text. Collapsed and expanded documents and portable HTML should show only the valid identifier. Read-only history should retain the display summary. Verify keyboard toggling and touch in desktop and narrow Chromium. Activation semantics need separate producer evidence.

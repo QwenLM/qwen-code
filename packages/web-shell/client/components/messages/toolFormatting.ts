@@ -1,9 +1,11 @@
 import type { ACPToolCall } from '../../adapters/types.js';
 import { isActiveToolStatus } from '../../adapters/toolClassification.js';
-import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
+import {
+  isAskUserQuestionToolName,
+  isSkillToolName,
+} from '../../constants/toolNames.js';
 
-export { isAskUserQuestionToolName } from '../../constants/toolNames.js';
-export { isActiveToolStatus };
+export { isActiveToolStatus, isAskUserQuestionToolName, isSkillToolName };
 
 /**
  * Internal-tool-name → display-name lookup. This is a standalone copy of
@@ -539,7 +541,7 @@ export function getToolDescription(
     // Mirror SKILL_NAME_PATTERN in core/src/skills/types.ts without importing core.
     return typeof name === 'string' &&
       /^[\p{L}\p{N}_:.-]+$/u.test(name) &&
-      !SKILL_CREDENTIAL.test(name)
+      !SKILL_CREDENTIAL.test(name.normalize('NFKC'))
       ? truncateText(name, 128)
       : '';
   }
@@ -800,29 +802,37 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
-// Screen the provider families in daemon-status-export before clipping either field.
+// Also screen short sk-/AIza values and single JWT segments before clipping.
 const SKILL_CREDENTIAL =
   /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/i;
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
-function normalizeSkillText(text: string) {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFKC');
+function foldSkillEcho(text: string) {
+  return text
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .replaceAll('i\u0307', 'i');
 }
 
 // ACP rawOutput carries resultDisplay, not a guarantee of shareability.
 // Never fall back to model content or include free-form output in portable HTML.
 function skillDisplay(tool: ACPToolCall): string {
   if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return '';
-  const text = tool.rawOutput;
+  const raw = tool.rawOutput;
   if (
     tool.status !== 'completed' ||
     tool.wasCancelled ||
-    typeof text !== 'string' ||
-    text.length > 1024 ||
+    typeof raw !== 'string' ||
+    raw.length > 1024
+  )
+    return '';
+  const text = raw.normalize('NFKC');
+  if (
     SKILL_CREDENTIAL.test(text) ||
     // Even when replay omits args, quoted output may contain a truncated query.
-    /["“‘]/.test(text) ||
+    /["“‘]|(?:^|\s)['’][^'’]+['’]/u.test(text) ||
     // Keep inline so the portable-HTML build can prune the whole guard.
     /password|passwd|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
@@ -832,15 +842,15 @@ function skillDisplay(tool: ACPToolCall): string {
   for (const match of text.matchAll(
     /\b(?:basic|ntlm|negotiate)\s+([A-Za-z0-9._~+/=-]{4,})/gi,
   )) {
-    if (/[\dA-Z+/=]/.test(match[1])) return '';
+    if (match[1].length >= 20 || /[\dA-Z+/=]/.test(match[1])) return '';
   }
   if (/\bdigest\s+(?:username|uri|realm|nonce|response)\b/i.test(text)) {
     return '';
   }
-  const normalized = normalizeSkillText(text);
+  const normalized = foldSkillEcho(text);
   for (const value of [tool.args?.args, tool.args?.query]) {
     if (typeof value !== 'string') continue;
-    const needle = normalizeSkillText(value);
+    const needle = foldSkillEcho(value.normalize('NFKC'));
     if (!needle) continue;
     if (
       normalized === needle ||
@@ -848,7 +858,7 @@ function skillDisplay(tool: ACPToolCall): string {
     )
       return '';
   }
-  const preview = truncateText(text.trim(), 64);
+  const preview = truncateText(raw.trim(), 64);
   return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’—–…-]+$/u.test(preview)
     ? preview
     : '';
@@ -1152,10 +1162,6 @@ export function isShellToolName(name: string): boolean {
     normalized === 'shell' ||
     normalized === 'execute_command'
   );
-}
-
-export function isSkillToolName(name: string): boolean {
-  return name.toLowerCase() === 'skill';
 }
 
 export function toolContainsCallId(

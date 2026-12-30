@@ -12,7 +12,10 @@ import {
   splitInsightSegments,
   type ParsedInsight,
 } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
-import { isAskUserQuestionToolName } from '../constants/toolNames.js';
+import {
+  isAskUserQuestionToolName,
+  isSkillToolName,
+} from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,
   parseDaemonBackgroundTurn,
@@ -1705,6 +1708,11 @@ export function transcriptBlocksToDaemonMessages(
   }
 
   for (const tool of toolsByCallId.values()) {
+    // Skill previews can carry model instructions. Clear them after merging
+    // late tool names and output chunks so earlier text cannot reappear.
+    if (safeToolProjection && isSkillToolName(tool.toolName)) {
+      tool.rawOutput = undefined;
+    }
     const permissionInfo = permissionToolInfoByCallId.get(tool.callId);
     if (tool.titleIsMachine === undefined && permissionInfo?.title) {
       tool.title = permissionInfo.title;
@@ -2094,7 +2102,10 @@ export function daemonToolBlockToToolCall(
       'in_progress',
     kind: inferToolKind(block.toolName, block.toolKind),
     rawOutput,
-    args: getToolArgs(block, safeToolProjection),
+    args:
+      safeToolProjection && isSkillToolName(toolName)
+        ? skillPreviewArgs(block.preview)
+        : getToolArgs(block, safeToolProjection),
     executionMode: isTaskExecutionMode(executionMode)
       ? executionMode
       : undefined,
@@ -2112,6 +2123,12 @@ export function daemonToolBlockToToolCall(
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],
   };
+}
+
+function skillPreviewArgs(preview: DaemonToolTranscriptBlock['preview']) {
+  if (preview?.kind !== 'key_value') return undefined;
+  const skill = preview.rows.find((row) => row.label === 'skill')?.value;
+  return skill ? { skill } : undefined;
 }
 
 function getToolArgs(

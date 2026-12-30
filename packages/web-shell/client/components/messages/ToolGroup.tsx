@@ -1936,18 +1936,15 @@ export const ToolLine = memo(function ToolLine({
     tool.status === 'failed' && !skill
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
       : undefined;
-  const baseResult =
-    quotaDisplay ??
-    planSubSessionResult(tool, t, !expanded) ??
-    (documentDetail
-      ? (extractText(tool) ?? getToolResultSummary(tool))
-      : getToolResultSummary(tool));
   const result = skill
     ? ''
     : (quotaDisplay ??
       (autofixText?.result && !documentDetail
         ? autofixText.result
-        : baseResult));
+        : undefined) ??
+      planSubSessionResult(tool, t, !expanded) ??
+      (documentDetail ? extractText(tool) : undefined) ??
+      getToolResultSummary(tool));
   const summaryShell = isShellToolName(tool.toolName);
   const autofixDescription = autofixText
     ? [

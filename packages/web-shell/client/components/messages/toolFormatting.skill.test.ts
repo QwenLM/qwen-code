@@ -46,6 +46,7 @@ it.each([
 
 it.each([
   'password reset',
+  'ｐａｓｓｗｏｒｄ: hunter2',
   'secret value',
   'token value',
   'Bearer abc',
@@ -54,6 +55,9 @@ it.each([
   'Basic YWRtaW46c2VjcmV0',
   'Calls the API with Basic YWRtaW46c2VjcmV0',
   'Basic dXNlcjpwYXNz',
+  'Basic abcd1234',
+  'Basic ' + 'a'.repeat(20),
+  'Ｂａｓｉｃ ｄＸＮｌｃｊｐｗＹＸＮｚ',
   'NTLM TlRMTVNTUAAB',
   'Use NTLM TlRMTVNTUAABAAAA',
   'Negotiate YIIF...',
@@ -90,10 +94,23 @@ it.each([
   'Basic usage of the tool',
   'digest algorithm notes',
   'Use sk- as the prefix',
+  'Ｒｅｖｉｅｗ changes',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
 });
+
+it.each(["'private query'", '’private query’'])(
+  'omits quoted queries when replay has no input (%s)',
+  (quote) => {
+    expect(
+      getToolResultSummary({
+        ...call,
+        rawOutput: `No skills matched ${quote}`,
+      }),
+    ).toBe('');
+  },
+);
 
 it.each(['"', '“', '‘'])(
   'omits a quoted query beyond the preview window (%s)',
@@ -133,6 +150,7 @@ it('screens compatibility-form echoes', () => {
   for (const [query, rawOutput] of [
     ['Cafe', 'Ｃａｆｅ'],
     ['office', 'oﬃce'],
+    ['FİNANCE report', 'finance report'],
   ]) {
     expect(getToolResultSummary({ ...call, args: { query }, rawOutput })).toBe(
       '',
@@ -193,7 +211,7 @@ it('matches core identifiers and bounds display rather than rejecting long names
   ])
     expect(name(value)).toBe(value);
   expect(name('a'.repeat(129))).toBe('a'.repeat(128) + '...');
-  for (const value of [undefined, 42, '../private', 'sk-test'])
+  for (const value of [undefined, 42, '../private', 'sk-test', 'ｓｋ-test'])
     expect(name(value)).toBe('');
 });
 

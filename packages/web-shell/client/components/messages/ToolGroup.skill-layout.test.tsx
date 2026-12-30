@@ -134,12 +134,12 @@ it('renders argument-only and empty Skill cards with only visible sections', () 
 });
 
 it.each([
-  ['pending', false],
-  ['failed', false],
-  ['in_progress', true],
+  ['pending', false, 'Waiting for output…'],
+  ['failed', false, '—'],
+  ['in_progress', true, 'Cancelled'],
 ])(
   'keeps a single feedback section for empty %s/cancelled Skill',
-  (status, cancelled) => {
+  (status, cancelled, feedback) => {
     renderSkill(
       <ToolLine
         tool={skill({
@@ -153,7 +153,7 @@ it.each([
       (container) => {
         const sections = Array.from(container.querySelectorAll('section'));
         expect(sections).toHaveLength(1);
-        expect(sections[0]?.textContent).toContain('Result');
+        expect(sections[0]?.textContent).toBe(`Result${feedback}`);
       },
     );
   },
