@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { DaemonChannelEventsQuery } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import type {
@@ -85,6 +85,14 @@ export function useDaemonChannelEvents(
     activityLimit ?? '',
   ].join('\u0000');
 
+  const activityCacheRef = useRef<
+    | {
+        key: string;
+        activity: DaemonChannelEventList['events'];
+      }
+    | undefined
+  >(undefined);
+
   const load = useCallback(async (): Promise<ChannelEventsSnapshot> => {
     if (!workspaceCwd) {
       throw new Error('Channel events require a workspace.');
@@ -99,20 +107,34 @@ export function useDaemonChannelEvents(
         ? workspaceClient.workspaceChannelEvents(request)
         : actions.listChannelEvents(request);
     const list = await read(query);
+    const nonTask = list.events.filter((event) => event.type !== 'task');
     if (
       activityLimit &&
       list.truncated &&
       types?.includes('task') &&
-      list.events.some((event) => event.type === 'task') &&
-      list.events.filter((event) => event.type !== 'task').length <
-        activityLimit
+      nonTask.length < list.events.length &&
+      nonTask.length < activityLimit
     ) {
+      // Reuse the restored history while the non-task portion of the shared
+      // list is unchanged, even if task activity keeps adding rows every poll.
+      const signature = `${queryKey}\u0000${nonTask
+        .map(
+          (event) =>
+            `${event.at}\u0000${event.channel}\u0000${event.type}\u0000${event.outcome}\u0000${event.sessionId ?? ''}`,
+        )
+        .join('\n')}`;
+      const cached = activityCacheRef.current;
+      if (cached?.key === signature) {
+        return { queryKey, list, activity: cached.activity };
+      }
       const activity = await read({
         ...query,
         types: types.filter((type) => type !== 'task'),
         limit: activityLimit,
       }).catch(() => undefined);
-      return { queryKey, list, activity: activity?.events ?? null };
+      if (!activity) return { queryKey, list, activity: null };
+      activityCacheRef.current = { key: signature, activity: activity.events };
+      return { queryKey, list, activity: activity.events };
     }
     return { queryKey, list };
   }, [

@@ -9,6 +9,8 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    'No trusted workspace is available. Register or trust a workspace to view its Channel journal.',
   'channels.session.recent': 'Recent session',
   'channels.session.logs': 'Channel logs',
   'channels.tabs.sections': 'Channel sections',
@@ -21,6 +23,8 @@ export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
     `View activity logs for ${v?.['name'] ?? 'Channel'}`,
 };
 export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    '信頼できるワークスペースがありません。チャンネルログを表示するには、ワークスペースを登録または信頼してください。',
   'channels.session.recent': '最近のセッション',
   'channels.session.logs': 'チャンネルログ',
   'channels.tabs.sections': 'チャンネルセクション',
@@ -34,6 +38,8 @@ export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    '没有可信工作区。请先登记或信任一个工作区，再查看其频道日志。',
   'channels.session.recent': '最近关联会话',
   'channels.session.logs': '频道日志',
   'channels.tabs.sections': '频道分区',
@@ -47,6 +53,8 @@ export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    '沒有可信工作區。請先登記或信任一個工作區，再檢視其頻道日誌。',
   'channels.session.recent': '最近關聯工作階段',
   'channels.session.logs': '頻道日誌',
   'channels.tabs.sections': '頻道分區',
@@ -60,6 +68,8 @@ export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    'Нет доверенной рабочей области. Зарегистрируйте или доверьте рабочую область, чтобы открыть журнал канала.',
   'channels.session.recent': 'Недавний сеанс',
   'channels.session.logs': 'Журнал канала',
   'channels.tabs.sections': 'Разделы каналов',
@@ -74,6 +84,8 @@ export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_AR: Record<string, MessageEntry> = {
+  'channels.workspace.noneAvailable':
+    'لا توجد مساحة عمل موثوقة متاحة. سجّل مساحة عمل أو وثّقها لعرض سجل القناة.',
   'channels.session.recent': 'جلسة حديثة',
   'channels.session.logs': 'سجلات القناة',
   'channels.tabs.sections': 'أقسام القنوات',

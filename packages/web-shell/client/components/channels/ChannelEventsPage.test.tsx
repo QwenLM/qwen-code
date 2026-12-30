@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +28,8 @@ const {
   eventsMock,
   useChannelsMock,
   channelsState,
+  channelsErrorState,
+  reloadChannelsMock,
   workspaceState,
 } = vi.hoisted(() => ({
   eventsState: {
@@ -52,6 +54,8 @@ const {
   channelsState: {
     current: {} as Record<string, { config?: Record<string, unknown> }>,
   },
+  channelsErrorState: { current: undefined as Error | undefined },
+  reloadChannelsMock: vi.fn(),
   workspaceState: {
     current: {
       workspaceCwd: '/workspace/demo',
@@ -79,7 +83,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     useChannelsMock(options);
     return {
       channels: channelsState.current,
-      reload: vi.fn(),
+      error: channelsErrorState.current,
+      reload: reloadChannelsMock,
     };
   },
   useWorkspace: () => workspaceState.current,
@@ -105,6 +110,8 @@ beforeEach(() => {
   };
   eventsMock.mockClear();
   useChannelsMock.mockClear();
+  reloadChannelsMock.mockClear();
+  channelsErrorState.current = undefined;
   channelsState.current = { bot: {}, 'ci-reporter': {} };
   workspaceState.current.capabilities.features = ['channel_management'];
   workspaceState.current.capabilities.workspaces = undefined;
@@ -121,17 +128,26 @@ afterEach(() => {
 const { ChannelSessionNavigation } = await import('./ChannelSessionNavigation');
 const openSession = vi.fn();
 
-async function renderPage(language: 'en' | 'zh-CN' = 'en') {
+async function renderPage(
+  language: 'en' | 'zh-CN' = 'en',
+  props: Partial<ComponentProps<typeof ChannelEventsPage>> = {},
+) {
+  const workspaces = [
+    ...new Set([
+      ...(workspaceState.current.capabilities.workspaces ?? []).map(
+        (entry) => entry.cwd,
+      ),
+      '/workspace/demo',
+      '/work/other',
+    ]),
+  ];
   await act(async () => {
     root.render(
       <I18nProvider language={language}>
         <ChannelSessionNavigation.Provider
-          value={{
-            workspaces: ['/workspace/demo', '/work/other'],
-            open: openSession,
-          }}
+          value={{ workspaces, open: openSession }}
         >
-          <ChannelEventsPage onClose={vi.fn()} />
+          <ChannelEventsPage onClose={vi.fn()} {...props} />
         </ChannelSessionNavigation.Provider>
       </I18nProvider>,
     );
@@ -639,7 +655,7 @@ describe('ChannelEventsPage', () => {
     },
   );
 
-  it('does not route a sanitized journal label to a different channel', async () => {
+  it('only offers a session link when the journal proves the channel identity', async () => {
     channelsState.current = { 'team\u200Bbot': {}, 'team bot': {} };
     eventsState.current.data = {
       truncated: false,
@@ -649,8 +665,7 @@ describe('ChannelEventsPage', () => {
           channel: 'team bot',
           type: 'task',
           outcome: 'delivered',
-          sessionId: 'session-bound',
-          sessionWorkspaceCwd: '/work/other',
+          sessionId: 'alias-session',
         },
       ],
     };
@@ -659,6 +674,80 @@ describe('ChannelEventsPage', () => {
     expect(
       container.querySelector('button[aria-label="Open session"]'),
     ).toBeNull();
+
+    eventsState.current.data.events.push({
+      at: '2026-11-02T01:00:00.000Z',
+      channel: 'team bot',
+      type: 'task',
+      outcome: 'delivered',
+      sessionId: 'exact-session',
+      sessionWorkspaceCwd: '/work/other',
+    });
+    await renderPage();
+    expect(
+      container.querySelector('button[aria-label="Open session"]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps events visible when only the channel list fails', async () => {
+    channelsState.current = {};
+    channelsErrorState.current = new Error('channel list offline');
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage();
+    expect(container.textContent).toContain('Could not load the Channel list');
+    expect(container.textContent).toContain('channel list offline');
+    expect(container.textContent).toContain('No events yet');
+    expect(container.textContent).not.toContain(
+      'Could not load Channel events',
+    );
+  });
+
+  it('recovers from a blocked workspace and explains when none is trusted', async () => {
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'main', cwd: '/workspace/demo', primary: true, trusted: true },
+    ];
+    const onWorkspaceCwdChange = vi.fn();
+    await renderPage('en', {
+      workspaceCwd: '/removed',
+      onWorkspaceCwdChange,
+    });
+    await click('/workspace/demo');
+    expect(onWorkspaceCwdChange).toHaveBeenCalledWith('/workspace/demo');
+
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'other', cwd: '/untrusted', primary: true, trusted: false },
+    ];
+    await renderPage('en', { workspaceCwd: '/untrusted' });
+    expect(container.textContent).toContain(
+      'No trusted workspace is available.',
+    );
+  });
+
+  it('retries the channel list together with the journal on refresh', async () => {
+    await renderPage();
+    await click('Refresh');
+    expect(eventsState.current.reload).toHaveBeenCalledTimes(1);
+    expect(reloadChannelsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports channel filter changes to the hub', async () => {
+    const onChannelChange = vi.fn();
+    await renderPage('en', { onChannelChange });
+    const trigger = container.querySelector<HTMLElement>(
+      'button[aria-label="Channel"]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      pointerClick(trigger!);
+    });
+    const option = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((item) => item.textContent?.trim() === 'ci-reporter');
+    expect(option).toBeDefined();
+    await act(async () => {
+      pointerClick(option!);
+    });
+    expect(onChannelChange).toHaveBeenCalledWith('ci-reporter');
   });
 
   it('does not guess the owner for old records', async () => {

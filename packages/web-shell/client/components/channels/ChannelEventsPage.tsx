@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -55,8 +56,9 @@ import {
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
 import {
-  ambiguousJournalNames,
+  ChannelSessionNavigation,
   ChannelSessionButton,
+  unlocatableJournalNames,
 } from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
@@ -248,6 +250,7 @@ export function ChannelEventsPage({
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const workspace = useWorkspace();
+  const navigation = useContext(ChannelSessionNavigation);
   const supportsChannelEvents =
     workspace.capabilities?.features.includes('channel_management') === true;
   // The provider's cwd is the daemon-wide primary workspace, so a Channel
@@ -257,17 +260,26 @@ export function ChannelEventsPage({
     const listed = (workspace.capabilities?.workspaces ?? []).filter(
       (entry) => entry.kind !== 'live',
     );
-    if (listed.length > 0) return listed;
-    if (!workspace.workspaceCwd) return [];
-    return [
-      {
-        id: 'primary',
-        cwd: workspace.workspaceCwd,
-        primary: true,
-        trusted: true,
-      },
-    ];
-  }, [workspace.capabilities?.workspaces, workspace.workspaceCwd]);
+    const available =
+      listed.length > 0
+        ? listed
+        : workspace.workspaceCwd
+          ? [
+              {
+                id: 'primary',
+                cwd: workspace.workspaceCwd,
+                primary: true,
+                trusted: true,
+              },
+            ]
+          : [];
+    if (navigation && !navigation.legacyPrimary) {
+      return available.filter((entry) =>
+        navigation.workspaces.includes(entry.cwd),
+      );
+    }
+    return available;
+  }, [navigation, workspace.capabilities?.workspaces, workspace.workspaceCwd]);
   const defaultWorkspace =
     registeredWorkspaces.find((entry) => entry.primary) ??
     registeredWorkspaces.find((entry) => entry.trusted) ??
@@ -378,7 +390,7 @@ export function ChannelEventsPage({
   const noMatches =
     data !== undefined && events.length > 0 && visibleEvents.length === 0;
   const ambiguousNames = useMemo(
-    () => ambiguousJournalNames(channels),
+    () => unlocatableJournalNames(channels),
     [channels],
   );
   const channelOptions = useMemo(() => {
@@ -441,24 +453,36 @@ export function ChannelEventsPage({
               {t('channelEvents.unavailable')}
             </AlertDescription>
           </Alert>
-        ) : !workspaceCwd && (effectiveWorkspaceCwd || activeWorkspace) ? (
+        ) : !workspaceCwd &&
+          (effectiveWorkspaceCwd ||
+            activeWorkspace ||
+            (navigation && !navigation.legacyPrimary)) ? (
           <Alert role="alert">
             <AlertCircleIcon />
             <AlertTitle>
               {t('capacityChoice.blocked.runtime_unavailable')}
             </AlertTitle>
             <AlertDescription>
-              {registeredWorkspaces
-                .filter((entry) => entry.trusted)
-                .map((entry) => (
-                  <Button
-                    key={entry.id}
-                    variant="outline"
-                    onClick={() => handleSelectWorkspace(entry.cwd)}
-                  >
-                    {entry.cwd}
-                  </Button>
-                ))}
+              {registeredWorkspaces.some((entry) => entry.trusted) ? (
+                <div className="flex flex-col items-start gap-2">
+                  {registeredWorkspaces
+                    .filter((entry) => entry.trusted)
+                    .map((entry) => (
+                      <Button
+                        key={entry.id}
+                        variant="outline"
+                        className="max-w-full"
+                        onClick={() => handleSelectWorkspace(entry.cwd)}
+                      >
+                        <span className="truncate" dir="auto">
+                          {entry.cwd}
+                        </span>
+                      </Button>
+                    ))}
+                </div>
+              ) : (
+                t('channels.workspace.noneAvailable')
+              )}
             </AlertDescription>
           </Alert>
         ) : (
@@ -572,12 +596,18 @@ export function ChannelEventsPage({
               </Button>
             </div>
 
-            {error || channelsError ? (
+            {error ? (
               <Alert variant="destructive">
                 <AlertCircleIcon />
                 <AlertTitle>{t('channelEvents.errorTitle')}</AlertTitle>
+                <AlertDescription>{extractErrorDetail(error)}</AlertDescription>
+              </Alert>
+            ) : channelsError ? (
+              <Alert>
+                <AlertCircleIcon />
+                <AlertTitle>{t('channelEvents.channelsErrorTitle')}</AlertTitle>
                 <AlertDescription>
-                  {extractErrorDetail(error ?? channelsError)}
+                  {extractErrorDetail(channelsError)}
                 </AlertDescription>
               </Alert>
             ) : null}

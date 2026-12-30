@@ -36,6 +36,15 @@ export function ambiguousJournalNames(channels: object) {
   return names;
 }
 
+export function unlocatableJournalNames(channels: object) {
+  const names = new Set<string>();
+  // A sanitized display label cannot address its original journal file.
+  for (const name of Object.keys(channels)) {
+    if (sanitizeLogText(name, 255) !== name) names.add(name);
+  }
+  return names;
+}
+
 interface ChannelSessionLink {
   channel: string;
   channelCwd: string;
@@ -119,19 +128,32 @@ export function ChannelSessionProvider({
 }
 
 function useNavigationFocus() {
-  const current = useRef<HTMLButtonElement | null>(null);
+  const current = useRef<{
+    button: HTMLButtonElement;
+    panel: Element | null;
+  } | null>(null);
   return useCallback((node: HTMLButtonElement | null) => {
-    const old = current.current;
-    current.current = node;
-    if (!node && old?.matches(':focus')) {
-      const panel = old.closest(
-        '[data-testid="channels-hub-page"], [data-web-shell-chat-pane]',
-      );
-      const fallback = panel?.querySelector<HTMLElement>(
-        '[role="tab"][aria-selected="true"], [data-web-shell-message-list]',
-      );
-      fallback?.focus({ preventScroll: true });
+    if (node) {
+      current.current = {
+        button: node,
+        panel: node.closest(
+          '[data-testid="channels-hub-page"], [data-web-shell-chat-pane]',
+        ),
+      };
+      return;
     }
+    const old = current.current;
+    current.current = null;
+    if (!old?.button.matches(':focus')) return;
+    const panel =
+      old.button.closest(
+        '[data-testid="channels-hub-page"], [data-web-shell-chat-pane]',
+      ) ?? old.panel;
+    panel
+      ?.querySelector<HTMLElement>(
+        '[role="tab"][aria-selected="true"], [data-web-shell-message-list]',
+      )
+      ?.focus({ preventScroll: true });
   }, []);
 }
 

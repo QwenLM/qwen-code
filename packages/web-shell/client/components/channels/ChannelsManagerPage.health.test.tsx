@@ -1080,3 +1080,28 @@ it('skips journal reads for untrusted or empty workspaces', () => {
     expect.objectContaining({ enabled: false }),
   );
 });
+
+it('keeps the truncation notice visible when a poll error retains the cached window', () => {
+  events.mockReturnValue({
+    data: {
+      truncated: true,
+      events: [
+        {
+          channel: 'connected',
+          type: 'poll',
+          outcome: 'ok',
+          at: '2026-10-01T11:00:00.000Z',
+        },
+      ],
+    },
+    error: new Error('offline'),
+  });
+  render();
+  expect(host.textContent).toContain('Older events are not shown.');
+  expect(
+    host
+      .querySelector('[data-runtime-state="connected"]')!
+      .closest('[data-slot="card"]')
+      ?.querySelectorAll('time'),
+  ).toHaveLength(1);
+});

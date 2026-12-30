@@ -65,7 +65,9 @@ vi.mock('./ChannelEventsPage', () => ({
         data-embedded={String(props['embedded'])}
         data-workspace={String(props['workspaceCwd'] ?? '')}
         data-channel={String(props['initialChannel'] ?? '')}
-      />
+      >
+        <button data-testid="events-focus">Focus</button>
+      </div>
     );
   },
 }));
@@ -321,6 +323,32 @@ describe('ChannelsHubPage', () => {
     expect(container.querySelector('button[aria-label="Back"]')).toBeNull();
   });
 
+  it('moves focus to the selected tab when the workspace becomes blocked', () => {
+    const render = (workspaces: string[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelSessionNavigation.Provider
+              value={{ workspaces, open: vi.fn() }}
+            >
+              <StatefulHub initialTab="logs" initialWorkspaceCwd="/a" />
+            </ChannelSessionNavigation.Provider>
+          </I18nProvider>,
+        );
+      });
+    render(['/a']);
+    const focusButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="events-focus"]',
+    );
+    expect(focusButton).not.toBeNull();
+    focusButton!.focus();
+    expect(document.activeElement).toBe(focusButton);
+    render([]);
+    expect(document.activeElement).toBe(
+      container.querySelector('[role="tab"][aria-selected="true"]'),
+    );
+  });
+
   it('provides localized labels for all ChannelsHub keys across every supported language', () => {
     const staticKeys = [
       'channels.tabs.sections',
@@ -329,6 +357,7 @@ describe('ChannelsHubPage', () => {
       'channels.action.viewLogs',
       'channels.session.recent',
       'channels.session.logs',
+      'channels.workspace.noneAvailable',
     ] as const;
 
     for (const lang of WEB_SHELL_LANGUAGES) {

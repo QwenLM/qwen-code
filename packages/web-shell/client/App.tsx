@@ -4405,6 +4405,12 @@ export function App({
   const [channelsNavigationRequest, setChannelsNavigationRequest] = useState<
     number | undefined
   >(undefined);
+  const channelHostClientRef = useRef(workspace.client);
+  if (channelHostClientRef.current !== workspace.client) {
+    channelHostClientRef.current = workspace.client;
+    setChannelsWorkspaceCwd(undefined);
+    setChannelsNavigationRequest(undefined);
+  }
   const [settingsWorkspaceCwd, setSettingsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
