@@ -6,10 +6,12 @@
 
 import { expect, test } from './utils/test';
 import {
+  DEFAULT_DAEMON_CAPABILITIES_FEATURES,
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
   sessionUpdateEvent,
+  turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
 
@@ -24,12 +26,19 @@ for (const touch of [false, true]) {
       colorScheme: touch ? 'dark' : 'light',
     });
     test('Skill failure recovery', async ({ page }, info) => {
+      const name = 'probe-recovery';
       const scenario = createWebShellDaemonScenario({
+        capabilities: {
+          features: [
+            ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+            'session_generation',
+          ],
+        },
         supportedCommands: {
           availableCommands: [
-            { name: 'probe', description: 'Probe', _meta: { source: 'skill' } },
+            { name, description: 'Probe', _meta: { source: 'skill' } },
           ],
-          availableSkills: ['probe'],
+          availableSkills: [name],
         },
       });
       const daemon = await installMockDaemon(page, scenario, {
@@ -54,7 +63,7 @@ for (const touch of [false, true]) {
           ),
         );
       await daemon.sendEvent(userTextEvent('History', { id: 1 }));
-      await fail(2, 'probe');
+      await fail(2, name);
       await daemon.sendEvent(
         replayCompleteEvent({
           sessionId: scenario.sessionId,
@@ -65,7 +74,7 @@ for (const touch of [false, true]) {
         page.getByText('History', { exact: true }).first(),
       ).toBeVisible();
       await daemon.sendEvent(userTextEvent('Current', { id: 3 }));
-      await fail(4, 'probe');
+      await fail(4, name);
       const summaries = page.getByRole('button', { name: /Skill.*probe/ });
       await summaries.last().click();
       const row = (id: number) =>
@@ -93,8 +102,21 @@ for (const touch of [false, true]) {
             : '[data-web-shell-composer-editor] .cm-content',
         )
         .first();
-      if (touch) await expect(editor).toHaveValue('/probe ');
-      else await expect(editor).toHaveText('/probe');
+      if (touch) await expect(editor).toHaveValue(`/${name} `);
+      else await expect(editor).toHaveText(`/${name}`);
+      await daemon.sendEvent(turnCompleteEvent('current', { id: 5 }));
+      await expect(
+        page.getByRole('button', { name: 'esc to cancel' }),
+      ).toHaveCount(0);
+      // Suggestions are rescheduled on turn settlement with a 700 ms debounce.
+      await page.waitForTimeout(1500);
+      expect(
+        daemon.requests.filter(
+          ({ method, path }) =>
+            method === 'POST' &&
+            path === `/session/${scenario.sessionId}/generate`,
+        ).length,
+      ).toBe(0);
       await editor.fill('keep');
       await edit.click();
       if (touch) await expect(editor).toHaveValue('keep');
@@ -107,7 +129,7 @@ for (const touch of [false, true]) {
         expect(daemon.promptRequests()).toHaveLength(0);
         return;
       }
-      await fail(5, 'missing');
+      await fail(6, 'missing');
       await page
         .getByRole('button', { name: 'Manage skills', exact: true })
         .click();
