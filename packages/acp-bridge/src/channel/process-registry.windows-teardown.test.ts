@@ -189,6 +189,25 @@ describe('Windows process tree teardown', () => {
     },
   );
 
+  it('keeps taskkill EACCES as a hard failure after a nonzero adapter exit', async () => {
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
+    const finish = deferTaskkill();
+    const pending = tracked.terminate();
+    child.emit('exit', 1, null);
+    finish(errno('EACCES'));
+
+    await expect(pending).rejects.toThrow(
+      'process-tree cleanup failed: EACCES',
+    );
+    expect(child.kill).not.toHaveBeenCalled();
+    await tracked.registryReleased;
+  });
+
   it('preserves a taskkill 128 failure when a direct kill delivers SIGKILL later', async () => {
     setPlatform('win32');
     const child = fakeChild(1234);
