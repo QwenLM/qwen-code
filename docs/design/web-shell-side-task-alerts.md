@@ -1,0 +1,17 @@
+# Web Shell side task alerts
+
+[English](web-shell-side-task-alerts.md) | [简体中文](web-shell-side-task-alerts.zh-CN.md)
+
+## Problem and scope
+
+S3 shows status in menus and tabs, but users can miss changes while the panel is closed. Notify only for known active children of the current parent and workspace, excluding the visible selected task. Do not change menus, search, catalog requests, polling, connections, persistence or OS notifications.
+
+## Design
+
+- `App.tsx` supplies the current active list, selection, connection readiness and existing open action to `useSideTaskAlerts` outside the panel. Observe the same workspace live store as S3, not transcript history or catalog flags. Ignore requests started before observation. First observations after mount, reconnect, lost coverage, focus or owner changes silently establish a baseline.
+- Reuse the sidebar resolver and S3 labels. Report changes into approval or question. Require an observed foreground prompt before reporting error or explicit idle with no error or background work. Finished means the turn ended, not that the task succeeded. Disappearance is never completion.
+- Reuse `ToastHost` deadlines, capped stack, polite announcements and dismissal. Keep task alerts local, remove obsolete actions, and open the current list item only on explicit activation. Do not steal focus. Render actionable alerts inside the floating drawer when open. Embeds replacing the host with the text-only `onToast` callback do not receive actionable alerts.
+
+## Risks and acceptance
+
+Sparse observations, short turns and tasks outside the loaded list may be missed by design. Verify transitions, duplicates, stale responses, focus and scope resets in unit tests. In Chromium check desktop/light and narrow/dark presentation, dismissal and navigation without creation. No open protocol questions.

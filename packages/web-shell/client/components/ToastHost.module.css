@@ -56,6 +56,13 @@
   line-height: 1.45;
 }
 
+.action {
+  text-align: start;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .close {
   width: 28px;
   height: 28px;

@@ -849,6 +849,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
+import { useSideTaskAlerts } from './hooks/useSideTaskAlerts';
 import { useSideTaskArchiveCatalog } from './hooks/useSideTaskArchiveCatalog';
 import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
 import {
@@ -28355,6 +28356,30 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const panelTabs = lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd);
+  useSideTaskAlerts({
+    t,
+    client: workspace.client,
+    cwd: connection.workspaceCwd,
+    parent:
+      sideTasksAvailable &&
+      connected &&
+      !connection.catchingUp &&
+      !connection.loadingTranscript &&
+      !connection.runtimeStopped &&
+      !pendingSessionContext &&
+      !sidebarSwitchingSessionId &&
+      !activePanel &&
+      mainView === 'chat' &&
+      !onToast
+        ? connection.sessionId
+        : undefined,
+    tasks: visibleSideTasks,
+    tabs: artifactPanelOpen ? panelTabs : [],
+    activeTabId: activeArtifactPanelTabId,
+    open: openSideTask,
+    setToasts,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28374,7 +28399,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     onOpenArtifact: openArtifactPanel,
-    tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
+    tabs: panelTabs,
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges:
@@ -29249,7 +29274,7 @@ export function App({
           {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
-              toasts={toasts}
+              toasts={floatingArtifactLayerActive ? toasts.filter((toast) => !toast.onOpen) : toasts}
               onDismiss={dismissToast}
               elevated={artifactPanelFullscreen}
             />
@@ -32799,6 +32824,10 @@ export function App({
                   <DrawerTitle className="sr-only">
                     {t('common.rightPanel')}
                   </DrawerTitle>
+                  <ToastHost
+                    toasts={toasts.filter((toast) => toast.onOpen)}
+                    onDismiss={dismissToast}
+                  />
                   <div
                     className="flex min-h-0 flex-1"
                     onKeyDown={handleArtifactPanelSurfaceKeyDown}

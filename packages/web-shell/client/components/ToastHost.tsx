@@ -67,6 +67,7 @@ export interface WebShellToast {
   message: string;
   /** Epoch ms when the toast auto-dismisses; survives host remounts. */
   dismissAt: number;
+  onOpen?: () => void;
 }
 
 /**
@@ -159,7 +160,20 @@ function ToastItem({
       data-web-shell-toast
       data-tone={toast.tone}
     >
-      <div className={styles.message}>{toast.message}</div>
+      {toast.onOpen ? (
+        <button
+          type="button"
+          className={`${styles.message} ${styles.action}`}
+          onClick={() => {
+            onDismiss(toast.id);
+            toast.onOpen?.();
+          }}
+        >
+          {toast.message} · {t('common.open')}
+        </button>
+      ) : (
+        <div className={styles.message}>{toast.message}</div>
+      )}
       <button
         type="button"
         className={styles.close}
