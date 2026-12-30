@@ -64,6 +64,7 @@ const TASK_KINDS = new Set<ManagedTask['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 function taskKindKey(kind: ManagedTask['kind']): string {

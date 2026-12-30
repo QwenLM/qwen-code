@@ -1260,16 +1260,16 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
 
     @Override
     public CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
-            String harnessSessionId, String writerId, long writerGeneration) {
+            String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
         return mapStoreFailure(safeStage(() -> observationCoordinator.listStagedDeliveries(
-                harnessSessionId, writerId, writerGeneration)));
+                harnessSessionId, writerId, writerGeneration, authority)));
     }
 
     @Override
     public CompletionStage<Void> acknowledgeStagedDeliveries(String harnessSessionId,
-            String writerId, long writerGeneration, String executionCallId, long throughSeq) {
+            String writerId, long writerGeneration, String executionCallId, long throughSeq, RuntimeLifecycleAuthority authority) {
         return mapStoreFailure(safeStage(() -> observationCoordinator.acknowledgeStagedDeliveries(
-                harnessSessionId, writerId, writerGeneration, executionCallId, throughSeq)));
+                harnessSessionId, writerId, writerGeneration, executionCallId, throughSeq, authority)));
     }
 
     private CompletionStage<Map<String, Object>> acknowledgeLocalExecution(

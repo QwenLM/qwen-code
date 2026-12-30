@@ -18,6 +18,47 @@ interface WorkerResources {
   availableMemoryBytes?: number;
   usedMemoryBytes?: number;
   diskBytes?: number;
+  storage?: {
+    mode: 'observe' | 'soft' | 'hard';
+    quota: 'unknown' | 'unsupported' | 'configured';
+    risk:
+      | 'none'
+      | 'reserve'
+      | 'budget'
+      | 'quota'
+      | 'cleanup'
+      | 'sampling'
+      | 'unknown';
+    driver?: string;
+    filesystem?: string;
+    freeBytes?: number;
+    freeInodes?: number;
+    peakBytes?: number;
+    peakInodes?: number;
+    bytes?: number;
+    inodes?: number;
+  };
+  busyRunners?: Array<{
+    slot: number;
+    runnerId: number;
+    validMs: number;
+    job?: {
+      id: number;
+      runId: number;
+      name: string;
+      pr?: number;
+      branch?: string;
+      elapsedMs?: number;
+      validMs: number;
+    };
+  }>;
+  budget?: {
+    remaining?: number;
+    windowMs?: number;
+    reset?: boolean;
+    cooldownMs?: number;
+    cleanupFailed?: boolean;
+  };
   slotUsage?: {
     busy: number;
     idle: number;
@@ -27,7 +68,7 @@ interface WorkerResources {
   };
 }
 
-function parseReport(body: Record<string, unknown>) {
+function parseReport(body: Record<string, unknown>, now: number) {
   const r = body['resources'] as Partial<WorkerResources> | undefined;
   const runner = body['runner'] as Record<string, unknown> | undefined;
   const repo = runner?.['repo'];
@@ -108,9 +149,137 @@ function parseReport(body: Record<string, unknown>) {
     availableMemoryBytes,
     diskBytes,
   };
+  if (r.storage !== undefined) {
+    const {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    } = r.storage ?? {};
+    if (
+      !['observe', 'soft', 'hard'].includes(mode) ||
+      !['unknown', 'unsupported', 'configured'].includes(quota) ||
+      (quota === 'configured' && mode !== 'hard') ||
+      ![
+        'none',
+        'reserve',
+        'budget',
+        'quota',
+        'cleanup',
+        'sampling',
+        'unknown',
+      ].includes(risk) ||
+      [driver, filesystem].some(
+        (name) =>
+          name !== undefined &&
+          (typeof name !== 'string' || !/^[\w.-]{1,32}$/.test(name)),
+      ) ||
+      [freeBytes, freeInodes, peakBytes, peakInodes].some(
+        (value) => value !== undefined && !integer(value, 0),
+      ) ||
+      (mode === 'observe'
+        ? bytes !== undefined || inodes !== undefined
+        : !integer(bytes) || (inodes !== undefined && !integer(inodes)))
+    )
+      throw new GatewayError(
+        400,
+        'invalid_runner_report',
+        'Invalid storage measurements.',
+      );
+    resources.storage = {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    };
+  }
   if (usage) {
     const { busy, idle, failed, unknown, draining } = usage;
     resources.slotUsage = { busy, idle, failed, unknown, draining };
+  }
+  const { busyRunners, budget } = r;
+  const sampledAt = body['sampledAt'];
+  const delay = integer(sampledAt, 0) ? Math.max(0, now - sampledAt) : Infinity;
+  if (
+    Array.isArray(busyRunners) &&
+    busyRunners.length === usage?.busy &&
+    busyRunners.every(
+      (item) =>
+        integer(item?.slot) &&
+        item.slot <= slots &&
+        integer(item.runnerId) &&
+        integer(item.validMs) &&
+        item.validMs > delay &&
+        item.validMs <= 12_000,
+    ) &&
+    new Set(busyRunners.map((item) => item.slot)).size === busyRunners.length &&
+    new Set(busyRunners.map((item) => item.runnerId)).size ===
+      busyRunners.length
+  ) {
+    const text = (value: unknown): value is string =>
+      typeof value === 'string' &&
+      value.length <= 160 &&
+      !!value.trim() &&
+      !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
+    resources.busyRunners = busyRunners.map(
+      ({ slot, runnerId, validMs, job }) => {
+        const sample = { slot, runnerId, validMs: validMs - delay };
+        if (
+          !job ||
+          !integer(job.id) ||
+          !integer(job.runId) ||
+          !text(job.name) ||
+          !integer(job.validMs) ||
+          job.validMs <= delay ||
+          job.validMs > 30_000
+        )
+          return sample;
+        return {
+          ...sample,
+          job: {
+            id: job.id,
+            runId: job.runId,
+            name: job.name,
+            validMs: job.validMs - delay,
+            ...(integer(job.pr) && { pr: job.pr }),
+            ...(text(job.branch) && { branch: job.branch }),
+            ...(integer(job.elapsedMs, 0) &&
+              Number.isSafeInteger(job.elapsedMs + delay) && {
+                elapsedMs: job.elapsedMs + delay,
+              }),
+          },
+        };
+      },
+    );
+  }
+  if (budget && delay < 30_000) {
+    const { remaining, windowMs, cooldownMs, reset, cleanupFailed } = budget;
+    resources.budget = {
+      ...(integer(remaining, 0) &&
+        integer(windowMs) &&
+        windowMs > delay && {
+          remaining,
+          windowMs: windowMs - delay,
+          reset: reset === true,
+        }),
+      ...(integer(cooldownMs) &&
+        cooldownMs > delay && { cooldownMs: cooldownMs - delay }),
+      ...(state === 'draining' && cleanupFailed === true && { cleanupFailed }),
+    };
   }
   return {
     resources,
@@ -123,6 +292,10 @@ interface Snapshot {
   revision: string;
   policy: string;
   expiresAt: number;
+}
+
+function poolKey({ repo, poolId }: Snapshot['report']['runner']) {
+  return `${repo}/${poolId}`.toLowerCase();
 }
 
 function key(node: AuthenticatedWorkerNode) {
@@ -165,7 +338,7 @@ export class RunnerFleet {
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
-    const report = parseReport(body);
+    const report = parseReport(body, this.now());
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
@@ -179,8 +352,19 @@ export class RunnerFleet {
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
-    if (grant && grant !== policy)
+    if (grant && grant !== policy) {
       this.store.setRunnerGrant(node.tenantId, node.nodeId, undefined);
+    } else if (
+      grant === null &&
+      report.runner.state === 'stopped' &&
+      report.resources.storage?.risk !== 'cleanup'
+    ) {
+      this.store.releaseStoppedRunnerPool(
+        node.tenantId,
+        node.nodeId,
+        poolKey(report.runner),
+      );
+    }
     this.#reports.set(key(node), {
       report,
       revision,
@@ -195,11 +379,17 @@ export class RunnerFleet {
     const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
+    const remainingMs = Math.min(30_000, current.expiresAt - now);
+    const age = 30_000 - remainingMs;
+    for (const runner of current.report.resources.busyRunners ?? []) {
+      if (runner.job && Math.min(runner.validMs, runner.job.validMs) <= age)
+        delete runner.job;
+    }
     return {
       enabled,
       revision: current.revision,
       report: current.report,
-      remainingMs: Math.min(30_000, current.expiresAt - now),
+      remainingMs,
     };
   }
 
@@ -220,17 +410,16 @@ export class RunnerFleet {
       );
     }
     if (enabled && current) {
-      const { repo, poolId } = current.report.runner;
       if (
         !this.store.setRunnerGrant(node.tenantId, node.nodeId, {
           policy: current.policy,
-          poolKey: `${repo}/${poolId}`.toLowerCase(),
+          poolKey: poolKey(current.report.runner),
         })
       ) {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable. First enable permanently binds this node to its repository/pool ID, even after revocation; to replace it or switch pools, use a new pairing and a new pool ID.',
+          'Runner pool unavailable. Disable the original node and wait for it to report stopped with the original repository and pool ID before switching pools or replacing the node.',
         );
       }
     } else {
