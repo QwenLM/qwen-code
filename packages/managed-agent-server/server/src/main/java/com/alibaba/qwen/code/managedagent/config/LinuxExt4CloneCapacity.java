@@ -50,9 +50,13 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
 
     @Override
     public boolean hardLimit(Path creationRoot, long maxBytes) {
-        if (expected == null || creationRoot == null || !creationRoot.equals(expected.root())
-                || maxBytes != expected.maxBytes() || expected.sectors() <= 0 || expected.sectors() > maxBytes / 512
+        if (expected == null || creationRoot == null) {
+            return false;
+        }
+        if (!creationRoot.equals(expected.root()) || maxBytes != expected.maxBytes()
+                || expected.sectors() <= 0 || expected.sectors() > maxBytes / 512
                 || Thread.currentThread().isInterrupted() || !slots.tryAcquire()) {
+            warn("Clone capacity check skipped: request mismatch, cancellation or saturation.", null);
             return false;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);

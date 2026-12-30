@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Expected
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -19,6 +20,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@Timeout(30)
 class LinuxExt4CloneCapacityTest {
     private static final Path ROOT = Path.of("/data");
     private static final Path NODE = Path.of("/dev/sda1");
