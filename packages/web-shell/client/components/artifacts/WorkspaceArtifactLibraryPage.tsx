@@ -390,6 +390,16 @@ function WorkspaceLibrary({
     return filteredRows.find((row) => row.key === selectedKey);
   }, [filteredRows, selectedKey]);
 
+  useEffect(() => {
+    if (!selectedKey || selectedRow) return;
+    // A refresh may still be streaming the selected row. Only a filtered-out
+    // row should lose its activation so clearing filters cannot replay it.
+    if (library.rows.some((row) => row.key === selectedKey)) {
+      setSelectedKey(undefined);
+      setActivatedKey(undefined);
+    }
+  }, [library.rows, selectedKey, selectedRow]);
+
   const handleRowActivate = (row: WorkspaceArtifactLibraryRow) => {
     const dispatch = classifyWorkspaceArtifactDispatch(
       row.artifact,
