@@ -894,7 +894,12 @@ test('promotes active PRs in badge and keeps history collapsed in shared details
   await expect(terminalToggle).toHaveText('Merged / closed PRs (1)');
   await badge.focus();
   await page.keyboard.press('Tab');
-  await expect(visibleGroups.first().locator('a').first()).toBeFocused();
+  const focusedLink = visibleGroups.first().locator('a').first();
+  await expect(focusedLink).toBeFocused();
+  await page.mouse.move(10, 10);
+  // Cross the hover dismissal delay while keyboard focus stays in the preview.
+  await page.waitForTimeout(250);
+  await expect(focusedLink).toBeFocused();
   await expect(terminalToggle).toHaveJSProperty('tabIndex', 0);
   await terminalToggle.focus();
   await page.keyboard.press('Enter');

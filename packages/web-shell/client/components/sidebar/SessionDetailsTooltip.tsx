@@ -1473,9 +1473,11 @@ export function SessionDetailsTooltip({
       // Moving into the portaled watch details or a PR action menu/dialog
       // leaves the parent hover box; keep the card mounted until it closes.
       if (hasActiveSubOverlay()) return;
+      if (sidebarRow && contentRef.current?.querySelector(':focus-visible'))
+        return;
       close();
     }, 100);
-  }, [cancelClose, cancelOpenTimer, close, hasActiveSubOverlay]);
+  }, [cancelClose, cancelOpenTimer, close, hasActiveSubOverlay, sidebarRow]);
 
   useEffect(() => {
     if (openOnClick || !open || !contentNode) return undefined;
