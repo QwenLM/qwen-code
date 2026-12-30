@@ -26,6 +26,8 @@ function workers(items: unknown[], truncated = false, itemsTruncated = false) {
       retired: 0,
       truncated,
       itemsTruncated,
+      totalRssBytes: 1048576,
+      rssSampled: 2,
       items,
     },
   };
@@ -80,6 +82,7 @@ it('groups live records by PID and reports each truncation flag separately', asy
     expect(counts[1]).toBe('4');
     expect(host.textContent).toContain('256 newest');
     expect(host.textContent).not.toContain('first 50');
+    expect(host.textContent).toContain('2 sampled');
     expect(document.activeElement?.getAttribute('aria-label')).toBe(
       'Worker management',
     );
