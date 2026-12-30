@@ -148,7 +148,7 @@ it('leaves focus on another control when the launch finishes', async () => {
   const create = Array.from(container.querySelectorAll('button')).find(
     (button) => button.textContent === 'New',
   )!;
-  create.focus();
+  await act(async () => create.focus());
   await act(async () => request.resolve({ started: true }));
   expect(document.activeElement).toBe(create);
 });
@@ -248,6 +248,19 @@ it('offers checks for an unconfirmed start and clears on the next attempt', asyn
   expect(alert()).toBeNull();
   await act(async () => next.resolve({ started: true }));
   expect(started).toHaveBeenCalledOnce();
+});
+
+it('ignores a successful start after leaving the workflows page', async () => {
+  const request = Promise.withResolvers<{ started: boolean }>();
+  actions.runSavedWorkflow.mockReturnValueOnce(request.promise);
+  await show();
+  await act(async () => run().click());
+  expect(actions.runSavedWorkflow).toHaveBeenCalledOnce();
+  await act(async () => root.render(null));
+  actions.getWorkflowTasks.mockClear();
+  await act(async () => request.resolve({ started: true }));
+  expect(started).not.toHaveBeenCalled();
+  expect(actions.getWorkflowTasks).not.toHaveBeenCalled();
 });
 
 it('drops a late rejection even after returning to the same session', async () => {

@@ -5306,7 +5306,8 @@ describe('createDaemonSessionActions', () => {
         if (switched) {
           expect(addNotice).not.toHaveBeenCalled();
         } else {
-          expect(addNotice).toHaveBeenCalledExactlyOnceWith({
+          expect(addNotice).toHaveBeenCalledOnce();
+          expect(addNotice.mock.calls[0][0]).toStrictEqual({
             category: 'user_action',
             severity: 'error',
             operation,

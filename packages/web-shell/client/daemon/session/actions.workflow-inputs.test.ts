@@ -10,6 +10,26 @@ import {
   createActionsHarness,
   createMockSession,
 } from '../../test/daemon-session-actions';
+import type { DaemonConnectionState } from './types';
+
+function connection(runSavedArgs: boolean): DaemonConnectionState {
+  return {
+    status: 'connected',
+    workspaceCwd: '/workspace',
+    supportedCommands: {
+      v: 1,
+      sessionId: 'session-a',
+      availableCommands: [],
+      availableSkills: [],
+      workflowToolFeatures: {
+        sourceRef: true,
+        agentStepId: true,
+        workflowStepId: true,
+        runSavedArgs,
+      },
+    },
+  };
+}
 
 describe('saved workflow inputs', () => {
   it.each([
@@ -35,10 +55,17 @@ describe('saved workflow inputs', () => {
     },
   );
 
-  it('refuses explicit args without session support instead of starting without them', async () => {
+  it.each([
+    ['missing commands', undefined],
+    ['matching session with disabled arguments', connection(false)],
+  ] as const)('refuses explicit args with %s', async (_, state) => {
     const session = createMockSession('session-a');
     const addNotice = vi.fn((notice) => notice);
-    const { actions } = createActionsHarness({ session, addNotice });
+    const { actions } = createActionsHarness({
+      session,
+      addNotice,
+      connection: state,
+    });
     await expect(actions.runSavedWorkflow('deep-review', null)).rejects.toThrow(
       /does not support/,
     );
@@ -57,22 +84,7 @@ describe('saved workflow inputs', () => {
       });
       const { actions } = createActionsHarness({
         session,
-        connection: {
-          status: 'connected',
-          workspaceCwd: '/workspace',
-          supportedCommands: {
-            v: 1,
-            sessionId: 'session-a',
-            availableCommands: [],
-            availableSkills: [],
-            workflowToolFeatures: {
-              sourceRef: true,
-              agentStepId: true,
-              workflowStepId: true,
-              runSavedArgs: true,
-            },
-          },
-        },
+        connection: connection(true),
       });
       await actions.runSavedWorkflow('deep-review', args);
       expect(session.client.sessionWorkflowTaskAction).toHaveBeenCalledWith(
