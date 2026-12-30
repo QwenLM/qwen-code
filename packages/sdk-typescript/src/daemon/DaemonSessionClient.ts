@@ -93,6 +93,14 @@ import type {
   DaemonSessionGoalStagesResponse,
   DaemonSessionTeamQuery,
   DaemonSessionTeamResponse,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
+  DaemonSessionSwarmActivateRequest,
+  DaemonSessionSwarmStopResponse,
+  DaemonSessionSwarmPostRequest,
+  DaemonSessionSwarmPostResponse,
+  DaemonSessionSwarmDirectRequest,
+  DaemonSessionSwarmDirectResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1783,6 +1791,44 @@ export class DaemonSessionClient {
 
   team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
     return this.client.sessionTeam(this.sessionId, query, this.clientId);
+  }
+
+  swarm(query?: DaemonSessionSwarmQuery): Promise<DaemonSessionSwarmResponse> {
+    return this.client.sessionSwarm(this.sessionId, query, this.clientId);
+  }
+
+  activateSwarm(
+    request?: DaemonSessionSwarmActivateRequest,
+  ): Promise<DaemonSessionSwarmResponse> {
+    return this.client.activateSessionSwarm(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  stopSwarm(swarmId?: string): Promise<DaemonSessionSwarmStopResponse> {
+    return this.client.stopSessionSwarm(this.sessionId, this.clientId, swarmId);
+  }
+
+  postSwarmMessage(
+    request: DaemonSessionSwarmPostRequest,
+  ): Promise<DaemonSessionSwarmPostResponse> {
+    return this.client.postSessionSwarmMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  sendSwarmDirectMessage(
+    request: DaemonSessionSwarmDirectRequest,
+  ): Promise<DaemonSessionSwarmDirectResponse> {
+    return this.client.sendSessionSwarmDirectMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   acknowledgeGoalStage(

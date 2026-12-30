@@ -67,6 +67,7 @@ import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-m
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_JA } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -3842,11 +3843,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -4585,6 +4586,10 @@ ${v.url}`
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
   'toolName.exit_plan_mode': '計画の実行を確認',
+  'plan.result.started': (v) =>
+    `[サブセッション ${v?.id}](${v?.href}) で実行を開始しました。このセッションはプランモードのままです。`,
+  'plan.result.unconfirmed': (v) =>
+    `サブセッションの開始を確認できませんでした（${v?.reason}）。このセッションはプランモードのままです。再度承認を求める前に、実行中のサブセッションがないか確認してください。`,
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
   'approval.option.executeHereShort': 'このセッションで実行',
@@ -6541,6 +6546,7 @@ ${v?.facts ?? ''}`,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
   ...TEAM_PANEL_MESSAGES_JA,
+  ...SWARM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

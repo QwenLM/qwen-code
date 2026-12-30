@@ -6,7 +6,10 @@
 
 import { useState } from 'react';
 import { ListTreeIcon } from 'lucide-react';
-import type { SessionStackInfo } from '../sidebar/session-stack';
+import {
+  stackDeliveryUrl,
+  type SessionStackInfo,
+} from '../sidebar/session-stack';
 import styles from '../SessionOverviewPanel.module.css';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { getStackMemberLabel, type SessionCard } from './overview-model';
@@ -85,7 +88,9 @@ export function OverviewStackBadge({
               setOpen(false);
               onOpenCard(card);
             }}
-            onOpenPr={({ workspaceCwd }, { number, url }) => {
+            onOpenPr={({ workspaceCwd }, pr) => {
+              const { number } = pr;
+              const url = stackDeliveryUrl(pr);
               setOpen(false);
               if (
                 workspaceCwd &&

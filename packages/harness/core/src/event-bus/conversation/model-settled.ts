@@ -8,12 +8,13 @@
 import { isPromptTooLongError } from '../../compression-v2/ptl-retry.js';
 import { createAttachmentMessage } from '../../attachments/factory.js';
 import { addAnthropicUsage } from '../../protocol/provider/usage-converter.js';
-import {
-  createAssistantAPIErrorMessage,
-  createSystemMessage,
-} from '../../protocol/transcript/conversions.js';
+import { createAssistantAPIErrorMessage } from '../../protocol/transcript/conversions.js';
 import { nextRetryDelay } from '../../utils/backoff.js';
-import { delay } from '../../utils/delay.js';
+import {
+  createRetryMessage,
+  getRetrySession,
+  waitForRetry,
+} from '../../utils/delay.js';
 import { getAssistantTextBlocks } from '../../protocol/transcript/message-utils.js';
 import { findModelInferenceError } from '../../provider/modelInferenceError.js';
 
@@ -881,28 +882,19 @@ export async function waitBeforeContinuation(
   const signal = state.control.abort.signal;
   if (needsBackoff && !signal.aborted) {
     ctx.emit(
-      Object.assign(
-        createSystemMessage(
-          'api_retry',
-          `Retrying model request in ${retryDelayMs}ms (${attempt}/${TOOL_STREAM_RECOVERY_LIMIT}).`,
-        ),
+      createRetryMessage(
+        state.input.sessionId,
         {
-          sessionId: state.input.sessionId,
+          delayMs: retryDelayMs,
           attempt,
-          max_retries: TOOL_STREAM_RECOVERY_LIMIT,
-          retry_delay_ms: Math.round(retryDelayMs),
-          error_status: getErrorStatus(error) ?? null,
-          error:
-            failure.kind === 'rate_limited' ? 'rate_limit' : 'server_error',
+          maxRetries: TOOL_STREAM_RECOVERY_LIMIT,
+          error,
         },
+        failure.kind === 'rate_limited' ? 'rate_limit' : 'server_error',
       ),
     );
     try {
-      for (let remaining = retryDelayMs; remaining > 0; ) {
-        const chunk = Math.min(remaining, 30_000);
-        await delay(chunk, signal);
-        remaining -= chunk;
-      }
+      await waitForRetry(retryDelayMs, signal, getRetrySession(state.input));
     } catch (error) {
       if (!signal.aborted) throw error;
     }

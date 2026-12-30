@@ -14,6 +14,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
@@ -22,9 +23,32 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+function quotaRefused(error) {
+  // Image pulls can fail during create. A repository path containing
+  // "storage-opt" is not a diagnostic about the daemon's quota support.
+  const message = (error.stderr || error.message || '')
+    .trim()
+    .replace(/^(?:docker:\s*)?(?:Error response from daemon:\s*)?/i, '');
+  return (
+    /\bunsupported size\b/i.test(message) ||
+    /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
+    /\b(?:unsupported|invalid)\s+(?:storage[- ]?opt(?:ion)?s?|pquota|prjquota)\b/i.test(
+      message,
+    ) ||
+    /\b(?:pquota|prjquota)\s+(?:mount option|is not|not supported|required)\b/i.test(
+      message,
+    ) ||
+    /\bproject quotas?\s+(?:are|is)\s+not\s+(?:enabled|supported|available)\b/i.test(
+      message,
+    ) ||
+    /\bfailed to set project quota\b/i.test(message)
+  );
+}
+
 // GitHub's primary window resets hourly; ignore implausible future deadlines.
 const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
 const MAX_RUNNER_PAGES = 1000;
+const REPO_PATTERN = /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/;
 
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
@@ -95,10 +119,9 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const response =
-          program === 'gh'
-            ? githubResponse(Buffer.concat(output).toString())
-            : null;
+        const raw =
+          program === 'gh' ? Buffer.concat(output).toString() : undefined;
+        const response = raw === undefined ? undefined : githubResponse(raw);
         const status =
           response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
@@ -106,15 +129,24 @@ export function command(
         );
         error.status = status;
         error.exitCode = code;
-        if (response) {
+        if (response?.status !== undefined) {
           error.remaining = response.remaining;
           error.reset = response.reset;
           error.retry = response.retry;
-          error.limitMessage =
-            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+        }
+        if (response) {
+          error.runnerBusy =
+            status === 422 &&
+            /\bis currently running a job\b/i.test(
               `${response.body}\n${stderr}`,
             );
-        } else error.stderr = stderr.slice(0, 8192);
+        }
+        if (program === 'gh')
+          error.limitMessage =
+            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+              `${response?.body ?? raw}\n${stderr}`,
+            );
+        error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
     });
@@ -160,7 +192,9 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
+    typeof c.repo !== 'string' ||
+    !REPO_PATTERN.test(c.repo) ||
+    typeof c.poolId !== 'string' ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -204,6 +238,20 @@ function validate(c) {
       (!Number.isFinite(c.stallAlertSeconds) || c.stallAlertSeconds < 1))
   )
     throw new Error('Invalid manager configuration');
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  if (
+    (c.minFreeInodes !== undefined &&
+      (!positive(c.minFreeInodes) || c.dockerHost)) ||
+    (c.storage !== undefined &&
+      (c.dockerHost ||
+        !['soft', 'hard'].includes(c.storage?.mode) ||
+        !positive(c.storage.bytes) ||
+        (c.storage.inodes !== undefined && !positive(c.storage.inodes)) ||
+        Object.keys(c.storage).some(
+          (key) => !['mode', 'bytes', 'inodes'].includes(key),
+        )))
+  )
+    throw new Error('Invalid local storage policy');
   if (c.proxy !== undefined) {
     if (
       typeof c.proxy !== 'object' ||
@@ -243,6 +291,8 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  if ((config.storage || config.minFreeInodes) && !dependencies.storage)
+    throw new Error('Storage policies require an updated fleet.mjs');
   // GitHub's offline runner sweep sees a repository, not Gateway tenants.
   // Scope both registration names and Docker labels to this pairing.
   if (dependencies.fleetNodeId) {
@@ -298,6 +348,13 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
+  const startLayerTimer =
+    dependencies.layerTimer ??
+    ((callback) => {
+      const timer = setInterval(callback, 1000);
+      timer.unref?.();
+      return () => clearInterval(timer);
+    });
   const remoteDiskStats = async (remotePath) => {
     const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
     let output;
@@ -384,8 +441,8 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (slot, ms) => {
-    observations.set(slot, { kind: 'failed', until: Infinity });
+  const interruptibleWait = async (slot, ms, pending = false) => {
+    if (!pending) observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     while (!stopping && remaining > 0) {
       const chunk = Math.min(1000, remaining);
@@ -400,8 +457,191 @@ export function createManager(config, dependencies = {}) {
   // the stop.
   const drainPollMs = 5000;
   const observations = new Map();
+  const storage = dependencies.storage ?? {};
+  const hard = config.storage?.mode === 'hard';
+  const layers = new Map();
+  const layerScans = new Map();
+  const storageNow = dependencies.now ?? (() => performance.now());
+  const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
+  function trip(reason) {
+    if (!storage.blocked) {
+      storage.blocked = reason;
+      log(`STORAGE ALERT: ${reason}; draining, inspect before restart`);
+    }
+    if (!stopping) stop();
+  }
+
+  async function storageReport() {
+    let driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      infoOk = false;
+    const name = (value) =>
+      typeof value === 'string' && /^[\w.-]{1,32}$/.test(value)
+        ? value
+        : undefined;
+    try {
+      const [root, engine, status] = (
+        await run(
+          'docker',
+          [
+            'info',
+            '--format',
+            '{{json .DockerRootDir}}\n{{json .Driver}}\n{{json .DriverStatus}}',
+          ],
+          { timeout: 2000 },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      driver = name(engine);
+      filesystem = name(
+        status?.find(
+          (pair) => Array.isArray(pair) && pair[0] === 'Backing Filesystem',
+        )?.[1],
+      );
+      infoOk = true;
+      if (isAbsolute(root)) {
+        const controller = new AbortController();
+        const disk = await Promise.race([
+          diskStats(root),
+          delay(1000, undefined, { signal: controller.signal }),
+        ]).finally(() => controller.abort());
+        if (!disk) throw new Error('Docker root check timed out');
+        freeBytes = metric(disk.bavail * disk.bsize);
+        if (disk.files > 0) freeInodes = metric(disk.ffree);
+      }
+    } catch {
+      // An unreadable Docker root is not the manager state filesystem.
+    }
+    const unsupported =
+      driver === 'overlay2' && ['extfs', 'ext4', 'ext3'].includes(filesystem);
+    const candidate = driver === 'overlay2' && filesystem === 'xfs';
+    const now = storageNow();
+    const samples = [...layers.values()];
+    const requireBytes = config.storage?.mode === 'soft';
+    const requireInodes = config.storage?.inodes !== undefined;
+    if (samples.some((s) => s.until <= now && (requireBytes || requireInodes)))
+      trip('sampling');
+    const peak = (key) =>
+      samples.length &&
+      samples.every((s) => s.until > now && s[key] !== undefined)
+        ? Math.max(...samples.map((s) => s[key]))
+        : undefined;
+    const peakBytes = peak('bytes');
+    const peakInodes = peak('inodes');
+    const reserve =
+      freeBytes === undefined ||
+      freeBytes < config.minDiskBytes ||
+      (config.minFreeInodes !== undefined &&
+        (freeInodes === undefined || freeInodes < config.minFreeInodes));
+    const knownShortfall =
+      (freeBytes !== undefined && freeBytes < config.minDiskBytes) ||
+      (config.minFreeInodes !== undefined &&
+        freeInodes !== undefined &&
+        freeInodes < config.minFreeInodes);
+    let risk = 'none';
+    if (storage.blocked) risk = storage.blocked;
+    else if (knownShortfall) risk = 'reserve';
+    else if (hard && !candidate && !infoOk) risk = 'quota';
+    else if (reserve) risk = 'reserve';
+    else if (hard && !candidate) risk = 'quota';
+    else if (
+      samples.length &&
+      (peakBytes === undefined || peakInodes === undefined)
+    )
+      risk = 'unknown';
+    return {
+      mode: 'observe',
+      ...config.storage,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      risk,
+      quota: unsupported
+        ? 'unsupported'
+        : hard && candidate && samples.length && storage.blocked !== 'quota'
+          ? 'configured'
+          : 'unknown',
+    };
+  }
+
+  async function observeLayer(slot, id, signal) {
+    const started = storageNow();
+    const sample = { until: started + 15000 };
+    const previous = layers.get(slot);
+    if (!previous) layers.set(slot, sample);
+    else if (previous.until > started) previous.until = sample.until;
+    else if (
+      config.storage?.mode === 'soft' ||
+      config.storage?.inodes !== undefined
+    )
+      trip('sampling');
+    try {
+      const [size, upper] = (
+        await run(
+          'docker',
+          [
+            'inspect',
+            '--size',
+            '--format',
+            '{{json .SizeRw}}\n{{with .GraphDriver}}{{json .Data.UpperDir}}{{else}}null{{end}}',
+            id,
+          ],
+          { timeout: 3000, signal },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      if (signal.aborted) return;
+      sample.bytes = metric(size);
+      if (sample.bytes >= config.storage?.bytes) trip('budget');
+      if (typeof upper !== 'string' || !isAbsolute(upper)) return;
+      let attempts = config.storage?.inodes ? 2 : 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (attempt) await delay(250 * attempt, undefined, { signal });
+        const output = await run('du', ['--inodes', '-sx', '--', upper], {
+          timeout: 3000,
+          signal,
+          env: { PATH: process.env.PATH },
+        }).catch((error) => {
+          // A disappearing child merits one more scan, never a partial count.
+          if (
+            attempt === 1 &&
+            error.exitCode === 1 &&
+            error.stderr?.includes(`${upper}/`) &&
+            error.stderr.includes('No such file or directory')
+          )
+            attempts = 3;
+          return '';
+        });
+        if (signal.aborted) return;
+        sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+        if (sample.inodes !== undefined) break;
+      }
+      if (sample.inodes >= config.storage?.inodes) trip('budget');
+    } catch {
+      // Never substitute shared filesystem counters for a missing layer sample.
+    } finally {
+      if (!signal.aborted) {
+        layers.set(slot, sample);
+        if (
+          (config.storage?.mode === 'soft' && sample.bytes === undefined) ||
+          (config.storage?.inodes && sample.inodes === undefined)
+        )
+          trip('sampling');
+      }
+    }
+  }
   function slotUsage() {
     const counts = {
+      busyRunners: [],
       busy: 0,
       idle: 0,
       failed: 0,
@@ -409,18 +649,30 @@ export function createManager(config, dependencies = {}) {
       draining: stopping ? config.slots : 0,
     };
     if (!lostOwnership) {
-      for (const sample of observations.values()) {
-        if (!sample.kind || performance.now() >= sample.until) continue;
+      const now = storageNow();
+      for (const [slot, sample] of observations) {
+        const validMs = Math.floor(sample.until - now);
+        if (!sample.kind || validMs <= 0) continue;
+        if (sample.kind === 'busy')
+          counts.busyRunners.push({ slot, runnerId: sample.runnerId, validMs });
         counts[sample.kind]++;
         counts.unknown--;
       }
     }
+    if (
+      config.observeJobs === true &&
+      counts.busy &&
+      !stopping &&
+      (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') &&
+      REPO_PATTERN.test(config.repo)
+    ) {
+      attachJobs(counts.busyRunners);
+    }
     return counts;
   }
 
-  async function observeSlot(slot, id, signal) {
-    const sample = { until: performance.now() + 12_000 };
-    observations.set(slot, sample);
+  async function observeSlot(slot, id, runnerId, signal) {
+    const sample = { runnerId, until: storageNow() + 12_000 };
     try {
       const names = (
         await run('docker', ['top', id, '-eo', 'pid,comm'], {
@@ -435,6 +687,7 @@ export function createManager(config, dependencies = {}) {
     } catch {
       // Process visibility is advisory and must never delay shutdown or renewal.
     }
+    if (!signal.aborted) observations.set(slot, sample);
   }
 
   const containerHasWorker = async (id) => {
@@ -463,6 +716,7 @@ export function createManager(config, dependencies = {}) {
       quota.left = undefined;
       quota.resetAt = undefined;
       quota.resetSynthetic = false;
+      quota.headerResetAt = undefined;
       quota.generation = (quota.generation ?? 0) + 1;
     }
   }
@@ -486,6 +740,10 @@ export function createManager(config, dependencies = {}) {
       rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
         ? rawResetAt
         : 0;
+    const retryDelayMs =
+      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
+        ? retry * 1000
+        : 0;
     if (
       reset !== undefined &&
       rawResetAt > 0 &&
@@ -504,10 +762,6 @@ export function createManager(config, dependencies = {}) {
       !replacesReset &&
       resetAt < quota.resetAt;
     const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
-    const retryDelayMs =
-      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
-        ? retry * 1000
-        : 0;
     if (limited || (exhausted && !staleReset)) {
       const deadline = Math.max(
         exhausted && !staleReset ? knownResetAt : 0,
@@ -529,6 +783,7 @@ export function createManager(config, dependencies = {}) {
             : quota.left;
       quota.resetAt = resetAt;
       quota.resetSynthetic = false;
+      quota.headerResetAt = resetAt;
     } else if (
       !staleReset &&
       remaining !== undefined &&
@@ -539,8 +794,10 @@ export function createManager(config, dependencies = {}) {
         quota.left = remaining;
         quota.resetAt = resetAt || now + 30000;
         quota.resetSynthetic = !resetAt;
+        if (!resetAt) quota.headerResetAt = undefined;
       } else {
         quota.left = Math.min(quota.left ?? Infinity, remaining);
+        if (resetAt) quota.headerResetAt = resetAt;
       }
     }
     if (limited || remaining <= reserve)
@@ -549,7 +806,7 @@ export function createManager(config, dependencies = {}) {
       );
   }
 
-  async function api(args, input, optional = false) {
+  async function api(args, input, optional = false, signal) {
     const now = Date.now();
     expireWindow(now);
     const retryAt = Math.max(
@@ -570,6 +827,7 @@ export function createManager(config, dependencies = {}) {
         {
           env: process.env,
           input: input && JSON.stringify(input),
+          ...(signal && { signal, timeout: 4000 }),
         },
       );
       const response = githubResponse(output);
@@ -587,6 +845,150 @@ export function createManager(config, dependencies = {}) {
     return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
+  const jobs = new Map();
+  let jobsExpireAt = -Infinity;
+  let jobScan;
+  let jobExpiry;
+
+  function attachJobs(runners) {
+    const now = storageNow();
+    const wallNow = Date.now();
+    if (now < jobsExpireAt) {
+      for (const runner of runners) {
+        const match = jobs.get(runner.runnerId);
+        if (!match) continue;
+        const { started, ...job } = match;
+        runner.job = {
+          ...job,
+          validMs: Math.floor(jobsExpireAt - now),
+          ...(started >= 0 &&
+            started <= wallNow && { elapsedMs: wallNow - started }),
+        };
+      }
+      return;
+    }
+    jobs.clear();
+    if (jobScan || now < quota.nextJobScan) return;
+    jobsExpireAt = quota.nextJobScan = now + 30_000;
+    clearTimeout(jobExpiry);
+    jobExpiry = setTimeout(() => jobs.clear(), 30_000).unref();
+    jobScan = new AbortController();
+    const signal = AbortSignal.any([
+      jobScan.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+    void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
+      .catch((error) => {
+        if ([401, 403, 404].includes(error.status))
+          quota.nextJobScan = storageNow() + 300_000;
+      })
+      .finally(() => {
+        jobScan = undefined;
+      });
+  }
+
+  async function scanJobs(ids, signal) {
+    const positive = (value) => Number.isSafeInteger(value) && value > 0;
+    const text = (value) =>
+      typeof value === 'string' &&
+      value.length <= 160 &&
+      value.trim() &&
+      !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
+    async function list(path, key, limit) {
+      signal.throwIfAborted();
+      expireWindow(Date.now());
+      if (
+        stopping ||
+        lostOwnership ||
+        storageNow() >= jobsExpireAt ||
+        quota.left <= reserve + 1
+      )
+        return;
+      const response = await api(
+        [
+          '--hostname',
+          'github.com',
+          `/repos/${config.repo}/actions/runs${path}per_page=${limit}`,
+        ],
+        undefined,
+        true,
+        signal,
+      );
+      if (response.status !== 200 || response.next) {
+        if ([401, 403, 404].includes(response.status))
+          throw Object.assign(new Error('GitHub job metadata unavailable'), {
+            status: response.status,
+          });
+        return;
+      }
+      const data = parseJson(response.body);
+      const rows = data[key];
+      if (
+        Array.isArray(rows) &&
+        rows.length === data.total_count &&
+        rows.length <= limit
+      )
+        return rows;
+    }
+    const runs = await list('?status=in_progress&', 'workflow_runs', 5);
+    if (!runs) return;
+    const matches = new Map();
+    for (const run of runs) {
+      if (
+        run.repository?.full_name?.toLowerCase() !==
+          config.repo.toLowerCase() ||
+        run.status !== 'in_progress' ||
+        !positive(run.id) ||
+        !positive(run.run_attempt)
+      )
+        return;
+      const rows = await list(
+        `/${run.id}/attempts/${run.run_attempt}/jobs?`,
+        'jobs',
+        100,
+      );
+      if (!rows) return;
+      for (const job of rows) {
+        if (job.run_id !== run.id || job.run_attempt !== run.run_attempt)
+          return;
+        if (job.status !== 'in_progress' || !ids.has(job.runner_id)) continue;
+        const pr =
+          run.pull_requests?.length === 1
+            ? run.pull_requests[0]?.number
+            : undefined;
+        if (
+          matches.has(job.runner_id) ||
+          !positive(job.id) ||
+          !text(job.name) ||
+          job.completed_at != null
+        ) {
+          matches.set(job.runner_id, null);
+          continue;
+        }
+        matches.set(job.runner_id, {
+          id: job.id,
+          runId: run.id,
+          name: job.name,
+          started:
+            typeof job.started_at === 'string'
+              ? Date.parse(job.started_at)
+              : NaN,
+          ...(positive(pr) && { pr }),
+          ...(text(run.head_branch) && { branch: run.head_branch }),
+        });
+      }
+    }
+    if (
+      !signal.aborted &&
+      !stopping &&
+      !lostOwnership &&
+      storageNow() < jobsExpireAt
+    ) {
+      for (const [id, match] of matches) if (match) jobs.set(id, match);
+      if (jobs.size) dependencies.onJobsReady?.();
+    }
+  }
+
   async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
@@ -594,6 +996,17 @@ export function createManager(config, dependencies = {}) {
   }
   const save = (slot, state) => writeState(slotPath(slot), state);
 
+  const outstanding = new Map();
+  function cleanupStatus() {
+    if (!outstanding.size) return {};
+    const cleanupIssue = [...outstanding.values()].find(Boolean);
+    return {
+      pendingCleanup: outstanding.size,
+      ...(cleanupIssue && { cleanupIssue }),
+    };
+  }
+
+  const scope = (slot) => ({ repo: config.repo, poolId: config.poolId, slot });
   async function load(slot) {
     try {
       const raw = await readFile(slotPath(slot), 'utf8');
@@ -621,12 +1034,50 @@ export function createManager(config, dependencies = {}) {
         value === runnerName(slot) ||
         (value.startsWith(`${runnerName(slot)}-`) &&
           /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
+      const busy = state?.deferred;
+      const now = Date.now();
+      const clockSkew = 7 * 24 * 60 * 60 * 1000;
+      const validDeferred =
+        busy === undefined ||
+        (typeof busy === 'object' &&
+          busy !== null &&
+          !Array.isArray(busy) &&
+          !state.uncertain &&
+          Number.isSafeInteger(busy.since) &&
+          busy.since >= 0 &&
+          busy.since <= now + clockSkew &&
+          Number.isSafeInteger(busy.attempts) &&
+          busy.attempts >= 1 &&
+          busy.attempts <= 4 &&
+          Number.isSafeInteger(busy.retryAt) &&
+          busy.retryAt > busy.since &&
+          (busy.updatedAt === undefined
+            ? busy.retryAt <= now + clockSkew + 60000
+            : Number.isSafeInteger(busy.updatedAt) &&
+              busy.updatedAt >= busy.since &&
+              busy.updatedAt < busy.retryAt &&
+              busy.retryAt - busy.updatedAt <= 60000 &&
+              busy.updatedAt <= now + clockSkew));
+      const scoped =
+        state?.repo !== undefined ||
+        state?.poolId !== undefined ||
+        state?.slot !== undefined ||
+        busy !== undefined;
       if (
+        (scoped &&
+          (typeof state.repo !== 'string' ||
+            state.repo.toLowerCase() !== config.repo.toLowerCase() ||
+            state.poolId !== config.poolId ||
+            state.slot !== slot ||
+            typeof state.runnerName !== 'string')) ||
+        !validDeferred ||
         !name.startsWith(prefix) ||
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
-          !validRunnerName(state.runnerName)) ||
-        (state.rejected !== undefined && state.rejected !== true) ||
+          (typeof state.runnerName !== 'string' ||
+            !validRunnerName(state.runnerName))) ||
+        (state.rejected !== undefined &&
+          (state.rejected !== true || !state.uncertain)) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -637,6 +1088,7 @@ export function createManager(config, dependencies = {}) {
       return state;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
+      outstanding.set(slot, 'identity');
       throw error;
     }
   }
@@ -696,13 +1148,8 @@ export function createManager(config, dependencies = {}) {
 
   async function collectIdentities(containers, networks) {
     const names = [];
-    const inspect = async (args, id) => {
-      try {
-        return (await run('docker', [...args, id])).trim();
-      } catch {
-        return '';
-      }
-    };
+    const inspect = async (args, id) =>
+      (await run('docker', [...args, id])).trim();
     for (const id of containers)
       names.push(
         await inspect(
@@ -736,7 +1183,7 @@ export function createManager(config, dependencies = {}) {
         /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
       );
     });
-    if (identified.length !== 1)
+    if (identified.length !== 1 || names.some((name) => name !== identified[0]))
       throw new Error(
         identified.length === 0
           ? 'Container has no recorded runner identity; manual reconciliation required'
@@ -788,6 +1235,7 @@ export function createManager(config, dependencies = {}) {
           id: runner.id,
           name: runner.name,
           status: runner.status,
+          busy: runner.busy,
         });
       }
       if (all.length > total) throw new Error('Invalid GitHub runner list');
@@ -833,185 +1281,24 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state) {
+    const progress = { phase: 'local' };
+    try {
+      await cleanResources(slot, state, progress);
+      outstanding.delete(slot);
+    } catch (error) {
+      if (error.issue === 'timeout') outstanding.set(slot, 'timeout');
+      else if (error.retryAt ?? error.cause?.retryAt)
+        outstanding.set(slot, undefined);
+      else if ([401, 403, 404].includes(error.status))
+        outstanding.set(slot, 'access');
+      else outstanding.set(slot, progress.phase);
+      throw error;
+    }
+  }
+
+  async function cleanResources(slot, state, progress) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
-    let orphanLabels = null;
-    if ((containers.length || networks.length) && !state?.name) {
-      orphanLabels = await collectIdentities(containers, networks);
-      try {
-        state = await recoverIdentity(slot, orphanLabels);
-      } catch (error) {
-        // No slot state means no cycle of this manager is live for the
-        // slot (cycles are serial per slot), so EVERY leftover resource
-        // is an orphan — including the multi-identity pile a wedged
-        // Docker left behind on hz4 (several `Created` containers per
-        // slot after address-pool exhaustion). Refusing to pick one
-        // identity there stalled 15/30 slots for 960 identical retries
-        // each. Delete the resources without a GitHub identity instead;
-        // any registrations they owned are swept by name below. A
-        // partially-failed sweep throws and the next cycle retries.
-        log(
-          `slot ${slot}: ${error.message}; sweeping orphaned resources without a recorded identity`,
-        );
-        state = null;
-      }
-    }
-    let orphanSweepBlocked = false;
-    if (!state?.name && orphanLabels) {
-      // Sweep the registrations BEFORE removing the resources: a rejected
-      // DELETE must stay reachable on the next cycle, and the leftover
-      // pile is what keeps cleanup() running. After removal the slot has
-      // neither state nor leftovers, so a post-removal sweep would never
-      // retry a rejected deletion and would leak the registration.
-      const prefix = `qwen-${config.poolId}-${slot}-`;
-      const identifiable = (name) =>
-        typeof name === 'string' &&
-        name.replace(/^ecs-/, '').startsWith(prefix);
-      // Only sweep when every leftover carried this slot's identity
-      // prefix (the scheme assumes poolId is unique per host). A foreign
-      // or missing instance label means the pile may belong to another
-      // pool sharing the host; deleting our slot's registrations by name
-      // would then be guesswork, so stay blocked until the pile is gone.
-      if (!orphanLabels.every(identifiable)) orphanSweepBlocked = true;
-      else {
-        // A registration not reported offline may belong to a live runner
-        // outside this host's view; only sweep ones GitHub already reports
-        // offline. The name test is the same naming scheme as
-        // `validRunnerName` in the slot-state validation above (bare legacy
-        // display name, or that name plus a `-<8 hex>` suffix); the three
-        // copies change together.
-        const owned = (await listRunners()).filter(
-          (runner) =>
-            typeof runner.name === 'string' &&
-            runner.status === 'offline' &&
-            (runner.name === runnerName(slot) ||
-              (runner.name.startsWith(`${runnerName(slot)}-`) &&
-                /^[0-9a-f]{8}$/.test(
-                  runner.name.slice(runnerName(slot).length + 1),
-                ))),
-        );
-        for (const runner of owned) {
-          if (!Number.isSafeInteger(runner.id) || runner.id < 1)
-            throw new Error(
-              'Ambiguous runner identity; manual reconciliation required',
-            );
-          await assertStillOwner();
-          try {
-            await gh([
-              '-X',
-              'DELETE',
-              `/repos/${config.repo}/actions/runners/${runner.id}`,
-            ]);
-          } catch (error) {
-            if (error.status === 404) continue;
-            // Carry the status through the rewrap so a rate-limited sweep
-            // picks the same backoff ladder as any other 403/429.
-            const rejected = new Error(
-              `Runner ${runner.id} deletion was rejected${
-                error.status ? ` (HTTP ${error.status})` : ''
-              }; retrying on the next cycle`,
-              { cause: error },
-            );
-            rejected.status = error.status;
-            if (error.limitMessage) rejected.limitMessage = true;
-            if (error.remaining !== undefined)
-              rejected.remaining = error.remaining;
-            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
-            throw rejected;
-          }
-        }
-      }
-    }
-    // Reconcile the slot's GitHub registration. Both call sites below use
-    // it; each site's comment explains its placement and what a thrown
-    // refusal leaves behind to retry — see `resourceAnchoredIdentity`.
-    const reconcileRegistration = async () => {
-      const all = await listRunners();
-      // A recorded runnerName is exact. A label-recovered identity carries
-      // only the instance name: main registered under the bare display name,
-      // this version under a suffixed one, so match either form and let the
-      // runnerId checks below reject anything ambiguous. This is the third
-      // copy of the naming scheme (`validRunnerName` in the slot-state
-      // validation is the reference); the three change together.
-      const matches = state.runnerName
-        ? (runner) => runner.name === state.runnerName
-        : (runner) =>
-            runner.name === state.name ||
-            runner.name === runnerName(slot) ||
-            (typeof runner.name === 'string' &&
-              runner.name.startsWith(`${runnerName(slot)}-`) &&
-              /^[0-9a-f]{8}$/.test(
-                runner.name.slice(runnerName(slot).length + 1),
-              ));
-      const runners = all.filter(matches);
-      if (
-        state.runnerId &&
-        (runners.some((runner) => runner.id !== state.runnerId) ||
-          all.some(
-            (runner) => runner.id === state.runnerId && !matches(runner),
-          ))
-      )
-        throw new Error(
-          'Runner identity mismatch; manual reconciliation required',
-        );
-      if (
-        runners.length > 1 ||
-        runners.some(
-          (runner) => !Number.isSafeInteger(runner.id) || runner.id < 1,
-        )
-      )
-        throw new Error(
-          'Ambiguous runner identity; manual reconciliation required',
-        );
-      if (state.uncertain && !state.rejected && !runners.length)
-        throw new Error(
-          'JIT response was lost; runner not found, manual reconciliation required',
-        );
-      for (const runner of runners) {
-        // A label-recovered identity (no recorded runnerName or runnerId) is
-        // not state-anchored: an online match may belong to a live runner
-        // outside this host's view, and a missing or unknown status must fail
-        // closed. Nothing about this identity is persisted, so the check only
-        // retries because the call below runs before the resources are
-        // removed: the leftover pile is what brings the next cycle back here.
-        // Identity checks above still see every match, so a mismatch stays
-        // blocking.
-        if (!state.runnerName && !state.runnerId && runner.status !== 'offline')
-          throw new Error(
-            `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
-          );
-        await assertStillOwner();
-        try {
-          await gh([
-            '-X',
-            'DELETE',
-            `/repos/${config.repo}/actions/runners/${runner.id}`,
-          ]);
-        } catch (error) {
-          if (error.status === 404) continue;
-          // GitHub rejects deletion while it still considers the runner busy.
-          // Fail the cycle instead of dropping the identity: the retained slot
-          // state — or, for a label-recovered identity, the retained resources
-          // — comes back to this same check on the next cycle, instead of
-          // orphaning a registration that blocks its own replacement. Carry
-          // the status through the rewrap: the retry loop picks the
-          // rate-limit ladder from it, and a 403/429 DELETE is exactly the
-          // shape a rate-limit storm produces here.
-          const rejected = new Error(
-            `Runner ${runner.id} deletion was rejected${
-              error.status ? ` (HTTP ${error.status})` : ''
-            }; retrying on the next cycle`,
-            { cause: error },
-          );
-          rejected.status = error.status;
-          if (error.limitMessage) rejected.limitMessage = true;
-          if (error.remaining !== undefined)
-            rejected.remaining = error.remaining;
-          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
-          throw rejected;
-        }
-      }
-    };
     // A container whose storage layer is gone (dockerd restart left
     // `RWLayer ... is unexpectedly nil`) can never yield logs or a `_diag`
     // archive, and it may vanish from under us mid-cleanup. Detect that
@@ -1082,6 +1369,314 @@ export function createManager(config, dependencies = {}) {
         throw error;
       }
     };
+    if (state?.name && (containers.length || networks.length)) {
+      const labels = await collectIdentities(containers, networks);
+      if (
+        labels.some(
+          (name) =>
+            name !== state.name && (state?.repo !== undefined || name !== ''),
+        )
+      ) {
+        progress.phase = 'identity';
+        throw new Error('Local runner identity mismatch');
+      }
+    }
+    let orphanLabels = null;
+    if ((containers.length || networks.length) && !state?.name) {
+      // An existing network may represent only one of several identities.
+      // Retry a failed inspection before removing any of the other labels.
+      orphanLabels = await collectIdentities(containers, networks);
+      try {
+        state = await recoverIdentity(slot, orphanLabels);
+      } catch (error) {
+        // No slot state means no cycle of this manager is live for the
+        // slot (cycles are serial per slot), so EVERY leftover resource
+        // is an orphan — including the multi-identity pile a wedged
+        // Docker left behind on hz4 (several `Created` containers per
+        // slot after address-pool exhaustion). Refusing to pick one
+        // identity there stalled 15/30 slots for 960 identical retries
+        // each. Delete the resources without a GitHub identity instead;
+        // any registrations they owned are swept by name below. A
+        // partially-failed sweep throws and the next cycle retries.
+        log(
+          `slot ${slot}: ${error.message}; sweeping orphaned resources without a recorded identity`,
+        );
+        state = null;
+      }
+    }
+    let orphanSweepBlocked = false;
+    if (!state?.name && orphanLabels) {
+      // Sweep the registrations BEFORE removing the resources: a rejected
+      // DELETE must stay reachable on the next cycle, and the leftover
+      // pile is what keeps cleanup() running. After removal the slot has
+      // neither state nor leftovers, so a post-removal sweep would never
+      // retry a rejected deletion and would leak the registration.
+      const prefix = `qwen-${config.poolId}-${slot}-`;
+      const identifiable = (name) => {
+        const bare = name.replace(/^ecs-/, '');
+        return (
+          bare.startsWith(prefix) &&
+          /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
+        );
+      };
+      // Only sweep when every leftover carried this slot's identity
+      // prefix (the scheme assumes poolId is unique per host). A foreign
+      // or missing instance label means the pile may belong to another
+      // pool sharing the host; deleting our slot's registrations by name
+      // would then be guesswork, so stay blocked until the pile is gone.
+      if (!orphanLabels.every(identifiable)) orphanSweepBlocked = true;
+      else {
+        // A registration not reported offline may belong to a live runner
+        // outside this host's view; only sweep ones GitHub already reports
+        // offline. The name test is the same naming scheme as
+        // `validRunnerName` in the slot-state validation above (bare legacy
+        // display name, or that name plus a `-<8 hex>` suffix); the three
+        // copies change together.
+        progress.phase = 'remote';
+        const matching = (await listRunners()).filter(
+          (runner) =>
+            typeof runner.name === 'string' &&
+            (runner.name === runnerName(slot) ||
+              (runner.name.startsWith(`${runnerName(slot)}-`) &&
+                /^[0-9a-f]{8}$/.test(
+                  runner.name.slice(runnerName(slot).length + 1),
+                ))),
+        );
+        if (matching.some((runner) => runner.status !== 'offline')) {
+          progress.phase = 'local';
+          // No refusal keeps the containers: a surviving container keeps the
+          // runner heartbeating, so it would re-enter this same gate forever.
+          // Keep one labelled network anchor per recovered identity, then
+          // release compute; collapsing a multi-identity pile to one anchor
+          // would hide the ambiguity and wedge later reconciliation.
+          const anchored = new Set(await collectIdentities([], networks));
+          for (const name of new Set(orphanLabels)) {
+            if (!anchored.has(name)) await createNetwork(slot, name);
+          }
+          for (const id of containers) {
+            await captureDiagnostics(id);
+            await removeContainer(id);
+          }
+          if ((await listContainers(slot)).length)
+            throw new Error('Container cleanup failed');
+          progress.phase = 'identity';
+          throw new Error(
+            'Runner status unconfirmed; keeping a network anchor to retry',
+          );
+        }
+        const owned = matching;
+        if (new Set(owned.map((runner) => runner.name)).size !== owned.length) {
+          progress.phase = 'identity';
+          throw new Error(
+            'Ambiguous runner identity; manual reconciliation required',
+          );
+        }
+        for (const runner of owned) {
+          if (!Number.isSafeInteger(runner.id) || runner.id < 1)
+            throw new Error(
+              'Ambiguous runner identity; manual reconciliation required',
+            );
+          await assertStillOwner();
+          try {
+            await gh([
+              '-X',
+              'DELETE',
+              `/repos/${config.repo}/actions/runners/${runner.id}`,
+            ]);
+          } catch (error) {
+            // Carry the status through the rewrap so a rate-limited sweep
+            // picks the same backoff ladder as any other 403/429.
+            const rejected = new Error(
+              `Runner ${runner.id} deletion was rejected${
+                error.status ? ` (HTTP ${error.status})` : ''
+              }; retrying on the next cycle`,
+              { cause: error },
+            );
+            rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
+            throw rejected;
+          }
+        }
+      }
+    }
+    // Reconcile the slot's GitHub registration. Both call sites below use
+    // it; each site's comment explains its placement and what a thrown
+    // refusal leaves behind to retry — see `resourceAnchoredIdentity`.
+    const reconcileRegistration = async () => {
+      progress.phase = 'remote';
+      const deferred = state.deferred;
+      const settlement = ({ since, retryAt }) => {
+        const overdue = Math.max(Date.now(), since) - since >= 600000;
+        return Object.assign(
+          new Error(
+            overdue ? 'Runner settlement overdue' : 'Runner settlement pending',
+          ),
+          { retryAt, ...(overdue ? { issue: 'timeout' } : { pending: true }) },
+        );
+      };
+      if (deferred?.retryAt > Date.now()) {
+        const now = Date.now();
+        const futureWindow = 5 * 60 * 1000;
+        const farFuture =
+          Math.max(
+            deferred.since,
+            deferred.updatedAt ?? deferred.since,
+            deferred.retryAt - 60000,
+          ) >
+          now + futureWindow;
+        if (
+          farFuture ||
+          (deferred.updatedAt === undefined && deferred.retryAt - now > 60000)
+        ) {
+          const since = Math.min(deferred.since, now);
+          const delay = Math.min(60000, 10000 * 2 ** (deferred.attempts - 1));
+          const retryAt = now + delay;
+          progress.phase = 'local';
+          await assertStillOwner();
+          await save(slot, {
+            ...scope(slot),
+            name: state.name,
+            runnerName: state.runnerName,
+            runnerId: state.runnerId,
+            uncertain: false,
+            deferred: {
+              since,
+              attempts: deferred.attempts,
+              retryAt,
+              updatedAt: now,
+            },
+          });
+          throw settlement({ since, retryAt });
+        }
+        throw settlement(deferred);
+      }
+      const all = await listRunners();
+      progress.phase = 'identity';
+      // A recorded runnerName is exact. A label-recovered identity carries
+      // only the instance name: main registered under the bare display name,
+      // this version under a suffixed one, so match either form and let the
+      // runnerId checks below reject anything ambiguous. This is the third
+      // copy of the naming scheme (`validRunnerName` in the slot-state
+      // validation is the reference); the three change together.
+      const matches = state.runnerName
+        ? (runner) => runner.name === state.runnerName
+        : (runner) =>
+            runner.name === state.name ||
+            runner.name === runnerName(slot) ||
+            (typeof runner.name === 'string' &&
+              runner.name.startsWith(`${runnerName(slot)}-`) &&
+              /^[0-9a-f]{8}$/.test(
+                runner.name.slice(runnerName(slot).length + 1),
+              ));
+      const runners = all.filter(matches);
+      if (
+        state.runnerId &&
+        (runners.some((runner) => runner.id !== state.runnerId) ||
+          all.some(
+            (runner) => runner.id === state.runnerId && !matches(runner),
+          ))
+      )
+        throw new Error(
+          'Runner identity mismatch; manual reconciliation required',
+        );
+      if (
+        runners.length > 1 ||
+        runners.some(
+          (runner) => !Number.isSafeInteger(runner.id) || runner.id < 1,
+        )
+      )
+        throw new Error(
+          'Ambiguous runner identity; manual reconciliation required',
+        );
+      // A deterministic rejection cannot establish ownership of a name collision.
+      if (state.rejected) return;
+      if (state.uncertain && !runners.length)
+        throw new Error(
+          'JIT response was lost; runner not found, manual reconciliation required',
+        );
+      for (const runner of runners) {
+        // A label-recovered identity (no recorded runnerName or runnerId) is
+        // not state-anchored: an online match may belong to a live runner
+        // outside this host's view, and a missing or unknown status must fail
+        // closed. Nothing about this identity is persisted, so the check only
+        // retries because the call below runs before the resources are
+        // removed: the leftover pile is what brings the next cycle back here.
+        // Identity checks above still see every match, so a mismatch stays
+        // blocking.
+        if (!state.runnerName && !state.runnerId && runner.status !== 'offline')
+          throw new Error(
+            `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
+          );
+        progress.phase = 'remote';
+        const defer = async () => {
+          const now = Date.now();
+          const since = deferred?.since ?? now;
+          const timeBase = Math.max(now, since);
+          const attempts =
+            timeBase - since >= 600000
+              ? 4
+              : Math.min(4, (deferred?.attempts ?? 0) + 1);
+          const delay = Math.min(60000, 10000 * 2 ** (attempts - 1));
+          const effectiveNow = Math.max(
+            now,
+            since,
+            deferred?.updatedAt ?? 0,
+            (deferred?.retryAt ?? 0) - delay,
+          );
+          const retryAt = effectiveNow + delay;
+          progress.phase = 'local';
+          await assertStillOwner();
+          await save(slot, {
+            ...scope(slot),
+            name: state.name,
+            runnerName: runner.name,
+            runnerId: runner.id,
+            uncertain: false,
+            deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
+          });
+          throw settlement({ since, retryAt });
+        };
+        if (deferred && runner.busy === true) await defer();
+        if (
+          deferred &&
+          (runner.busy !== false || runner.status !== 'offline')
+        ) {
+          progress.phase = 'remote';
+          throw new Error('Runner release unconfirmed');
+        }
+        await assertStillOwner();
+        try {
+          await gh([
+            '-X',
+            'DELETE',
+            `/repos/${config.repo}/actions/runners/${runner.id}`,
+          ]);
+        } catch (error) {
+          if (
+            error.status === 422 &&
+            state.runnerId &&
+            state.runnerName &&
+            (runner.busy === true || error.runnerBusy === true)
+          )
+            await defer();
+          const rejected = new Error(
+            `Runner ${runner.id} deletion was rejected${
+              error.status ? ` (HTTP ${error.status})` : ''
+            }; retrying on the next cycle`,
+            { cause: error },
+          );
+          rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
+          throw rejected;
+        }
+      }
+    };
     // A label-recovered identity lives only in the resource labels, never in a
     // slot state file. Once the container and network are gone the next cycle
     // finds nothing to clean up and just replenishes the slot, leaking the
@@ -1114,32 +1709,39 @@ export function createManager(config, dependencies = {}) {
         // creation failed after removal the slot would replenish and leak
         // the registration. With this order a failed creation still leaves
         // the containers to bring the next cycle back.
+        const refusalPhase = progress.phase;
+        progress.phase = 'local';
         if (!networks.length) {
           await createNetwork(slot, state.name);
         }
         for (const id of containers) await removeContainer(id);
         if ((await listContainers(slot)).length)
           throw new Error('Container cleanup failed');
+        progress.phase = refusalPhase;
         throw error;
       }
     }
+    progress.phase = 'local';
     for (const id of containers) {
       if (!resourceAnchoredIdentity) await captureDiagnostics(id);
       await removeContainer(id);
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
+    if (orphanSweepBlocked) {
+      progress.phase = 'identity';
+      throw new Error(
+        'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
+      );
+    }
     for (const id of networks) {
       await assertStillOwner();
       await run('docker', ['network', 'rm', id]);
     }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
-    if (orphanSweepBlocked)
-      throw new Error(
-        'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
-      );
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    progress.phase = 'local';
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
     log(`slot ${slot}: cleaned`);
@@ -1158,18 +1760,30 @@ export function createManager(config, dependencies = {}) {
       await cleanup(slot, state);
     }
     if (stopping) return;
-    const dockerRoot = (
-      await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
-    ).trim();
-    if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
-      throw new Error('Invalid Docker Root Dir');
-    const disk = await diskStats(dockerRoot);
-    if (disk.bavail * disk.bsize < config.minDiskBytes)
-      throw new Error(
-        `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
-      );
+    if (dependencies.observeSlots || config.storage || config.minFreeInodes) {
+      const { risk } = await storageReport();
+      if (risk === 'quota') {
+        throw new Error('Hard storage quota unavailable');
+      }
+      if (risk !== 'none' && risk !== 'unknown') {
+        stop();
+        throw new Error(`Storage admission refused: ${risk}`);
+      }
+    } else {
+      const dockerRoot = (
+        await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
+      ).trim();
+      if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
+        throw new Error('Invalid Docker Root Dir');
+      const disk = await diskStats(dockerRoot);
+      if (disk.bavail * disk.bsize < config.minDiskBytes)
+        throw new Error(
+          `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
+        );
+    }
     await assertStillOwner();
     state = {
+      ...scope(slot),
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
       runnerName: uniqueRunnerName(slot),
       createdAt: new Date().toISOString(),
@@ -1217,8 +1831,6 @@ export function createManager(config, dependencies = {}) {
       );
     } catch (error) {
       await assertStillOwner();
-      // No registration was created. A list request during cooldown would
-      // strand the preflight intent as an ambiguous lost JIT response.
       if (
         error.status === 403 ||
         error.status === 429 ||
@@ -1293,6 +1905,7 @@ export function createManager(config, dependencies = {}) {
           'docker',
           [
             'create',
+            ...(hard ? ['--storage-opt', `size=${config.storage.bytes}`] : []),
             '--init',
             '--network',
             networkId,
@@ -1322,7 +1935,10 @@ export function createManager(config, dependencies = {}) {
             config.image,
           ],
           { env },
-        )
+        ).catch((error) => {
+          if (hard && quotaRefused(error)) trip('quota');
+          throw error;
+        })
       ).trim();
       await assertStillOwner();
       if (!id) throw new Error('Docker returned no container ID');
@@ -1330,6 +1946,18 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
+      if (hard) {
+        const applied = await run('docker', [
+          'inspect',
+          '--format',
+          '{{index .HostConfig.StorageOpt "size"}}',
+          id,
+        ]);
+        if (applied.trim() !== String(config.storage.bytes)) {
+          trip('quota');
+          throw new Error('Hard storage quota not confirmed');
+        }
+      }
       await assertStillOwner();
       if (!stopping) {
         await run('docker', ['start', id]);
@@ -1355,9 +1983,7 @@ export function createManager(config, dependencies = {}) {
         // access looks exactly like a registration that is gone, and the
         // registration may still be online taking jobs. Unconfirmed answers
         // keep the container draining and retry, and the deadline still
-        // forces the shutdown. Cleanup keeps tolerating 404 after the
-        // container is stopped — that is a retry of a resource already given
-        // up, not this gate. Returns the refusal error, or undefined when
+        // forces the shutdown. Returns the refusal error, or undefined when
         // GitHub accepted the deletion.
         const retireRegistration = async () => {
           await assertStillOwner();
@@ -1426,7 +2052,30 @@ export function createManager(config, dependencies = {}) {
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
         let nextObservation = 0;
+        let stopLayerTimer;
         try {
+          if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
+            let nextLayerAt = 0;
+            const scanLayer = () => {
+              const now = storageNow();
+              if (
+                controller.signal.aborted ||
+                layerScans.has(slot) ||
+                now < nextLayerAt
+              )
+                return;
+              nextLayerAt = now + 10000;
+              const scan = {};
+              layerScans.set(slot, scan);
+              void observeLayer(slot, id, controller.signal).finally(() => {
+                if (layerScans.get(slot) === scan) layerScans.delete(slot);
+                if (!controller.signal.aborted && storageNow() >= nextLayerAt)
+                  scanLayer();
+              });
+            };
+            scanLayer();
+            stopLayerTimer = startLayerTimer(scanLayer);
+          }
           while (Date.now() < stopAt) {
             await assertStillOwner();
             if (
@@ -1435,7 +2084,7 @@ export function createManager(config, dependencies = {}) {
               Date.now() >= nextObservation
             ) {
               nextObservation = Date.now() + 5000;
-              void observeSlot(slot, id, controller.signal);
+              void observeSlot(slot, id, state.runnerId, controller.signal);
             }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
@@ -1501,10 +2150,16 @@ export function createManager(config, dependencies = {}) {
                   throw new Error(
                     'runner identity or online status unconfirmed',
                   );
-              } catch {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
-                );
+              } catch (error) {
+                const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+                if (retryAt) {
+                  if (retryAt > Date.now())
+                    nextHealthCheck = Math.min(retryAt, Date.now() + 300000);
+                } else {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
+                  );
+                }
               }
             }
             if (
@@ -1536,7 +2191,10 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                if (refusal.retryAt && refusal.retryAt > Date.now())
+                  nextDrainCheck = refusal.retryAt;
+                else if ([403, 404, 429].includes(refusal.status))
+                  nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
             if (remoteSsh && Date.now() < stopAt) {
@@ -1544,7 +2202,10 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          stopLayerTimer?.();
           observations.delete(slot);
+          layers.delete(slot);
+          layerScans.delete(slot);
           controller.abort();
         }
         if (
@@ -1821,6 +2482,10 @@ export function createManager(config, dependencies = {}) {
               // Ownership loss is fatal, not a retryable slot failure: let it
               // escape so start() rejects and the supervisor sees it.
               if (error.ownershipLost) throw error;
+              if (error.pending) {
+                await interruptibleWait(slot, error.retryAt - Date.now(), true);
+                continue;
+              }
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
@@ -1834,15 +2499,17 @@ export function createManager(config, dependencies = {}) {
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
               const retryAt = error.retryAt ?? error.cause?.retryAt;
-              const rateLimited =
-                error.status === 429 ||
-                error.limitMessage ||
-                error.remaining === 0 ||
-                error.cause?.limitMessage ||
-                error.cause?.remaining === 0;
+              const rateLimited = [error, error.cause].some(
+                (cause) =>
+                  cause?.status === 429 ||
+                  cause?.limitMessage === true ||
+                  cause?.remaining === 0 ||
+                  (cause?.status === 403 && cause?.retry !== undefined),
+              );
+              const now = Date.now();
               const delay =
-                retryAt > Date.now()
-                  ? retryAt - Date.now()
+                retryAt > now
+                  ? retryAt - now + Math.round(Math.random() * 5000)
                   : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
@@ -1859,8 +2526,10 @@ export function createManager(config, dependencies = {}) {
           }
         }),
       );
-      const failure = results.find((result) => result.status === 'rejected');
+      const rejected = results.filter((result) => result.status === 'rejected');
+      const failure = rejected.find((result) => !result.reason?.pending);
       if (failure) throw failure.reason;
+      if (rejected[0]) throw rejected[0].reason;
     }
     const lock = await acquireLock();
     lockToken = lock.token;
@@ -1885,6 +2554,9 @@ export function createManager(config, dependencies = {}) {
   }
   function stop() {
     stopping = true;
+    jobScan?.abort();
+    clearTimeout(jobExpiry);
+    jobs.clear();
     const drainMs = (config.drainTimeoutSeconds ?? 0) * 1000;
     if (drainMs > 0)
       log(
@@ -1895,7 +2567,15 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup, slotUsage };
+  return {
+    start,
+    stop,
+    cycle,
+    cleanup,
+    slotUsage,
+    storageReport,
+    cleanupStatus,
+  };
 }
 
 if (
