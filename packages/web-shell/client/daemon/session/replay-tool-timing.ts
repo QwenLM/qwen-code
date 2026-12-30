@@ -17,6 +17,7 @@ import {
   resolveToolCallName,
   subagentIdFromPromptId,
 } from '../../adapters/toolClassification.js';
+import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
 
 // Replay writes an empty timing chunk between the call and its result.
 // Keep the join local to this replay batch, never the live SSE stream.
@@ -73,9 +74,17 @@ export function createReplayToolTiming() {
         tool.status === 'cancelled' ||
         tool.status === 'canceled'
       ) {
-        const timing = pending.get(tool.toolCallId)?.timing;
+        const call = pending.get(tool.toolCallId);
         pending.delete(tool.toolCallId);
+        const timing = call?.timing;
         if (!timing || tool.durationMs !== undefined) continue;
+        const resultName = resolveToolCallName(tool.toolName, tool.rawInput);
+        if (
+          [call?.resolved, timing.toolName, resultName].some(
+            (name) => name && isAskUserQuestionToolName(name),
+          )
+        )
+          continue;
         tool.durationMs = timing.durationMs;
         if (timing.startedAt !== undefined) tool.startedAt ??= timing.startedAt;
       }
