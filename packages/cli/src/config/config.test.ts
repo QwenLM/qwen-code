@@ -8109,6 +8109,7 @@ describe('loadCliConfig interactive', () => {
 
 describe('loadCliConfig approval mode', () => {
   const originalArgv = process.argv;
+  const originalIsTTY = process.stdin.isTTY;
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -8123,6 +8124,7 @@ describe('loadCliConfig approval mode', () => {
 
   afterEach(() => {
     process.argv = originalArgv;
+    process.stdin.isTTY = originalIsTTY;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -8135,30 +8137,26 @@ describe('loadCliConfig approval mode', () => {
   });
 
   it.each([
-    ['DEFAULT without a mode', [], {}, ApprovalMode.DEFAULT],
-    [
-      'the mode of the flag',
-      ['--approval-mode', 'auto'],
-      {},
-      ApprovalMode.AUTO,
-    ],
-    [
-      'the mode of the settings',
-      [],
-      { tools: { approvalMode: ApprovalMode.AUTO } },
-      ApprovalMode.AUTO,
-    ],
+    { name: 'piped stdin', mode: ApprovalMode.DEFAULT },
+    { name: 'terminal stdin', mode: ApprovalMode.AUTO, tty: true },
+    { name: 'ACP', mode: ApprovalMode.AUTO, flag: '--acp' },
+    { name: 'a flag', mode: ApprovalMode.AUTO, flag: '--approval-mode=auto' },
+    { name: 'settings', mode: ApprovalMode.AUTO, fromSettings: true },
   ])(
-    'should use %s with stream-JSON input',
-    async (_, flags, settings, mode) => {
+    'should use $mode with stream-JSON flags and $name',
+    async ({ mode, tty = false, flag, fromSettings }) => {
+      process.stdin.isTTY = tty;
       process.argv = [
         'node',
         'script.js',
         '--input-format=stream-json',
         '--output-format=stream-json',
-        ...flags,
+        ...(flag ? [flag] : []),
       ];
       const argv = await parseArguments();
+      const settings = fromSettings
+        ? { tools: { approvalMode: ApprovalMode.AUTO } }
+        : {};
       const config = await loadCliConfig(settings, argv, undefined, []);
       expect(config.getApprovalMode()).toBe(mode);
     },

@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.TypeReference;
+import com.alibaba.qwen.code.cli.QwenCodeCli;
 import com.alibaba.qwen.code.cli.protocol.message.control.payload.CLIControlInitializeRequest;
 import com.alibaba.qwen.code.cli.protocol.message.control.payload.CLIControlInitializeResponse;
 import com.alibaba.qwen.code.cli.protocol.message.control.CLIControlRequest;
@@ -47,6 +48,8 @@ class ProcessTransportTest {
     private static final Logger logger = LoggerFactory.getLogger(ProcessTransportTest.class);
     private static final String CUSTOM_ENV_NAME = "QWEN_SDK_TEST_ENV";
     private static final String CUSTOM_ENV_VALUE = "from-set-env";
+    private static final String SEND_SUCCESS_RESULT =
+            "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}'\n";
 
     @TempDir
     Path tempDir;
@@ -80,7 +83,22 @@ class ProcessTransportTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
-    void currentlySwallowsControlResponseWriteFailureWithoutConsumingResult() throws Exception {
+    void simpleQueryDeniesToolPermissionWithoutAConsumer() throws IOException {
+        Path executable = createPermissionRequestCli("IFS= read -r response\n"
+                + "printf '%s\\n' \"$response\" > permission-response.json\n"
+                + SEND_SUCCESS_RESULT);
+        QwenCodeCli.simpleQuery("test", new TransportOptions()
+                .setPathToQwenExecutable(executable.toString())
+                .setCwd(tempDir.toString())
+                .setTurnTimeout(new Timeout(5L, TimeUnit.SECONDS))
+                .setMessageTimeout(new Timeout(3L, TimeUnit.SECONDS)));
+
+        String response = Files.readString(tempDir.resolve("permission-response.json"));
+        assertEquals("deny", JSON.parseObject(response).getJSONObject("response")
+                .getJSONObject("response").getString("behavior"));
+    }
+
+    private Path createPermissionRequestCli(String afterRequest) throws IOException {
         Path executable = tempDir.resolve("control-request.sh");
         String script = "#!/bin/sh\n"
                 + "IFS= read -r initialize\n"
@@ -89,10 +107,17 @@ class ProcessTransportTest {
                 + "IFS= read -r prompt\n"
                 + "printf '%s\\n' '{\"type\":\"control_request\",\"request_id\":\"permission-request-1\","
                 + "\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"run_shell_command\",\"input\":{}}}'\n"
-                + "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}'\n"
-                + "IFS= read -r response || :\n";
+                + afterRequest;
         Files.write(executable, script.getBytes(StandardCharsets.UTF_8));
         assertTrue(executable.toFile().setExecutable(true));
+        return executable;
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
+    void currentlySwallowsControlResponseWriteFailureWithoutConsumingResult() throws Exception {
+        Path executable = createPermissionRequestCli(SEND_SUCCESS_RESULT + "IFS= read -r response || :\n");
         ProcessTransport transport = new ProcessTransport(new TransportOptions()
                 .setPathToQwenExecutable(executable.toString())
                 .setTurnTimeout(new Timeout(5L, TimeUnit.SECONDS))
