@@ -26,6 +26,10 @@ describe('prBodyDependencyCandidate', () => {
     'Merge order: #3 -> #12 -> #42.',
     'Merge order: #3 → #12 → this PR\nDepends on #12.',
     'Depends on #12\nOrder: #3 → #12 → this PR.',
+    'Depends on #12\nPlease merge the branches in order: #3 first.',
+    'Depends on #12\nSort order: ascending by priority.',
+    'Depends on #12\n- In order: schema',
+    'Depends on #12\nSequence (in order: first, second).',
     'Depends on #12\n**Order: #3 → #12 → this PR.** Wait.',
     'Depends on #12. **Order: #3 → #12 → this PR.** Wait.',
     'Depends on #12\nOrder: #3 → #12 → this PR**. Wait.',
@@ -124,16 +128,32 @@ describe('prBodyDependencyCandidate', () => {
   });
 
   it('does not backtrack on long emphasis runs in prose', () => {
-    expect(candidate(`Depends on #12. ${'_'.repeat(10_000)}`)).toBe(12);
-    expect(candidate(`Depends on #12. __${'_'.repeat(10_000)}`)).toBe(12);
-    expect(candidate(`Depends on #12. Wait,${' '.repeat(10_000)}x`)).toBe(12);
-    expect(
-      candidate(`**Depends on #12 ${'*'.repeat(60_000)}x`),
-    ).toBeUndefined();
-    expect(
-      candidate(`Depends on ${'.'.repeat(2_000) + '*'.repeat(20_000)}x`),
-    ).toBeUndefined();
-    expect(candidate(`Depends on #12. ${'*'.repeat(60_000)}`)).toBe(12);
-    expect(candidate('*a*\n'.repeat(10_000))).toBeUndefined();
-  });
+    const measured = (
+      body: string,
+      expected: number | undefined,
+      budget: number,
+    ) => {
+      const started = performance.now();
+      const result = candidate(body);
+      const elapsed = performance.now() - started;
+      expect(result).toBe(expected);
+      expect(elapsed).toBeLessThan(budget);
+    };
+    measured(`Depends on #12. ${'_'.repeat(10_000)}`, 12, 1500);
+    measured(`Depends on #12. __${'_'.repeat(10_000)}`, 12, 1500);
+    measured(`Depends on #12. Wait,${' '.repeat(10_000)}x`, 12, 1500);
+    measured(`**Depends on #12 ${'*'.repeat(60_000)}x`, undefined, 1500);
+    measured(
+      `Depends on ${'.'.repeat(2_000) + '*'.repeat(20_000)}x`,
+      undefined,
+      1500,
+    );
+    measured(`Depends on #12. ${'*'.repeat(60_000)}`, 12, 1500);
+    measured('*a*\n'.repeat(10_000), undefined, 8000);
+    measured(
+      `Depends on #12\nOrder: ${'.'.repeat(4_000) + '*'.repeat(40_000)}`,
+      undefined,
+      1500,
+    );
+  }, 20_000);
 });

@@ -70,8 +70,24 @@ function splitSentences(text: string): string[] {
 }
 
 function orderClauseText(text: string): string | undefined {
-  const match = /(?:^|[^A-Za-z0-9])order:\s*/i.exec(text);
-  return match ? text.slice(match.index + match[0].length).trim() : undefined;
+  const matcher = /order:/gi;
+  let match: RegExpExecArray | null;
+  while ((match = matcher.exec(text)) !== null) {
+    let end = match.index;
+    while (end > 0) {
+      const char = text[end - 1];
+      if (char === '*' || char === '_' || /\s/.test(char ?? '')) {
+        end -= 1;
+        continue;
+      }
+      break;
+    }
+    const previous = end > 0 ? text[end - 1] : '';
+    if (!previous || /[.!?;,:]/.test(previous)) {
+      return text.slice(match.index + match[0].length).trim();
+    }
+  }
+  return undefined;
 }
 
 function firstOrderTarget(text: string): string | undefined {
