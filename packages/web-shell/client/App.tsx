@@ -207,6 +207,7 @@ import {
   mergeSkillToggles,
   sessionSkillsReflectToggle,
   skillMutationsForWorkspace,
+  visibleComposerSkills,
 } from './utils/appSkills';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
 import {
@@ -1108,6 +1109,7 @@ import {
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
 import {
   getCommandDisplayCategory,
+  normalizeHiddenCommand,
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
@@ -1167,10 +1169,6 @@ const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const NOOP = () => {};
-
-function normalizeHiddenCommand(command: string): string {
-  return command.trim().replace(/^\/+/, '').toLowerCase();
-}
 
 interface OptimisticUserMessage {
   sessionId: string;
@@ -1728,8 +1726,17 @@ export interface WebShellProps extends ThemePresetOptions {
   onError?: (error: Error) => void;
   /** Called when `/bug` is invoked. Receives system info. If omitted, web-shell opens the report URL itself. */
   onBugReport?: (info: BugReportInfo) => void;
-  /** Slash command names to hide from completion/help, for example `['approval-mode']`. */
+  /**
+   * Names to hide from command and skill suggestions in the main chat, split
+   * panes and side sessions, and from the main chat's local `/help` list.
+   * Managed sessions use a separate command list.
+   */
   hiddenSlashCommands?: string[];
+  /**
+   * Set to 'builtins' to keep same-named skills and custom commands in
+   * suggestions and local help. Defaults to 'all'. Does not change submission.
+   */
+  hiddenSlashCommandScope?: WebShellCustomization['hiddenSlashCommandScope'];
   /** Slash command category order. Defaults to custom, skill, system. */
   slashCommandCategoryOrder?: CommandDisplayCategoryOrder;
   /**
@@ -3759,7 +3766,8 @@ export function App({
   onStreamingStateChange,
   onError,
   onBugReport,
-  hiddenSlashCommands,
+  hiddenSlashCommands: hiddenSlashCommandsProp,
+  hiddenSlashCommandScope,
   slashCommandCategoryOrder,
   onSlashCommand,
   builtinAtProviders,
@@ -4169,6 +4177,14 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const hiddenSlashCommands = useShallowMemo(hiddenSlashCommandsProp);
+  const hiddenCommands = useMemo(
+    () =>
+      new Set(
+        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
+      ),
+    [hiddenSlashCommands],
+  );
   const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
@@ -4213,6 +4229,8 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -4261,6 +4279,8 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -23137,6 +23157,14 @@ export function App({
     loadedSkills,
     useWorkspaceSkillSnapshot,
   });
+  const visibleSkills = useMemo(
+    () =>
+      visibleComposerSkills(composerSkills, {
+        hiddenCommands,
+        hiddenSlashCommandScope,
+      }),
+    [composerSkills, hiddenCommands, hiddenSlashCommandScope],
+  );
   const commandShadowed = (name: string) =>
     additionalSlashCommands.some((command) => command.name === name) ||
     retainedCommands.some(
@@ -23149,14 +23177,6 @@ export function App({
     projectFeaturesAvailable &&
     workspaceArtifactLibraryAvailable &&
     !artifactsCommandShadowed;
-
-  const hiddenCommands = useMemo(
-    () =>
-      new Set(
-        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
-      ),
-    [hiddenSlashCommands],
-  );
 
   const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
     t,
@@ -26774,6 +26794,7 @@ export function App({
       : [];
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         retainedCommands,
         refreshedSkillCommands,
         getLocalCommands(t, {
@@ -26806,14 +26827,9 @@ export function App({
       )
       .filter(
         (command) =>
-          !hiddenCommands.has(normalizeHiddenCommand(command.name)) &&
-          (modelManagementPolicy.allowAdd ||
-            !(
-              command.name === 'auth' && command.source === 'builtin-command'
-            ) ||
-            additionalSlashCommands.some(
-              (entry) => entry.name === command.name,
-            )),
+          modelManagementPolicy.allowAdd ||
+          !(command.name === 'auth' && command.source === 'builtin-command') ||
+          additionalSlashCommands.some((entry) => entry.name === command.name),
       )
       .map((command) => {
         if (getCommandDisplayCategory(command) !== 'skill') return command;
@@ -26832,6 +26848,7 @@ export function App({
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     hiddenCommands,
+    hiddenSlashCommandScope,
     loadedSkills,
     retainedCommands,
     sendCommandAvailable,
@@ -32298,7 +32315,7 @@ export function App({
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
                           disabled: composerDisabled,
-                          skills: composerSkills,
+                          skills: visibleSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen
                             : undefined,
@@ -32509,7 +32526,7 @@ export function App({
                                   label: getModelDisplayName(m.label || m.id),
                                   contextWindow: m.contextWindow,
                                 }))}
-                              skills={composerSkills}
+                              skills={visibleSkills}
                               onSelectMode={handleSetMode}
                               onSelectModel={handleModelSelect}
                             />
@@ -32537,7 +32554,7 @@ export function App({
                                 label: getModelDisplayName(m.label || m.id),
                                 contextWindow: m.contextWindow,
                               }))}
-                            skills={composerSkills}
+                            skills={visibleSkills}
                             onSelectMode={handleSetMode}
                             onSelectModel={handleModelSelect}
                           />
