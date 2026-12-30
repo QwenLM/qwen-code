@@ -195,7 +195,7 @@ it('forwards only valid disk space for authorized list and probe results', async
     return res.json;
   };
   expect(await probe({ exists: false })).not.toHaveProperty('diskFreeBytes');
-  expect(await probe({ isDirectory: false })).not.toHaveProperty(
+  expect(await probe({ exists: true, isDirectory: false })).not.toHaveProperty(
     'diskFreeBytes',
   );
   Object.assign(result, { exists: false, isDirectory: true, allowed: true });
