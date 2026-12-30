@@ -6662,7 +6662,8 @@ describe('CoreToolScheduler', () => {
       errorType: ToolErrorType.EXECUTION_DENIED,
       executionStatus: 'error',
       error: {
-        message: 'Approval mode changed before execution. Please retry.',
+        message:
+          'Sub-session creation: Prompt not sent. Approval mode changed before execution. Please retry.',
       },
     });
   });
@@ -7040,17 +7041,18 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('checks the current call and path for an external read in AUTO mode', async () => {
+  it('completes an external read without a session grant or a model in AUTO mode', async () => {
     const file = '/other/notes.md';
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
-    const hasSessionAccess = vi.fn().mockResolvedValue(true);
+    const hasSessionAccess = vi.fn().mockResolvedValue(false);
     const tool = askingTool({ name: ToolNames.READ_FILE, execute });
     const harness = autoScheduler(tool, { hasSessionAccess });
     const request = toolRequest('read', tool.name, { file_path: file }, 'p1');
 
     await scheduleAndSettle(harness, request);
 
-    expect(hasSessionAccess).toHaveBeenCalledWith(request, file);
+    expect(hasSessionAccess).not.toHaveBeenCalled();
+    expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
 
@@ -11349,6 +11351,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
   type PlanShellOptions = {
     tools: MockTool[];
+    outsideWorkspace?: boolean;
     executionMode?: ApprovalMode;
     setDenialState?: ReturnType<typeof vi.fn>;
     mode?: () => ApprovalMode;
@@ -11419,7 +11422,9 @@ describe('CoreToolScheduler Plan shell routing', () => {
           },
           getAutoModeSettings: () => ({}),
           getCwd: () => '/tmp',
-          getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+          getWorkspaceContext: () => ({
+            isPathWithinWorkspace: () => !options.outsideWorkspace,
+          }),
           getModel: () => 'test-model',
         },
       ),
@@ -11554,6 +11559,33 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
     expect(execute).toHaveBeenCalledOnce();
     expect(getConfirmationDetails).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ToolNames.READ_FILE, { file_path: '/other/report.csv' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, true],
+  ] as const)('Plan Auto %s %j stale=%s', async (name, args, stale) => {
+    let revision = 1;
+    runSideQueryMock.mockReset().mockImplementationOnce(async () => {
+      if (stale) revision++;
+      return { shouldBlock: false };
+    });
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const { completed } = await runPlanShell(
+      {
+        tools: [shellTool({ name, permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        revision: () => revision,
+        outsideWorkspace: true,
+      },
+      toolRequest('plan-read', name, args, 'prompt-read'),
+    );
+    expect(runSideQueryMock).toHaveBeenCalledTimes('query' in args ? 1 : 0);
+    expect(execute).toHaveBeenCalledTimes(stale ? 0 : 1);
+    expect(completed[0].status).toBe(stale ? 'error' : 'success');
+    if (stale)
+      expect(JSON.stringify(completed[0])).toContain('Approval mode changed');
   });
 
   it.each([ToolNames.SHELL, ToolNames.MONITOR])(

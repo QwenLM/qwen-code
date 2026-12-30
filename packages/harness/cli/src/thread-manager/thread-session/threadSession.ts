@@ -2837,6 +2837,10 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.commands.interrupt(options);
   }
 
+  skipRetryDelay(): { skipped: boolean } {
+    return { skipped: this.requireConfig().getSessionState().skipRetryDelay() };
+  }
+
   /**
    * 按 commandUuid 作废一条**仍在排队**的消息。命中在途批次时回 `cancelled: false`：
    * 批次结算时会整批丢弃，但此刻命令已被取走，不能声称取消成功。

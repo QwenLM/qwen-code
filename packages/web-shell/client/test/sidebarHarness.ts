@@ -121,7 +121,7 @@ export interface SidebarConnectionCapabilities {
 }
 
 export interface SidebarConnection {
-  status: 'connected';
+  status: 'connected' | 'connecting' | 'disconnected';
   sessionId: string | null;
   workspaceCwd: string;
   /** Partial: suites flip single feature bits on the connection at runtime. */

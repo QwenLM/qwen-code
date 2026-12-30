@@ -119,6 +119,7 @@ import {
 import {
   isChildSessionRun,
   parseChildRun,
+  returnsAcceptedResult,
 } from './managed-child-run-record.js';
 import {
   parseChannelDelivery,
@@ -3116,7 +3117,7 @@ export class LocalManagedSessionAuthority {
       const target = this.extensionRecord('child_run', acceptance.childRunId);
       const child =
         target === undefined ? undefined : parseChildRun(target.record);
-      if (child === undefined || !isChildSessionRun(child)) {
+      if (child === undefined || !returnsAcceptedResult(child)) {
         reject(
           'Child acceptance must name a child Session run of this Session.',
         );
@@ -3160,7 +3161,7 @@ export class LocalManagedSessionAuthority {
       // does. Before any acceptance, accepting → unknown stays legal as
       // the relay's retry vocabulary.
       const child = parseChildRun(parsed.record);
-      if (isChildSessionRun(child)) {
+      if (returnsAcceptedResult(child)) {
         const delivery = child.run.delivery!.state;
         const acceptance = this.extensionRecord(
           'child_acceptance',

@@ -3584,7 +3584,7 @@ export function WebShellSidebar({
     fastModelDiagnostic: effectiveFastModelDiagnostic,
     hostMemory,
     loadAdmission,
-    showResourceStrip,
+    showResourceStrip: showResourceStrip && !homeHidden,
     language,
   });
   const renderHealthStrips = (compactRail = false) => (
@@ -3607,7 +3607,7 @@ export function WebShellSidebar({
       onInspectDiskSpace={() =>
         openNavigation(onInspectDiskSpace ?? onOpenDaemonStatus)
       }
-      showResourceStrip={showResourceStrip}
+      showResourceStrip={showResourceStrip && !homeHidden}
       language={language}
       compactRail={compactRail}
       showLabel={!compactRail && (!collapsed || homePreviewOpen)}
@@ -9135,10 +9135,17 @@ export function WebShellSidebar({
   const railResourceStatusLevel = overloadPaused
     ? 'critical'
     : sidebarResources.headroom.highestLevel;
+  const compactRail =
+    railLayout &&
+    !mobileOpen &&
+    !hasFooterRender &&
+    !slots?.above &&
+    !slots?.primary &&
+    !slots?.actions;
   const showRailResourceTrigger =
-    homeHidden &&
-    !homePreviewOpen &&
-    showResourceStrip &&
+    railLayout &&
+    !mobileOpen &&
+    footerItems.has('daemonStatus') &&
     sidebarResources.headroom.hasAny;
   const themeControl = footerItems.has('theme')
     ? {
@@ -9463,6 +9470,12 @@ export function WebShellSidebar({
   ) : undefined;
   const Navigation = phoneNav ? SidebarNavigationSheet : SidebarRail;
   const showDock = railLayout && !phoneNav && !homeHidden;
+  const waterline =
+    showDock &&
+    !sectionView &&
+    !selectionMode &&
+    sidebarResources.hasStrips &&
+    renderHealthStrips();
   const navigationTrigger = phoneNav && (
     <button
       ref={homeTriggerRef}
@@ -10139,6 +10152,7 @@ export function WebShellSidebar({
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             theme={theme}
+            disconnected={connection.status === 'disconnected'}
             statusLevel={railResourceStatusLevel}
             aboveFooter={
               !phoneNav &&
@@ -10146,13 +10160,9 @@ export function WebShellSidebar({
               (resolveSidebarSlot(slots?.above) ?? footerOptions?.render?.())
             }
             expandedFooter={
-              showDock
+              showDock && !compactRail
                 ? {
-                    waterline:
-                      !sectionView &&
-                      !selectionMode &&
-                      sidebarResources.hasStrips &&
-                      renderHealthStrips(),
+                    waterline,
                     primary: resolveSidebarSlot(slots?.primary),
                     actions: resolveSidebarSlot(slots?.actions),
                     versionLabel: footerItems.has('version')
@@ -10161,7 +10171,9 @@ export function WebShellSidebar({
                   }
                 : undefined
             }
-            railFooterSlot={homeHidden && resolveSidebarSlot(slots?.railFooter)}
+            railFooterSlot={
+              homeHidden ? resolveSidebarSlot(slots?.railFooter) : undefined
+            }
             collapsedHeadroom={
               showRailResourceTrigger && (
                 <DaemonResourcePills
@@ -11720,6 +11732,22 @@ export function WebShellSidebar({
                 <Trash2Icon size={16} />
                 <span>{t('sidebar.delete')}</span>
               </button>
+            </div>
+          )}
+          {compactRail && waterline && (
+            <div
+              className={styles.sessionReadings}
+              data-web-shell-unified-footer
+              onFocus={({ target }) => {
+                if (target.matches(':focus-visible')) {
+                  target.scrollIntoView({
+                    block: 'nearest',
+                    inline: 'nearest',
+                  });
+                }
+              }}
+            >
+              {waterline}
             </div>
           )}
           {railLayout &&

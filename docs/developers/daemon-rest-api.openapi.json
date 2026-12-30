@@ -3460,6 +3460,10 @@
           "hasActivePrompt": {
             "type": "boolean"
           },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
           "pendingPromptCount": {
             "type": "integer",
             "minimum": 0,
@@ -4074,6 +4078,10 @@
         "properties": {
           "slug": {
             "type": "string"
+          },
+          "lazy": {
+            "type": "boolean",
+            "description": "Internal hint: defer materialization of an eligible default Web Shell worktree. Accepted only as the object's sole property; ignored by daemons without lazy-worktree support."
           }
         },
         "additionalProperties": false
@@ -4788,6 +4796,30 @@
               "$ref": "#/components/schemas/SessionIssue"
             }
           },
+          "dependsOnPrs": {
+            "description": "Explicit upstream of this delivery PR. The canonical HTTPS pull URL must match the number and must not identify the delivery itself.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["number", "url"],
+              "properties": {
+                "number": { "type": "integer", "minimum": 1 },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^https://[\\w.-]+(:[0-9]+)?/[\\w.-]+/[\\w.-]+/pull/[1-9][0-9]*$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "dependsOnPrsUpdatedAt": {
+            "description": "Last explicit dependency set/clear write time; orders dependency state across stale snapshots.",
+            "type": "string",
+            "format": "date-time"
+          },
           "headRefName": {
             "type": "string",
             "minLength": 1,
@@ -4980,6 +5012,10 @@
           },
           "hasActivePrompt": {
             "type": "boolean"
+          },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
           },
           "activeWorkState": {
             "type": "string",
