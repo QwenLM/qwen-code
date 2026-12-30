@@ -13,11 +13,7 @@ import { z } from 'zod';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import type { GitHubPrExecutorDeps } from './github-pr-executor.js';
 import { repositoryKey } from './github-pr-ingress.js';
-import {
-  dockerPrIsolation,
-  prTarget,
-  commitOid,
-} from './github-pr-isolation.js';
+import { dockerPrIsolation, commitOid } from './github-pr-isolation.js';
 import { createPrQuery } from './github-pr-query.js';
 import { checkReview } from './github-pr-review.js';
 import { startGitHubPrService } from './github-pr-service.js';
@@ -61,11 +57,13 @@ export async function readPrOperator(home: string) {
   }
 }
 
-const view = prTarget.extend({
+const view = z.object({
   number: z.int(),
   state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
   headRefOid: commitOid,
   url: z.string(),
+  baseRefName: z.string(),
+  baseRefOid: z.string(),
 });
 const exec = promisify(execFile);
 export async function readPrState(
@@ -128,6 +126,8 @@ export async function saveReviewReceipt(
 ) {
   const { sessionId, repository, prNumber, review } = request;
   const receipt = checkReview(request, review.report, review.patch);
+  if (review.patchSha256 !== receipt.patchSha256)
+    throw new PrTaskFailure('invalid_report');
   const id = z.uuid().parse(sessionId);
   const current = await read({
     host: 'github.com',
@@ -137,8 +137,7 @@ export async function saveReviewReceipt(
   if (
     current.state !== 'open' ||
     current.headSha !== request.headSha ||
-    current.baseRefName !== request.baseRefName ||
-    current.baseRefOid !== request.baseRefOid
+    current.baseRefName !== request.baseRefName
   )
     throw new Error('Stale PR action evidence');
   await mkdir(reportDir, { recursive: true, mode: 0o700 });
@@ -189,6 +188,13 @@ export async function startPrDaemon(
       { ...route, upstream: new URL(route.upstream) },
     ]),
   );
+  const reviewModel = settings.actions?.review?.modelServiceId;
+  if (
+    typeof reviewModel === 'string' &&
+    reviewModel.length > 0 &&
+    !flashCatalog.has(reviewModel)
+  )
+    throw new Error('Unavailable PR Flash route');
   const controller = new AbortController();
   const { signal } = controller;
   const read = (identity: Parameters<typeof readPrState>[0]) =>

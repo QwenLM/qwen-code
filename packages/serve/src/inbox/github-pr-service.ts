@@ -39,15 +39,16 @@ export async function startGitHubPrService(
     throw new Error('Invalid GitHub PR task configuration');
   const workspaces = new Map<string, string>();
   for (const [name, id] of Object.entries(settings.repositories ?? {})) {
-    const key = repositoryKey.parse(name);
+    const parsed = repositoryKey.safeParse(name);
     if (
-      !key.startsWith('github.com/') ||
-      workspaces.has(key) ||
+      !parsed.success ||
+      !parsed.data.startsWith('github.com/') ||
+      workspaces.has(parsed.data) ||
       typeof id !== 'string' ||
       !/^[\w.-]{1,160}$/.test(id)
     )
       throw new Error('Invalid GitHub PR workspace mapping');
-    workspaces.set(key, id);
+    workspaces.set(parsed.data, id);
   }
   if (!workspaces.size) throw new Error('Missing GitHub PR repository');
   const executor = createGitHubPrExecutor(deps);
@@ -85,10 +86,9 @@ export async function startGitHubPrService(
         running.delete(worker);
       }
     },
-    async recheck({ payload, modelServiceId, sessionId }, signal) {
+    async recheck({ payload, modelServiceId }, signal) {
       const { repository, workspaceId, action, prNumber, headSha } = payload;
       if (
-        sessionId ||
         action !== 'review' ||
         workspaces.get(repository) !== workspaceId ||
         model !== modelServiceId

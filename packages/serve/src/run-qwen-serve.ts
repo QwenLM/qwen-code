@@ -227,7 +227,7 @@ import {
 } from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
-  createDeferredChannelWebhookAuth,
+  createDeferredServeWebhookAuth,
   isChannelWebhookRequest,
   loadChannelWebhookConfigRuntime,
   type DeferredChannelWebhookAuthenticator,
@@ -10099,12 +10099,14 @@ async function runQwenServeImpl(
   const waitForDeferredRuntimeRoutes =
     deferRuntimeUntilFirstHealth || opts.standbyOnly === true;
   const deferredChannelWebhookAuth = waitForDeferredRuntimeRoutes
-    ? createDeferredChannelWebhookAuth(
-        resolveChannelWebhookConfigSource,
-        loadChannelWebhookConfigRuntime,
+    ? createDeferredServeWebhookAuth({
+        bootstrapApp,
+        opts,
         daemonLog,
-        { settings: inboxSettings, env: daemonRuntimeBaseEnv },
-      )
+        resolveSource: resolveChannelWebhookConfigSource,
+        loadRuntime: loadChannelWebhookConfigRuntime,
+        inbox: { settings: inboxSettings, env: daemonRuntimeBaseEnv },
+      })
     : undefined;
   const app =
     runtimeApp ??

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +14,18 @@ import {
   isChannelWebhookRequest,
   type ChannelWebhookConfigRuntime,
 } from './deferred-channel-webhook-auth.js';
+
+vi.mock('./inbox/github-pr-service.js', () => ({
+  startGitHubPrService: vi.fn(),
+}));
+
+vi.mock('./inbox/github-pr-isolation.js', async () => {
+  const { z } = await import('zod');
+  return {
+    dockerPrIsolation: () => ({}),
+    commitOid: z.string(),
+  };
+});
 
 function createMockRequest(
   path: string,
@@ -20,6 +35,7 @@ function createMockRequest(
   return {
     method,
     path,
+    ip: '127.0.0.1',
     get: (name: string) =>
       name.toLowerCase() === 'x-qwen-webhook-secret' ? secret : undefined,
   } as unknown as Request;
@@ -155,6 +171,71 @@ describe('deferred-channel-webhook-auth', () => {
       ).toContain('runtime import failed');
     } finally {
       stderrSpy.mockRestore();
+    }
+  });
+
+  it('applies the pre-auth mutation limiter before reading the PR operator file', async () => {
+    const checkRate = vi.fn(() => false);
+    const daemonLog = { warn: vi.fn() };
+    const auth = createDeferredChannelWebhookAuth(
+      () => ({ workspaceCwd: '/tmp/ws' }),
+      vi.fn(),
+      daemonLog,
+      {
+        settings: { githubPrTasks: { enabled: true } },
+        env: { QWEN_HOME: '/missing' },
+        rateLimiter: { checkRate },
+      },
+    );
+    const failed = createMockResponse();
+    await expect(
+      auth(
+        createMockRequest('/channels/github/webhooks/pull_request'),
+        failed.res,
+      ),
+    ).resolves.toBe(false);
+    expect(checkRate).toHaveBeenCalledWith(
+      'webhook:preauth:127.0.0.1',
+      'mutation',
+    );
+    expect(failed.status).toHaveBeenCalledWith(429);
+    expect(failed.json).toHaveBeenCalledWith({
+      error: 'Rate limit exceeded',
+      code: 'rate_limit_exceeded',
+      tier: 'mutation',
+    });
+  });
+
+  it('fails closed with 401 when the PR operator file is unavailable', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'pr-webhook-auth-'));
+    try {
+      const daemonLog = { warn: vi.fn() };
+      const auth = createDeferredChannelWebhookAuth(
+        () => ({ workspaceCwd: home }),
+        vi.fn().mockResolvedValue({
+          loadChannelsConfig: () => ({ github: { webhooks: {} } }),
+          parseChannelWebhookConfig: () => ({ sources: {} }),
+        }),
+        daemonLog,
+        {
+          settings: { githubPrTasks: { enabled: true } },
+          env: { QWEN_HOME: home },
+        },
+      );
+      const failed = createMockResponse();
+      await expect(
+        auth(
+          createMockRequest('/channels/github/webhooks/pull_request'),
+          failed.res,
+        ),
+      ).resolves.toBe(false);
+      expect(failed.status).toHaveBeenCalledWith(401);
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'deferred webhook auth failed',
+        expect.objectContaining({ reason: 'PR operator file unavailable' }),
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 

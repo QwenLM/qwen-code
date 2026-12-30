@@ -66,6 +66,8 @@ function active(task: GitHubPrRecord) {
 
 export class GitHubPrScheduler {
   private readonly workers = new Map<string, AbortController>();
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly attempts = new Map<string, number>();
   private writes = Promise.resolve();
   private stopped = false;
   private constructor(
@@ -164,13 +166,15 @@ export class GitHubPrScheduler {
       if (tasks.length === MAX_TASKS) {
         const index = tasks.findIndex((t) => !active(t) || t === pending);
         if (index < 0) throw new Error('GitHub PR queue full');
-        tasks.splice(index, 1);
+        const [evicted] = tasks.splice(index, 1);
+        this.clearRetry(evicted!.taskId);
       }
       if (reopening) this.clearClosed(key);
       for (const old of same) {
         if (old.state === 'queued') old.state = 'superseded';
         else if (old.state !== 'running') continue;
         old.reason = 'new_head';
+        this.clearRetry(old.taskId);
       }
       tasks.push({
         kind: task.kind,
@@ -209,6 +213,7 @@ export class GitHubPrScheduler {
       if (!matches(task, key) || !active(task)) continue;
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
       task.reason = reason;
+      this.clearRetry(task.taskId);
       const controller = this.workers.get(task.taskKey);
       if (controller) abort.add(controller);
     }
@@ -240,9 +245,19 @@ export class GitHubPrScheduler {
     return this.writes;
   }
 
+  private clearRetry(taskId: string) {
+    const timer = this.retries.get(taskId);
+    if (timer) clearTimeout(timer);
+    this.retries.delete(taskId);
+    this.attempts.delete(taskId);
+  }
+
   private stop() {
     this.stopped = true;
     for (const controller of this.workers.values()) controller.abort();
+    for (const timer of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
+    this.attempts.clear();
   }
 
   private checkOpen() {
@@ -268,7 +283,12 @@ export class GitHubPrScheduler {
     if (this.stopped) return;
     for (const task of this.ledger.tasks) {
       if (this.workers.size >= this.options.maxConcurrentTasks) return;
-      if (task.state !== 'queued' || this.workers.has(task.taskKey)) continue;
+      if (
+        task.state !== 'queued' ||
+        this.workers.has(task.taskKey) ||
+        this.retries.has(task.taskId)
+      )
+        continue;
       const controller = new AbortController();
       this.workers.set(task.taskKey, controller);
       void this.execute(task, controller.signal).then(
@@ -301,8 +321,21 @@ export class GitHubPrScheduler {
         signal,
       );
     } catch {
-      verdict = 'blocked';
+      if (this.stopped || signal.aborted || task.state !== 'queued') return;
+      const attempt = (this.attempts.get(taskId) ?? 0) + 1;
+      this.attempts.set(taskId, attempt);
+      const delay =
+        attempt === 1 ? 0 : Math.min(60_000, 1_000 * 2 ** (attempt - 2));
+      const timer = setTimeout(() => {
+        this.retries.delete(taskId);
+        if (task.state !== 'queued') this.attempts.delete(taskId);
+        this.pump();
+      }, delay);
+      timer.unref();
+      this.retries.set(taskId, timer);
+      return;
     }
+    this.attempts.delete(taskId);
     if (this.stopped || task.state !== 'queued') return;
     if (verdict === 'closed' || verdict === 'merged')
       return this.close(payload.repository, payload.prNumber, verdict);
