@@ -587,6 +587,8 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
   private readonly pendingExitSettlers = new WeakMap<ShellTask, () => void>();
+  /** The run that owns the shells waits for them before it ends. */
+  waitsForExit = false;
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
   private notificationCallback: BackgroundShellNotificationCallback | undefined;

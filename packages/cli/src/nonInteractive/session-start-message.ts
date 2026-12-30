@@ -59,6 +59,7 @@ export async function runWithSessionStartMessage(
   try {
     exitCode = await run(config, settings, message, promptId, {
       adapter,
+      promptFollows: true,
       modDiagnostics: { reported },
     });
   } finally {

@@ -46,6 +46,10 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { formatDuration } from './ui/utils/formatters.js';
 import { waitForPendingMemoryTasks } from './nonInteractive/memory-tasks.js';
+import {
+  OneShotShells,
+  type ShellNotice,
+} from './nonInteractive/one-shot-shells.js';
 import { cancelAndSettleWorkflowRuns } from './nonInteractive/workflow-shutdown.js';
 import { isSlashCommand } from './ui/utils/commandUtils.js';
 import { sanitizeTerminalText } from './ui/utils/textUtils.js';
@@ -171,6 +175,8 @@ const restoredBackgroundAgentSessions = new WeakMap<Config, Set<string>>();
  * slow agent can't block exit indefinitely.
  */
 const STRUCTURED_SHUTDOWN_HOLDBACK_MS = 500;
+/** How often a run that has answered looks for background work that ended. */
+const HOLDBACK_POLL_MS = 100;
 
 /**
  * The memory-wait window for a one-shot run whose caller supplied no stop
@@ -584,6 +590,8 @@ export interface RunNonInteractiveOptions {
   notificationDisplayText?: string;
   captureMonitorNotifications?: boolean;
   captureMonitorRegistrations?: boolean;
+  /** The prompt's own run follows, which takes over the background shells. */
+  promptFollows?: boolean;
   sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
@@ -1081,7 +1089,7 @@ export async function runNonInteractive(
         // No message was started.
       }
       flushQueuedNotificationsToSdk(localQueue);
-      finalizeOneShotMonitors();
+      finalizeOneShotTasks();
       const metrics = uiTelemetryService.getMetrics();
       try {
         adapter.emitResult({
@@ -1174,6 +1182,7 @@ export async function runNonInteractive(
       modPrompt?: ModQueuedPrompt;
       todoWorkChainId?: string;
       monitorId?: string;
+      shellNotice?: ShellNotice;
       cancelSignal?: AbortSignal;
       workflowHandle?: WorkflowRunHandle;
       sdkNotification?: {
@@ -1234,7 +1243,14 @@ export async function runNonInteractive(
     };
     let captureMonitorTurnsInLocalQueue = true;
     let oneShotMonitorsFinalized = false;
-    const finalizeOneShotMonitors = () => {
+    const shells =
+      isOneShot && !options.promptFollows
+        ? new OneShotShells(config.getBackgroundShellRegistry())
+        : undefined;
+    const finalizeOneShotTasks = () => {
+      // Each time, as work that is still ending can start another command.
+      shells?.stopAll();
+      flushQueuedNotificationsToSdk(localQueue);
       if (
         options.captureMonitorNotifications === false ||
         oneShotMonitorsFinalized
@@ -2108,6 +2124,47 @@ export async function runNonInteractive(
         });
       }
 
+      shells?.listen(
+        (shell) => {
+          adapter.emitSystemMessage('task_started', {
+            task_id: shell.shellId,
+            tool_use_id: shell.toolUseId,
+            description: shell.description,
+          });
+        },
+        (shellNotice) => {
+          const { displayText, modelText, meta } = shellNotice;
+          localQueue.push({
+            displayText,
+            modelText,
+            sendMessageType: SendMessageType.Notification,
+            todoWorkChainId: meta.todoWorkChainId,
+            shellNotice,
+            sdkNotification: {
+              task_id: meta.shellId,
+              tool_use_id: meta.toolUseId,
+              status: meta.status,
+            },
+          });
+        },
+      );
+      // With the tool results, the model knows of an end before it answers.
+      // Afterwards, its reply to the notice would take the answer's place.
+      const takeShellNotices = (): Part[] => {
+        const parts: Part[] = [];
+        for (const item of localQueue.filter((i) => i.shellNotice)) {
+          localQueue.splice(localQueue.indexOf(item), 1);
+          emitNotificationToSdk(item);
+          if (item.shellNotice?.stoppedByModel) continue;
+          const part = { text: item.modelText };
+          config
+            .getChatRecordingService()
+            ?.recordNotification([part], item.displayText);
+          parts.push(part);
+        }
+        return parts;
+      };
+
       let isFirstTurn = true;
       let isFirstGoalSegment = activeGoalTurn !== undefined;
       let hasUnsentToolResponse = false;
@@ -2170,11 +2227,9 @@ export async function runNonInteractive(
       // previously reproduced this block verbatim
       // (`registry.abortAll()` → bounded holdback for in-flight
       // background-task `task_notification` events → flush localQueue →
-      // finalize one-shot monitors → `adapter.emitResult`).
-      // `finalizeOneShotMonitors` is idempotent (the
-      // `oneShotMonitorsFinalized` guard makes the second call a
-      // no-op), so unconditional invocation is safe even when the drain
-      // path already finalized monitors before reaching here.
+      // finalize one-shot tasks → `adapter.emitResult`).
+      // `finalizeOneShotTasks` is idempotent, so unconditional invocation is
+      // safe even when the drain path already ran it before reaching here.
       const emitStructuredResult = async (
         errorMessage?: string,
       ): Promise<0 | 1> => {
@@ -2223,7 +2278,7 @@ export async function runNonInteractive(
           await new Promise((r) => setTimeout(r, 50));
         }
         flushQueuedNotificationsToSdk(localQueue);
-        finalizeOneShotMonitors();
+        finalizeOneShotTasks();
         const metrics = uiTelemetryService.getMetrics();
         const usage = computeUsageFromMetrics(metrics);
         const stats =
@@ -2255,7 +2310,7 @@ export async function runNonInteractive(
         registry.abortAll();
         await cancelWorkflowRuns();
         flushQueuedNotificationsToSdk(localQueue);
-        finalizeOneShotMonitors();
+        finalizeOneShotTasks();
 
         if (outputFormat === OutputFormat.TEXT) {
           await settleBeforeTerminalOutput();
@@ -3026,7 +3081,13 @@ export async function runNonInteractive(
               return await exitForSessionTurnLimit();
             case 'next_round':
               currentMessages = [
-                { role: 'user', parts: foregroundResult.parts ?? [] },
+                {
+                  role: 'user',
+                  parts: [
+                    ...(foregroundResult.parts ?? []),
+                    ...takeShellNotices(),
+                  ],
+                },
               ];
               hasUnsentToolResponse = true;
               break;
@@ -3195,9 +3256,13 @@ export async function runNonInteractive(
             }
             if (batch[0]?.modPrompt) emitModPromptToSdk(batch[0].modPrompt);
 
+            const forModel = batch.filter(
+              (i) => !i.shellNotice?.stoppedByModel,
+            );
+            if (forModel.length === 0) return;
             const item = {
-              displayText: batch.map((i) => i.displayText).join('; '),
-              modelText: batch.map((i) => i.modelText).join('\n\n'),
+              displayText: forModel.map((i) => i.displayText).join('; '),
+              modelText: forModel.map((i) => i.modelText).join('\n\n'),
               sendMessageType: targetType,
               todoWorkChainId: batch[0]?.todoWorkChainId,
             };
@@ -3271,7 +3336,7 @@ export async function runNonInteractive(
                   return true;
                 },
                 nextRound: (_round, parts) => ({
-                  parts,
+                  parts: [...parts, ...takeShellNotices()],
                   promptId: itemPromptId,
                   options: {
                     type: SendMessageType.ToolResult,
@@ -3283,7 +3348,7 @@ export async function runNonInteractive(
                   selectActiveInteraction(itemPromptId, round === 0),
                 onAbort: () => {
                   flushQueuedNotificationsToSdk(localQueue);
-                  finalizeOneShotMonitors();
+                  finalizeOneShotTasks();
                 },
                 onEvent: (event) => {
                   itemFinish.saw(event);
@@ -3396,7 +3461,15 @@ export async function runNonInteractive(
                 );
               });
             await new Promise<void>((resolve, reject) => {
+              // Background work can end long before the next job fires.
+              // Monitor events alone still wait for it.
+              const queuePoll = setInterval(() => {
+                if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
+                  drainLocalQueue().then(checkCronDone, onDrainError);
+                }
+              }, HOLDBACK_POLL_MS);
               const stopScheduler = () => {
+                clearInterval(queuePoll);
                 scheduler.setJobCancelledListener?.(null);
                 scheduler.stop();
               };
@@ -3508,7 +3581,7 @@ export async function runNonInteractive(
               // exits so stream-json consumers always see a task_notification
               // paired with every task_started.
               flushQueuedNotificationsToSdk(localQueue);
-              finalizeOneShotMonitors();
+              finalizeOneShotTasks();
               await routeAbort();
             }
             // Once we enter the final holdback loop, monitor events should no
@@ -3541,12 +3614,14 @@ export async function runNonInteractive(
                     workflowRegistry.getHandle(runId),
                 ) &&
               localQueue.length === 0
-            )
-              break;
-            await new Promise((r) => setTimeout(r, 100));
+            ) {
+              if (!shells?.hasRunning()) break;
+              shells.addWait(HOLDBACK_POLL_MS);
+            }
+            await new Promise((r) => setTimeout(r, HOLDBACK_POLL_MS));
           }
 
-          finalizeOneShotMonitors();
+          finalizeOneShotTasks();
 
           const metrics = uiTelemetryService.getMetrics();
           const usage = computeUsageFromMetrics(metrics);
@@ -3671,7 +3746,7 @@ export async function runNonInteractive(
       }
 
       flushQueuedNotificationsToSdk(localQueue);
-      finalizeOneShotMonitors();
+      finalizeOneShotTasks();
 
       // If a run-level budget tripped during an awaited stream / tool
       // call, the underlying fetch's AbortError lands here before our
@@ -3832,6 +3907,7 @@ export async function runNonInteractive(
       if (options.captureMonitorRegistrations !== false) {
         monReg.setRegisterCallback(undefined);
       }
+      shells?.close();
 
       unsubscribeRecordingFailure?.();
 

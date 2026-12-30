@@ -17,6 +17,7 @@ import type {
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { createGoalRuntime } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
 import type { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
+import { BackgroundShellRegistry } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { vi, type Mock, type MockInstance } from 'vitest';
 import type { LoadedSettings } from './config/settings.js';
 import { ModSession } from './services/mod-session.js';
@@ -165,6 +166,8 @@ export async function createNonInteractiveCliTestFixture() {
     abortAll: vi.fn(),
   };
 
+  const backgroundShellRegistry = new BackgroundShellRegistry();
+
   const mockWorkflowRunRegistry: {
     setCompletionCallback: ReturnType<typeof vi.fn>;
     setApprovalRequestCallback: ReturnType<typeof vi.fn>;
@@ -281,6 +284,9 @@ export async function createNonInteractiveCliTestFixture() {
       .fn()
       .mockReturnValue(mockBackgroundTaskRegistry),
     getMonitorRegistry: vi.fn().mockReturnValue(mockMonitorRegistry),
+    getBackgroundShellRegistry: vi
+      .fn()
+      .mockReturnValue(backgroundShellRegistry),
     getWorkflowRunRegistry: vi.fn().mockReturnValue(mockWorkflowRunRegistry),
     // Phase C: headless --resume reads the resumed session + sidecar to
     // restore worktree context. These tests don't exercise resume, so
@@ -329,6 +335,7 @@ export async function createNonInteractiveCliTestFixture() {
     mockBackgroundTaskRegistry,
     mockWorkflowRunRegistry,
     mockMonitorRegistry,
+    backgroundShellRegistry,
     mockCoreExecuteToolCall,
     mockShutdownTelemetry,
     processStdoutSpy,
