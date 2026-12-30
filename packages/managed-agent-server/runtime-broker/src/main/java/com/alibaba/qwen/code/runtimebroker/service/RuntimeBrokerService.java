@@ -453,8 +453,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     throw unavailable("managed_mcp_owner_unavailable", "The selected MCP Runtime is not alive.");
                 }
                 bindingRepository.requireHarnessAdmission(current.getRequest(), scope, harnessId, null);
-                return bindingRegistry.dispatchControl(current, () ->
-                        bindingRegistry.handoffDeployment(() -> transport.mcpDefinitions(current)));
+                return bindingRegistry.dispatchControl(current, () -> bindingRegistry.handoffDeployment(() -> transport.mcpDefinitions(current)));
             });
         });
         return runtimeSessionId == null ? definitions
@@ -533,9 +532,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     bindingRegistry.checkDeployment();
                 }
                 requireExtensionOwner(original, recovery);
-                return bindingRegistry.dispatchControl(original, () ->
-                        bindingRegistry.handoffDeployment(!recovery,
-                                () -> transport.extensionControl(original, harnessId, immutable)));
+                return bindingRegistry.dispatchControl(original, () -> bindingRegistry.handoffDeployment(!recovery, () -> transport.extensionControl(original, harnessId, immutable)));
             }).thenApply(result -> {
                 requireExtensionOwner(original, recovery);
                 return Map.of("protocolVersion", 1, "harnessSessionId", harnessId,
@@ -882,11 +879,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     try {
                         bindingRegistry.requireUsableLease(context);
                         result = mapFailure(bindingRegistry.dispatchControl(context.binding(), () ->
-                                bindingRegistry.handoffDeployment(!recovery, () ->
-                                        transport.control(context.lease(),
-                                                authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
-                                                        : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                                                                context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable))),
+                                bindingRegistry.handoffDeployment(!recovery, () -> transport.control(context.lease(),
+                                        authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
+                                                : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
+                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable))),
                                 "runtime_control_failed", "Runtime control operation failed");
                     } catch (RuntimeException | Error failure) {
                         if (fenced) {
