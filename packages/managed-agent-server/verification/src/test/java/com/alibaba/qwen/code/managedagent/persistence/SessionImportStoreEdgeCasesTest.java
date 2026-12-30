@@ -41,12 +41,14 @@ import com.alibaba.qwen.code.managedagent.model.SessionImportModels.StartSession
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -161,10 +163,12 @@ class SessionImportStoreEdgeCasesTest {
                 List.of(new ImportedMessage("m1", "t1", "message", "user", "completed",
                         Map.of(), List.of(new ImportedPart("p1", null, "hi", 1L, 2L)), 1L, 2L)), Map.of()));
 
-        // Negative turnIndex rejected.
+        // Negative turnIndex and negative priorCount counters rejected.
         assertInvalidBatch(importId, gen, new PublicBatchCommand(0,
                 List.of(new ImportedTurn(-1, "t1", "p1", List.of(), "COMPLETED", 1L, 2L)),
                 List.of(), Map.of()));
+        assertInvalidBatch(importId, gen, new PublicBatchCommand(
+                0, List.of(), List.of(), Map.of(), 0, -1, 0, Map.of()));
 
         // Invalid toolDetails entries rejected on write (matches reader contract).
         ImportedMessage toolCall = new ImportedMessage("tc1", "t1", "tool_call", "assistant", "completed",
@@ -224,11 +228,15 @@ class SessionImportStoreEdgeCasesTest {
         }
         assertInvalidBatch(importId, gen, new PublicBatchCommand(0, tooManyTurns, List.of(), Map.of()));
 
-        // Cross-batch duplicate turnId / itemId mapped to 400 invalid_public_batch.
+        // Cross-batch duplicate turnId / itemId (inline and offloaded >64 KiB) mapped to 400 invalid_public_batch.
+        String largeText = "z".repeat(70_000);
         importStore.commitPublicBatch(TENANT, importId, gen, new PublicBatchCommand(0,
                 List.of(new ImportedTurn(0, "turn_cross_1", "prompt_cross_1", List.of(), "COMPLETED", 1L, 2L)),
-                List.of(new ImportedMessage("item_cross_1", "turn_cross_1", "message", "user", "completed",
-                        Map.of(), List.of(new ImportedPart("p1", "input_text", "hi", 1L, 1L)), 1L, 1L)),
+                List.of(
+                        new ImportedMessage("item_cross_1", "turn_cross_1", "message", "user", "completed",
+                                Map.of(), List.of(new ImportedPart("p1", "input_text", "hi", 1L, 1L)), 1L, 1L),
+                        new ImportedMessage("item_cross_big", "turn_cross_1", "message", "assistant", "completed",
+                                Map.of(), List.of(new ImportedPart("p2", "output_text", largeText, 2L, 2L)), 2L, 2L)),
                 Map.of()));
         assertInvalidBatch(importId, gen, new PublicBatchCommand(1,
                 List.of(new ImportedTurn(1, "turn_cross_1", "prompt_cross_2", List.of(), "COMPLETED", 2L, 3L)),
@@ -238,6 +246,29 @@ class SessionImportStoreEdgeCasesTest {
                 List.of(new ImportedMessage("item_cross_1", "turn_cross_2", "message", "user", "completed",
                         Map.of(), List.of(), 2L, 3L)),
                 Map.of()));
+        assertInvalidBatch(importId, gen, new PublicBatchCommand(1,
+                List.of(new ImportedTurn(1, "turn_cross_2", "prompt_cross_2", List.of(), "COMPLETED", 2L, 3L)),
+                List.of(new ImportedMessage("item_cross_big", "turn_cross_2", "message", "assistant", "completed",
+                        Map.of(), List.of(new ImportedPart("p2", "output_text", largeText, 2L, 2L)), 2L, 3L)),
+                Map.of()));
+
+        // Conforming 50-turn x 41-message (2,050 messages) batch within byte budget is accepted (not 400).
+        List<ImportedTurn> denseTurns = new ArrayList<>(50);
+        List<ImportedMessage> denseMessages = new ArrayList<>(2_050);
+        for (int t = 0; t < 50; t++) {
+            String tid = "dense_t_" + t;
+            denseTurns.add(new ImportedTurn(t + 1, tid, "dense_p_" + t, List.of(), "COMPLETED", 10L + t, 20L + t));
+            for (int m = 0; m < 41; m++) {
+                denseMessages.add(new ImportedMessage(
+                        "dense_m_" + t + "_" + m, tid, "message", m == 0 ? "user" : "assistant", "completed",
+                        Map.of(), List.of(new ImportedPart("dp_" + t + "_" + m,
+                                m == 0 ? "input_text" : "output_text", "ok", 10L, 10L)),
+                        10L, 10L));
+            }
+        }
+        assertThat(importStore.commitPublicBatch(TENANT, importId, gen,
+                new PublicBatchCommand(1, denseTurns, denseMessages, Map.of())).nextPublicBatchIndex())
+                .isEqualTo(2);
     }
 
     @Test
@@ -252,7 +283,7 @@ class SessionImportStoreEdgeCasesTest {
                 List.of(new ImportedMessage("mp_0", "tp_0", "message", "user", "completed",
                         Map.of(), List.of(new ImportedPart("p0", "input_text", "hi", 10L, 10L)), 10L, 10L)),
                 Map.of(),
-                2, List.of(0, 2), 1, Map.of(1, 1));
+                2, 2, 1, Map.of(1, 1));
         assertThat(importStore.commitPublicBatch(TENANT, importId, gen, batch0).replayed()).isFalse();
         assertThat(importStore.commitPublicBatch(TENANT, importId, gen, batch0).replayed()).isTrue();
 
@@ -262,15 +293,30 @@ class SessionImportStoreEdgeCasesTest {
                 List.of(new ImportedMessage("mp_1", "tp_1", "message", "assistant", "completed",
                         Map.of(), List.of(new ImportedPart("p1", "output_text", "ok", 40L, 40L)), 40L, 40L)),
                 Map.of(),
-                1, List.of(2, 4), 2, Map.of(1, 1, 3, 1));
+                1, 1, 2, Map.of(1, 1, 3, 1));
         assertThat(importStore.commitPublicBatch(TENANT, importId, gen, batch1).replayed()).isFalse();
+
+        // Client wire JSON sends scalar truncatedDisplayTurns (packages/core ImportedPublicBatch contract).
+        String clientWireBatch = """
+                {
+                  "batchIndex": 2,
+                  "turns": [{"turnIndex":2,"turnId":"tp_2","promptId":"pp_2","input":[],"status":"COMPLETED","createdAt":50,"completedAt":60}],
+                  "messages": [{"itemId":"mp_2","turnId":"tp_2","type":"message","role":"assistant","status":"completed","attributes":{},"parts":[{"partId":"p2","type":"output_text","text":"wire","createdAt":60,"updatedAt":60}],"createdAt":60,"updatedAt":60}],
+                  "toolDetails": {},
+                  "truncatedDisplayItems": 0,
+                  "truncatedDisplayTurns": 1,
+                  "closedDanglingToolCalls": 0,
+                  "closedDanglingToolCallsByTurn": {}
+                }
+                """;
+        PublicBatchCommand wireDecoded = json.readValue(clientWireBatch, PublicBatchCommand.class);
+        assertThat(importStore.commitPublicBatch(TENANT, importId, gen, wireDecoded).replayed()).isFalse();
 
         ImportRecord saved = importStore.findById(TENANT, importId).orElseThrow();
         JsonNode priorCounts = json.readTree(saved.resultJson()).path("priorCounts");
         assertThat(priorCounts.path("truncatedDisplayItems").asInt()).isEqualTo(3);
-        assertThat(priorCounts.path("truncatedDisplayTurns"))
-                .extracting(JsonNode::asInt)
-                .containsExactly(0, 2, 4);
+        assertThat(priorCounts.path("truncatedDisplayTurns").isIntegralNumber()).isTrue();
+        assertThat(priorCounts.path("truncatedDisplayTurns").asInt()).isEqualTo(4);
         assertThat(priorCounts.path("closedDanglingToolCalls").asInt()).isEqualTo(3);
         assertThat(priorCounts.path("closedDanglingToolCallsByTurn").path("1").asInt()).isEqualTo(2);
         assertThat(priorCounts.path("closedDanglingToolCallsByTurn").path("3").asInt()).isEqualTo(1);
@@ -374,12 +420,41 @@ class SessionImportStoreEdgeCasesTest {
         String fence = UUID.randomUUID().toString();
         guard.fence(TENANT, "storage-1", 1L, fence);
 
-        // 1) In-flight IMPORTING session is ignored by WorkspaceRecoveryStore.
+        // 1) In-flight IMPORTING session is ignored by WorkspaceRecoveryStore and has actor creation receipt.
         String impInFlight = "imp_rec_inflight";
         String sidInFlight = UUID.randomUUID().toString();
         long genInFlight = startAndClaim(impInFlight, sidInFlight, binding, "idem-rec-1");
+        String expectedActorScope = ManagedReceipts.actorScope(ManagedWorkspaceRegistry.actorKey(TENANT, ACTOR));
+        Map<String, Object> creationReceipt = jdbc.queryForMap(
+                "SELECT scope_kind, scope_id, idempotency_key FROM ma_request_receipt"
+                        + " WHERE namespace = 'SESSION_CREATE_ACTOR' AND tenant_id = ? AND session_id = ?",
+                TENANT, sidInFlight);
+        assertThat(creationReceipt.get("scope_kind")).isEqualTo("ACTOR");
+        assertThat(creationReceipt.get("scope_id")).isEqualTo(expectedActorScope);
+        assertThat(creationReceipt.get("idempotency_key")).isEqualTo("session-import:" + impInFlight);
+
+        // Long importId (>113 chars) uses the hashed SESSION_CREATE_ACTOR receipt key; workspace-less writes none.
+        String longImportId = "imp_" + "l".repeat(116);
+        String sidLong = UUID.randomUUID().toString();
+        long genLong = startAndClaim(longImportId, sidLong, binding, "idem-rec-long");
+        assertThat(jdbc.queryForObject(
+                "SELECT idempotency_key FROM ma_request_receipt"
+                        + " WHERE namespace = 'SESSION_CREATE_ACTOR' AND tenant_id = ? AND session_id = ?",
+                String.class, TENANT, sidLong))
+                .isEqualTo("session-import:" + ManagedSchemaKeys.key(longImportId));
+        importStore.cancel(TENANT, ACTOR, longImportId);
+        String sidWorkspaceLess = UUID.randomUUID().toString();
+        startAndClaim("imp_rec_noworkspace", sidWorkspaceLess, null, "idem-rec-nows");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_request_receipt"
+                        + " WHERE namespace = 'SESSION_CREATE_ACTOR' AND tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, sidWorkspaceLess)).isZero();
+        assertThat(genLong).isGreaterThan(0L);
+
         WorkspaceRecoveryStore capture1 = startRecoveryCapture(guard, fence, sourceRoot, bundleRoot);
-        assertThat(capture1.inspect().path("sessionCount").asLong()).isZero();
+        assertThat(capture1.inspect().path("sessions"))
+                .extracting(node -> node.path("sessionId").asText())
+                .containsExactly(sidLong);
         clearRecoveryOps();
 
         // 2) Completed (ACTIVE) workspace-bound imported session passes WorkspaceRecoveryStore capture.
@@ -388,7 +463,7 @@ class SessionImportStoreEdgeCasesTest {
         WorkspaceRecoveryStore capture2 = startRecoveryCapture(guard, fence, sourceRoot, bundleRoot);
         assertThat(capture2.inspect().path("sessions"))
                 .extracting(node -> node.path("sessionId").asText())
-                .containsExactly(sidInFlight);
+                .containsExactlyInAnyOrder(sidInFlight, sidLong);
         clearRecoveryOps();
 
         // 3) Cancelled and terminally failed workspace-bound imports pass WorkspaceRecoveryStore capture.
@@ -406,7 +481,7 @@ class SessionImportStoreEdgeCasesTest {
         WorkspaceRecoveryStore capture3 = startRecoveryCapture(guard, fence, sourceRoot, bundleRoot);
         assertThat(capture3.inspect().path("sessions"))
                 .extracting(node -> node.path("sessionId").asText())
-                .containsExactlyInAnyOrder(sidInFlight, sidCancelled, sidFailed);
+                .containsExactlyInAnyOrder(sidInFlight, sidLong, sidCancelled, sidFailed);
         clearRecoveryOps();
 
         // 4) Genuine tampering (clearing completed_at on the retiring import operation) still trips source_drift.
@@ -480,11 +555,21 @@ class SessionImportStoreEdgeCasesTest {
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_journal_not_sealed"));
 
-        // Seal with live import authority, then complete succeeds and records journalRevision=2.
+        // Seal with live import authority; over-reporting committedSequence > sealed head fails closed.
         SealReceipt sealed = sessionStore.sealWriter(
                 TENANT, sessionId, WRITER_TOKEN,
                 new SealWriterRequest("ws-j", "worker-1", grant.writerGeneration()), liveAuth);
         assertThat(sealed.state()).isEqualTo("SEALED");
+
+        assertThatThrownBy(() -> importStore.complete(TENANT, importId, gen, new CompleteCommand(
+                "a".repeat(64), 256L, "Imported Journal Session", "auto", 1, 0, "tail",
+                commitReceipt.lastSequence() + 1, commitReceipt.commitDigest(), null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    ManagedAgentException ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("import_journal_not_sealed");
+                });
 
         ImportRecord done = importStore.complete(TENANT, importId, gen, new CompleteCommand(
                 "a".repeat(64), 256L, "Imported Journal Session", "auto", 1, 0, "tail",
@@ -527,6 +612,21 @@ class SessionImportStoreEdgeCasesTest {
         assertThat(gen2).isEqualTo(gen1 + 1);
         assertThatThrownBy(() -> importStore.heartbeat(TENANT, importId, gen1,
                 new HeartbeatCommand(Phase.INDEXING, 1L, 10L, 0, 1, null), 60_000L))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> importStore.commitPublicBatch(TENANT, importId, gen1,
+                new PublicBatchCommand(0, List.of(), List.of(), Map.of())))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> importStore.complete(TENANT, importId, gen1, new CompleteCommand(
+                "a".repeat(64), 10L, "Stale", "auto", 0, 0, "all_cold", 0L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> importStore.fail(TENANT, importId, gen1,
+                new FailCommand("stale", "stale", false, null, 1, 0L)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
                         .isEqualTo("import_claim_superseded"));

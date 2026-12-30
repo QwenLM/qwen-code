@@ -51,6 +51,7 @@ import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.i
 import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.mapRow;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.operationRefBytes;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.parseObjectNode;
+import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.truncateChars;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.truncateTitle;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.writeJson;
 
@@ -254,46 +255,57 @@ public class JdbcSessionImportStore implements SessionImportStore {
             return null;
         }
 
+        if (!jdbc.queryForList(
+                "SELECT tenant_id FROM ma_session WHERE session_id = ? LIMIT 1",
+                String.class, spec.sessionId()).isEmpty()) {
+            throw new ManagedAgentException(409, "session_id_conflict", "The Session ID is already in use.");
+        }
+
         ContextBinding binding = spec.workspaceBinding();
-        jdbc.update(
-                "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
-                        + " agent_definition_digest, title, status, gmt_create, gmt_modified,"
-                        + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative,"
-                        + " context_config_ref, context_revision, workspace_config_ref,"
-                        + " workspace_policy_ref, tool_profile, creator_actor_key, owner_actor_key,"
-                        + " owner_only, approval_mode, model_id, model_revision,"
-                        + " model_config_digest, model_config_key_id, model_config_ciphertext,"
-                        + " reasoning_effort, is_model_config_reasoning)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, 'IMPORTING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                tenantId,
-                spec.sessionId(),
-                spec.agentId(),
-                spec.agentRevision(),
-                spec.agentDefinitionDigest(),
-                truncateTitle(spec.title()),
-                now,
-                now,
-                binding == null ? null : binding.getWorkspaceId(),
-                binding == null ? null : binding.getWorkspaceGeneration(),
-                binding == null ? null : binding.getStorageId(),
-                binding == null ? null : binding.getCwdRelative(),
-                binding == null ? null : binding.getContextConfigRef(),
-                binding == null ? null : binding.getContextRevision(),
-                binding == null ? null : spec.workspaceConfigRef(),
-                binding == null ? null : spec.workspacePolicyRef(),
-                binding == null ? null : spec.toolProfile(),
-                spec.creatorActorKey(),
-                spec.ownerActorKey(),
-                spec.ownerOnly() ? 1 : 0,
-                StringUtils.isBlank(spec.approvalMode()) ? "yolo" : spec.approvalMode(),
-                spec.modelId(),
-                spec.modelId() == null ? 0L : 1L,
-                spec.modelConfigDigest(),
-                spec.modelConfigKeyId(),
-                spec.modelConfigCiphertext(),
-                spec.reasoningEffort(),
-                spec.modelConfigReasoningEffort() ? 1 : 0);
+        try {
+            jdbc.update(
+                    "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
+                            + " agent_definition_digest, title, status, gmt_create, gmt_modified,"
+                            + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative,"
+                            + " context_config_ref, context_revision, workspace_config_ref,"
+                            + " workspace_policy_ref, tool_profile, creator_actor_key, owner_actor_key,"
+                            + " owner_only, approval_mode, model_id, model_revision,"
+                            + " model_config_digest, model_config_key_id, model_config_ciphertext,"
+                            + " reasoning_effort, is_model_config_reasoning)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, 'IMPORTING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tenantId,
+                    spec.sessionId(),
+                    spec.agentId(),
+                    spec.agentRevision(),
+                    spec.agentDefinitionDigest(),
+                    truncateTitle(spec.title()),
+                    now,
+                    now,
+                    binding == null ? null : binding.getWorkspaceId(),
+                    binding == null ? null : binding.getWorkspaceGeneration(),
+                    binding == null ? null : binding.getStorageId(),
+                    binding == null ? null : binding.getCwdRelative(),
+                    binding == null ? null : binding.getContextConfigRef(),
+                    binding == null ? null : binding.getContextRevision(),
+                    binding == null ? null : spec.workspaceConfigRef(),
+                    binding == null ? null : spec.workspacePolicyRef(),
+                    binding == null ? null : spec.toolProfile(),
+                    spec.creatorActorKey(),
+                    spec.ownerActorKey(),
+                    spec.ownerOnly() ? 1 : 0,
+                    StringUtils.isBlank(spec.approvalMode()) ? "yolo" : spec.approvalMode(),
+                    spec.modelId(),
+                    spec.modelId() == null ? 0L : 1L,
+                    spec.modelConfigDigest(),
+                    spec.modelConfigKeyId(),
+                    spec.modelConfigCiphertext(),
+                    spec.reasoningEffort(),
+                    spec.modelConfigReasoningEffort() ? 1 : 0);
+        } catch (DuplicateKeyException duplicate) {
+            throw new ManagedAgentException(409, "session_id_conflict",
+                    "The Session ID is already in use.", duplicate);
+        }
 
         jdbc.update(
                 "INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
@@ -550,8 +562,8 @@ public class JdbcSessionImportStore implements SessionImportStore {
 
         ObjectNode resultNode = parseObjectNode(json, current.resultJson());
         String code = StringUtils.isBlank(command.failureCode())
-                ? "session_import_failed" : StringUtils.truncate(command.failureCode().trim(), 128);
-        String message = command.message() == null ? null : StringUtils.truncate(command.message(), 512);
+                ? "session_import_failed" : truncateChars(command.failureCode().trim(), 128);
+        String message = command.message() == null ? null : truncateChars(command.message(), 512);
         if (command.diagnostics() != null) {
             resultNode.set("diagnostics", command.diagnostics());
         }

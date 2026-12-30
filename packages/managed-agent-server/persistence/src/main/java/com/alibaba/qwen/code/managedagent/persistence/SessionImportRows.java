@@ -43,10 +43,13 @@ final class SessionImportRows {
         if (authority == null) {
             return false;
         }
-        // Avoid probing/locking ma_operation on ordinary CLOSE/ARCHIVE/DELETE lifecycle traffic:
-        // ma_session is already locked by the caller's Session root lock.
+        // Avoid probing ma_operation on ordinary CLOSE/ARCHIVE/DELETE lifecycle traffic:
+        // ma_session is already X-locked by the caller's Session root lock, so FOR UPDATE
+        // here is a current read with zero extra lock edges. Keep the ma_operation probe
+        // non-locking so journal commits never invert against import cancel/complete/fail
+        // (which lock ma_operation before ma_session).
         List<String> statuses = jdbc.queryForList(
-                "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 String.class, tenantId, sessionId);
         if (statuses.size() != 1 || !"IMPORTING".equals(statuses.getFirst())) {
             return false;
@@ -55,7 +58,7 @@ final class SessionImportRows {
                 "SELECT claim_generation, claim_until, state, " + ManagedSchemaTime.SQL_NOW + " AS db_now"
                         + " FROM ma_operation"
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'"
-                        + " AND tenant_id = ? AND session_id = ? FOR UPDATE",
+                        + " AND tenant_id = ? AND session_id = ?",
                 operationRefBytes(tenantId, authority.operationId()), tenantId, sessionId);
         if (rows.size() != 1) {
             return false;
@@ -103,7 +106,23 @@ final class SessionImportRows {
         if (StringUtils.isBlank(title)) {
             return null;
         }
-        return StringUtils.truncate(title.trim(), MAX_TITLE_CHARS);
+        return truncateChars(title.trim(), MAX_TITLE_CHARS);
+    }
+
+    /** Truncates to at most {@code maxChars} UTF-16 units without splitting a surrogate pair. */
+    static String truncateChars(String value, int maxChars) {
+        if (value.length() <= maxChars) {
+            return value;
+        }
+        int end = 0;
+        while (end < value.length()) {
+            int step = Character.charCount(value.codePointAt(end));
+            if (end + step > maxChars) {
+                break;
+            }
+            end += step;
+        }
+        return value.substring(0, end);
     }
 
     static ImportRecord mapRow(ResultSet rs) throws SQLException {

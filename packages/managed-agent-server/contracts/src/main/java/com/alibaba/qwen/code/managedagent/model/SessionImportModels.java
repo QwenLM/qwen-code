@@ -206,7 +206,7 @@ public final class SessionImportModels {
             List<ImportedMessage> messages,
             Map<String, ImportedToolDetailsEntry> toolDetails,
             int truncatedDisplayItems,
-            List<Integer> truncatedDisplayTurns,
+            int truncatedDisplayTurns,
             int closedDanglingToolCalls,
             Map<Integer, Integer> closedDanglingToolCallsByTurn) {
         public PublicBatchCommand(
@@ -214,7 +214,7 @@ public final class SessionImportModels {
                 List<ImportedTurn> turns,
                 List<ImportedMessage> messages,
                 Map<String, ImportedToolDetailsEntry> toolDetails) {
-            this(batchIndex, turns, messages, toolDetails, 0, List.of(), 0, Map.of());
+            this(batchIndex, turns, messages, toolDetails, 0, 0, 0, Map.of());
         }
     }
 

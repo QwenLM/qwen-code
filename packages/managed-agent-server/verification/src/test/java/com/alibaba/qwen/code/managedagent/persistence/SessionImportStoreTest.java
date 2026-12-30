@@ -105,6 +105,18 @@ class SessionImportStoreTest {
         return importStore;
     }
 
+    protected DataSource dataSource() {
+        return dataSource;
+    }
+
+    protected JdbcTemplate jdbc() {
+        return jdbc;
+    }
+
+    protected ObjectMapper json() {
+        return json;
+    }
+
     @AfterEach
     void tearDown() throws SQLException {
         if (h2KeepAlive != null) {

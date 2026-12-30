@@ -19,7 +19,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -39,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -55,7 +53,9 @@ final class SessionImportPublicBatchWriter {
     static final int MAX_TURN_INPUT_JSON_BYTES = 64 * 1024;
     static final int MAX_TOOL_DETAILS_BUNDLE_BYTES = 8 * 1024 * 1024;
     static final int MAX_BATCH_TURNS = 500;
-    static final int MAX_BATCH_MESSAGES = 2000;
+    // Matches the 16 MiB publicBatchMaxBytes / maxTurnDisplayBytes cap divided by
+    // the importer's >=258-byte per-message floor so conforming batches never trip 400.
+    static final int MAX_BATCH_MESSAGES = 65_536;
     static final int MAX_BATCH_TOTAL_BYTES = 16 * 1024 * 1024;
     private static final int MAX_PREVIEW_CHARS = 1024;
     private static final int MAX_SHELL_LIST_ITEMS = 32;
@@ -479,17 +479,23 @@ final class SessionImportPublicBatchWriter {
         if (foreign != null && foreign > 0) {
             throw new IllegalStateException("Immutable imported resource scope differs.");
         }
-        jdbc.update(
-                "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
-                        + " resource_id, gmt_create) VALUES ('MESSAGE', ?, 1, ?, ?, ?, "
-                        + ManagedSchemaTime.SQL_NOW + ")",
-                ManagedSchemaKeys.identity(ownerRef), tenantId, sessionId, resourceId);
+        try {
+            jdbc.update(
+                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
+                            + " resource_id, gmt_create) VALUES ('MESSAGE', ?, 1, ?, ?, ?, "
+                            + ManagedSchemaTime.SQL_NOW + ")",
+                    ManagedSchemaKeys.identity(ownerRef), tenantId, sessionId, resourceId);
+        } catch (DuplicateKeyException duplicate) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "Duplicate imported message itemId.", duplicate);
+        }
     }
 
     private void validateBatch(PublicBatchCommand command) {
         if (command == null || command.batchIndex() < 0
                 || command.turns() == null || command.messages() == null
                 || command.truncatedDisplayItems() < 0
+                || command.truncatedDisplayTurns() < 0
                 || command.closedDanglingToolCalls() < 0) {
             throw new ManagedAgentException(400, "invalid_public_batch",
                     "Public batch requires non-negative batchIndex, counters, turns, and messages.");
@@ -556,18 +562,6 @@ final class SessionImportPublicBatchWriter {
     }
 
     private static void validatePriorCounts(PublicBatchCommand command) {
-        if (command.truncatedDisplayTurns() != null) {
-            if (command.truncatedDisplayTurns().size() > MAX_BATCH_TURNS) {
-                throw new ManagedAgentException(400, "invalid_public_batch",
-                        "truncatedDisplayTurns exceeds batch limit.");
-            }
-            for (Integer turnIndex : command.truncatedDisplayTurns()) {
-                if (turnIndex == null || turnIndex < 0) {
-                    throw new ManagedAgentException(400, "invalid_public_batch",
-                            "truncatedDisplayTurns requires non-negative integers.");
-                }
-            }
-        }
         if (command.closedDanglingToolCallsByTurn() != null) {
             if (command.closedDanglingToolCallsByTurn().size() > MAX_BATCH_TURNS) {
                 throw new ManagedAgentException(400, "invalid_public_batch",
@@ -660,8 +654,8 @@ final class SessionImportPublicBatchWriter {
 
     private void accumulatePriorCounts(ObjectNode resultNode, PublicBatchCommand command) {
         boolean hasNew = command.truncatedDisplayItems() > 0
+                || command.truncatedDisplayTurns() > 0
                 || command.closedDanglingToolCalls() > 0
-                || (command.truncatedDisplayTurns() != null && !command.truncatedDisplayTurns().isEmpty())
                 || (command.closedDanglingToolCallsByTurn() != null
                         && !command.closedDanglingToolCallsByTurn().isEmpty());
         if (!hasNew && !resultNode.path("priorCounts").isObject()) {
@@ -670,16 +664,8 @@ final class SessionImportPublicBatchWriter {
         ObjectNode existing = resultNode.path("priorCounts") instanceof ObjectNode obj
                 ? obj : json.createObjectNode();
         int truncatedItems = existing.path("truncatedDisplayItems").asInt(0) + command.truncatedDisplayItems();
+        int truncatedTurns = existing.path("truncatedDisplayTurns").asInt(0) + command.truncatedDisplayTurns();
         int closedCalls = existing.path("closedDanglingToolCalls").asInt(0) + command.closedDanglingToolCalls();
-        TreeSet<Integer> turns = new TreeSet<>();
-        for (JsonNode item : existing.path("truncatedDisplayTurns")) {
-            if (item.isIntegralNumber()) {
-                turns.add(item.asInt());
-            }
-        }
-        if (command.truncatedDisplayTurns() != null) {
-            turns.addAll(command.truncatedDisplayTurns());
-        }
         TreeMap<Integer, Integer> byTurn = new TreeMap<>();
         JsonNode existingByTurn = existing.path("closedDanglingToolCallsByTurn");
         if (existingByTurn.isObject()) {
@@ -700,10 +686,7 @@ final class SessionImportPublicBatchWriter {
         }
         ObjectNode updated = json.createObjectNode();
         updated.put("truncatedDisplayItems", truncatedItems);
-        ArrayNode turnsNode = updated.putArray("truncatedDisplayTurns");
-        for (Integer turnIndex : turns) {
-            turnsNode.add(turnIndex);
-        }
+        updated.put("truncatedDisplayTurns", truncatedTurns);
         updated.put("closedDanglingToolCalls", closedCalls);
         ObjectNode byTurnNode = updated.putObject("closedDanglingToolCallsByTurn");
         for (var entry : byTurn.entrySet()) {
@@ -719,9 +702,7 @@ final class SessionImportPublicBatchWriter {
         for (ImportedPart part : message.parts()) {
             if (("output_text".equals(part.type()) || "input_text".equals(part.type()))
                     && !StringUtils.isBlank(part.text())) {
-                String trimmed = part.text().trim();
-                return trimmed.length() <= MAX_PREVIEW_CHARS
-                        ? trimmed : trimmed.substring(0, MAX_PREVIEW_CHARS);
+                return SessionImportRows.truncateChars(part.text().trim(), MAX_PREVIEW_CHARS);
             }
         }
         return null;
