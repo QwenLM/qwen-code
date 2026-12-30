@@ -1436,6 +1436,11 @@ const {
         typeof ArtifactPanel
       > | null,
       latestSplitViewProps: null as {
+        onSessionRenameConfirmed?: (
+          cwd: string | undefined,
+          id: string,
+          name: string,
+        ) => void;
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
@@ -2804,6 +2809,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         sessionIds: string[],
         meta?: { attachedSessionId?: string },
       ) => void;
+      standaloneRenameRefreshToken?: number;
       onOpenAddWorkspace?: () => void;
       newWorkspaceLabeled?: boolean;
       onOpenGitDiff?: (workspaceCwd: string) => void;
@@ -2855,6 +2861,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
           'data-has-commit': String(Boolean(props.onOpenCommit)),
           'data-current-session-active': String(props.currentSessionActive),
+          'data-standalone-rename-refresh': String(
+            props.standaloneRenameRefreshToken ?? 0,
+          ),
           'data-has-live-monitor-handler': String(
             Object.prototype.hasOwnProperty.call(props, 'onOpenLiveMonitor'),
           ),

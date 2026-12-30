@@ -755,6 +755,13 @@ describe('ChatPane split header and reconnect', () => {
       expect(
         document.querySelector('[data-web-shell-session-details-content]'),
       ).toBeNull();
+      // The single-click rename opens its editor on this click; dismiss it
+      // before asserting the pointer-media behavior of the title element.
+      act(() => {
+        container!
+          .querySelector<HTMLElement>('[data-web-shell-pane-title-input]')!
+          .blur();
+      });
 
       act(() => {
         media.setCoarse(true);

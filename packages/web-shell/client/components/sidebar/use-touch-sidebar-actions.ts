@@ -42,7 +42,9 @@ export function useTouchSidebarActions(
     const legacyMedia = window.matchMedia(TOUCH_COMPOSER_QUERY);
     let broadMatches = broadMedia.matches;
     let legacyMatches = legacyMedia.matches;
-    const sync = () => setMatchesTouchMedia(broadMatches || legacyMatches);
+    const sync = () => {
+      setMatchesTouchMedia(broadMatches || legacyMatches);
+    };
     sync();
     const onBroadChange = (event: MediaQueryListEvent) => {
       broadMatches = event.matches;

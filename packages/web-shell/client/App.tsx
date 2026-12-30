@@ -5112,6 +5112,8 @@ export function App({
   const [sessionStatusDisplayName, setSessionStatusDisplayName] = useState<
     string | undefined
   >(undefined);
+  const [standaloneRenameRefreshToken, setStandaloneRenameRefreshToken] =
+    useState(0);
   const [currentSessionSummary, setCurrentSessionSummary] = useState<
     DaemonSessionSummary | undefined
   >(undefined);
@@ -16785,6 +16787,11 @@ export function App({
           isAnalysisTarget(e))
       )
         return;
+      if (
+        target instanceof Element &&
+        target.closest('[data-web-shell-pane-title-input]')
+      )
+        return;
       const message = btwMessage;
       if (!message || message.role !== 'btw') return;
 
@@ -18513,11 +18520,16 @@ export function App({
       };
       if (workspaceCwd) {
         sessionCatalogController.renamed(workspaceCwd, sessionId, displayName);
-      } else if (
-        connectionRef.current.sessionId === sessionId &&
-        connectionRef.current.sessionContext?.kind === 'standalone'
-      ) {
-        setSessionStatusDisplayName(displayName);
+      } else {
+        if (
+          connectionRef.current.sessionId === sessionId &&
+          connectionRef.current.sessionContext?.kind === 'standalone'
+        ) {
+          setSessionStatusDisplayName(displayName);
+        }
+        // The sidebar's standalone recents reload only on their own
+        // mutations; refresh them for renames settled outside the sidebar.
+        setStandaloneRenameRefreshToken((value) => value + 1);
       }
     },
     [sessionCatalogController],
@@ -30157,6 +30169,7 @@ export function App({
                   projectFeaturesEnabled={projectFeaturesAvailable}
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
+                  standaloneRenameRefreshToken={standaloneRenameRefreshToken}
                   onSessionsDeleted={(sessionIds, meta) => {
                     handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
@@ -31341,6 +31354,7 @@ export function App({
                             />
                           ) : undefined
                         }
+                        onSessionRenameConfirmed={reconcileCatalogRename}
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
                       />
                     </McpAppVisibilityContext.Provider>
