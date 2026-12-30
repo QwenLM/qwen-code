@@ -152,7 +152,7 @@ dev:managed-local` 提示。
 - `--java-home <dir>` / `--java-home=<dir>`：显式指定 Java 21 目录（无效或非 21
   时直接报错，不回退）。
 - `--skip-java-build`：跳过 SDK 与 Server 的 Maven 构建，复用已有的
-  `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
+  `packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`。
 - `--skip-js-build`：跳过委托的 Managed JS/Web Shell 构建，复用已有的
   `dist/cli.js`。
 - `--runtime-dir <dir>` / `--runtime-dir=<dir>`：自定义本地装配的 `managed-runtime`
@@ -206,16 +206,15 @@ dev:managed-local` 提示。
      `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`。
 2. **Managed Agent Server（`packages/managed-agent-server`）**：
    - 解析项目 `<version>`（遇到子 POM 缺直接项目版本或 `${...}` 占位符时快速失败）。
-   - 目标产物：`packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
+   - 目标产物：`packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`。
    - 当产物缺失、刚重装了 SDK 或 `packages/managed-agent-server`（排除
      `target/`、`verification/` 与 `distribution/`）以及
      `packages/core/src/managed-runtime/contracts` 下任一源码/契约/POM 新于产物
      时，执行
-     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am clean package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
+     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server-local -am -Pmanaged-local-aot clean package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
 3. **CLI JS Bundle（`dist/cli.js`）**：
    - 未传 `--skip-js-build` 时，`dist/web-shell` 和 `packages/web-shell/dist` 至少有一个目录必须同时包含 `index.html` 和 `assets/`。若两处均不完整，即使 `dist/cli.js` 时间戳最新也会触发委托构建。 如果构建记录显示当前 CLI 由 `--no-web` 生成，即使已有完整 UI，也会委托构建检查 Web Shell 的输入，防止较新的 CLI 时间戳掩盖界面改动。
-   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
-     `esbuild.config.js`、共享 Managed 构建配方脚本（`scripts/build.js`、`scripts/managed-build.js`、`scripts/managed-maven.js`、`scripts/build_package.js`、`scripts/copy_files.js`、`scripts/copy_bundle_assets.js`）与 `patches`、`packages/cli` 以及从
+   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于共享全局构建输入（`GLOBAL_BUILD_INPUT_PATHS`：根 `package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig.json`、`.npmrc`、`.pnpmfile.mjs`、`esbuild.config.js`、共享 Managed 构建配方脚本与 `patches`）、OpenAPI 规范（`packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`）、bundle 额外输入（`scripts/esbuild-shims.js`、`scripts/copy_bundle_assets.js`、`integrations/external-context/src`、`docs/users`）、`packages/cli` 以及从
      `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含
      `worker-gateway` / `generated-ui` 额外构建项；排除
      `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），执行

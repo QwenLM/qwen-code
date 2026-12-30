@@ -11,6 +11,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  GLOBAL_BUILD_INPUT_PATHS,
+  OPENAPI_SPEC_RELATIVE_PATH,
+} from '../managed-build.js';
+import {
+  collectCliSourceWatchPaths,
   collectJavaCandidateHomes,
   needsJsBuild,
   needsServerBuild,
@@ -22,6 +27,7 @@ import {
   runManagedLocalDev,
   stageManagedRuntime,
 } from '../managed-local-dev.mjs';
+import { readMavenProjectVersion as sharedReadMavenProjectVersion } from '../managed-maven.js';
 
 const SCRIPT_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -771,6 +777,70 @@ describe.skipIf(process.platform === 'win32')(
         needsServerBuild({ repoRoot, serverDir, serverJar, sdkRebuilt: false })
           .rebuild,
       ).toBe(false);
+    });
+
+    it('watches OpenAPI spec, shared global build inputs, and bundle extras for delegated JS rebuilds', () => {
+      expect(readMavenProjectVersion).toBe(sharedReadMavenProjectVersion);
+      const repoRoot = path.join(root, 'repo-openapi-watch');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'cli', 'src'), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+      );
+      createWebShell(repoRoot);
+      fs.writeFileSync(cliEntry, 'cli');
+
+      const watchPaths = collectCliSourceWatchPaths(repoRoot).map((p) =>
+        path.resolve(p),
+      );
+      for (const rel of [
+        ...GLOBAL_BUILD_INPUT_PATHS,
+        OPENAPI_SPEC_RELATIVE_PATH,
+        'scripts/esbuild-shims.js',
+        'scripts/copy_bundle_assets.js',
+        'integrations/external-context/src',
+        'docs/users',
+      ]) {
+        expect(watchPaths, rel).toContain(path.resolve(repoRoot, rel));
+      }
+
+      const base = Date.now();
+      const setMtime = (target, offsetMs) => {
+        const t = new Date(base + offsetMs);
+        fs.utimesSync(target, t, t);
+      };
+      setMtime(cliEntry, 10_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const probes = [
+        [OPENAPI_SPEC_RELATIVE_PATH, '{"openapi":"3.1.0"}', 20_000, 30_000],
+        ['pnpm-lock.yaml', 'lockfileVersion: 9', 40_000, 50_000],
+        [
+          'integrations/external-context/src/index.ts',
+          'export const ctx = 1;',
+          60_000,
+          70_000,
+        ],
+        ['docs/users/guide.md', '# guide', 80_000, 90_000],
+        ['scripts/esbuild-shims.js', '// shim', 100_000, 110_000],
+      ];
+      for (const [rel, content, editOffset, rebuildOffset] of probes) {
+        const full = path.join(repoRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+        setMtime(full, editOffset);
+        expect(needsJsBuild({ repoRoot, cliEntry }).rebuild, rel).toBe(true);
+        fs.writeFileSync(cliEntry, `cli-${rel}`);
+        setMtime(cliEntry, rebuildOffset);
+        expect(needsJsBuild({ repoRoot, cliEntry }).rebuild, rel).toBe(false);
+      }
     });
   },
 );

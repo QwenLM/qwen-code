@@ -25,8 +25,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   expandHomePrefix,
+  parseMavenProjectVersion,
   resolveMavenLocalRepository,
+  scrubManagedMavenEnv,
 } from './managed-maven.js';
+
+export { parseMavenProjectVersion, scrubManagedMavenEnv };
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -187,22 +191,6 @@ export function parseManagedBuildArgs(argv) {
     verifyJava: flags.has('--verify-java'),
     force: flags.has('--force'),
   };
-}
-
-export function parseMavenProjectVersion(pomXml, artifactId) {
-  const escaped = artifactId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = pomXml.match(
-    new RegExp(
-      `<artifactId>\\s*${escaped}\\s*</artifactId>\\s*(?:<packaging>[^<]*</packaging>\\s*)?<version>\\s*([^<]*?\\S)\\s*</version>`,
-      'u',
-    ),
-  );
-  if (!match) {
-    throw new Error(
-      `Could not read <version> for <artifactId>${artifactId}</artifactId>.`,
-    );
-  }
-  return match[1];
 }
 
 export function parseJavaMajorVersion(output) {
@@ -729,24 +717,6 @@ export function withHeapLimit(env = process.env, megabytes = 4096) {
     ...env,
     NODE_OPTIONS: existing ? `${existing} ${heapFlag}` : heapFlag,
   };
-}
-
-export function scrubManagedMavenEnv(env = process.env) {
-  return Object.fromEntries(
-    Object.entries(env).filter(([key]) => {
-      const canonical = key.replace(/[._-]/g, '').toUpperCase();
-      return (
-        !canonical.startsWith('QWENMANAGEDAGENT') &&
-        !canonical.startsWith('SPRING') &&
-        !canonical.startsWith('MANAGEMENT') &&
-        !canonical.startsWith('SERVER') &&
-        !canonical.startsWith('OTEL') &&
-        canonical !== 'JAVATOOLOPTIONS' &&
-        canonical !== 'JDKJAVAOPTIONS' &&
-        canonical !== 'JAVAOPTIONS'
-      );
-    }),
-  );
 }
 
 const WINDOWS_SHELL_COMMANDS = new Set(['corepack', 'npm', 'npx', 'mvn']);
