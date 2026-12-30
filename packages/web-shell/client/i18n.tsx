@@ -5716,8 +5716,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
       : `Running ${v?.name ?? 'tool'}`,
   'toolGroup.runningPrefix': 'Running',
-  'toolSummary.matches': (v) =>
-    `${v?.count} ${v?.count === 1 ? 'match' : 'matches'}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'toolSummary.matches': (v) =>
+          `${v?.count} ${v?.count === 1 ? 'match' : 'matches'}`,
+      } satisfies Messages)),
   'toolSummary.explicitFailed': (v) => `${v?.action ?? 'Action'} failed`,
   'toolSummary.explicitCancelled': (v) => `Cancelled ${v?.action ?? 'action'}`,
   'toolSummary.mcp.running': (v) => `Calling ${v?.tool ?? 'tool'}`,
