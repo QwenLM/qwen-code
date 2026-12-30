@@ -2167,6 +2167,7 @@ export function daemonToolBlockToToolCall(
       : undefined,
     subagentSessionReady: block.subagentSessionReady,
     parentToolCallId: block.parentToolCallId,
+    ...(block.parentToolCallId ? { subToolTimestamp: block.createdAt } : {}),
     // Replay rebuilds the AgentTool block's identity from its persisted
     // `task_execution` display; a live sub-content frame that already adopted
     // a path via `appendSubContent` keeps first-wins there.

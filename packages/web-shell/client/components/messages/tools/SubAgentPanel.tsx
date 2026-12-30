@@ -125,7 +125,11 @@ const SubToolLine = memo(function SubToolLine({
         hideCollapsedOutput
       />
     );
-  return <SubToolTime timestamp={tool.startTime}>{body}</SubToolTime>;
+  return (
+    <SubToolTime timestamp={tool.startTime ?? tool.subToolTimestamp}>
+      {body}
+    </SubToolTime>
+  );
 });
 
 function TaskToolCallLine({ tc }: { tc: TaskToolCall }) {

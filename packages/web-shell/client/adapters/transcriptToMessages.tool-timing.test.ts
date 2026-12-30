@@ -28,6 +28,18 @@ const block: DaemonToolTranscriptBlock = {
   updatedAt: 99_000,
 };
 
+it('keeps the child observation time separate from an unknown duration', () => {
+  const child = daemonToolBlockToToolCall(
+    { ...block, parentToolCallId: 'agent' },
+    false,
+  );
+  expect(child).toMatchObject({
+    subToolTimestamp: block.createdAt,
+    startTime: undefined,
+    endTime: undefined,
+  });
+});
+
 it('keeps grouped snapshot boundaries independent of tool execution', () => {
   const todo = { ...block, toolName: 'todo_write' };
   const messages = transcriptBlocksToDaemonMessages([

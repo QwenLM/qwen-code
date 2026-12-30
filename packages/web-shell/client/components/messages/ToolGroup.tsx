@@ -755,7 +755,7 @@ function GenericToolDetails({
           )}
         </section>
       )}
-      {canExpand && (
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' && canExpand && (
         <button
           type="button"
           className={styles.payloadMore}
@@ -1626,6 +1626,7 @@ function areSubToolsEqual(
       a.startTime !== b.startTime ||
       a.endTime !== b.endTime ||
       a.durationMs !== b.durationMs ||
+      a.subToolTimestamp !== b.subToolTimestamp ||
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
@@ -2073,7 +2074,9 @@ export const ToolLine = memo(function ToolLine({
   const descExpandable =
     !isTodo && !mcpSummary && isDescriptionExpandable(description);
   const expandable = !isForcedExpanded && !locksPendingEditApproval;
-  const interactive = opensMonitorDetails || expandable;
+  const interactive =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    (opensMonitorDetails || expandable);
   const toggleExpanded = () => {
     userToggledRef.current = true;
     setExpanded((value) => !value);
