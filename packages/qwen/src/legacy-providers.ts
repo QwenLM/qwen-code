@@ -18,11 +18,19 @@ import {
   isNotChat,
   isNonEmptyString,
   isRecord,
+  legacyProviderApiKey,
   normalizeProtocol,
   providerHasModel,
   resolveLegacyEntryRoute,
+  resolveProviderEnvApiKey,
+  type ModelLookup,
   type Protocol,
   type SettingsRoot,
+} from './legacy-settings-keys.js';
+
+export {
+  DEFAULT_API_KEY_ENV_BY_PROTOCOL,
+  ENV_PLACEHOLDER_PATTERN,
 } from './legacy-settings-keys.js';
 
 /**
@@ -32,21 +40,12 @@ import {
  */
 export type ProviderIds = Map<string, string>;
 
-export const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<Protocol, string> = {
-  openai: '${OPENAI_API_KEY}',
-  'openai-responses': '${OPENAI_API_KEY}',
-  anthropic: '${ANTHROPIC_API_KEY}',
-  gemini: '${GEMINI_API_KEY}',
-};
-
 const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
   Record<Protocol, NonNullable<CustomProviderSetting['authType']>>
 > = {
   anthropic: 'api-key',
   gemini: 'google-api-key',
 };
-
-export const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
 export function ensureObject(
   parent: Record<string | symbol, unknown>,
@@ -183,11 +182,11 @@ function groupBucket(
     const route = resolveLegacyEntryRoute(root, bucketId, entry);
     if (!route) continue;
     const { protocol, baseUrl, usesAuth } = route;
-    const apiKey = entry.envKey
-      ? `\${${entry.envKey}}`
-      : usesAuth && authApiKey
-        ? authApiKey
-        : DEFAULT_API_KEY_ENV_BY_PROTOCOL[protocol];
+    const apiKey = legacyProviderApiKey(
+      protocol,
+      entry.envKey,
+      usesAuth ? authApiKey : undefined,
+    );
     const key = providerRoute(bucketId, protocol, baseUrl, apiKey);
     let group = groups.get(key);
     if (!group) {
@@ -242,7 +241,7 @@ export function deriveProviders(
         preferredId: protocol === 'openai-responses' ? 'openai' : protocol,
         protocol,
         baseUrl: authBaseUrl ?? DEFAULT_BASE_URL_BY_PROTOCOL[protocol],
-        apiKey: authApiKey ?? DEFAULT_API_KEY_ENV_BY_PROTOCOL[protocol],
+        apiKey: legacyProviderApiKey(protocol, undefined, authApiKey),
         indices: [],
         entries: [{ id, notChat: false }],
       });
@@ -418,11 +417,11 @@ export function findRoutingProvider(
 }
 
 /**
- * The kernel's id for the model a 0.x session was set to. As in 0.x, an
- * endpoint that is gone falls back to the first provider of that type.
+ * The kernel's id for a recorded 0.x model. 0.x tries the recorded endpoint,
+ * the entry without an explicit endpoint, then the first match of that type.
  */
 export function findRecordedModel(
-  providers: SettingsRoot,
+  { providers, routes }: ModelLookup,
   recorded: {
     readonly modelId: string;
     readonly authType?: string;
@@ -433,11 +432,29 @@ export function findRecordedModel(
   const selector = recorded.authType
     ? `${recorded.authType}:${modelId}`
     : modelId;
-  const match =
-    (recorded.baseUrl
-      ? findRoutingProvider(providers, `${selector}\0${recorded.baseUrl}`)
-      : undefined) ?? findRoutingProvider(providers, selector);
-  return match && `${match.id}/${match.modelId}`;
+  const protocol = normalizeProtocol(recorded.authType);
+  const modelAt = (endpoint: string) => {
+    const matching = routes.filter(
+      ({ id, authType, baseUrl }) =>
+        id === modelId && authType === protocol && baseUrl === endpoint,
+    );
+    return (matching.find((route) => route.matchesLegacyApiKey) ?? matching[0])
+      ?.key;
+  };
+  if (recorded.baseUrl) {
+    const registered = modelAt(recorded.baseUrl);
+    if (registered) return registered;
+    const exact = findRoutingProvider(
+      providers,
+      `${selector}\0${recorded.baseUrl}`,
+    );
+    if (exact) return `${exact.id}/${exact.modelId}`;
+  }
+  const implicit = modelAt('');
+  if (implicit) return implicit;
+
+  const fallback = findRoutingProvider(providers, selector);
+  return fallback && `${fallback.id}/${fallback.modelId}`;
 }
 
 export const FAST_PURPOSES = ['utility', 'session_title', 'summary'] as const;
@@ -601,26 +618,17 @@ export function resolveProviderEnvApiKeysInMemory(
   if (!isRecord(providers)) {
     return false;
   }
-  const settingsEnv = isRecord(target['env']) ? target['env'] : undefined;
+  const settingsEnv = isRecord(target['env']) ? target['env'] : {};
   let changed = false;
   for (const provider of Object.values(providers)) {
     if (!isRecord(provider) || typeof provider['apiKey'] !== 'string') {
       continue;
     }
-    const match = ENV_PLACEHOLDER_PATTERN.exec(provider['apiKey'].trim());
-    if (!match) continue;
-    const varName = match[1]!;
-    const processEnvVal = env[varName];
-    const settingsEnvVal =
-      settingsEnv && hasOwn(settingsEnv, varName)
-        ? settingsEnv[varName]
-        : undefined;
-    const resolved =
-      typeof processEnvVal === 'string' && processEnvVal.length > 0
-        ? processEnvVal
-        : typeof settingsEnvVal === 'string' && settingsEnvVal.length > 0
-          ? settingsEnvVal
-          : undefined;
+    const resolved = resolveProviderEnvApiKey(
+      provider['apiKey'],
+      env,
+      settingsEnv,
+    );
     if (resolved !== undefined) {
       provider['apiKey'] = resolved;
       changed = true;

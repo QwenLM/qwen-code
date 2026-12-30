@@ -5,18 +5,29 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { findRecordedModel, viewProviders } from './legacy-providers.js';
+import {
+  findRecordedModel,
+  resolveProviderEnvApiKeysInMemory,
+  viewProviders,
+} from './legacy-providers.js';
+import { createModelLookup } from './legacy-settings-keys.js';
 
 describe('findRecordedModel', () => {
-  const providers = viewProviders({
+  const settings = {
     modelProviders: {
       openai: [
         { id: 'shared', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
+        { id: 'implicit', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
         { id: 'vendor/only-a', baseUrl: 'http://a/v1', envKey: 'A_KEY' },
         { id: 'shared', baseUrl: 'http://b/v1', envKey: 'B_KEY' },
+        { id: 'implicit', envKey: 'DEFAULT_KEY' },
       ],
       anthropic: [{ id: 'claude', baseUrl: 'http://c', envKey: 'C_KEY' }],
     },
+  };
+  const lookup = createModelLookup({
+    ...settings,
+    providers: viewProviders(settings),
   });
 
   it.each([
@@ -29,6 +40,11 @@ describe('findRecordedModel', () => {
       'an endpoint that is gone',
       { modelId: 'shared', authType: 'openai', baseUrl: 'http://old/v1' },
       'openai/shared',
+    ],
+    [
+      'the implicit endpoint even when a same-id explicit endpoint is first',
+      { modelId: 'implicit', authType: 'openai' },
+      'openai-3/implicit',
     ],
     [
       'a model id with a slash',
@@ -48,6 +64,34 @@ describe('findRecordedModel', () => {
       undefined,
     ],
   ])('resolves %s', (_name, recorded, expected) => {
-    expect(findRecordedModel(providers, recorded)).toBe(expected);
+    expect(findRecordedModel(lookup, recorded)).toBe(expected);
+  });
+
+  it('keeps the registry entry when two entries share the same address', () => {
+    const baseUrl = 'http://shared/v1';
+    const sharedSettings = {
+      modelProviders: {
+        custom: [{ id: 'shared', baseUrl, envKey: 'CUSTOM_PROVIDER_KEY' }],
+        openai: [{ id: 'shared', envKey: 'DEFAULT_PROVIDER_KEY' }],
+      },
+      providerProtocol: { custom: 'openai' },
+      security: { auth: { selectedType: 'openai', baseUrl } },
+      env: {
+        CUSTOM_PROVIDER_KEY: 'other-test-key',
+        DEFAULT_PROVIDER_KEY: 'default-test-key',
+      },
+    };
+    const settings = {
+      ...sharedSettings,
+      providers: viewProviders(sharedSettings),
+    };
+    resolveProviderEnvApiKeysInMemory(settings, {});
+    const lookup = createModelLookup(settings);
+    const model = { modelId: 'shared', authType: 'openai' };
+
+    expect(findRecordedModel(lookup, model)).toBe('openai/shared');
+    expect(findRecordedModel(lookup, { ...model, baseUrl })).toBe(
+      'custom/shared',
+    );
   });
 });

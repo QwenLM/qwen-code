@@ -6,7 +6,14 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel, toolCall } from './helpers/fake-model.js';
@@ -238,14 +245,17 @@ describe('qwen serve with a session that 0.x recorded', () => {
     const entry = (id: string) => ({
       id,
       baseUrl: fake.baseUrl,
-      envKey: 'FAKE_KEY',
     });
-    await sandbox.writeUserSettings({
-      env: { FAKE_KEY: 'test' },
-      modelProviders: { openai: [entry('other-model'), entry('fake-model')] },
-      security: { auth: { selectedType: 'openai' } },
-      model: { name: 'other-model' },
-    });
+    const projectSettingsDir = path.join(sandbox.project, '.qwen');
+    mkdirSync(projectSettingsDir, { recursive: true });
+    writeFileSync(
+      path.join(projectSettingsDir, 'settings.json'),
+      JSON.stringify({
+        modelProviders: { openai: [entry('other-model'), entry('fake-model')] },
+        security: { auth: { selectedType: 'openai', apiKey: 'test' } },
+        model: { name: 'other-model' },
+      }),
+    );
     const id = await sandbox.seedLegacySession('text');
     const legacyFile = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
     const record = (subtype: string, systemPayload: object) => {

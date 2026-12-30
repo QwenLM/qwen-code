@@ -6,10 +6,9 @@
 
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
+import { getSettingsResolveOptions } from '@qwen-code/cli/daemon-host';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
-import { Storage } from '@qwen-code/core';
-import { isRecord, type SettingsRoot } from '../legacy-settings-keys.js';
-import { stripJsonc } from '../legacy-settings-migration.js';
+import { createModelLookup } from '../legacy-settings-keys.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
   TOOL_GUARD_ENV,
@@ -75,19 +74,16 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>
           | undefined,
-        readProviders: () => this.readProviders(),
+        readModelLookup: (cwd) => {
+          const { merged } = this.settingsService.resolve({
+            ...getSettingsResolveOptions(cwd),
+            headless: true,
+            loadEnvironment: false,
+          });
+          return createModelLookup({ ...merged });
+        },
       },
     );
-  }
-
-  /** `providers` of the user settings, from which sessions get their models. */
-  private readProviders(): SettingsRoot {
-    const text = this.settingsService
-      .peekUserSettingsSource(Storage.getGlobalSettingsPath())
-      ?.read();
-    const settings: unknown = text && JSON.parse(stripJsonc(text));
-    const providers = isRecord(settings) ? settings['providers'] : undefined;
-    return isRecord(providers) ? providers : {};
   }
 }
 

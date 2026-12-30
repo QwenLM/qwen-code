@@ -27,6 +27,15 @@ export const DEFAULT_BASE_URL_BY_PROTOCOL: Record<Protocol, string> = {
   gemini: 'https://generativelanguage.googleapis.com',
 };
 
+export const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<Protocol, string> = {
+  openai: '${OPENAI_API_KEY}',
+  'openai-responses': '${OPENAI_API_KEY}',
+  anthropic: '${ANTHROPIC_API_KEY}',
+  gemini: '${GEMINI_API_KEY}',
+};
+
+export const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+
 export function isRecord(value: unknown): value is SettingsRoot {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -37,6 +46,37 @@ export function isNonEmptyString(value: unknown): value is string {
 
 export function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+export function legacyProviderApiKey(
+  protocol: Protocol,
+  envKey?: unknown,
+  authApiKey?: unknown,
+): string {
+  if (isNonEmptyString(envKey)) return `\${${envKey.trim()}}`;
+  return isNonEmptyString(authApiKey)
+    ? authApiKey.trim()
+    : DEFAULT_API_KEY_ENV_BY_PROTOCOL[protocol];
+}
+
+export function resolveProviderEnvApiKey(
+  apiKey: string,
+  env: Readonly<Record<string, string | undefined>>,
+  settingsEnv: SettingsRoot,
+): string | undefined {
+  const match = ENV_PLACEHOLDER_PATTERN.exec(apiKey.trim());
+  if (!match) return undefined;
+  const name = match[1]!;
+  const fromEnvironment = env[name];
+  if (typeof fromEnvironment === 'string' && fromEnvironment.length > 0) {
+    return fromEnvironment;
+  }
+  const fromSettings = hasOwn(settingsEnv, name)
+    ? settingsEnv[name]
+    : undefined;
+  return typeof fromSettings === 'string' && fromSettings.length > 0
+    ? fromSettings
+    : undefined;
 }
 
 export function normalizeProtocol(raw: unknown): Protocol | undefined {
@@ -168,6 +208,7 @@ interface ModelRoute {
   readonly baseUrl: string;
   /** The key of 0.28's `model.preferences`. */
   readonly preferenceKey: string;
+  readonly matchesLegacyApiKey: boolean;
 }
 
 export interface ModelLookup {
@@ -208,6 +249,12 @@ export function createModelLookup(
     ...record(record(user['security'])['auth']),
     ...record(record(settings['security'])['auth']),
   };
+  const settingsEnv = { ...record(user['env']), ...record(settings['env']) };
+  const matchesLegacyApiKey = (provider: SettingsRoot, apiKey: string) =>
+    provider['apiKey'] === apiKey ||
+    (typeof provider['apiKey'] === 'string' &&
+      provider['apiKey'] ===
+        resolveProviderEnvApiKey(apiKey, process.env, settingsEnv));
   // 0.28 merges both files bucket by bucket.
   const modelProviders = {
     ...record(user['modelProviders']),
@@ -243,6 +290,11 @@ export function createModelLookup(
         const baseUrl = isNonEmptyString(entry['baseUrl'])
           ? entry['baseUrl']
           : '';
+        const apiKey = legacyProviderApiKey(
+          route.protocol,
+          entry['envKey'],
+          route.usesAuth ? auth['apiKey'] : undefined,
+        );
         for (const [providerId, provider] of matching(
           route.protocol,
           route.baseUrl,
@@ -261,6 +313,7 @@ export function createModelLookup(
               authType: route.protocol,
               baseUrl,
               preferenceKey: legacyPreferenceKey(route.protocol, id, endpoint),
+              matchesLegacyApiKey: matchesLegacyApiKey(provider, apiKey),
             });
           }
         }
@@ -275,6 +328,7 @@ export function createModelLookup(
     const authBaseUrl = isNonEmptyString(auth['baseUrl'])
       ? auth['baseUrl'].trim()
       : '';
+    const apiKey = legacyProviderApiKey(protocol, undefined, auth['apiKey']);
     for (const [providerId, provider] of matching(
       protocol,
       authBaseUrl || DEFAULT_BASE_URL_BY_PROTOCOL[protocol],
@@ -290,6 +344,7 @@ export function createModelLookup(
             authType: protocol,
             baseUrl: '',
             preferenceKey: legacyPreferenceKey(protocol, id, authBaseUrl),
+            matchesLegacyApiKey: matchesLegacyApiKey(provider, apiKey),
           });
         }
       }

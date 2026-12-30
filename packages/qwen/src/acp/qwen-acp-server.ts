@@ -77,7 +77,7 @@ import {
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
 import { findRecordedModel } from '../legacy-providers.js';
-import type { SettingsRoot } from '../legacy-settings-keys.js';
+import type { ModelLookup } from '../legacy-settings-keys.js';
 import { materializeLegacySessionById } from '../legacy-transcript/index.js';
 import type { LegacyApprovalMode } from '../legacy-transcript/types.js';
 import {
@@ -226,7 +226,7 @@ export interface QwenAcpServerOptions {
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
-  readonly readProviders?: () => SettingsRoot;
+  readonly readModelLookup?: (cwd: string) => ModelLookup;
 }
 
 export class QwenAcpServer extends AcpServer {
@@ -1612,13 +1612,22 @@ export class QwenAcpServer extends AcpServer {
   }): LegacyApprovalMode | undefined {
     const { status, approvalMode } = materializeLegacySessionById(sessionId, {
       cwd,
-      resolveModelId: (model) =>
-        findRecordedModel(this.options.readProviders?.() ?? {}, model),
+      requireSharedTranscriptRoot: this.isDaemonChild(),
+      resolveModelId: (model) => {
+        const lookup = this.options.readModelLookup?.(cwd);
+        return lookup && findRecordedModel(lookup, model);
+      },
     });
     if (status === 'managed') {
       throw RequestError.invalidRequest(
         { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId },
         'This session was created with the managed engine of Qwen Code 0.x, which this version cannot continue.',
+      );
+    }
+    if (status === 'separate-storage') {
+      throw RequestError.invalidRequest(
+        { code: 'LEGACY_SESSION_SEPARATE_STORAGE', sessionId },
+        'Continuing this 0.x session in qwen serve requires the runtime and CLI configuration directories to be the same.',
       );
     }
     return approvalMode;
@@ -1635,12 +1644,20 @@ export class QwenAcpServer extends AcpServer {
     // Other clients would still read the previous mode in the response.
     if (!recorded || !this.isDaemonChild()) return;
     const { mode, planExecutionMode = 'default' } = recorded;
-    try {
-      await handleSessionApprovalMode(
-        mode === 'plan'
-          ? { sessionId, mode: planExecutionMode, planMode: true }
-          : { sessionId, mode },
+    const planMode = mode === 'plan';
+    const apply = (executionMode: string) =>
+      handleSessionApprovalMode(
+        { sessionId, mode: executionMode, ...(planMode && { planMode }) },
         this.approvalModeHost,
+      );
+    try {
+      await apply(planMode ? planExecutionMode : mode).catch(
+        (error: unknown) => {
+          if (planMode && planExecutionMode !== 'default') {
+            return apply('default');
+          }
+          throw error;
+        },
       );
     } catch (error) {
       runLogger.warn(

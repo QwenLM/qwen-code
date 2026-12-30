@@ -332,13 +332,14 @@ export function materializeLegacySessionById(
   sessionId: string,
   options: {
     readonly cwd: string;
+    readonly requireSharedTranscriptRoot?: boolean;
     readonly resolveModelId?: ResolveLegacyModelId;
     readonly argv?: readonly string[];
     readonly env?: NodeJS.ProcessEnv;
     readonly homeDir?: string;
   },
 ): {
-  readonly status: 'migrated' | 'none' | 'managed';
+  readonly status: 'migrated' | 'none' | 'managed' | 'separate-storage';
   readonly approvalMode?: LegacyApprovalMode;
 } {
   if (!UUID_PATTERN.test(sessionId)) return { status: 'none' };
@@ -369,8 +370,16 @@ export function materializeLegacySessionById(
   ) {
     return { status: 'none' };
   }
-  if (!fs.existsSync(dstPath) && isManagedSessionFile(srcPath)) {
+  const alreadyConverted = fs.existsSync(dstPath);
+  if (!alreadyConverted && isManagedSessionFile(srcPath)) {
     return { status: 'managed' };
+  }
+  // The daemon reads and deletes both formats under its runtime root.
+  if (
+    options.requireSharedTranscriptRoot &&
+    !belongsToCurrentProject(legacyRuntimeDir, harnessConfigHomeDir)
+  ) {
+    return { status: alreadyConverted ? 'none' : 'separate-storage' };
   }
   const result = materializeLegacySession({
     sessionId,

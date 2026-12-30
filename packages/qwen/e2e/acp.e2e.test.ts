@@ -31,6 +31,7 @@ import {
   newSandbox,
   qwen,
 } from './helpers/run-qwen.js';
+import { legacyChatsDir, type Sandbox } from './helpers/sandbox.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const CAPABILITY = 'e2e-capability';
@@ -57,8 +58,8 @@ interface Options {
   permission?: string;
 }
 
-async function startAcp(options: Options = {}) {
-  const sandbox = await newSandbox();
+async function startAcp(options: Options = {}, existingSandbox?: Sandbox) {
+  const sandbox = existingSandbox ?? (await newSandbox());
   const fake = await startFakeModel(options.model ?? []);
   await sandbox.writeUserSettings({
     ...fakeProviderSettings(fake.baseUrl),
@@ -743,6 +744,63 @@ describe('qwen --acp started by an editor', () => {
     await acp.connection.setSessionMode({ sessionId, modeId: 'yolo' });
     expect(acp.notifications).toEqual([]);
     await acp.connection.closeSession({ sessionId });
+  });
+
+  it('uses the selected settings sources when loading a 0.x session', async () => {
+    const sandbox = await newSandbox();
+    const id = await sandbox.seedLegacySession('text');
+    const baseUrl = 'http://127.0.0.1:1/recorded/v1';
+    const provider = (baseUrl: string) => ({
+      protocol: 'openai',
+      baseUrl,
+      apiKey: 'test-key',
+      model: 'fake-model',
+    });
+    const qwenDir = path.join(sandbox.project, '.qwen');
+    await fs.mkdir(qwenDir);
+    await fs.writeFile(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({ providers: { openai: provider(baseUrl) } }),
+    );
+    const transcript = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const last = (await fs.readFile(transcript, 'utf8'))
+      .trim()
+      .split('\n')
+      .at(-1)!;
+    const { uuid: parentUuid } = JSON.parse(last) as { uuid: string };
+    await fs.appendFile(
+      transcript,
+      `${JSON.stringify({
+        uuid: 'recorded-model',
+        parentUuid,
+        sessionId: id,
+        cwd: sandbox.project,
+        type: 'system',
+        subtype: 'session_model',
+        systemPayload: { modelId: 'fake-model', authType: 'openai', baseUrl },
+      })}\n`,
+    );
+    const acp = await startAcp(
+      {
+        args: ['--setting-sources', 'user'],
+        settings: {
+          providers: {
+            openai: provider('http://127.0.0.1:1/other/v1'),
+            'openai-2': provider(baseUrl),
+          },
+          model: { name: 'openai/fake-model' },
+        },
+      },
+      sandbox,
+    );
+
+    await acp.initialize();
+    const restored = await acp.connection.loadSession({
+      sessionId: id,
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+    expect(restored.models?.currentModelId).toBe('openai-2/fake-model');
   });
 });
 

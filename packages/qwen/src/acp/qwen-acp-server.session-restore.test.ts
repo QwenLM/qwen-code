@@ -207,13 +207,17 @@ describe('restoring a session that 0.x recorded', () => {
   function setup({ daemonChild = true } = {}) {
     const { server, live, manager } = setupQwenAcpServer({
       parentCapability: daemonChild ? 'secret' : undefined,
-      readProviders: () => ({
-        openai: {
-          protocol: 'openai',
-          baseUrl: 'http://a/v1',
-          model: 'm',
-          models: [{ model: 'm' }],
+      readModelLookup: () => ({
+        providers: {
+          openai: {
+            protocol: 'openai',
+            baseUrl: 'http://a/v1',
+            model: 'm',
+            models: [{ model: 'm' }],
+          },
         },
+        routes: [],
+        selectedType: 'openai',
       }),
     });
     const state = { permission: 'default', plan: false };
@@ -279,6 +283,28 @@ describe('restoring a session that 0.x recorded', () => {
     });
   });
 
+  it('keeps plan active when its recorded execution mode is refused', async () => {
+    record({ mode: 'plan', planExecutionMode: 'yolo' });
+    const t = setup();
+    t.config.setPermissionMode.mockImplementation((mode) => {
+      if (mode === 'yolo') {
+        throw new Error(
+          'Cannot enable privileged modes in an untrusted folder.',
+        );
+      }
+      t.state.permission = mode;
+    });
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+
+    const { modes } = await t.server.loadSession(t.params);
+    expect(modes).toMatchObject({
+      currentModeId: 'plan',
+      _meta: { planExecutionMode: 'default' },
+    });
+  });
+
   it('does not bring the recorded mode back on a later restore', async () => {
     record({ mode: 'yolo' });
     const t = setup();
@@ -337,5 +363,31 @@ describe('restoring a session that 0.x recorded', () => {
       data: { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId: SESSION_ID },
     });
     expect(t.kernelRestore).not.toHaveBeenCalled();
+  });
+
+  it('refuses to convert a daemon session when cleanup cannot reach the copy', async () => {
+    const runtimeDir = path.join(root, 'separate-runtime');
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+    dirs = resolveProjectTranscriptDirs(
+      runtimeDir,
+      cwd,
+      process.platform,
+      path.join(root, 'qwen-home'),
+    );
+    fs.mkdirSync(dirs.legacyChatsDir, { recursive: true });
+    record({ mode: 'default' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+
+    await expect(t.server.loadSession(t.params)).rejects.toMatchObject({
+      data: { code: 'LEGACY_SESSION_SEPARATE_STORAGE', sessionId: SESSION_ID },
+    });
+    expect(t.kernelRestore).not.toHaveBeenCalled();
+    expect(fs.existsSync(t.convertedPath)).toBe(false);
+    expect(
+      fs.existsSync(path.join(dirs.legacyChatsDir, `${SESSION_ID}.jsonl`)),
+    ).toBe(true);
   });
 });
