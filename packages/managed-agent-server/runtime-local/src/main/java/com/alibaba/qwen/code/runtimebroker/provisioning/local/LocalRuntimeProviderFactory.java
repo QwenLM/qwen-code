@@ -20,20 +20,20 @@ import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
 import java.util.Base64;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
 
     @Override
     public LocalGitSupervisor createGitSupervisor(ManagedAgentSettings settings) throws IOException {
-        requireGitIsolation(settings);
-        var broker = settings.getRuntimeBroker();
-        return new LinuxGitSupervisor(Path.of(broker.getProviderOptions().get(CGROUP_ROOT)), Path.of(broker.privateRootfs()));
+        Path groups = requireGitIsolation(settings);
+        return new LinuxGitSupervisor(groups, Path.of(settings.getRuntimeBroker().privateRootfs()));
     }
 
-    void requireGitIsolation(ManagedAgentSettings settings) throws IOException {
+    Path requireGitIsolation(ManagedAgentSettings settings) throws IOException {
         validate(settings);
         var broker = settings.getRuntimeBroker();
         if (!broker.isEnabled() || !kinds().contains(broker.getProvisioner()) || broker.privateRootfs() == null
@@ -50,6 +50,21 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         if (root.startsWith(image) || image.startsWith(root)) {
             throw new IOException("Git image and Workspace creation root must be separate.");
         }
+        return gitCgroupRoot(broker.getProviderOptions());
+    }
+
+    static Path gitCgroupRoot(Map<String, String> options) throws IOException {
+        String configured = options.get("git-cgroup-root");
+        if (StringUtils.isBlank(configured)) {
+            throw new IOException("Git requires provider-options.git-cgroup-root.");
+        }
+        Path git = Path.of(configured);
+        Path runtime = Path.of(options.get(CGROUP_ROOT));
+        if (!git.equals(git.toRealPath()) || !runtime.equals(runtime.toRealPath())
+                || git.startsWith(runtime) || runtime.startsWith(git) || Files.isSameFile(git, runtime)) {
+            throw new IOException("Git and Runtime cgroup roots must be canonical and separate.");
+        }
+        return git;
     }
 
     @Override

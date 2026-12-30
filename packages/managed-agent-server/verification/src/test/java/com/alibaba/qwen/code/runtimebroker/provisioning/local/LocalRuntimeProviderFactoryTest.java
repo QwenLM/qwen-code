@@ -91,6 +91,24 @@ class LocalRuntimeProviderFactoryTest {
     }
 
     @Test
+    void gitRequiresItsOwnCgroupRoot() throws IOException {
+        Path root = temporary.toRealPath();
+        Path runtime = Files.createDirectory(root.resolve("runtime"));
+        Path git = Files.createDirectory(root.resolve("git"));
+        Path child = Files.createDirectory(runtime.resolve("child"));
+        var brokerOnly = Map.of("cgroup-root", runtime.toString());
+        assertThatThrownBy(() -> LocalRuntimeProviderFactory.gitCgroupRoot(brokerOnly))
+                .isInstanceOf(IOException.class).hasMessageContaining("git-cgroup-root");
+        for (Path shared : List.of(runtime, root, child, runtime.resolve("../git"))) {
+            var options = Map.of("cgroup-root", runtime.toString(), "git-cgroup-root", shared.toString());
+            assertThatThrownBy(() -> LocalRuntimeProviderFactory.gitCgroupRoot(options))
+                    .isInstanceOf(IOException.class).hasMessageContaining("canonical and separate");
+        }
+        assertThat(LocalRuntimeProviderFactory.gitCgroupRoot(Map.of(
+                "cgroup-root", runtime.toString(), "git-cgroup-root", git.toString()))).isEqualTo(git);
+    }
+
+    @Test
     void gitIsolationRequiresPrivateRootAndExcludesSharedFeatures() throws Exception {
         var factory = new LocalRuntimeProviderFactory();
         Path root = temporary.toRealPath();
@@ -103,7 +121,7 @@ class LocalRuntimeProviderFactoryTest {
             return;
         }
         var valid = gitSettings(root);
-        factory.requireGitIsolation(valid);
+        assertThat(factory.requireGitIsolation(valid)).isEqualTo(root.resolve("git"));
         for (int mutation = 0; mutation < 7; mutation++) {
             var invalid = gitSettings(root);
             var broker = invalid.getRuntimeBroker();
@@ -124,15 +142,18 @@ class LocalRuntimeProviderFactoryTest {
 
     private ManagedAgentProperties gitSettings(Path root) throws Exception {
         Path creation = root.resolve("creation");
-        Files.createDirectories(creation, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        Files.setPosixFilePermissions(creation, PosixFilePermissions.fromString("rwx------"));
+        if ("Linux".equals(System.getProperty("os.name"))) {
+            Files.createDirectories(creation, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.setPosixFilePermissions(creation, PosixFilePermissions.fromString("rwx------"));
+        }
         var settings = settings();
         var broker = settings.getRuntimeBroker();
         broker.setEnabled(true);
         broker.setVerifiedWorkspaceRecoveryEnabled(true);
         broker.setWorkspaceCreationRoot(creation.toString());
         broker.setProviderOptions(Map.of("private-rootfs", root.resolve("image").toString(),
-                "cgroup-root", "/sys/fs/cgroup/d30b1-test"));
+                "cgroup-root", Files.createDirectories(root.resolve("runtime")).toString(),
+                "git-cgroup-root", Files.createDirectories(root.resolve("git")).toString()));
         settings.getHarness().setWorkspaceFilesEnabled(true);
         settings.getHarness().setWorkspaceChildAgentsEnabled(false);
         return settings;
