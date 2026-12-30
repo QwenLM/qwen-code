@@ -5621,6 +5621,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.collapseHint': '收起',
   'tool.status.failed': '執行失敗',
   'tool.skill.query': '查詢技能',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': '已載入',
+        'tool.skill.reused': '已重用',
+        'tool.skill.command': '已委派命令',
+        'tool.skill.auto': '自動',
+        'tool.skill.manual': '手動呼叫技能',
+        'tool.skill.mcp': 'MCP 依賴無法使用',
+      }),
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
   'toolGroup.summary.ranAgents': (v) =>

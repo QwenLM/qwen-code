@@ -77,6 +77,12 @@ it.each([
   await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
   const [call] = complete.mock.calls[0][0];
   expect(call.status).toBe(status);
+  expect(call.response.skillActivation).toEqual(
+    status === 'success' ? { kind: scenario } : undefined,
+  );
+  expect(JSON.stringify(call.response.responseParts)).not.toContain(
+    'skillActivation',
+  );
   if (body) {
     const response = call.response.responseParts[0].functionResponse?.response;
     expect(response?.[status === 'error' ? 'error' : 'output']).toContain(body);

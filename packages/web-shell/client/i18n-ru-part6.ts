@@ -209,6 +209,16 @@ export const RU_PART6: Record<
   'tool.collapseHint': 'Свернуть',
   'tool.status.failed': 'Ошибка',
   'tool.skill.query': 'Поиск навыков',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': 'Загружен',
+        'tool.skill.reused': 'Повторно',
+        'tool.skill.command': 'Передано команде',
+        'tool.skill.auto': 'Авто',
+        'tool.skill.manual': 'Ручной вызов навыка',
+        'tool.skill.mcp': 'Зависимости MCP недоступны',
+      }),
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) =>
     `Выполнено ${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,

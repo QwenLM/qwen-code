@@ -5567,6 +5567,16 @@ ${v?.facts ?? ''}`,
   'tool.collapseHint': '折りたたむ',
   'tool.status.failed': '失敗',
   'tool.skill.query': 'スキル検索',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tool.skill.loaded': '読み込み済み',
+        'tool.skill.reused': '再利用',
+        'tool.skill.command': 'コマンドに委任',
+        'tool.skill.auto': '自動',
+        'tool.skill.manual': '手動スキル呼び出し',
+        'tool.skill.mcp': 'MCP 依存先が利用不可',
+      }),
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': actionCount('ツール', '実行 '),
   'toolGroup.summary.ranAgents': actionCount('agent', '実行 '),

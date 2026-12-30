@@ -8032,6 +8032,10 @@ export class CoreToolScheduler {
             : {}),
           callId,
           responseParts: response,
+          ...(canonicalName === ToolNames.SKILL &&
+            toolResult.skillActivation && {
+              skillActivation: toolResult.skillActivation,
+            }),
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
             toolResult.returnDisplay,
           ),
@@ -9373,6 +9377,9 @@ export class CoreToolScheduler {
         status: call.status,
         executionStatus: call.response.executionStatus,
         resultDisplay: call.response.resultDisplay,
+        ...(call.response.skillActivation && {
+          skillActivation: call.response.skillActivation,
+        }),
         persistedOutputFiles: call.response.persistedOutputFiles,
         artifacts: call.response.artifacts,
         ...(call.response.visionBridgeNotice !== undefined

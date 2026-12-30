@@ -1317,8 +1317,34 @@ function normalizeSessionUpdate(
         },
       ];
     }
+    case 'session_info_update': {
+      const meta = extractUpdateMeta(update);
+      const activation = meta?.['skillActivation'];
+      const promptId = meta && getString(meta, 'promptId');
+      if (
+        !promptId ||
+        !isRecord(activation) ||
+        activation['trigger'] !== 'manual' ||
+        meta?.['parentToolCallId']
+      )
+        return [];
+      const source = activation['source'];
+      return [
+        {
+          ...base,
+          type: 'user.skill',
+          promptId,
+          skillActivation: {
+            trigger: 'manual',
+            ...((source === 'project' ||
+              source === 'user' ||
+              source === 'extension' ||
+              source === 'bundled') && { source }),
+          },
+        },
+      ];
+    }
     case 'current_mode_update':
-    case 'session_info_update':
     case 'usage_update':
       return [];
     default:
@@ -1519,6 +1545,12 @@ function normalizeToolUpdate(
       : undefined;
   const toolCallId = getString(update, 'toolCallId');
   const wireStatus = getString(update, 'status');
+  const rawActivation = metadata?.['skillActivation'];
+  const activation =
+    toolName === 'skill' && isRecord(rawActivation) ? rawActivation : undefined;
+  const kind = activation?.['kind'];
+  const source = activation?.['source'];
+  const warning = activation?.['warning'];
   // ACP has no cancelled tool status. Only trust the producer's metadata.
   const status =
     wireStatus === 'failed' &&
@@ -1572,6 +1604,20 @@ function normalizeToolUpdate(
     ...base,
     type: 'tool.update',
     toolCallId,
+    ...(activation && {
+      skillActivation: {
+        ...(activation['trigger'] === 'auto' && { trigger: 'auto' }),
+        ...((kind === 'loaded' ||
+          kind === 'reused' ||
+          kind === 'command' ||
+          kind === 'query') && { kind }),
+        ...((source === 'project' ||
+          source === 'user' ||
+          source === 'extension' ||
+          source === 'bundled') && { source }),
+        ...((warning === 'activation' || warning === 'mcp') && { warning }),
+      },
+    }),
     ...(startedAt !== undefined && startedAt >= 0 ? { startedAt } : {}),
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),

@@ -288,6 +288,7 @@ export interface ToolCallResponseInfo {
   callId: string;
   responseParts: Part[];
   resultDisplay: ToolResultDisplay | undefined;
+  skillActivation?: ToolResult['skillActivation'];
   error: Error | undefined;
   errorType: ToolErrorType | undefined;
   executionStatus?: ToolExecutionStatus;

@@ -251,30 +251,40 @@ export const MessageItem = memo(function MessageItem({
     switch (message.role) {
       case 'user':
         return (
-          <UserMessage
-            content={message.content}
-            overflowKey={overflowKey ?? message}
-            measureBeforePaint={!!overflowKey}
-            source={message.source}
-            images={message.images}
-            files={message.files}
-            inputAnnotations={message.inputAnnotations}
-            isLocateFlashing={isLocateFlashing}
-            expandOnSearch={expandOnSearch}
-            sendFailed={sendFailed}
-            sendFailedStatus={sendFailedStatus}
-            onRetrySend={onRetrySend}
-            editing={editingUserMessage}
-            submittingEdit={submittingUserMessageEdit}
-            onEditSubmit={submitUserMessageEdit}
-            onEditCancel={closeUserMessageEditor}
-            onImagePreview={onImagePreview}
-            onAttachmentPreview={onAttachmentPreview}
-            author={message.author}
-            sentFrom={message.sentFrom}
-            sentTo={message.agentMessage?.sentTo}
-            onLocateReplyQuote={onLocateReplyQuote}
-          />
+          <>
+            {import.meta.env.MODE !== 'transcript' &&
+              message.skillActivation?.trigger === 'manual' && (
+                <div className="text-right text-xs text-muted-foreground">
+                  {t('tool.skill.manual')}
+                  {message.skillActivation.source &&
+                    ` · ${t(`skills.level.${message.skillActivation.source}`)}`}
+                </div>
+              )}
+            <UserMessage
+              content={message.content}
+              overflowKey={overflowKey ?? message}
+              measureBeforePaint={!!overflowKey}
+              source={message.source}
+              images={message.images}
+              files={message.files}
+              inputAnnotations={message.inputAnnotations}
+              isLocateFlashing={isLocateFlashing}
+              expandOnSearch={expandOnSearch}
+              sendFailed={sendFailed}
+              sendFailedStatus={sendFailedStatus}
+              onRetrySend={onRetrySend}
+              editing={editingUserMessage}
+              submittingEdit={submittingUserMessageEdit}
+              onEditSubmit={submitUserMessageEdit}
+              onEditCancel={closeUserMessageEditor}
+              onImagePreview={onImagePreview}
+              onAttachmentPreview={onAttachmentPreview}
+              author={message.author}
+              sentFrom={message.sentFrom}
+              sentTo={message.agentMessage?.sentTo}
+              onLocateReplyQuote={onLocateReplyQuote}
+            />
+          </>
         );
       case 'assistant': {
         const assistantContent = displayAssistantContent(message, {
@@ -707,6 +717,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'user':
       return (
         next.role === 'user' &&
+        stableJson(prev.skillActivation) === stableJson(next.skillActivation) &&
         prev.content === next.content &&
         prev.source === next.source &&
         stableImagesEqual(prev.images, next.images) &&
@@ -825,6 +836,7 @@ function areToolCallsEqual(
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&
     stableJson(prev.toolResult) === stableJson(next.toolResult) &&
     prev.wasCancelled === next.wasCancelled &&
+    stableJson(prev.skillActivation) === stableJson(next.skillActivation) &&
     stableJson(prev.locations) === stableJson(next.locations) &&
     stableJson(prev.content) === stableJson(next.content) &&
     areToolListsEqual(prev.subTools, next.subTools)

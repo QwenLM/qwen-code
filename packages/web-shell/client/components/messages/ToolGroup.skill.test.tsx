@@ -62,6 +62,34 @@ it.each([
   );
 });
 
+it.each([
+  ['loaded', 'Loaded'],
+  ['reused', 'Reused'],
+  ['command', 'Delegated to command'],
+] as const)('uses the recorded %s outcome only on success', (kind, label) => {
+  const tool: ACPToolCall = {
+    ...query,
+    args: { skill: 'probe', args: 'private' },
+    skillActivation: {
+      kind,
+      trigger: 'auto',
+      ...(kind !== 'command' && { source: 'project', warning: 'mcp' }),
+    },
+  };
+  const expected = `Skill · ${label} · Auto${kind === 'command' ? '' : ' · Project · MCP unavailable'}`;
+  expect(formatSingleToolSummary(tool, t)).toContain(expected);
+  expect(
+    renderMarkup(
+      <I18nProvider language="en">
+        <ToolLine tool={tool} />
+      </I18nProvider>,
+    ),
+  ).toContain(expected);
+  expect(
+    formatSingleToolSummary({ ...tool, status: 'failed' }, t),
+  ).not.toContain(label);
+});
+
 it('labels explicit queries in summaries, rows and documents', () => {
   expect(formatSingleToolSummary(query, t)).toBe('Skill query');
   expect(

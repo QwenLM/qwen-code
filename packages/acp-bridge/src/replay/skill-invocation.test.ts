@@ -8,6 +8,7 @@ import { it, expect } from 'vitest';
 import {
   createTranscriptReplayMachine,
   createTranscriptToolCallStartUpdate,
+  createTranscriptToolCallResultUpdate,
 } from './transcript-replay.js';
 
 it('projects only recorded manual fields without tagging identical old input', () => {
@@ -35,6 +36,55 @@ it('projects only recorded manual fields without tagging identical old input', (
   expect(
     project('bad', { skillActivation: { trigger: 'auto' } }),
   ).not.toHaveProperty('skillActivation');
+});
+
+it('projects bounded Skill diagnostics identically live and from the transcript', () => {
+  const skillActivation = {
+    kind: 'loaded',
+    source: 'project',
+    warnings: ['MCP dependencies unavailable.', 'private'],
+    path: 'private',
+  };
+  const params = {
+    toolName: 'skill',
+    callId: 'c1',
+    success: true,
+    skillActivation,
+  };
+  const live = createTranscriptToolCallResultUpdate(params);
+  const [restored] = createTranscriptReplayMachine().project({
+    uuid: 'r',
+    sessionId: 's',
+    parentUuid: null,
+    type: 'tool_result',
+    toolCallResult: { callId: 'c1', status: 'success', skillActivation },
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'skill',
+            id: 'c1',
+            response: { output: 'ok' },
+          },
+        },
+      ],
+    },
+  });
+  for (const update of [live, restored.update])
+    expect(update._meta?.['skillActivation']).toEqual({
+      kind: 'loaded',
+      source: 'project',
+      warning: 'mcp',
+    });
+  for (const override of [
+    { toolName: 'other' },
+    { success: false },
+    { skillActivation: { kind: 'private' } },
+  ])
+    expect(
+      createTranscriptToolCallResultUpdate({ ...params, ...override })._meta,
+    ).not.toHaveProperty('skillActivation');
 });
 
 it('matches live and replay call identity without labelling skill discovery', () => {
