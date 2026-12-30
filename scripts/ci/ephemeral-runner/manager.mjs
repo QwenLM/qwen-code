@@ -209,9 +209,8 @@ export function validateManagerConfig(c) {
     !REPO_PATTERN.test(c.repo) ||
     typeof c.poolId !== 'string' ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId) ||
-    !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
-      c.image || '',
-    ) ||
+    typeof c.image !== 'string' ||
+    !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(c.image) ||
     !Number.isInteger(c.slots) ||
     c.slots < 1 ||
     c.slots > MAX_SLOTS ||
@@ -236,7 +235,8 @@ export function validateManagerConfig(c) {
     (c.dockerHost !== undefined && !parseSshDockerHost(c.dockerHost)) ||
     !Number.isFinite(c.cpus) ||
     !(c.cpus > 0) ||
-    !/^[1-9]\d*[mMgG]$/.test(c.memory || '') ||
+    typeof c.memory !== 'string' ||
+    !/^[1-9]\d*[mMgG]$/.test(c.memory) ||
     !Number.isInteger(c.pidsLimit) ||
     c.pidsLimit < 1 ||
     !Number.isFinite(c.ttlSeconds) ||
@@ -3136,42 +3136,60 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
+  async function readPoolFile(path) {
+    try {
+      return JSON.parse(await readFile(path, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return undefined;
+      if (error instanceof SyntaxError)
+        throw new Error('Invalid fleet pool state');
+      throw error;
+    }
+  }
+
   async function recoverFleetPool(runSlots, cleanupOnly) {
     const path = join(stateDir, 'fleet-pool.json');
-    const saved = await readFile(path, 'utf8').catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+    // A standalone manager must remember diagnostic ownership without
+    // claiming it still manages the old fleet's slots.
+    const archive = join(stateDir, 'retired-fleet-pools.json');
+    const previous = await readPoolFile(path);
+    const archived = await readPoolFile(archive);
+    const isFleetPool = (id) =>
+      typeof id === 'string' && FLEET_POOL_ID.test(id);
+    const validList = (ids) =>
+      ids === undefined || (Array.isArray(ids) && ids.every(isFleetPool));
+    if (
+      !validList(archived) ||
+      (previous !== undefined &&
+        (typeof previous?.repo !== 'string' ||
+          !isFleetPool(previous.poolId) ||
+          !validList(previous.retiredPools)))
+    )
+      throw new Error('Invalid fleet pool state');
+
     // A recovery probe must not claim an unmarked directory with legacy slots.
-    if (saved === undefined && (cleanupOnly || !dependencies.fleetNodeId))
-      return;
-    if (saved !== undefined) {
+    const fleet = Boolean(
+      dependencies.fleetNodeId && (previous || !cleanupOnly),
+    );
+    if (!previous && !archived && !fleet) return;
+    // Either file may survive an interruption between writing the new
+    // record and removing the old one. Merge both before retiring either.
+    retiredPools = new Set([
+      ...(previous?.retiredPools ?? []),
+      ...(archived ?? []),
+    ]);
+    let changed = false;
+    if (previous) {
       if (remoteSsh) {
         throw new Error(
           'Reconcile the previous fleet on its local Docker daemon before switching to remote Docker',
         );
       }
-      let previous;
-      try {
-        previous = JSON.parse(saved);
-      } catch {
-        throw new Error('Invalid fleet pool state');
-      }
-      const isFleetPool = (id) =>
-        typeof id === 'string' && FLEET_POOL_ID.test(id);
-      if (
-        typeof previous?.repo !== 'string' ||
-        !isFleetPool(previous.poolId) ||
-        (previous.retiredPools !== undefined &&
-          (!Array.isArray(previous.retiredPools) ||
-            !previous.retiredPools.every(isFleetPool)))
-      )
-        throw new Error('Invalid fleet pool state');
       const { repo, poolId } = previous;
-      retiredPools = new Set(previous.retiredPools);
       // Switching to standalone retires the fleet even if the caller reused
       // its exact repository and pool ID.
-      const changed =
-        !dependencies.fleetNodeId ||
+      changed =
+        !fleet ||
         poolId !== config.poolId ||
         repo.toLowerCase() !== config.repo.toLowerCase();
       if (changed) {
@@ -3186,33 +3204,45 @@ export function createManager(config, dependencies = {}) {
           config = current;
         }
         retiredPools.add(poolId);
-        retiredPools.delete(config.poolId);
       }
-      // A shared log directory may also hold diagnostics from unrelated pools.
-      if (retiredPools.size) {
-        await assertStillOwner();
-        try {
-          retiredPools = await pruneLogs();
-        } catch (error) {
-          log(`could not prune retired runner diagnostics: ${error.message}`);
-        }
+    }
+    if (fleet) retiredPools.delete(config.poolId);
+    // A shared log directory may also hold diagnostics from unrelated pools.
+    if (retiredPools.size) {
+      await assertStillOwner();
+      try {
+        retiredPools = await pruneLogs();
+      } catch (error) {
+        log(`could not prune retired runner diagnostics: ${error.message}`);
       }
+    }
+    if (fleet) {
       if (
+        previous &&
         !changed &&
+        !archived &&
         retiredPools.size === (previous.retiredPools?.length ?? 0)
       )
         return;
+      await writeState(path, {
+        repo: config.repo,
+        poolId: config.poolId,
+        retiredPools: [...retiredPools],
+      });
+    } else if (
+      retiredPools.size &&
+      (previous || retiredPools.size !== archived?.length)
+    ) {
+      await writeState(archive, [...retiredPools]);
     }
-    await assertStillOwner();
-    if (!dependencies.fleetNodeId) {
+    if (archived && (fleet || !retiredPools.size)) {
+      await assertStillOwner();
+      await rm(archive);
+    }
+    if (previous && !fleet) {
+      await assertStillOwner();
       await rm(path);
-      return;
     }
-    await writeState(path, {
-      repo: config.repo,
-      poolId: config.poolId,
-      retiredPools: [...retiredPools],
-    });
   }
 
   async function runLocked(options = {}, singleSlot) {

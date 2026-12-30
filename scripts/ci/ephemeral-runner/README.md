@@ -526,6 +526,9 @@ To switch back to standalone mode, drain the fleet and stop its service first.
 Keep the same local Docker daemon, state directory and repository access.
 The standalone manager retires resources recorded in `fleet-pool.json`
 before removing that marker. A failed cleanup leaves the marker for retry.
+While retired diagnostics remain, the standalone manager tracks their pool
+IDs in `stateDir/retired-fleet-pools.json`. It resumes pruning on restart
+and transfers those IDs back to the fleet marker when fleet mode resumes.
 Finish this step locally before switching to remote Docker.
 
 If cleanup reports an invalid `slot-N.json`, the manager stays in drain.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture as fixture } from './manager-test-fixture.mjs';
@@ -116,6 +116,92 @@ test('losing ownership during a fleet marker write preserves the successor recor
     !(await readdir(f.config.stateDir)).some((p) => p.endsWith('.tmp')),
   );
   assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+});
+
+test('standalone restarts prune only diagnostics inherited from the previous fleet', async (t) => {
+  const f = await fixture(t);
+  const poolId = 'fleet-' + 'a'.repeat(32);
+  const older = 'fleet-' + 'b'.repeat(32);
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+  await writeFile(
+    marker,
+    JSON.stringify({ repo: f.config.repo, poolId, retiredPools: [older] }),
+  );
+  const log = (id) =>
+    join(f.config.logDir, 'qwen-' + id + '-1-orphan-container.log');
+  const foreign = log('fleet-' + 'c'.repeat(32));
+  const paths = [log(poolId), log(older), foreign];
+  for (const file of paths) await writeFile(file, 'diagnostic');
+  const cleanup = () => createManager(f.config, f).start({ cleanupOnly: true });
+  await cleanup();
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  const past = new Date(Date.now() - 8 * 86400000);
+  for (const file of paths) await utimes(file, past, past);
+  await cleanup();
+  for (const file of [log(poolId), log(older), archive]) {
+    await assert.rejects(readFile(file), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(foreign, 'utf8'), 'diagnostic');
+});
+
+test('a failed diagnostics handoff preserves both records for retry', async (t) => {
+  const f = await fixture(t);
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+  const poolId = 'fleet-' + 'd'.repeat(32);
+  const older = 'fleet-' + 'e'.repeat(32);
+  const saved = JSON.stringify({ repo: f.config.repo, poolId });
+  await writeFile(marker, saved);
+  await writeFile(archive, JSON.stringify([older]));
+  for (const id of [poolId, older]) {
+    await writeFile(
+      join(f.config.logDir, 'qwen-' + id + '-1-orphan-container.log'),
+      'diagnostic',
+    );
+  }
+  await assert.rejects(
+    createManager(f.config, {
+      ...f,
+      async rename() {
+        throw new Error('archive unavailable');
+      },
+    }).start({ cleanupOnly: true }),
+    /archive unavailable/,
+  );
+  assert.equal(await readFile(marker, 'utf8'), saved);
+  assert.deepEqual(JSON.parse(await readFile(archive, 'utf8')), [older]);
+  await createManager(f.config, f).start({ cleanupOnly: true });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(archive, 'utf8')).sort(), [
+    poolId,
+    older,
+  ]);
+});
+
+test('validates retired pool IDs and carries their logs back into fleet mode', async (t) => {
+  const f = await fixture(t);
+  const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const fleet = () => createManager(f.config, { ...f, fleetNodeId: 'worker' });
+  for (const data of ['{', '{}', '["other"]']) {
+    await writeFile(archive, data);
+    await assert.rejects(fleet().cycle(1), /Invalid fleet pool state/);
+    assert.equal(await readFile(archive, 'utf8'), data);
+  }
+  const id = 'fleet-' + 'c'.repeat(32);
+  await writeFile(archive, JSON.stringify([id]));
+  await writeFile(
+    join(f.config.logDir, 'qwen-' + id + '-1-orphan-container.log'),
+    'diagnostic',
+  );
+  await fleet().start({ cleanupOnly: true });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  await fleet().cycle(1);
+  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).retiredPools, [
+    id,
+  ]);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
 });
 
 test('a scoped slot requires a runner name before reconciliation', async (t) => {

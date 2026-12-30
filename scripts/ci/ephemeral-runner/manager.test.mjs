@@ -862,7 +862,7 @@ test('accepts immutable local image IDs and rejects mutable tags and invalid con
     () => createManager({ ...f.config, cpus: Infinity }),
     /Invalid manager configuration/,
   );
-  for (const key of ['repo', 'poolId']) {
+  for (const key of ['repo', 'poolId', 'image', 'memory']) {
     // RegExp.test alone coerces a single-element array to a valid string.
     assert.throws(
       () => createManager({ ...f.config, [key]: [f.config[key]] }),
