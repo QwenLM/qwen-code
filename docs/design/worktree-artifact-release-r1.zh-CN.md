@@ -6,7 +6,7 @@
 
 关联 Git 工作树在不再活跃后可能仍保留可丢弃的构建产物。现有 C1 storage preview 仍是只读观测 API，本设计不修改它。R1 增加显式的“预览后确认”释放操作；不删除工作树、不检查任意仓库、不增加 Hibernate，也不引入调度器。
 
-R1 仅支持 **Linux 主机**：所有者进程核验需要扫描 `/proc/<pid>/cwd`，以证明删除构建产物前没有宿主进程仍在使用该关联工作树。在非 Linux 主机（macOS 和 Windows）或开启 execution sandbox 时，守护进程不广播条件能力 `workspace_git_worktree_artifact_release`，Web Shell 据此隐藏释放入口而不展示必然失败的按钮；若直接调用释放路由，服务端仍按 fail-closed 原则返回 `409` 及 `blockReason: 'worktree_process_unknown'`。macOS/Windows 的跨平台所有者进程探测留待后续切片实现。
+R1 仅支持 **Linux 主机**：所有者进程核验需要扫描 `/proc/<pid>/cwd`，以证明删除构建产物前没有宿主进程仍在使用该关联工作树。在非 Linux 主机（macOS 和 Windows）或开启 execution sandbox 时，守护进程不广播条件能力 `workspace_git_worktree_artifact_release`，Web Shell 据此隐藏释放入口而不展示必然失败的按钮。非 Linux 主机上直接调用释放路由会按 fail-closed 原则返回 `409` 及 `blockReason: 'worktree_process_unknown'`；沙箱守护进程则把这些未列入允许清单的释放路由按不支持的操作拒绝。macOS/Windows 的跨平台所有者进程探测留待后续切片实现。
 
 ## 范围
 

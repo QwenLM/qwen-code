@@ -39,6 +39,7 @@ import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release
 
 const PLAN_TTL_MS = 5 * 60 * 1000;
 const MAX_RELEASE_ENTRIES = 10_000;
+const MAX_RELEASE_PLANS = 64;
 const PREVIEW_PATH =
   '/workspaces/:workspace/git/worktrees/artifacts/release/preview';
 const EXECUTE_PATH = '/workspaces/:workspace/git/worktrees/artifacts/release';
@@ -267,7 +268,7 @@ async function hasTrackedEntries(
 }
 
 async function mountPointsUnder(root: string): Promise<string[] | undefined> {
-  if (process.platform !== 'linux') return [];
+  if (!isWorktreeArtifactReleaseSupported()) return undefined;
   try {
     const mounts = await fs.readFile('/proc/self/mountinfo', 'utf8');
     return mounts
@@ -536,6 +537,12 @@ async function inspectTarget(options: {
     return {
       code: 'worktree_prunable',
       error: 'A prunable worktree cannot release artifacts',
+    };
+  }
+  if (!isWorktreeArtifactReleaseSupported()) {
+    return {
+      code: 'worktree_process_unknown',
+      error: 'Whether a process owns this worktree could not be checked',
     };
   }
   const marker = await lstatOrUndefined(entry.path);
@@ -841,11 +848,13 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
   const staleResponse = (
     res: Parameters<RequestHandler>[1],
     planId: string,
+    pathValue: string,
     error: string,
   ) => {
     res.status(409).json({
       v: 1,
       planId,
+      path: pathValue,
       blocked: true,
       paths: [],
       skipped: [],
@@ -895,6 +904,11 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
         skipped: result.skipped,
         executed: false,
       };
+      while (plans.size >= MAX_RELEASE_PLANS) {
+        const oldest = plans.keys().next().value;
+        if (oldest === undefined) break;
+        plans.delete(oldest);
+      }
       plans.set(planId, plan);
       res.status(200).json(
         responseForPlan(plan, {
@@ -946,7 +960,12 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
         forgetExpiredPlans();
         const plan = plans.get(planId);
         if (!plan || plan.path !== requestedPath || isExpired(plan)) {
-          staleResponse(res, planId, 'The release plan is missing or expired');
+          staleResponse(
+            res,
+            planId,
+            requestedPath,
+            'The release plan is missing or expired',
+          );
           return;
         }
         if (
@@ -956,6 +975,7 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
           staleResponse(
             res,
             planId,
+            requestedPath,
             'The release plan belongs to another workspace generation',
           );
           return;
@@ -977,6 +997,7 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
           staleResponse(
             res,
             planId,
+            requestedPath,
             'The worktree Git identity changed after preview',
           );
           return;
@@ -1001,11 +1022,21 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
               current.get(relative)?.fingerprint !== candidate.fingerprint,
           )
         ) {
-          staleResponse(res, planId, 'The build output changed after preview');
+          staleResponse(
+            res,
+            planId,
+            requestedPath,
+            'The build output changed after preview',
+          );
           return;
         }
         if (plan.executed) {
-          staleResponse(res, planId, 'The release plan was already executed');
+          staleResponse(
+            res,
+            planId,
+            requestedPath,
+            'The release plan was already executed',
+          );
           return;
         }
         for (const candidate of plan.candidates) {
@@ -1030,7 +1061,12 @@ export function registerWorkspaceGitWorktreeArtifactReleaseRoutes(
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
         if (error instanceof Error && error.message === 'release plan stale') {
-          staleResponse(res, planId, 'The build output changed during release');
+          staleResponse(
+            res,
+            planId,
+            requestedPath,
+            'The build output changed during release',
+          );
           return;
         }
         await sendGitError(

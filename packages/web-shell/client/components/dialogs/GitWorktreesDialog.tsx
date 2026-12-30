@@ -144,6 +144,12 @@ function errorBody(error: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function errorMessage(error: unknown): string {
+  const detail = errorBody(error)?.['error'];
+  if (typeof detail === 'string' && detail.length > 0) return detail;
+  return error instanceof Error ? error.message : String(error);
+}
+
 function baseName(target: string): string {
   return target.split(/[/\\]/).filter(Boolean).at(-1) ?? target;
 }
@@ -1629,7 +1635,7 @@ export function GitWorktreesContent({
           setRelease({
             path: worktreePath,
             phase: 'error',
-            message: error instanceof Error ? error.message : String(error),
+            message: errorMessage(error),
           });
         });
     },
@@ -1688,7 +1694,7 @@ export function GitWorktreesContent({
           path,
           phase: code.includes('stale') ? 'stale' : 'error',
           preview,
-          message: error instanceof Error ? error.message : String(error),
+          message: errorMessage(error),
         });
       });
   }, [onExecuteRelease, release, workspaceCwd]);

@@ -148,6 +148,29 @@ describe('GitWorktreesDialog release build outputs', () => {
     expect(button('worktree-release-preview-again')).not.toBeNull();
   });
 
+  it('shows the server block reason instead of the raw request label when preview is refused', async () => {
+    const onPreviewRelease = vi.fn().mockRejectedValue(
+      Object.assign(
+        new Error(
+          'POST /workspaces/:workspace/git/worktrees/artifacts/release/preview: The worktree has uncommitted changes',
+        ),
+        {
+          body: {
+            blockReason: 'worktree_dirty',
+            error: 'The worktree has uncommitted changes',
+          },
+        },
+      ),
+    );
+    await render({ onPreviewRelease });
+
+    await act(async () => releaseTrigger().click());
+    expect(host.textContent).toContain(
+      'Release failed: The worktree has uncommitted changes',
+    );
+    expect(host.textContent).not.toContain('POST /workspaces');
+  });
+
   it('shows the backend block reason and disables execution', async () => {
     const onPreviewRelease = vi
       .fn()

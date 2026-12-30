@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseGitWorktreeList } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { getAdvertisedServeFeatures } from '../capabilities.js';
 import { sendBridgeError } from '../server/error-response.js';
@@ -59,7 +60,12 @@ function makeRepo(): { repo: string; worktree: string } {
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'init');
   git(repo, 'worktree', 'add', '-q', worktree, '-b', 'qwen/release');
-  return { repo, worktree };
+  // The route matches git's exact listing spelling, which differs from
+  // path.join on Windows; ask git which path it recorded.
+  const recorded = parseGitWorktreeList(
+    git(repo, 'worktree', 'list', '--porcelain', '-z'),
+  ).find((entry) => !entry.isMain);
+  return { repo, worktree: recorded?.path ?? worktree };
 }
 
 function runtime(
@@ -318,8 +324,29 @@ describeLinux('workspace git worktree artifact release routes', () => {
       .send({ path: worktree, planId: preview.body.planId });
 
     expect(response.status).toBe(409);
+    expect(response.body.path).toBe(worktree);
     expect(response.body.blockReason).toBe('release_plan_stale');
     expect(fs.existsSync(path.join(worktree, 'dist', 'app.js'))).toBe(true);
+  }, 20_000);
+
+  it('previews and executes an empty plan when no disposable outputs exist', async () => {
+    const { repo, worktree } = makeRepo();
+    const app = mount(runtime(repo));
+
+    const preview = await request(app)
+      .post('/workspaces/primary/git/worktrees/artifacts/release/preview')
+      .send({ path: worktree });
+    expect(preview.status).toBe(200);
+    expect(preview.body.paths).toEqual([]);
+    expect(preview.body.releasableBytes).toBe(0);
+    expect(preview.body.skipped).toEqual([{ path: 'dist', reason: 'missing' }]);
+
+    const executed = await request(app)
+      .post('/workspaces/primary/git/worktrees/artifacts/release')
+      .send({ path: worktree, planId: preview.body.planId });
+    expect(executed.status).toBe(200);
+    expect(executed.body.releasedBytes).toBe(0);
+    expect(fs.existsSync(path.join(worktree, 'src.ts'))).toBe(true);
   }, 20_000);
 
   it('skips tracked dist and refuses symlinked output (R1/R3)', async () => {

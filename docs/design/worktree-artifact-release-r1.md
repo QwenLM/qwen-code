@@ -6,7 +6,7 @@
 
 A linked Git worktree can retain disposable build outputs after its work is no longer active. The existing C1 storage preview remains a read-only observation API and is not changed by this design. R1 adds an explicit preview-then-confirm release action; it does not remove worktrees, inspect arbitrary repositories, add Hibernate, or run a scheduler.
 
-R1 is **Linux-only**: owner-process verification scans `/proc/<pid>/cwd` to prove no host process is still using the linked worktree before deleting build outputs. On non-Linux hosts (macOS and Windows) or under execution sandbox mode, the daemon omits the conditional capability `workspace_git_worktree_artifact_release` so Web Shell hides the release trigger instead of offering an action that cannot succeed, while direct calls to the release routes still fail closed with `409` and `blockReason: 'worktree_process_unknown'`. Cross-platform owner-process probing for macOS/Windows is deferred to a follow-up slice.
+R1 is **Linux-only**: owner-process verification scans `/proc/<pid>/cwd` to prove no host process is still using the linked worktree before deleting build outputs. On non-Linux hosts (macOS and Windows) or under execution sandbox mode, the daemon omits the conditional capability `workspace_git_worktree_artifact_release` so Web Shell hides the release trigger instead of offering an action that cannot succeed. Direct calls on non-Linux hosts fail closed with `409` and `blockReason: 'worktree_process_unknown'`; sandboxed daemons reject the non-allowlisted release routes as unsupported operations. Cross-platform owner-process probing for macOS/Windows is deferred to a follow-up slice.
 
 ## Scope
 
