@@ -61,6 +61,7 @@ export interface ContextUsageView {
   instructionFiles?: ContextUsageMemoryDetail[];
   memoryFiles: ContextUsageMemoryDetail[];
   skills: ContextUsageSkillDetail[];
+  residentSkills?: Array<{ name: string; bodyTokens: number }>;
   isEstimated?: boolean;
   showDetails?: boolean;
 }
