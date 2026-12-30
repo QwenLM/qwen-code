@@ -1425,7 +1425,7 @@ export interface WebShellApi {
   openSessionDrawer: () => void;
   /** Start a new session using the same lifecycle as the built-in New Chat action. */
   createNewSession: () => Promise<boolean>;
-  /** Open the right panel with a new side-task draft. */
+  /** Open the right panel and start creating a side-task session immediately. */
   createSideTask: () => boolean;
   /** Resolve the visible approval, optionally binding it to an exact request. */
   respondToPendingPermission?: {
@@ -6320,14 +6320,14 @@ export function App({
   const nextSideTaskTabIdRef = useRef(0);
   const createSideTask = useCallback(
     (
-      initialPrompt?: string,
+      request?: string | { draft: true },
       detailsRequestId?: string,
       existingChildSessionId?: string,
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
-      const manual =
-        !initialPrompt?.trim() && !detailsRequestId && !existingChildSessionId;
+      const initialPrompt = typeof request === 'string' ? request : undefined;
+      const manual = typeof request === 'object' && request.draft;
       if (manual) {
         const draft = artifactPanelTabsRef.current.find(
           (tab) =>
@@ -6369,12 +6369,7 @@ export function App({
           setArtifactPanelOpen(true);
           return true;
         }
-      } else if (
-        !manual &&
-        overloadPausedRef.current &&
-        !managedModeRef.current
-      ) {
-        // Prompted side tasks spawn a daemon child immediately.
+      } else if (overloadPausedRef.current && !managedModeRef.current) {
         pushToast(
           'warning',
           overloadDetailRef.current ?? t('sidebar.overloadPaused'),
@@ -6440,7 +6435,7 @@ export function App({
     ],
   );
   const createEmptySideTask = useCallback(() => {
-    const created = createSideTask();
+    const created = createSideTask({ draft: true });
     if (created || (overloadPausedRef.current && !managedModeRef.current)) {
       return;
     }
