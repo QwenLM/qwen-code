@@ -143,11 +143,16 @@ final class SharedDispatchWait {
         // already visible.
         if (closed.get()) {
             awaiting.remove(prepared.getExecutionCallId(), wait);
-            settleStrandedPrepared(prepared, "dispatch_failed",
-                    "Shared Workspace dispatch failed before claim");
-            discardUnusedExternal(wait).exceptionally(error -> null);
-            throw unavailable("runtime_admission_closed",
+            RuntimeBrokerException refused = unavailable("runtime_admission_closed",
                     "Runtime broker is closing");
+            try {
+                settleStrandedPrepared(prepared, "dispatch_failed",
+                        "Shared Workspace dispatch failed before claim");
+            } catch (RuntimeException | Error failure) {
+                refused.addSuppressed(failure);
+            }
+            discardUnusedExternal(wait).exceptionally(error -> null);
+            throw refused;
         }
         Instant deadline = clock.instant().plus(resultWindow);
         AtomicInteger attempt = new AtomicInteger();

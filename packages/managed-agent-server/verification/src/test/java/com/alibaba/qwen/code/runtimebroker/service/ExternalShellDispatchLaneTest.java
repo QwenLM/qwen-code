@@ -420,6 +420,8 @@ class ExternalShellDispatchLaneTest {
                         "digest", "run_shell_command"),
                 "channel");
         ticks.getFirst().run();
+        verify(fixture.executions, org.mockito.Mockito.atLeast(2))
+                .findByExecutionCallId("execution");
         assertEquals(List.of(), fixture.events);
     }
 
