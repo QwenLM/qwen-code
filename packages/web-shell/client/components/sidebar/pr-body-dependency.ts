@@ -152,15 +152,38 @@ function isDependencyDeclarationNote(note: string): boolean {
 }
 
 function isAmbiguousContinuationLine(line: string): boolean {
+  const token = line.replace(/^[*_\s]+/, '');
   if (
     !/^(?:[,&+]|(?:and|or|plus)\b|https?:\/\/|#\d|[\w.-]+\/[\w.-]+#)/i.test(
-      line,
+      token,
     )
   )
     return false;
   return /(?:#\d|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|\b[\w.-]+\/[\w.-]+#\d)/i.test(
-    line,
+    token,
   );
+}
+
+const MAX_EMPHASIS_RUN = 1024;
+
+function hasPathologicalEmphasisRun(body: string): boolean {
+  let marker = '';
+  let run = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (char !== '*' && char !== '_') {
+      marker = '';
+      run = 0;
+      continue;
+    }
+    if (char === marker) run += 1;
+    else {
+      marker = char;
+      run = 1;
+    }
+    if (run > MAX_EMPHASIS_RUN) return true;
+  }
+  return false;
 }
 
 function isOrderChildTail(
@@ -199,23 +222,26 @@ function collectExcludedInlineRanges(
   node: unknown,
   ranges: Array<[number, number]>,
 ): void {
-  if (!node || typeof node !== 'object') return;
-  const value = node as {
-    type?: unknown;
-    position?: { start?: { line?: unknown }; end?: { line?: unknown } };
-    children?: readonly unknown[];
-  };
-  if (
-    typeof value.type === 'string' &&
-    excludedInlineTypes.has(value.type) &&
-    typeof value.position?.start?.line === 'number' &&
-    typeof value.position?.end?.line === 'number' &&
-    value.position.start.line < value.position.end.line
-  )
-    ranges.push([value.position.start.line, value.position.end.line]);
-  if (Array.isArray(value.children)) {
-    for (const child of value.children)
-      collectExcludedInlineRanges(child, ranges);
+  const pending: unknown[] = [node];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || typeof current !== 'object') continue;
+    const value = current as {
+      type?: unknown;
+      position?: { start?: { line?: unknown }; end?: { line?: unknown } };
+      children?: readonly unknown[];
+    };
+    if (
+      typeof value.type === 'string' &&
+      excludedInlineTypes.has(value.type) &&
+      typeof value.position?.start?.line === 'number' &&
+      typeof value.position?.end?.line === 'number' &&
+      value.position.start.line < value.position.end.line
+    )
+      ranges.push([value.position.start.line, value.position.end.line]);
+    if (Array.isArray(value.children)) {
+      for (const child of value.children) pending.push(child);
+    }
   }
 }
 
@@ -224,6 +250,7 @@ export function prBodyDependencyCandidate(
   baseRepository: string,
   childNumber: number,
 ): number | undefined {
+  if (hasPathologicalEmphasisRun(body)) return undefined;
   const { children } = markdown.parse(body);
   const blocks = children.flatMap((block): typeof children =>
     block.type === 'list'

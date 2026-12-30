@@ -42,6 +42,10 @@ describe('prBodyDependencyCandidate', () => {
     '**Depends on**\n#12',
     'Depends on #12. The retry logic depends on the new cache flag.',
     'Depends on #12\nand the new cache flag.',
+    'Depends on #12\n**and the new cache flag.**',
+    'Depends on #12\n**See #8 for context.**',
+    'Depends on #12\n**Note: #8 is unrelated work.**',
+    `${'*'.repeat(1000)}Depends on #12${'*'.repeat(1000)}`,
     'Depends on #12\nOrder: #3 → #12 → this PR. The retry logic depends on the new cache flag.',
     'Depends on #12\nThen merge order: #3 -> #13 -> this PR.',
     'Depends on #12. **Merge order:** #3 → #12 → this PR.',
@@ -99,6 +103,10 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12. **Merge order: malformed.**',
     'Depends on #12. Merge order: #3 -> #12 -> this PR. Merge order: #3 -> #13 -> this PR.',
     'Depends on #7\nand #8',
+    'Depends on #7\n**and #8**',
+    'Depends on #7\n_and #8_',
+    'Depends on #7\n**and fork/repo#8**',
+    'Depends on #7\n**#8**',
     'and #8\nDepends on #7',
     'Depends on #7\n, #8',
     'Depends on #7\n#8',
@@ -216,8 +224,8 @@ describe('prBodyDependencyCandidate', () => {
       expect(result).toBe(expected);
       expect(elapsed).toBeLessThan(budget);
     };
-    measured(`Depends on #12. ${'_'.repeat(10_000)}`, 12, 1500);
-    measured(`Depends on #12. __${'_'.repeat(10_000)}`, 12, 1500);
+    measured(`Depends on #12. ${'_'.repeat(10_000)}`, undefined, 1500);
+    measured(`Depends on #12. __${'_'.repeat(10_000)}`, undefined, 1500);
     measured(`Depends on #12. Wait,${' '.repeat(10_000)}x`, 12, 1500);
     measured(`**Depends on #12 ${'*'.repeat(60_000)}x`, undefined, 1500);
     measured(
@@ -225,7 +233,7 @@ describe('prBodyDependencyCandidate', () => {
       undefined,
       1500,
     );
-    measured(`Depends on #12. ${'*'.repeat(60_000)}`, 12, 1500);
+    measured(`Depends on #12. ${'*'.repeat(60_000)}`, undefined, 1500);
     measured('*a*\n'.repeat(10_000), undefined, 8000);
     measured(
       `Depends on #12\nOrder: ${'.'.repeat(4_000) + '*'.repeat(40_000)}`,
@@ -233,4 +241,13 @@ describe('prBodyDependencyCandidate', () => {
       1500,
     );
   }, 20_000);
+
+  it('declines pathological emphasis runs without overflowing the stack', () => {
+    for (const count of [1025, 8_000, 16_384, 32_761]) {
+      const body = `${'*'.repeat(count)}Depends on #12${'*'.repeat(count)}`;
+      const started = performance.now();
+      expect(candidate(body)).toBeUndefined();
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  });
 });
