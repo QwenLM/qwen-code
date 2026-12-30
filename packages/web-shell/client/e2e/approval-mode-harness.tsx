@@ -38,6 +38,9 @@ function ApprovalModeHarness() {
       hiddenSlashCommands={
         params.has('hidden') ? params.getAll('hidden') : undefined
       }
+      hiddenSlashCommandScope={
+        params.get('scope') === 'builtins' ? 'builtins' : undefined
+      }
       splitSessionIds={splitSessionIds}
       composerToolbarActions={
         params.has('plan') ? ['approvalMode', 'plan', 'addMenu'] : undefined

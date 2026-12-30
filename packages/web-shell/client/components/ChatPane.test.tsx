@@ -862,33 +862,33 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
-  it.each([false, true])(
-    'updates command and skill suggestions and still forwards /approval-mode (embedded=%s)',
-    (embedded) => {
+  it.each([{ embedded: false }, { embedded: true }])(
+    'updates command and skill suggestions and still forwards /approval-mode (embedded=$embedded)',
+    (pane) => {
       connectionState.commands = [{ name: 'Deploy', source: 'skill' }];
       connectionState.skills = ['Deploy', 'review'];
-      const visible = expect.arrayContaining(['approval-mode', 'Deploy']);
       const hiddenCommands = new Set(['approval-mode', 'deploy']);
-      const names = (items: { name: string }[]) => items.map((c) => c.name);
-      render({ embedded });
-      expect(names(latestChatEditorProps.commands)).toEqual(visible);
+      const names = (key: 'commands' | 'skills') =>
+        latestChatEditorProps[key].map((item: { name: string }) => item.name);
+      render(pane, { hiddenCommands, hiddenSlashCommandScope: 'builtins' });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
 
-      rerender({ embedded }, { hiddenCommands });
-      const commands = names(latestChatEditorProps.commands);
-      expect(commands).not.toContain('approval-mode');
-      expect(commands).not.toContain('Deploy');
-      expect(commands).toContain('help');
-      expect(names(latestChatEditorProps.skills)).toEqual(['review']);
+      rerender(pane, { hiddenCommands });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).not.toContain('Deploy');
+      expect(names('commands')).toContain('help');
+      expect(names('skills')).toEqual(['review']);
       const input = '/approval-mode';
-      act(() => {
-        latestOnSubmit!(input);
-      });
+      act(() => void latestOnSubmit!(input));
       expect(sendPrompt).toHaveBeenCalledWith(input, expect.anything());
       expect(setApprovalMode).not.toHaveBeenCalled();
 
-      rerender({ embedded });
-      expect(names(latestChatEditorProps.commands)).toEqual(visible);
-      expect(names(latestChatEditorProps.skills)).toContain('Deploy');
+      rerender(pane);
+      expect(names('commands')).toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
     },
   );
 

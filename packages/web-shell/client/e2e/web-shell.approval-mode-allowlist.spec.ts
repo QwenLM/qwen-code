@@ -324,11 +324,27 @@ async function expectApprovalCommandHidden(page: Page, scope: Locator) {
   await page.keyboard.press('Backspace');
 }
 
-test('host mode choices and hidden commands apply to both split panes @smoke', async ({
+test('both split panes respect host mode choices and hide only built-ins @smoke', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const scenario = createWebShellDaemonScenario();
+  const scenario = createWebShellDaemonScenario({
+    supportedCommands: {
+      availableCommands: [
+        {
+          name: 'diff',
+          description: 'Compare project snapshots',
+          _meta: { source: 'skill-dir-command', isSkill: true },
+        },
+        {
+          name: 'log',
+          description: 'Project log',
+          _meta: { source: 'custom-command' },
+        },
+      ],
+      availableSkills: ['diff'],
+    },
+  });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(info.project.use.baseURL),
   });
@@ -337,15 +353,32 @@ test('host mode choices and hidden commands apply to both split panes @smoke', a
     workspaceCwd: scenario.workspaceCwd,
     allowed: 'default,auto',
     hidden: ' /APPROVAL-MODE ',
+    scope: 'builtins',
     split: `${scenario.sessionId},previous-session`,
   });
+  params.append('hidden', 'diff');
+  params.append('hidden', 'log');
   await page.goto(`/e2e/approval-mode-harness.html?${params}`);
+  const panes = page.getByTestId('chat-pane');
+  await panes.first().waitFor();
   await completeReplay(page, daemon, scenario.sessionId);
   await completeReplay(page, daemon, 'previous-session');
-  const panes = page.getByTestId('chat-pane');
   await expect(panes).toHaveCount(2);
   for (const pane of await panes.all()) {
     await expectApprovalCommandHidden(page, pane);
+    for (const [query, description] of [
+      ['/diff', 'Compare project snapshots'],
+      ['/log', 'Project log'],
+      ['/skills ', 'Compare project snapshots'],
+    ]) {
+      await page.keyboard.press('ControlOrMeta+A');
+      await page.keyboard.type(query);
+      await expect(
+        page.locator(slashOptions).filter({ hasText: description }),
+      ).toBeVisible();
+    }
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
     await pane.locator(modeButton).click();
     await expect(page.locator(menuOptions)).toHaveCount(2);
     await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
