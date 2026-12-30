@@ -281,13 +281,19 @@ function SessionPrDetailGroup({
       }
     : described;
   const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
+  const keepRefreshFocus = variant === 'sidebar';
   const groupRef = useRef<HTMLDivElement>(null);
   const refreshButtonHadFocusRef = useRef(false);
   const wasRefreshableRef = useRef(refreshable);
   useLayoutEffect(() => {
     const wasRefreshable = wasRefreshableRef.current;
     wasRefreshableRef.current = refreshable;
-    if (!wasRefreshable || refreshable || !refreshButtonHadFocusRef.current) {
+    if (
+      !keepRefreshFocus ||
+      !wasRefreshable ||
+      refreshable ||
+      !refreshButtonHadFocusRef.current
+    ) {
       return;
     }
     refreshButtonHadFocusRef.current = false;
@@ -296,7 +302,7 @@ function SessionPrDetailGroup({
     groupRef.current
       ?.querySelector<HTMLElement>('a[href]')
       ?.focus({ preventScroll: true });
-  }, [refreshable]);
+  }, [keepRefreshFocus, refreshable]);
   const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
     .filter(Boolean)
     .join(' · ');
@@ -512,10 +518,12 @@ function SessionPrDetailGroup({
                 variant="ghost"
                 size={isSheet ? 'sm' : 'icon-xs'}
                 tabIndex={actionTabIndex}
-                aria-disabled={refreshing || undefined}
+                {...(keepRefreshFocus
+                  ? { 'aria-disabled': refreshing || undefined }
+                  : { disabled: refreshing })}
                 aria-busy={refreshing}
                 onFocus={() => {
-                  refreshButtonHadFocusRef.current = true;
+                  if (keepRefreshFocus) refreshButtonHadFocusRef.current = true;
                 }}
                 aria-label={t(
                   refreshing
