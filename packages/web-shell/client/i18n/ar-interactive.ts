@@ -4567,7 +4567,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'toolGroup.issue.timeout': (v) => `انتهت المهلة: ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `فشل خارج Shell: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
-    `عدد الملفات الناجحة: ${v?.prefix ?? ''}${v?.count}`,
+    `${v?.text} (عدد الملفات الناجحة: ${v?.prefix ?? ''}${v?.count})`,
   'sessionsOverview.current': 'الحالية',
   'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
   'changeOverview.emptyUncommitted':

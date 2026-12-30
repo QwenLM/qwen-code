@@ -210,14 +210,7 @@ function hasDetailView(tool: ACPToolCall): boolean {
   const name = tool.toolName.toLowerCase();
   return (
     isShellToolName(name) ||
-    name === 'write_file' ||
-    name === 'writefile' ||
-    name === 'edit' ||
-    name === 'write' ||
-    name === 'editfile' ||
-    name === 'read' ||
-    name === 'read_file' ||
-    name === 'readfile' ||
+    fileAction(name) !== undefined ||
     isSkillToolName(name) ||
     isAdvisorToolName(name) ||
     isAskUserQuestionToolName(tool.toolName) ||
@@ -228,14 +221,7 @@ function hasDetailView(tool: ACPToolCall): boolean {
 function isEditToolName(toolName: string): boolean {
   // Like every other is*ToolName helper, normalize case here so callers can
   // pass the raw wire name.
-  const name = toolName.toLowerCase();
-  return (
-    name === 'edit' ||
-    name === 'editfile' ||
-    name === 'write' ||
-    name === 'write_file' ||
-    name === 'writefile'
-  );
+  return fileAction(toolName) === 'editedFiles';
 }
 
 function fileLocationBadge(
@@ -1281,7 +1267,6 @@ function formatOutcomeSummary(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   outcomes: NonNullable<ReturnType<typeof summarizeToolOutcomes>>,
-  language: WebShellLanguage,
   timedOut = 0,
 ) {
   const entries = collectCompletedToolSummaryEntries(tools, t, false, true);
@@ -1289,13 +1274,11 @@ function formatOutcomeSummary(
     if (kind !== 'readFiles' && kind !== 'editedFiles') return text;
     const count = outcomes.paths[kind].size;
     if (!count) return text;
-    const files = t('toolGroup.summary.successfulFiles', {
+    return t('toolGroup.summary.successfulFiles', {
+      text,
       count,
       prefix: outcomes.partial[kind] ? '≥' : '',
     });
-    return language.startsWith('zh')
-      ? `${text}（${files}）`
-      : `${text} (${files})`;
   });
   if (outcomes.failed > timedOut)
     parts.push(
@@ -2848,13 +2831,7 @@ export const ToolGroup = memo(function ToolGroup({
                 workspaceCwd={workspaceCwd}
               />
             ) : outcomes ? (
-              formatOutcomeSummary(
-                tools,
-                t,
-                outcomes,
-                language,
-                issue?.timedOut,
-              )
+              formatOutcomeSummary(tools, t, outcomes, issue?.timedOut)
             ) : (
               formatToolGroupSummary(
                 tools,

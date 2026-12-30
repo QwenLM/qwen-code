@@ -5629,7 +5629,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolGroup.issue.timeout': (v) => `逾時 ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `非 Shell 工具失敗 ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
-    `成功 ${v?.prefix ?? ''}${v?.count} 個檔案`,
+    `${v?.text}（成功 ${v?.prefix ?? ''}${v?.count} 個檔案）`,
   'toolGroup.summary.ranAgents': (v) =>
     v?.compact
       ? `智慧體 ${v.count ?? 0} 個`
