@@ -11,7 +11,11 @@ import {
   type WebShellCustomization,
 } from '../../customization';
 import { ARTIFACT_ICON_URLS } from './ArtifactIcon';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+  type ArtifactsListFilterState,
+} from './ArtifactsListPanel';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -441,6 +445,53 @@ describe('ArtifactsListPanel', () => {
     expect(css).toContain('.file:hover:not(:disabled)');
     expect(css).toContain('.file:focus-visible:not(:disabled)');
     expect(css).not.toMatch(/\.file:hover\s*,/);
+  });
+
+  it('clears stored filters when sessionKey changes even with the same scopeKey', () => {
+    let latest: {
+      filterState: ArtifactsListFilterState;
+      onFilterStateChange: (state: ArtifactsListFilterState) => void;
+    } | null = null;
+    function FilterHarness({
+      scopeKey,
+      sessionKey,
+    }: {
+      scopeKey: string;
+      sessionKey: string;
+    }) {
+      const state = useArtifactsListFilter(scopeKey, sessionKey);
+      latest = state;
+      return null;
+    }
+    const renderHarness = (scopeKey: string, sessionKey: string) => {
+      act(() => {
+        root!.render(
+          <FilterHarness scopeKey={scopeKey} sessionKey={sessionKey} />,
+        );
+      });
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    renderHarness('ws:artifacts:s1', 's1');
+    act(() =>
+      latest!.onFilterStateChange({ search: 'spec', role: 'reference' }),
+    );
+    expect(latest!.filterState).toEqual({
+      search: 'spec',
+      role: 'reference',
+    });
+    renderHarness('ws:artifacts:s1', 's1');
+    expect(latest!.filterState).toEqual({
+      search: 'spec',
+      role: 'reference',
+    });
+
+    renderHarness('ws:artifacts:s1', 's2');
+    expect(latest!.filterState).toEqual({ search: '', role: 'all' });
+    renderHarness('ws:artifacts:s1', 's1');
+    expect(latest!.filterState).toEqual({ search: '', role: 'all' });
   });
 
   it('renders localized group headings in Arabic without falling back to English', () => {

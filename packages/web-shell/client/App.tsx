@@ -32801,7 +32801,7 @@ export function App({
                     if (
                       target instanceof HTMLInputElement &&
                       target.hasAttribute('data-workspace-file-filter') &&
-                      target.value
+                      target.value.trim()
                     ) {
                       event.preventDefault();
                       return;

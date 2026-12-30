@@ -266,7 +266,7 @@ function SessionList({
         onKeyDown={(event) => {
           if (
             event.key !== 'Escape' ||
-            !search ||
+            !search.trim() ||
             event.nativeEvent.isComposing ||
             event.nativeEvent.keyCode === 229
           )

@@ -46,6 +46,7 @@ import {
   projectTerminalBackgroundAgentTool,
   resolveToolCallName,
 } from './toolClassification.js';
+import { localCommandIdOf } from '../utils/local-command.js';
 import { parseTodoItemsFromEntries } from '../utils/todos.js';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
@@ -1818,12 +1819,7 @@ function attachMessageMetadata(
       message.tools.forEach(stampRecords);
     }
     for (const block of sources) {
-      const meta = 'meta' in block ? getRecord(block.meta) : undefined;
-      const local =
-        getString(meta, 'localCommandId') ??
-        (block.promptId?.startsWith('local-command:')
-          ? block.promptId
-          : undefined);
+      const local = localCommandIdOf(block);
       if (local) {
         message.localCommandId = local;
         break;

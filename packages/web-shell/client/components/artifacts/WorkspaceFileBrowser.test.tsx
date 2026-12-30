@@ -521,3 +521,44 @@ it('hides edit for known oversized files and clears it after a terminal invalid 
   await click('Refresh');
   await vi.waitFor(() => expect(button('Edit file')).toBeDefined());
 });
+it('leaves whitespace-only Escape to the drawer and clears non-empty filters', async () => {
+  await mount({
+    actions: {
+      listDirectory: async () => ({
+        entries: [file('notes.txt')],
+        truncated: false,
+      }),
+    },
+  });
+  const input = container.querySelector<HTMLInputElement>(
+    'input[data-workspace-file-filter]',
+  );
+  expect(input).not.toBeNull();
+  const setValue = (value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, value);
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const dispatchEscape = () => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      input!.dispatchEvent(event);
+    });
+    return event;
+  };
+
+  setValue('   ');
+  expect(dispatchEscape().defaultPrevented).toBe(false);
+  expect(input!.value).toBe('   ');
+  setValue('notes');
+  expect(dispatchEscape().defaultPrevented).toBe(true);
+  expect(input!.value).toBe('');
+});

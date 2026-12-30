@@ -50,6 +50,27 @@ function setSearch(root: ParentNode, query: string) {
   );
 }
 
+async function pressEscape(
+  target: EventTarget,
+  init: { isComposing?: boolean; keyCode?: number } = {},
+) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+    isComposing: init.isComposing ?? false,
+  });
+  if (init.keyCode !== undefined) {
+    Object.defineProperty(event, 'keyCode', { value: init.keyCode });
+  }
+  await act(async () => {
+    target.dispatchEvent(event);
+    await Promise.resolve();
+  });
+  await flush();
+  return event;
+}
+
 describe('App session artifact list wiring', () => {
   it('groups by latest prompt id only when transcript is settled and reacts to live turn updates', async () => {
     mockConnection.capabilities = {
@@ -159,6 +180,14 @@ describe('App session artifact list wiring', () => {
           text: '/status',
           promptId: 'local-command:2',
           timestamp: 4,
+        },
+        {
+          id: 'local-cmd-meta-real-prompt',
+          kind: 'user',
+          text: '/status',
+          promptId: 'prompt-9',
+          meta: { localCommandId: 'local-command:3' },
+          timestamp: 5,
         },
       ]);
     });
@@ -383,17 +412,7 @@ describe('App session artifact list wiring', () => {
     expect(
       document.querySelector('aside[aria-label="Right panel"]'),
     ).not.toBeNull();
-    await act(async () => {
-      input!.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await Promise.resolve();
-    });
-    await flush();
+    await pressEscape(input!);
     expect(
       document.querySelector('aside[aria-label="Right panel"]'),
     ).not.toBeNull();
@@ -403,18 +422,45 @@ describe('App session artifact list wiring', () => {
     expect(stillInput).toBe(input);
     expect(stillInput?.value).toBe('');
 
-    // With an empty query, Escape falls through and dismisses the drawer.
+    // IME-owned Escapes (isComposing and WebKit keyCode 229) keep the query.
+    setSearchInput(input!, 'ime-a1');
+    await pressEscape(input!, { isComposing: true });
+    expect(input!.value).toBe('ime-a1');
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+    await pressEscape(input!, { keyCode: 229 });
+    expect(input!.value).toBe('ime-a1');
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+    await pressEscape(input!);
+    expect(input!.value).toBe('');
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+
+    // A whitespace-only query filters nothing, so Escape dismisses the drawer.
+    setSearchInput(input!, '   ');
+    expect(input!.value).toBe('   ');
+    await pressEscape(input!);
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
+
+    // Reopen, clear the persisted whitespace, and confirm empty Escape dismisses.
     await act(async () => {
-      stillInput!.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await Promise.resolve();
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-artifacts-entry]')!
+        .click();
     });
     await flush();
+    const reopened = document.querySelector<HTMLInputElement>(
+      'input[type="search"][data-workspace-file-filter]',
+    );
+    expect(reopened).not.toBeNull();
+    setSearchInput(reopened!, '');
+    await pressEscape(reopened!);
     expect(
       document.querySelector('aside[aria-label="Right panel"]'),
     ).toBeNull();
