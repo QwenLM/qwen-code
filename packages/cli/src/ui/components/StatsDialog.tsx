@@ -34,7 +34,11 @@ import {
   RANGE_CYCLE,
   getRangeLabel,
 } from './stats-helpers.js';
-import { SessionTab } from './StatsSessionTab.js';
+import {
+  SessionTab,
+  useSessionTabSections,
+  type SessionTabSection,
+} from './StatsSessionTab.js';
 import { ActivityTab } from './StatsActivityTab.js';
 import { EfficiencyTab } from './StatsEfficiencyTab.js';
 
@@ -152,6 +156,30 @@ export function buildCurrentSessionRecord(
   );
 }
 
+const SessionScrollableBody: React.FC<{
+  bodyWidth: number;
+  bodyMaxHeight: number;
+  scrollRef: React.RefObject<ScrollableListRef<SessionTabSection> | null>;
+  isFocused: boolean;
+}> = ({ bodyWidth, bodyMaxHeight, scrollRef, isFocused }) => {
+  const sections = useSessionTabSections(bodyWidth);
+  return (
+    <ScrollableList
+      ref={scrollRef}
+      hasFocus={isFocused}
+      showScrollbar={true}
+      scrollbarAutoHide={false}
+      measureAtFullHeight={true}
+      data={sections}
+      containerHeight={bodyMaxHeight}
+      estimatedItemHeight={() => 6}
+      keyExtractor={(item) => item.key}
+      stickToBottom={false}
+      renderItem={({ item }) => item.node}
+    />
+  );
+};
+
 interface StatsDialogProps {
   onClose: () => void;
   width?: number;
@@ -183,7 +211,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   const bounds = useDialogSize();
   const availableHeight =
     requestedHeight ?? (bounds.isDialog ? bounds.rows : undefined);
-  const scrollRef = useRef<ScrollableListRef<StatsTab>>(null);
+  const scrollRef = useRef<ScrollableListRef<SessionTabSection>>(null);
   const [selectedTab, setActiveTab] = useState<StatsTab>('session');
   const [rangeIndex, setRangeIndex] = useState(0);
   const [chartMonthOffset, setChartMonthOffset] = useState(0);
@@ -300,7 +328,9 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
 
   const scrollHint = availableHeight != null ? '↑↓ scroll · ' : '';
   const hintText = !isFocused
-    ? ''
+    ? embedded
+      ? '↓ focus & scroll · ←/→ switch tabs · esc close'
+      : ''
     : !hasRange
       ? `${scrollHint}tab · esc`
       : activeTab === 'activity' && range === 'all'
@@ -318,16 +348,18 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
     availableHeight != null
       ? Math.max(3, availableHeight - chromeRows)
       : undefined;
+  const contentBodyWidth =
+    bodyMaxHeight != null && bodyWidth > 10 ? bodyWidth - 1 : bodyWidth;
 
   const tabBody = (
     <>
-      {activeTab === 'session' && <SessionTab />}
+      {activeTab === 'session' && <SessionTab bodyWidth={contentBodyWidth} />}
       {activeTab === 'usage' && (
-        <Box flexDirection="column" width={bodyWidth} paddingLeft={1}>
+        <Box flexDirection="column" width={contentBodyWidth} paddingLeft={1}>
           {usage?.map(([label, value], index) => (
             <Box key={label} marginTop={index === 2 ? 1 : 0}>
               <Box
-                width={Math.min(28, Math.floor(bodyWidth / 2))}
+                width={Math.min(28, Math.floor(contentBodyWidth / 2))}
                 flexShrink={0}
                 paddingRight={1}
               >
@@ -351,7 +383,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
       {activeTab === 'activity' && !loading && data && (
         <ActivityTab
           data={data}
-          bodyWidth={bodyWidth}
+          bodyWidth={contentBodyWidth}
           chartMonthOffset={chartMonthOffset}
           range={range}
         />
@@ -359,7 +391,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
       {activeTab === 'efficiency' && !loading && data && (
         <EfficiencyTab
           data={data}
-          bodyWidth={bodyWidth}
+          bodyWidth={contentBodyWidth}
           maxToolRows={
             availableHeight != null ? MAX_EMBEDDED_TOOL_ROWS : undefined
           }
@@ -391,6 +423,8 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
     </>
   );
 
+  const scrollItems: SessionTabSection[] = [{ key: activeTab, node: tabBody }];
+
   const innerContent = (
     <>
       <StatsTabs
@@ -414,17 +448,29 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
         overflow={bodyMaxHeight != null ? 'hidden' : undefined}
       >
         {bodyMaxHeight != null ? (
-          <ScrollableList
-            ref={scrollRef}
-            hasFocus={isFocused}
-            showScrollbar={true}
-            data={[activeTab]}
-            containerHeight={bodyMaxHeight}
-            estimatedItemHeight={() => 24}
-            keyExtractor={(item) => item}
-            stickToBottom={false}
-            renderItem={() => tabBody}
-          />
+          activeTab === 'session' ? (
+            <SessionScrollableBody
+              bodyWidth={contentBodyWidth}
+              bodyMaxHeight={bodyMaxHeight}
+              scrollRef={scrollRef}
+              isFocused={isFocused}
+            />
+          ) : (
+            <ScrollableList
+              key={activeTab}
+              ref={scrollRef}
+              hasFocus={isFocused}
+              showScrollbar={true}
+              scrollbarAutoHide={false}
+              measureAtFullHeight={true}
+              data={scrollItems}
+              containerHeight={bodyMaxHeight}
+              estimatedItemHeight={() => 6}
+              keyExtractor={(item) => item.key}
+              stickToBottom={false}
+              renderItem={({ item }) => item.node}
+            />
+          )
         ) : (
           tabBody
         )}
