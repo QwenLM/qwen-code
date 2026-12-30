@@ -22,6 +22,7 @@ import {
 import { ClientError } from '../../clientError.js';
 import { CustomClientImpl } from '../../customClientImpl.js';
 import { INFERENCE } from '../../endpoint/endpoint.js';
+import { nextRetryDelay } from '../../../utils/backoff.js';
 import { runLogger } from '../../../utils/runLogger.js';
 import { sessionIdContext } from '../../../utils/sessionIdContext.js';
 
@@ -280,6 +281,22 @@ describe('streamInferenceSse via CustomClientImpl', () => {
       responseBody: '{"error":"bad key"}',
     });
     expect((error as Error).message).toContain('HTTP 401');
+  });
+
+  it('preserves Retry-After on a rate-limited stream', async () => {
+    reply = (res) => {
+      res.writeHead(429, { 'Retry-After': '60' });
+      res.end();
+    };
+    const error = await collect(
+      client(`${origin}/v1`).api.inference.chatCompletions.stream({
+        model: 'm',
+        messages: [],
+        stream: true,
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ClientError);
+    expect(nextRetryDelay(error, 1)).toBe(60_000);
   });
 
   it('SSE 帧不是 JSON 时抛 ClientError', async () => {

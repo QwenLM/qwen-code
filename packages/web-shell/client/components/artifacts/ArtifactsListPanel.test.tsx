@@ -110,6 +110,11 @@ describe('ArtifactsListPanel', () => {
         sizeBytes: 2048,
         contentStatus: 'oversized',
       }),
+      artifact({
+        id: 'unreadable-flag',
+        workspacePath: 'unreadable-flag',
+        canReadContent: false,
+      }),
     ]);
     const view = mount({ artifacts });
     const rows = Array.from(
@@ -119,6 +124,7 @@ describe('ArtifactsListPanel', () => {
       'new',
       'first',
       'second',
+      'unreadable-flag',
       'unknown-1',
       'unknown-2',
     ]);
@@ -130,10 +136,12 @@ describe('ArtifactsListPanel', () => {
     expect(rows[1].textContent).toContain('0 B');
     expect(rows[1].textContent).toContain('changed');
     expect(rows[2].textContent).toContain('missing');
-    expect(rows[3].querySelector('time')).toBeNull();
     expect(rows[3].textContent).toContain('Unavailable');
+    expect(rows[3].querySelector('time')).not.toBeNull();
     expect(rows[4].querySelector('time')).toBeNull();
-    expect(rows[4].textContent).not.toContain('-1 B');
+    expect(rows[4].textContent).toContain('Unavailable');
+    expect(rows[5].querySelector('time')).toBeNull();
+    expect(rows[5].textContent).not.toContain('-1 B');
   });
 
   it('uses live turn attributions over the top-level ID and never guesses from recency', () => {
@@ -175,6 +183,21 @@ describe('ArtifactsListPanel', () => {
     expect(view.querySelector('h3')).toBeNull();
     renderPanel({
       artifacts: [...artifacts, artifact({ id: 'unknown', turnId: '  ' })],
+      currentTurnId: 'new',
+    });
+    expect(view.querySelector('h3')).toBeNull();
+    renderPanel({
+      sessionId: 'session-1',
+      artifacts: [
+        current,
+        old,
+        artifact({
+          id: 'foreign',
+          workspacePath: 'foreign.md',
+          sessionId: 'other',
+          turnId: 'new',
+        }),
+      ],
       currentTurnId: 'new',
     });
     expect(view.querySelector('h3')).toBeNull();
@@ -227,6 +250,43 @@ describe('ArtifactsListPanel', () => {
     expect(view.querySelector('input')?.value).toBe('');
     expect(view.querySelector('[aria-pressed=true]')?.textContent).toBe('All');
     expect(view.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('defers filtering during IME composition and applies it on compositionend', () => {
+    const view = mount({
+      artifacts: [
+        artifact({ id: 'report', workspacePath: 'reports/季度报告.md' }),
+        artifact({ id: 'plan', workspacePath: 'plan.md' }),
+      ],
+    });
+    const input = view.querySelector<HTMLInputElement>('input[type=search]')!;
+    const setValue = (value: string, type: 'input' | 'compositionend') => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, value);
+        input.dispatchEvent(
+          type === 'compositionend'
+            ? new CompositionEvent('compositionend', {
+                bubbles: true,
+                data: value,
+              })
+            : new Event('input', { bubbles: true }),
+        );
+      });
+    };
+    act(() => {
+      input.dispatchEvent(
+        new CompositionEvent('compositionstart', { bubbles: true }),
+      );
+    });
+    setValue('jidu', 'input');
+    expect(view.querySelectorAll('li')).toHaveLength(2);
+    expect(view.querySelector('[role=status]')).toBeNull();
+    setValue('季度', 'compositionend');
+    expect(view.querySelectorAll('li')).toHaveLength(1);
+    expect(view.textContent).toContain('季度报告.md');
   });
 
   it('lists one row per artifact by display name', () => {

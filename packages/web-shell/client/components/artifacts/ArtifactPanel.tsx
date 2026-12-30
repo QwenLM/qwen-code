@@ -990,7 +990,10 @@ export function ArtifactPanel({
     activeTab?.kind === 'artifacts'
       ? `${workspaceCwd ?? ''}:${activeTab.id}`
       : '';
-  const artifactListFilterProps = useArtifactsListFilter(artifactsTabScopeKey);
+  const artifactListFilterProps = useArtifactsListFilter(
+    artifactsTabScopeKey,
+    currentSessionId ?? '',
+  );
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||

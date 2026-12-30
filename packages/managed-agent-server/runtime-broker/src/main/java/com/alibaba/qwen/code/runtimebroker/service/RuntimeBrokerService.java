@@ -453,7 +453,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     throw unavailable("managed_mcp_owner_unavailable", "The selected MCP Runtime is not alive.");
                 }
                 bindingRepository.requireHarnessAdmission(current.getRequest(), scope, harnessId, null);
-                return bindingRegistry.handoffDeployment(() -> bindingRegistry.dispatchControl(current, () -> transport.mcpDefinitions(current)));
+                return bindingRegistry.dispatchControl(current, () -> bindingRegistry.handoffDeployment(() -> transport.mcpDefinitions(current)));
             });
         });
         return runtimeSessionId == null ? definitions
@@ -532,7 +532,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     bindingRegistry.checkDeployment();
                 }
                 requireExtensionOwner(original, recovery);
-                return bindingRegistry.handoffDeployment(!recovery, () -> bindingRegistry.dispatchControl(original, () -> transport.extensionControl(original, harnessId, immutable)));
+                return bindingRegistry.dispatchControl(original, () -> bindingRegistry.handoffDeployment(!recovery, () -> transport.extensionControl(original, harnessId, immutable)));
             }).thenApply(result -> {
                 requireExtensionOwner(original, recovery);
                 return Map.of("protocolVersion", 1, "harnessSessionId", harnessId,
@@ -878,8 +878,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     CompletionStage<Object> result;
                     try {
                         bindingRegistry.requireUsableLease(context);
-                        result = mapFailure(bindingRegistry.handoffDeployment(!recovery, () ->
-                                bindingRegistry.dispatchControl(context.binding(), () -> transport.control(context.lease(),
+                        result = mapFailure(bindingRegistry.dispatchControl(context.binding(), () ->
+                                bindingRegistry.handoffDeployment(!recovery, () -> transport.control(context.lease(),
                                         authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
                                                 : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
                                                         context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable))),
@@ -1282,7 +1282,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     || !record.getExecutionCallId().equals(savedReceipt.get("executionCallId"))) {
                 throw conflict("runtime_execution_conflict", "Only the original settled Tool v3 result can be acknowledged");
             }
-            Map<String, Object> noStart = sshNoStartReceipt(context.binding(), record);
+            Map<String, Object> noStart = RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    record.getReference(), record.getResult())
+                    ? null : sshNoStartReceipt(context.binding(), record);
             if (noStart != null && !sameReceipt(noStart, savedReceipt)) {
                 throw conflict("runtime_execution_conflict", "Session receipt conflicts with the durable no-start result");
             }
@@ -1322,7 +1324,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         if (!execution.isSettled()
                                 || !execution.getBindingId().equals(context.binding().getBindingId())
                                 || execution.getRuntimeGeneration() != context.binding().getGeneration()
-                                || publicationVerifier == null && sshNoStartReceipt(context.binding(), execution) == null) {
+                                || publicationVerifier == null && sshNoStartReceipt(context.binding(), execution) == null
+                                        && !RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                                                execution.getReference(), execution.getResult())) {
                             throw conflict("runtime_execution_conflict", "Original Tool v3 execution is unavailable");
                         }
                         context.beginControl();
@@ -1357,6 +1361,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             .whenComplete((ignored, error) -> context.endControl());
                     }
                     return mapFailure(safeStage(() -> {
+                        if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                                original.getReference(), original.getResult())) {
+                            bindingRegistry.requireUsableLease(context);
+                            return CompletableFuture.completedFuture(Map.<String, Object>of("state", "settled"));
+                        }
                         Map<String, Object> saved = sshNoStartReceipt(context.binding(), original);
                         if (saved == null) {
                             saved = publicationVerifier.receipt(original);

@@ -708,7 +708,7 @@ async def test_get_usage_info_sends_control_request() -> None:
 
 
 @pytest.mark.asyncio
-async def test_initialize_sends_effort() -> None:
+async def test_initialize_sends_effort_and_approval_default() -> None:
     transport = FakeTransport()
     query = Query(
         transport=transport,  # type: ignore[arg-type]
@@ -727,6 +727,7 @@ async def test_initialize_sends_effort() -> None:
 
     init_request = await _wait_for_request(transport, "initialize")
     assert init_request["request"]["effort"] == "high"
+    assert init_request["request"]["askPermissionsByDefault"] is True
 
     transport.push(
         {

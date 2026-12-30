@@ -9,8 +9,8 @@ The session right panel shows names in provider order. Finding a recent file or 
 ## Design
 
 - Sort a copy by descending `updatedAt`, keeping ties stable and invalid dates last. Show localized time, known size and exceptional file or content status without hover. Never infer the current turn from recency. Split this turn from earlier only with trustworthy session-local turn IDs; otherwise keep a flat list.
-- Combine trimmed case-insensitive title, display name and path search with All, Deliverables (including legacy unmarked outputs) or References. Derive rows from live props and reset controls on session change. Keep loading, empty and no-match states distinct.
-- Preserve host metadata, disabled rows, click interception and fallback. Use named keyboard controls and wrapping metadata so narrow screens retain decision cues.
+- Combine trimmed case-insensitive title, display name and path search with All, Deliverables (including legacy unmarked outputs) or References. Derive rows from live props, preserve active controls across preview round-trips in the same session, and reset them on session change. Keep loading, empty and no-match states distinct.
+- Preserve host metadata, disabled rows, click interception and fallback. Use named keyboard controls (Escape clears a non-empty query before dismissing a floating panel) and wrapping metadata so narrow screens retain decision cues.
 
 ## Acceptance and open questions
 

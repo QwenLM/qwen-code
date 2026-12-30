@@ -872,6 +872,11 @@ export class ThreadManager {
     return this.requireSession(sessionId).interrupt(ctx, options);
   }
 
+  /** 直接结束当前的重试等待。若随消息排队，轮到它执行时倒计时早已结束。 */
+  async skipRetryDelay(sessionId: string): Promise<{ skipped: boolean }> {
+    return this.requireSession(sessionId).skipRetryDelay();
+  }
+
   async applyWorktreeStartupRequest(
     ctx: ThreadCallContext,
     sessionId: string,

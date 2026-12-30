@@ -28,6 +28,22 @@ export function getLatestUserBlock(
   return undefined;
 }
 
+export function getLatestPromptId(
+  blocks: readonly DaemonTranscriptBlock[],
+): string | undefined {
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (!isDaemonRewindUserBlock(block)) continue;
+    const meta = 'meta' in block ? block.meta : undefined;
+    if (typeof meta?.['localCommandId'] === 'string') continue;
+    const promptId = block.promptId?.trim();
+    if (promptId && !promptId.startsWith('local-command:')) {
+      return promptId;
+    }
+  }
+  return undefined;
+}
+
 export function getLatestHookPromptBlockId(
   blocks: readonly DaemonTranscriptBlock[],
 ): string | undefined {

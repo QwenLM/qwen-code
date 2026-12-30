@@ -13,7 +13,7 @@ import {
   renderApp,
 } from './test/app-fixture';
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 
 function makeArtifact(
@@ -33,10 +33,7 @@ function makeArtifact(
   };
 }
 
-function setSearch(container: HTMLElement, query: string) {
-  const input = container.querySelector<HTMLInputElement>(
-    'input[type="search"]',
-  )!;
+function setSearchInput(input: HTMLInputElement, query: string) {
   act(() => {
     Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
@@ -44,6 +41,13 @@ function setSearch(container: HTMLElement, query: string) {
     )!.set!.call(input, query);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
+
+function setSearch(root: ParentNode, query: string) {
+  setSearchInput(
+    root.querySelector<HTMLInputElement>('input[type="search"]')!,
+    query,
+  );
 }
 
 describe('App session artifact list wiring', () => {
@@ -124,6 +128,47 @@ describe('App session artifact list wiring', () => {
     expect(
       container.querySelector('ul[aria-label="This turn"]')?.textContent,
     ).toContain('current.md');
+
+    // An echoed local command or local-command prompt id must not collapse grouping.
+    await act(async () => {
+      notifyTranscriptUpdate([
+        {
+          id: 'u1',
+          kind: 'user',
+          text: 'turn 1',
+          promptId: 'prompt-1',
+          timestamp: 1,
+        },
+        {
+          id: 'u2',
+          kind: 'user',
+          text: 'turn 2',
+          promptId: 'prompt-2',
+          timestamp: 2,
+        },
+        {
+          id: 'local-cmd',
+          kind: 'user',
+          text: '/extensions install foo',
+          meta: { localCommandId: 'local-command:1' },
+          timestamp: 3,
+        },
+        {
+          id: 'local-cmd-prompt',
+          kind: 'user',
+          text: '/status',
+          promptId: 'local-command:2',
+          timestamp: 4,
+        },
+      ]);
+    });
+    await flush();
+    expect(
+      container.querySelector('ul[aria-label="This turn"]')?.textContent,
+    ).toContain('current.md');
+    expect(
+      container.querySelector('ul[aria-label="Earlier"]')?.textContent,
+    ).toContain('old.md');
 
     // A new turn arriving via transcript store updates grouping without a parent rerender.
     await act(async () => {
@@ -274,5 +319,104 @@ describe('App session artifact list wiring', () => {
     expect(
       container.querySelectorAll('[data-testid="artifacts-list"] li'),
     ).toHaveLength(1);
+
+    // Switching back to the first session must not resurrect its old filters.
+    mockConnection.sessionId = 'session-1';
+    mockSessionActions.loadArtifacts.mockResolvedValue({
+      artifacts: artifactsForSession1,
+    });
+    rerender();
+    await flush();
+    if (!container.querySelector('input[type="search"]')) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-web-shell-artifacts-entry]')!
+          .click();
+      });
+      await flush();
+    }
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[aria-pressed="true"]',
+        ),
+      ).some((btn) => btn.textContent === 'All'),
+    ).toBe(true);
+  });
+
+  it('keeps the floating drawer open and clears the query on Escape in the search field', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_artifacts'],
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({
+      artifacts: [
+        makeArtifact({ id: 'drawer-a1', workspacePath: 'drawer-a1.md' }),
+      ],
+    });
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-artifacts-entry]')!
+        .click();
+    });
+    await flush();
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="search"][data-workspace-file-filter]',
+    );
+    expect(input).not.toBeNull();
+    setSearchInput(input!, 'drawer-a1');
+    expect(input!.value).toBe('drawer-a1');
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      input!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+    const stillInput = document.querySelector<HTMLInputElement>(
+      'input[type="search"][data-workspace-file-filter]',
+    );
+    expect(stillInput).toBe(input);
+    expect(stillInput?.value).toBe('');
+
+    // With an empty query, Escape falls through and dismisses the drawer.
+    await act(async () => {
+      stillInput!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
   });
 });

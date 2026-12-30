@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useWebShellCustomization } from '../../customization';
+import { useFilterInput } from '../../hooks/useFilterInput';
 import { useI18n } from '../../i18n';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Button } from '../ui/button';
@@ -27,16 +28,24 @@ interface ArtifactsListPanelProps {
   onOpenArtifact?: (artifactId: string) => void;
 }
 
-export function useArtifactsListFilter(scopeKey: string) {
+export function useArtifactsListFilter(scopeKey: string, sessionKey = '') {
   const [stored, setStored] = useState<
-    ArtifactsListFilterState & { key: string }
-  >({ key: '', search: '', role: 'all' });
+    ArtifactsListFilterState & { key: string; sessionKey: string }
+  >({ key: '', sessionKey: '', search: '', role: 'all' });
+  useEffect(() => {
+    if (!sessionKey) return;
+    setStored((previous) =>
+      previous.sessionKey === sessionKey
+        ? previous
+        : { key: '', sessionKey, search: '', role: 'all' },
+    );
+  }, [sessionKey]);
   const filterState: ArtifactsListFilterState =
-    stored.key === scopeKey
+    stored.key === scopeKey && stored.sessionKey === sessionKey
       ? { search: stored.search, role: stored.role }
       : { search: '', role: 'all' };
   const onFilterStateChange = (next: ArtifactsListFilterState) =>
-    setStored({ key: scopeKey, ...next });
+    setStored({ key: scopeKey, sessionKey, ...next });
   return { filterState, onFilterStateChange };
 }
 
@@ -59,17 +68,17 @@ function SessionList({
   onOpenArtifact,
 }: ArtifactsListPanelProps) {
   const { t, language } = useI18n();
-  const [localSearch, setLocalSearch] = useState('');
   const [localRole, setLocalRole] = useState<ArtifactListRoleFilter>('all');
-  const search = filterState ? filterState.search : localSearch;
   const role = filterState ? filterState.role : localRole;
-  const setSearch = (nextSearch: string) => {
+  const {
+    filterValue: search,
+    inputProps,
+    reset: resetSearch,
+  } = useFilterInput((nextSearch) => {
     if (filterState && onFilterStateChange) {
       onFilterStateChange({ search: nextSearch, role });
-      return;
     }
-    setLocalSearch(nextSearch);
-  };
+  }, filterState?.search ?? '');
   const setRole = (nextRole: ArtifactListRoleFilter) => {
     if (filterState && onFilterStateChange) {
       onFilterStateChange({ search, role: nextRole });
@@ -249,11 +258,23 @@ function SessionList({
   return (
     <div className="min-w-0 p-1">
       <Input
+        {...inputProps}
         type="search"
+        data-workspace-file-filter
         aria-label={t('artifactList.search')}
         placeholder={t('artifactList.search')}
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
+        onKeyDown={(event) => {
+          if (
+            event.key !== 'Escape' ||
+            !search ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          resetSearch();
+        }}
       />
       <div
         className="my-2 flex flex-wrap gap-1"

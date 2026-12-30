@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -727,8 +728,20 @@ class LocalPhysicalWorkerPoolTest {
         for (int index = 0; index <= cap; index++) {
             Path dir = Files.createDirectories(root.resolve("ws-slow-" + index));
             requests.add(managedRequest("ws-slow-" + index, dir, "storage:slow-" + index));
-            seeds.add(RuntimeProvisionSeed.create("binding-slow-" + index, 1));
+            if (index == 0) {
+                seeds.add(new RuntimeProvisionSeed("binding-slow-Aa:1", "binding-slow-Aa",
+                        "binding-slow-Aa:1", "lease-slow-Aa", 1, "token-slow-Aa"));
+            } else if (index == cap) {
+                // Force an exact hashCode() collision with seeds.get(0) so any hash-striped
+                // seed lock would serialize sibling release behind the overflow worker spawn.
+                seeds.add(new RuntimeProvisionSeed("binding-slow-BB:1", "binding-slow-BB",
+                        "binding-slow-BB:1", "lease-slow-BB", 1, "token-slow-BB"));
+            } else {
+                seeds.add(RuntimeProvisionSeed.create("binding-slow-" + index, 1));
+            }
         }
+        assertEquals(seeds.get(0).hashCode(), seeds.get(cap).hashCode());
+        assertNotEquals(seeds.get(0), seeds.get(cap));
 
         List<String> command = List.of("node", script.toString(), "--delay-ready-marker=" + delayMarker);
         Set<Long> before = childPids();
@@ -762,6 +775,64 @@ class LocalPhysicalWorkerPoolTest {
             now.removeAll(before);
             return now.isEmpty();
         });
+    }
+
+    @Test
+    void withSeedSerializesSameSeedAllowsCollidingSiblingAndCleansUpEntries() throws Exception {
+        LocalPhysicalWorkerPool pool = new LocalPhysicalWorkerPool(
+                () -> new ProcessBuilder("true"), temporary, false, null, List.of());
+        RuntimeProvisionSeed seedA = new RuntimeProvisionSeed("binding-seed-Aa:1", "binding-seed-Aa",
+                "binding-seed-Aa:1", "lease-seed-Aa", 1, "token-seed-Aa");
+        RuntimeProvisionSeed seedB = new RuntimeProvisionSeed("binding-seed-BB:1", "binding-seed-BB",
+                "binding-seed-BB:1", "lease-seed-BB", 1, "token-seed-BB");
+        assertEquals(seedA.hashCode(), seedB.hashCode());
+        assertNotEquals(seedA, seedB);
+
+        CountDownLatch holderEntered = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        CountDownLatch sameSeedStarted = new CountDownLatch(1);
+        CountDownLatch sameSeedEntered = new CountDownLatch(1);
+
+        CompletableFuture<String> holder = CompletableFuture.supplyAsync(() -> pool.withSeed(seedA, () -> {
+            String reentrant = pool.withSeed(seedA, () -> "reentrant");
+            holderEntered.countDown();
+            try {
+                assertTrue(releaseHolder.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            return reentrant;
+        }));
+        CompletableFuture<String> sameSeedWaiter;
+        try {
+            assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
+
+            sameSeedWaiter = CompletableFuture.supplyAsync(() -> {
+                sameSeedStarted.countDown();
+                return pool.withSeed(seedA, () -> {
+                    sameSeedEntered.countDown();
+                    return "waited";
+                });
+            });
+            assertTrue(sameSeedStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(sameSeedEntered.await(150, TimeUnit.MILLISECONDS),
+                    "Concurrent operation on the same seed must wait for the holder");
+
+            assertEquals("parallel", pool.withSeed(seedB, () -> "parallel"));
+        } finally {
+            releaseHolder.countDown();
+        }
+        assertEquals("reentrant", holder.get(5, TimeUnit.SECONDS));
+        assertEquals("waited", sameSeedWaiter.get(5, TimeUnit.SECONDS));
+        assertEquals(0, pool.seedLockCount());
+
+        assertThrows(IllegalStateException.class, () -> pool.withSeed(seedA, () -> {
+            throw new IllegalStateException("boom");
+        }));
+        assertEquals(0, pool.seedLockCount());
+        assertEquals("recovered", pool.withSeed(seedA, () -> "recovered"));
+        assertEquals(0, pool.seedLockCount());
     }
 
     @Test
