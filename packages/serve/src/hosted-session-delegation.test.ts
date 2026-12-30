@@ -306,6 +306,20 @@ describe('create_sub_session admission', () => {
     await execute([call(ARGS, 'alone')]);
     expect(record('prompt:alone')?.stopReason).toBe('target_refused');
   });
+
+  it('refuses to wait while the Turn holds the External Workspace', async () => {
+    broker.provisionerKind = 'external-workspace';
+    dispatch.mockResolvedValue(REFUSED);
+    const holding = createTurn();
+    Object.defineProperty(holding, 'acquired', { value: true });
+    expect(await execute([call()], { turn: holding })).toContain(
+      'use completion "sent"',
+    );
+    expect(record()).toBeUndefined();
+    const sent = call({ ...ARGS, completion: 'sent' }, 'sent');
+    await execute([sent], { turn: holding });
+    expect(record('prompt:sent')?.stopReason).toBe('target_refused');
+  });
 });
 
 describe('create_sub_session with completion "sent"', () => {
