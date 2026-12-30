@@ -237,11 +237,14 @@ describe('legacy NDJSON cancellation', () => {
       onTransportError,
     });
     const reader = readable.getReader();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(await reader.read()).toEqual({ done: true, value: undefined });
       expect(onTransportError).toHaveBeenCalledExactlyOnceWith(failure);
+      expect(log).not.toHaveBeenCalled();
       expect(input.locked).toBe(false);
     } finally {
+      log.mockRestore();
       reader.releaseLock();
     }
   });
