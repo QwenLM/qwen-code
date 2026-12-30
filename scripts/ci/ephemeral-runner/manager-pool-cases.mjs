@@ -106,7 +106,15 @@ test('only a complete instance label identifies diagnostics after slot state is 
       'qwen.slot': '1',
       'qwen.instance': instance,
     });
-    await createManager(f.config, f).cleanup(1);
+    const cleanup = createManager(f.config, f).cleanup(1);
+    if (instance === expected) await cleanup;
+    else {
+      await assert.rejects(cleanup, /Orphaned resources carry no unambiguous/);
+      assert.equal(
+        f.calls.some((call) => call.program === 'gh'),
+        false,
+      );
+    }
     const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
     assert.equal(await readFile(file, 'utf8'), 'runner log');
   }

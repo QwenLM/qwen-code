@@ -1938,17 +1938,9 @@ export function createManager(config, dependencies = {}) {
       // pile is what keeps cleanup() running. After removal the slot has
       // neither state nor leftovers, so a post-removal sweep would never
       // retry a rejected deletion and would leak the registration.
-      const prefix = `qwen-${config.poolId}-${slot}-`;
-      const identifiable = (name) => {
-        const bare = name.replace(/^ecs-/, '');
-        return bare.startsWith(prefix);
-      };
-      // Only sweep when every leftover carried this slot's identity
-      // prefix (the scheme assumes poolId is unique per host). A foreign
-      // or missing instance label means the pile may belong to another
-      // pool sharing the host; deleting our slot's registrations by name
-      // would then be guesswork, so stay blocked until the pile is gone.
-      if (!orphanLabels.every(identifiable)) orphanSweepBlocked = true;
+      // A slot prefix alone cannot establish ownership of a registration.
+      if (!orphanLabels.every((name) => validInstanceName(slot, name)))
+        orphanSweepBlocked = true;
       else {
         // A registration not reported offline may belong to a live runner
         // outside this host's view; only sweep ones GitHub already reports

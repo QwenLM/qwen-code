@@ -338,28 +338,33 @@ test('rejects malformed repository and pool identifiers', async (t) => {
     );
 });
 
-test('mixed UUID and foreign container labels fail closed as disagreeing', async (t) => {
-  const f = await managerFixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+for (const [label, instance] of [
+  ['legacy', 'ecs-qwen-trial-1-deadbeef'],
+  ['foreign', 'ecs-qwen-other-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'],
+]) {
+  test(`mixed UUID and ${label} container labels fail closed as disagreeing`, async (t) => {
+    const f = await managerFixture(t);
+    const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    });
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': instance,
+    });
+    f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+    await assert.rejects(
+      createManager(f.config, { command: f.command }).cycle(1),
+      /Orphaned resources carry no unambiguous slot identity/,
+    );
+    assert.equal(
+      f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+        .length,
+      0,
+    );
   });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-other-1-deadbeef',
-  });
-  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
-  await assert.rejects(
-    createManager(f.config, { command: f.command }).cycle(1),
-    /Orphaned resources carry no unambiguous slot identity/,
-  );
-  assert.equal(
-    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
-      .length,
-    0,
-  );
-});
+}
 
 test('identity and timeout cleanup diagnoses come from the real manager', async (t) => {
   const { f, path, record } = await setup(t);

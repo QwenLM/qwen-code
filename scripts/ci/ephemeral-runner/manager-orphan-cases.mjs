@@ -125,7 +125,7 @@ test('anchored cleanup fails when a container survives a successful rm', async (
   assert.equal(f.networkIds().length, 2);
 });
 
-test('a malformed legacy prefix label still sweeps its offline registration', async (t) => {
+test('a legacy instance suffix cannot authorize sweeping an offline registration', async (t) => {
   const f = await managerFixture(t);
   f.addOrphanContainer({
     ...labels,
@@ -137,23 +137,22 @@ test('a malformed legacy prefix label still sweeps its offline registration', as
     status: 'offline',
   });
   const manager = createManager(f.config, { command: f.command });
-  await manager.cycle(1);
-  assert.ok(
-    f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'offline registration under the slot prefix is swept',
+  await assert.rejects(
+    manager.cycle(1),
+    /Orphaned resources carry no unambiguous/,
   );
+  assert.equal(
+    f.calls.some((c) => c.program === 'gh'),
+    false,
+  );
+  assert.equal(f.runnerList()[0].id, 77);
 });
 
 test('blocked orphan sweep keeps labelled networks as retry anchors', async (t) => {
   const f = await managerFixture(t);
   f.addOrphanContainer({
     ...labels,
-    'qwen.instance': 'ecs-qwen-other-1-deadbeef',
+    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
   });
   const network = f.addForeignNetwork(labels);
   f.setRunner(runner);
