@@ -2532,10 +2532,13 @@ describe('WorkspaceBindingCreator', () => {
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       directories,
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+      restoreWorkspace: vi.fn(),
       list: vi.fn().mockResolvedValue({
         data: [],
         supported: true,
         canImportLocalDirectory: true,
+        canRestoreWorkspace: true,
       }),
     };
     await render();
@@ -3085,6 +3088,31 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.dialogOpen).toBe(false);
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
     expect(provider.workspaceBinding?.list).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes a removed selection without remounting the composer', async () => {
+    const createSession = directCreation();
+    const binding = provider.workspaceBinding!;
+    vi.mocked(binding.list).mockResolvedValueOnce({
+      data: [workspace, remoteWorkspace],
+      defaultWorkspace: workspace,
+      supported: true,
+    });
+    vi.mocked(binding.get).mockResolvedValueOnce(remoteWorkspace);
+    await render(true, false, 'ws-remote', { workspaceRevision: 0 });
+    expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-remote');
+    const editor = container.querySelector('[data-testid="shared-editor"]');
+    expect(editor).not.toBeNull();
+    vi.mocked(binding.get).mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(404, 'workspace_not_found', 'Not found'),
+    );
+    await render(true, false, undefined, { workspaceRevision: 1 });
+    expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
+    expect(container.querySelector('[data-testid="shared-editor"]')).toBe(
+      editor,
+    );
+    expect(createSession).not.toHaveBeenCalled();
+    expect(createEmpty).not.toHaveBeenCalled();
   });
 
   it('asks for a Workspace instead of sending a first input without one', async () => {

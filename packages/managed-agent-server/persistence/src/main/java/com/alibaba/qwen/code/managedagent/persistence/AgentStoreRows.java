@@ -194,7 +194,9 @@ final class AgentStoreRows {
     static final String AUTHORIZED_SESSION_WHERE =
             " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
                     + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                    + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
+                    + " FROM ma_workspace_access wa WHERE NOT EXISTS (SELECT 1 FROM ma_workspace retired"
+                    + " WHERE retired.tenant_id = wa.tenant_id AND retired.workspace_id = wa.workspace_id"
+                    + " AND retired.state = 'REMOVED') AND wa.tenant_id ="
                     + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
                     + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
                     + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"

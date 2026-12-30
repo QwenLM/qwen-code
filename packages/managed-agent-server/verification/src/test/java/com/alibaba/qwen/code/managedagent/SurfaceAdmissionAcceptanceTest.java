@@ -670,6 +670,16 @@ public class SurfaceAdmissionAcceptanceTest {
                     default -> expect(entry, STRANGER, 404, "workspace_not_found");
                 }
             }
+            case WORKSPACE_OWNER -> {
+                expect(entry, null, 401, "actor_required");
+                if (entry.capabilities().contains(Capability.WORKSPACE_REMOVED_QUERY)) {
+                    var result = JSON.readTree(expect(entry, STRANGER, 200, null)
+                            .getResponse().getContentAsString());
+                    assertThat(result).isEqualTo(JSON.readTree("{\"data\":[]}"));
+                } else {
+                    expect(entry, STRANGER, 404, "workspace_not_found");
+                }
+            }
             case WORKSPACE_ALLOCATION -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 409, "workspace_creation_unavailable");
@@ -2279,7 +2289,9 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_MODEL_CHANGE -> "{\"sessionId\":\"" + session
                     + "\",\"idempotencyKey\":\"model-change\",\"modelId\":\"model-a\",\"expectedRevision\":0}";
             case WORKSPACE_LIST -> "{}";
-            case WORKSPACE_GET -> "{\"workspaceId\":\"ws\"}";
+            case WORKSPACE_RENAME -> "{\"workspaceId\":\"ws\",\"displayName\":\"Renamed\"}";
+            case WORKSPACE_REMOVED_QUERY -> "{}";
+            case WORKSPACE_GET, WORKSPACE_REMOVE, WORKSPACE_RESTORE -> "{\"workspaceId\":\"ws\"}";
             case RUNTIME_NODE_LIST -> "{}";
             case WORKSPACE_DIRECTORY_CHECK ->
                 "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\"}";

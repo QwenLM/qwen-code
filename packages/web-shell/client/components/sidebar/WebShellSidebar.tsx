@@ -63,6 +63,7 @@ import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSe
 import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
+  managedWorkspaceIdFromFilter,
   shouldHideManagedWorkspaces,
   shouldResetArchivedWorkspaceFilter,
   useManagedSidebarHostSync,
@@ -1623,10 +1624,22 @@ export function WebShellSidebar({
     workspaceFilterPreference.host === sortHost
       ? workspaceFilterPreference.value
       : readWorkspaceFilter(sortHost);
-  const changeWorkspaceFilter = (value: WorkspaceFilter) => {
-    writeWorkspaceFilter(sortHost, value);
-    setWorkspaceFilterPreference({ host: sortHost, value });
-  };
+  const changeWorkspaceFilter = useCallback(
+    (value: WorkspaceFilter) => {
+      writeWorkspaceFilter(sortHost, value);
+      setWorkspaceFilterPreference({ host: sortHost, value });
+    },
+    [sortHost],
+  );
+  const clearRemovedWorkspaceFilter = useCallback(
+    (id: string) => {
+      if (managedWorkspaceIdFromFilter(workspaceFilter) === id)
+        changeWorkspaceFilter('all');
+      if (managedWorkspaceIdFromFilter(archivedWorkspaceFilter) === id)
+        setArchivedWorkspaceFilter('all');
+    },
+    [workspaceFilter, archivedWorkspaceFilter, changeWorkspaceFilter],
+  );
   // Display-only ordering preference, scoped per daemon host so two hosts
   // never share one list. Workspaces the stored order does not mention (new
   // registrations) keep the daemon's order after the listed ones.
@@ -8821,6 +8834,7 @@ export function WebShellSidebar({
         onSearchQueryChange?.('');
       },
       filters: {
+        onWorkspaceRemoved: clearRemovedWorkspaceFilter,
         workspaceFilter,
         archivedSearchQuery,
         archivedWorkspaceFilter,

@@ -833,11 +833,15 @@ class ManagedWorkspaceAdmissionTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].workspaceId")
-                        .value("c-readonly"))
-                .andExpect(jsonPath("$.data[1].workspaceId")
-                        .value("d-default"));
+                        .value("c-readonly"));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
     }
 
     @ParameterizedTest

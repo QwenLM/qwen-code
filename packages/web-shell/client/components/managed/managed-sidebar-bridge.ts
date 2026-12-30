@@ -302,6 +302,7 @@ export function syncManagedSessionSummary(
 }
 
 export interface ManagedSidebarHostFilters {
+  readonly onWorkspaceRemoved?: (workspaceId: string) => void;
   readonly workspaceFilter: string;
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
@@ -832,9 +833,11 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    onWorkspaceRemoved,
   } = filters;
   useEffect(() => {
     onFiltersRef.current?.({
+      onWorkspaceRemoved,
       workspaceFilter,
       archivedSearchQuery,
       archivedWorkspaceFilter,
@@ -842,6 +845,7 @@ export function useManagedSidebarHostSync({
     });
   }, [
     hasFiltersCallback,
+    onWorkspaceRemoved,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,

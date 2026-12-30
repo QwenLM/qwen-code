@@ -685,6 +685,52 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listRemovedWorkspaces(
+    request: Schemas['WebShellWorkspaceRemovedQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspaceRemovedQueryResult']>(
+      '/workspaces/removed/query',
+      request,
+      signal,
+    );
+  }
+
+  async restoreWorkspace(
+    request: Schemas['WebShellWorkspaceRestoreRequest'],
+    signal?: AbortSignal,
+  ) {
+    const item = await this.post<Schemas['WebShellWorkspace']>(
+      '/workspaces/restore',
+      request,
+      signal,
+    );
+    if (item.workspaceId !== request.workspaceId || item.state !== 'active')
+      throw new Error('Workspace restoration not confirmed');
+    return item;
+  }
+
+  async renameWorkspace(workspaceId: string, displayName: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/rename',
+      {
+        workspaceId,
+        displayName,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace rename not confirmed');
+  }
+
+  async removeWorkspace(workspaceId: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/remove',
+      {
+        workspaceId,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace removal not confirmed');
+  }
+
   createWorkspace(
     request: Schemas['WebShellWorkspaceCreateRequest'],
     signal?: AbortSignal,

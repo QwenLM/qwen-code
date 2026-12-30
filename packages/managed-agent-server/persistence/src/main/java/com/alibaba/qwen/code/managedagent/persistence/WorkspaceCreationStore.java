@@ -31,8 +31,11 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -41,6 +44,7 @@ public class WorkspaceCreationStore {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final TransactionTemplate readTransaction;
+    private final TransactionTemplate actionTransaction;
     private final WorkspaceStorageGuard guard;
     private final JdbcManagedWorkspaceRegistry registry;
     private final WorkspaceCreationRoots roots;
@@ -54,6 +58,8 @@ public class WorkspaceCreationStore {
             ManagedAgentSettings properties, @Qualifier("managedAgentObjectMapper") ObjectMapper json, @Qualifier("managedAgentClock") Clock clock) {
         this.jdbc = jdbc;
         transaction = new TransactionTemplate(manager);
+        actionTransaction = new TransactionTemplate(manager);
+        actionTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         readTransaction = new TransactionTemplate(manager);
         readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.guard = guard;
@@ -217,6 +223,201 @@ public class WorkspaceCreationStore {
                     "Workspace name must contain 1-128 characters without control characters.");
         }
         return name;
+    }
+
+    public record Actions(boolean rename, boolean remove, boolean sharedStorage) {}
+
+    public record RemovedWorkspace(String workspaceId, String displayName) {}
+
+    public List<RemovedWorkspace> removed(String tenant, String actor, String localPath) {
+        ManagedWorkspaceRegistry.actorKey(tenant, actor);
+        Path project = importPath(localPath);
+        if (!guard.enabled()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT w.workspace_id, w.display_name, w.storage_id, a.actor_id, w.tenant_id, r.result_json"
+                        + " FROM ma_workspace w JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
+                        + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
+                        + " JOIN ma_request_receipt r ON r.tenant_id = w.tenant_id AND r.receipt_key = SUBSTRING(w.workspace_id, 11)"
+                        + " AND r.namespace = 'WORKSPACE_CREATE' AND r.state = 'COMPLETED'"
+                        + " WHERE w.tenant_id = ? AND a.actor_id = ? AND a.role = 'OWNER' AND w.state = 'REMOVED'"
+                        + " AND w.workspace_kind = 'ROOT' AND w.is_default = FALSE AND s.storage_kind = 'LOCAL'"
+                        + " AND s.registration_state = 'REGISTERED' ORDER BY w.workspace_id",
+                (row, index) -> {
+                    String id = row.getString("workspace_id");
+                    if (!tenant.equals(row.getString("tenant_id")) || !actor.equals(row.getString("actor_id"))
+                            || !removableRoot(id, row.getString("storage_id"))) {
+                        return null;
+                    }
+                    if (project != null) {
+                        var details = WorkspaceCreationRoots.details(row.getString("result_json"), id.substring("workspace-".length()));
+                        if (details.localRoot() == null || !Path.of(details.localRoot().root()).resolve(details.cwdRelative()).normalize().equals(project)) {
+                            return null;
+                        }
+                    }
+                    return new RemovedWorkspace(id, row.getString("display_name"));
+                }, tenant, actor).stream().filter(Objects::nonNull).toList();
+    }
+
+    private Path importPath(String localPath) {
+        if (localPath == null) {
+            return null;
+        }
+        if (!localDirectoryImportEnabled()) {
+            throw conflict();
+        }
+        return localDirectories.project(localPath);
+    }
+
+    public Map<String, Actions> actions(String tenant, String actor, List<String> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        var arguments = new ArrayList<Object>();
+        arguments.add(tenant);
+        arguments.add(actor);
+        arguments.addAll(ids);
+        var result = new HashMap<String, Actions>();
+        jdbc.query("SELECT w.workspace_id, w.storage_id, w.is_default, a.actor_id,"
+                        + " (EXISTS (SELECT 1 FROM ma_workspace other_w WHERE other_w.tenant_id = w.tenant_id"
+                        + " AND other_w.storage_id = w.storage_id AND other_w.workspace_id <> w.workspace_id)"
+                        + " OR EXISTS (SELECT 1 FROM ma_storage other_s WHERE other_s.physical_id = s.physical_id"
+                        + " AND (other_s.tenant_id <> s.tenant_id OR other_s.storage_id <> s.storage_id))) AS shared_storage"
+                        + " FROM ma_workspace w"
+                        + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
+                        + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
+                        + " WHERE w.tenant_id = ? AND a.actor_id = ? AND a.role = 'OWNER' AND w.state = 'ACTIVE'"
+                        + " AND w.workspace_kind = 'ROOT' AND s.storage_kind = 'LOCAL' AND s.registration_state = 'REGISTERED'"
+                        + " AND w.workspace_id IN (" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")",
+                row -> {
+                    String id = row.getString("workspace_id");
+                    if (actor.equals(row.getString("actor_id"))) {
+                        boolean shared = row.getBoolean("shared_storage");
+                        result.put(id, new Actions(true, !shared && !row.getBoolean("is_default")
+                                && removableRoot(id, row.getString("storage_id")), shared));
+                    }
+                }, arguments.toArray());
+        return result;
+    }
+
+    private boolean removableRoot(String workspace, String storage) {
+        return guard.enabled() && storage.matches("(?:created|imported)-[a-f0-9]{64}")
+                && workspace.equals("workspace-" + storage.substring(storage.indexOf('-') + 1));
+    }
+
+    public void rename(String tenant, String actor, String workspace, String displayName) {
+        String name = workspaceName(displayName);
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        actionTransaction.executeWithoutResult(status -> {
+            lockOwnedRoot(tenant, actor, workspace, null);
+            jdbc.update("UPDATE ma_workspace SET display_name = ?, gmt_modified = ? WHERE tenant_id = ? AND workspace_id = ?",
+                    name, clock.millis(), tenant, workspace);
+        });
+    }
+
+    public void remove(String tenant, String actor, String workspace) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        actionTransaction.executeWithoutResult(status -> {
+            WorkspaceStorageKindGuard.lockDomain(jdbc, tenant);
+            String storage = lockOwnedRoot(tenant, actor, workspace, "ACTIVE");
+            verifyExclusiveRoot(tenant, actor, workspace, storage, ".");
+            if (jdbc.update("UPDATE ma_workspace SET state = 'REMOVED', gmt_modified = ? WHERE tenant_id = ?"
+                    + " AND workspace_id = ? AND state = 'ACTIVE' AND is_default = FALSE", clock.millis(), tenant, workspace) != 1) {
+                throw conflict();
+            }
+        });
+    }
+
+    public WorkspaceSummary restore(String tenant, String actor, String workspace, String localPath) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        return actionTransaction.execute(status -> {
+            WorkspaceStorageKindGuard.lockDomain(jdbc, tenant);
+            String storage = lockOwnedRoot(tenant, actor, workspace, "REMOVED");
+            if (localPath != null && removed(tenant, actor, localPath).stream().noneMatch(item -> workspace.equals(item.workspaceId()))) {
+                throw conflict();
+            }
+            // Binding resolution requires ACTIVE; the transaction rolls back if the retained storage changed.
+            if (jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE', gmt_modified = ? WHERE tenant_id = ?"
+                    + " AND workspace_id = ? AND state = 'REMOVED'", clock.millis(), tenant, workspace) != 1) {
+                throw conflict();
+            }
+            var item = registry.findReadable(tenant, actor, workspace);
+            verifyExclusiveRoot(tenant, actor, workspace, storage, item.defaultCwdRelative());
+            return item;
+        });
+    }
+
+    private void verifyExclusiveRoot(String tenant, String actor, String workspace, String storage, String cwd) {
+        var binding = registry.resolveOwnedDirectory(tenant, actor, workspace, cwd).binding();
+        // Lock the same physical owner as Git and storage admission before checking committed work.
+        String physical = LocalStorageOwners.key(jdbc, tenant, storage, true);
+        if (jdbc.queryForList("SELECT 1 FROM ma_storage WHERE physical_id = ? LIMIT 2 FOR UPDATE",
+                Integer.class, physical).size() != 1
+                || jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ?"
+                        + " AND storage_id = ? AND mount_state = 'READY' AND mount_operation_id IS NULL"
+                        + " AND member_count = 0 AND holder_id IS NULL AND maintenance_id IS NULL AND maintenance_generation IS NULL"
+                        + " AND binding_id IS NULL AND runtime_generation IS NULL AND runtime_session_id IS NULL FOR UPDATE",
+                        Integer.class, physical, tenant, storage).size() != 1) {
+            throw conflict();
+        }
+        guard.verifyLocked(binding);
+        requireIdle(tenant, workspace, storage, physical);
+    }
+
+    private String lockOwnedRoot(String tenant, String actor, String workspace, String expectedState) {
+        new WorkspaceSelection(workspace, ".");
+        ManagedWorkspaceRegistry.actorKey(tenant, actor);
+        var roots = jdbc.query("SELECT tenant_id, workspace_id, storage_id, state, is_default FROM ma_workspace"
+                        + " WHERE tenant_id = ? AND workspace_id = ? AND workspace_kind = 'ROOT' FOR UPDATE",
+                (row, index) -> new Root(row.getString("tenant_id"), row.getString("workspace_id"),
+                        row.getString("storage_id"), row.getString("state"), row.getBoolean("is_default")), tenant, workspace);
+        if (roots.size() != 1 || !tenant.equals(roots.getFirst().tenant()) || !workspace.equals(roots.getFirst().workspace())
+                || !jdbc.queryForList("SELECT actor_id FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
+                        + " AND actor_id = ? AND role = 'OWNER' FOR UPDATE", String.class, tenant, workspace, actor).equals(List.of(actor))
+                || !ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, tenant, actor, roots.getFirst().storage())) {
+            throw new ManagedAgentException(404, "workspace_not_found", "Workspace not found.");
+        }
+        Root root = roots.getFirst();
+        if (!Objects.requireNonNullElse(expectedState, "ACTIVE").equals(root.state())
+                || expectedState != null && (root.isDefault() || !removableRoot(workspace, root.storage()))
+                || jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'LOCAL'"
+                        + " AND registration_state = 'REGISTERED' AND fence_operation_id IS NULL FOR UPDATE",
+                        Integer.class, tenant, root.storage()).size() != 1) {
+            throw conflict();
+        }
+        return root.storage();
+    }
+
+    private record Root(String tenant, String workspace, String storage, String state, boolean isDefault) {}
+
+    private void requireIdle(String tenant, String workspace, String storage, String physical) {
+        refuse("SELECT 1 FROM ma_workspace WHERE tenant_id = ? AND (parent_workspace_id = ? OR (storage_id = ? AND workspace_id <> ?))",
+                tenant, workspace, storage, workspace);
+        refuse("SELECT 1 FROM ma_session WHERE tenant_id = ? AND (workspace_id = ? OR workspace_storage_id = ?)"
+                + " AND status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')", tenant, workspace, storage);
+        refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
+                + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')", tenant, workspace);
+        refuse("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ?", tenant, workspace);
+        refuse("SELECT 1 FROM ma_session_worktree WHERE tenant_id = ? AND storage_id = ? AND state <> 'REMOVED'", tenant, storage);
+        refuse("SELECT 1 FROM ma_operation WHERE tenant_id = ? AND (workspace_id = ? OR storage_id = ? OR session_id IN"
+                + " (SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?))"
+                + " AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')", tenant, workspace, storage, tenant, workspace);
+        refuse("SELECT 1 FROM ma_operation_work WHERE physical_id = ? AND work_kind = 'RUNTIME_BINDING' AND state = 'CONTROL_DISPATCH'", physical);
+        refuse("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?)"
+                + " AND (binding_state NOT IN ('RELEASED', 'FAILED') OR (binding_state = 'FAILED' AND is_provision_seeded = TRUE))",
+                tenant, storage, workspace);
+        refuse("SELECT 1 FROM ma_runtime_session WHERE execution_storage_id = ? OR (tenant_id = ? AND workspace_id = ?"
+                + " AND (session_state NOT IN ('RELEASED', 'FAILED') OR mount_operation_id IS NOT NULL))", physical, tenant, workspace);
+    }
+
+    private void refuse(String sql, Object... args) {
+        if (!jdbc.queryForList(sql + " LIMIT 1", Integer.class, args).isEmpty()) {
+            throw conflict();
+        }
+    }
+
+    private static ManagedAgentException conflict() {
+        return new ManagedAgentException(409, "workspace_unavailable", "Workspace cannot be changed in its current state.");
     }
 
     private void publish(String tenant, String actor, String receiptKey, Details completed,

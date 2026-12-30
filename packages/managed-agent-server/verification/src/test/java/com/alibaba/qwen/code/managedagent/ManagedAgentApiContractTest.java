@@ -1893,6 +1893,21 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/create")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"workspace-create\"}");
+        exchange(drift, "webShellRenameWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/rename")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\",\"displayName\":\"Renamed\"}");
+        exchange(drift, "webShellRemoveWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/remove")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\"}");
+        exchange(drift, "webShellQueryRemovedWorkspaces", 200,
+                post(WEB_SHELL + "/workspaces/removed/query")
+                        .header(TENANT, workspaceTenant).principal(actor), "{}");
+        exchange(drift, "webShellRestoreWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/restore")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\"}");
         exchange(drift, "queryWebShellWorkspaceDirectories", 409,
                 post(WEB_SHELL + "/workspaces/directories/query")
                         .header(TENANT, workspaceTenant).principal(actor),
