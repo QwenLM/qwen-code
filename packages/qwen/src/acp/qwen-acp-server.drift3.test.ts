@@ -10,6 +10,7 @@ import type {
   SetSessionModelRequest,
 } from '@agentclientprotocol/sdk';
 import {
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
   META_KEYS,
@@ -517,5 +518,164 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       toolName: 'Skill',
       skillActivation: { trigger: 'auto' },
     });
+  });
+
+  it('does not overwrite a sibling session local override set while async model lookup is in flight', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig();
+    const session2 = makeFakeSessionConfig();
+
+    // Pause the first getModel lookup on session2 (triggered by sibling sync)
+    // while allowing session2's own setSessionConfigOption lookup to resolve immediately.
+    let releaseSyncLookup!: () => void;
+    const syncLookupStarted = new Promise<void>((resolve) => {
+      const origPm = session2.config.getModelProviderManager!();
+      let callCount = 0;
+      const wrappedPm = {
+        ...origPm,
+        getModel: async (key: string) => {
+          callCount += 1;
+          if (callCount === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseSyncLookup = r;
+            });
+          }
+          return origPm.getModel!(key);
+        },
+      };
+      (
+        session2.config as unknown as {
+          getModelProviderManager: () => typeof wrappedPm;
+        }
+      ).getModelProviderManager = () => wrappedPm;
+    });
+
+    live.add(ID_1);
+    live.add(ID_2);
+    manager['get'] = (id: string) =>
+      id === ID_1
+        ? { requireConfig: () => session1.config }
+        : id === ID_2
+          ? { requireConfig: () => session2.config }
+          : undefined;
+    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+
+    // Session 1 persists 'high', starting async sibling sync to Session 2.
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await syncLookupStarted;
+
+    // Before Session 1's sibling sync finishes its lookup, Session 2 picks a session-local 'low'.
+    const localResp = await server.setSessionConfigOption({
+      sessionId: ID_2,
+      configId: 'reasoning_effort',
+      value: 'low',
+    });
+    expect(
+      localResp.configOptions.find((o) => o.id === 'reasoning_effort')
+        ?.currentValue,
+    ).toBe('low');
+
+    // Release the delayed sibling sync lookup and confirm it does NOT clobber Session 2's 'low'.
+    releaseSyncLookup();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(session2.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
+  });
+
+  it('forwards LOAD_REPLAY_HIDE_INHERITED_META_KEY and closes newly opened session when bulk replay fails', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig({ initialModel: MODEL_A });
+    const forkedFrom = { sessionId: ID_2, messageUuid: 'parent-leaf' };
+    const liveMessages = [
+      {
+        type: 'user',
+        uuid: 'p-u1',
+        parentUuid: null,
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        forkedFrom,
+        message: { role: 'user', content: 'inherited' },
+      },
+      {
+        type: 'user',
+        uuid: 'c-u1',
+        parentUuid: 'p-u1',
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: { role: 'user', content: 'child' },
+      },
+    ];
+    live.add(ID_1);
+    manager['get'] = () => ({
+      requireConfig: () => session1.config,
+      peekQueryRunner: () => ({ getMessages: () => liveMessages }),
+    });
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({
+      modes: { currentModeId: 'default', availableModes: [] },
+    });
+
+    const hiddenResp = await server.loadSession({
+      sessionId: ID_1,
+      cwd: '/work/repo',
+      mcpServers: [],
+      _meta: {
+        [LOAD_REPLAY_MODE_META_KEY]: 'bulk',
+        [LOAD_REPLAY_HIDE_INHERITED_META_KEY]: true,
+      },
+    } as LoadSessionRequest);
+    const hiddenReplay = hiddenResp._meta?.[LOAD_REPLAY_META_KEY] as {
+      updates: Array<{ _meta?: Record<string, unknown> }>;
+    };
+    expect(
+      hiddenReplay.updates.map((u) => u._meta?.[META_KEYS.recordId]),
+    ).toEqual(['c-u1']);
+
+    // Now simulate a fresh load where resumeSession opens ID_2, then replay fails.
+    live.delete(ID_2);
+    const closeSpy = vi.fn(async (id: string) => {
+      live.delete(id);
+    });
+    manager['close'] = closeSpy;
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockImplementationOnce(
+      async (req) => {
+        live.add(req.sessionId);
+        return { modes: { currentModeId: 'default', availableModes: [] } };
+      },
+    );
+    manager['get'] = (id: string) =>
+      id === ID_2
+        ? {
+            requireConfig: () => session1.config,
+            peekQueryRunner: () => {
+              throw new Error('transcript_snapshot_unavailable');
+            },
+          }
+        : undefined;
+
+    await expect(
+      server.loadSession({
+        sessionId: ID_2,
+        cwd: '/work/repo',
+        mcpServers: [],
+        _meta: { [LOAD_REPLAY_MODE_META_KEY]: 'bulk' },
+      } as LoadSessionRequest),
+    ).rejects.toThrow('transcript_snapshot_unavailable');
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledWith(ID_2);
+    expect(live.has(ID_2)).toBe(false);
   });
 });

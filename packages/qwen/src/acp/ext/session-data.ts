@@ -1207,8 +1207,29 @@ function isUserPromptSubmitContextPartText(text: string): boolean {
   );
 }
 
-const COMMAND_ENVELOPE_RE =
-  /^\s*(?:<command-message>[\s\S]*?<\/command-message>\s*)?<command-name>/;
+const COMMAND_ENVELOPE_TAGS = new Set([
+  'command-message',
+  'command-name',
+  'command-args',
+  'skill-format',
+]);
+
+function isCommandXmlEnvelope(text: string): boolean {
+  let remaining = text.trim();
+  if (!remaining.startsWith('<')) return false;
+  let hasCommandName = false;
+  while (remaining.length > 0) {
+    const open = remaining.match(/^<([a-z][\w-]*)>/);
+    const tag = open?.[1];
+    if (!tag || !COMMAND_ENVELOPE_TAGS.has(tag)) return false;
+    const closeTag = `</${tag}>`;
+    const closeIdx = remaining.indexOf(closeTag, open[0].length);
+    if (closeIdx < 0) return false;
+    if (tag === 'command-name') hasCommandName = true;
+    remaining = remaining.slice(closeIdx + closeTag.length).trim();
+  }
+  return hasCommandName;
+}
 
 function projectUserPartsForDisplay(
   record: ProjectedChatRecord,
@@ -1240,7 +1261,7 @@ function projectUserPartsForDisplay(
     if (
       !part.thought &&
       typeof part.text === 'string' &&
-      COMMAND_ENVELOPE_RE.test(part.text)
+      isCommandXmlEnvelope(part.text)
     ) {
       const display = parseCommandPromptText(part.text);
       if (display && display !== part.text) {
@@ -3079,6 +3100,7 @@ export async function handleSessionStats(
 export const LOAD_REPLAY_BULK_MODE = 'bulk';
 export const LOAD_REPLAY_VERSION = 1 as const;
 export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+export const LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES = 16 * 1024;
 
 export interface LoadReplayPayload {
   readonly v: typeof LOAD_REPLAY_VERSION;
@@ -3094,6 +3116,8 @@ export async function buildSessionLoadReplayPayload(
     readonly sessionId: string;
     readonly cwd?: string;
     readonly pageSize?: number;
+    readonly hideInheritedHistory?: boolean;
+    readonly maxBytes?: number;
   },
   host: SessionDataHost,
 ): Promise<LoadReplayPayload> {
@@ -3115,7 +3139,25 @@ export async function buildSessionLoadReplayPayload(
     };
   }
 
-  const records = loaded.projected.records;
+  const records =
+    params.hideInheritedHistory === true
+      ? loaded.projected.records.filter(
+          (record) => record.forkedFrom === undefined,
+        )
+      : loaded.projected.records;
+  if (records.length === 0) {
+    return {
+      v: LOAD_REPLAY_VERSION,
+      updates: [],
+      ...(loaded.projected.complete
+        ? {}
+        : {
+            partial: true as const,
+            replayError: 'Transcript file ended unexpectedly',
+          }),
+    };
+  }
+
   const precomputedCallIds = allocateToolCallIdsForRecords(records);
   const pageLimit =
     typeof params.pageSize === 'number' &&
@@ -3133,11 +3175,22 @@ export async function buildSessionLoadReplayPayload(
           SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
         )
       : { start: 0, end: records.length };
-  const pageRecords = records.slice(slice.start, slice.end);
-  const initialHasConversationContent =
-    slice.start > 0 &&
+  const finalizeDangling =
+    loaded.projected.complete &&
+    !busyBeforeRead &&
+    !isSessionBusy(host, sessionId);
+  const defaultMaxBytes =
+    host.maxLoadUpdatesBytes !== undefined
+      ? host.maxLoadUpdatesBytes
+      : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES -
+        LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES;
+  const maxBytes =
+    params.maxBytes !== undefined ? params.maxBytes : defaultMaxBytes;
+
+  const hasConversationBefore = (recordStart: number): boolean =>
+    recordStart > 0 &&
     records
-      .slice(0, slice.start)
+      .slice(0, recordStart)
       .some(
         (record) =>
           record.type === 'user' ||
@@ -3145,50 +3198,87 @@ export async function buildSessionLoadReplayPayload(
           record.type === 'tool_result' ||
           (record.type === 'system' && record.subtype === 'chat_compression'),
       );
-  const finalizeDangling =
-    loaded.projected.complete &&
-    !busyBeforeRead &&
-    !isSessionBusy(host, sessionId);
 
-  let updates = projectRecordsToSessionUpdates(pageRecords, {
-    finalizeDangling,
-    precomputedCallIds,
-    initialHasConversationContent,
-  });
-  let hasMore = loaded.projected.complete && slice.start > 0;
-  let anchorRecordId: string | undefined = pageRecords[0]?.uuid;
-  if (updates.length > LOAD_REPLAY_MAX_UPDATES) {
-    let startIdx = updates.length - LOAD_REPLAY_MAX_UPDATES;
-    const droppedRecordId = updates[startIdx - 1]?._meta?.['recordId'];
-    if (typeof droppedRecordId === 'string') {
-      while (
-        startIdx < updates.length &&
-        updates[startIdx]?._meta?.['recordId'] === droppedRecordId
-      ) {
-        startIdx += 1;
-      }
-    }
-    updates = updates.slice(startIdx);
-    hasMore = true;
-    const retainedAnchor = updates[0]?._meta?.['recordId'];
-    anchorRecordId =
-      typeof retainedAnchor === 'string' && retainedAnchor.length > 0
-        ? retainedAnchor
-        : undefined;
+  const buildPayloadForStart = (
+    recordStart: number,
+  ): { readonly payload: LoadReplayPayload; readonly bytes: number } => {
+    const pageRecords = records.slice(recordStart, slice.end);
+    const updates = projectRecordsToSessionUpdates(pageRecords, {
+      finalizeDangling,
+      precomputedCallIds,
+      initialHasConversationContent: hasConversationBefore(recordStart),
+    });
+    const anchorRecordId = pageRecords[0]?.uuid;
+    const hasMore =
+      recordStart > 0 &&
+      (loaded.projected.complete || recordStart > slice.start);
+    const payload: LoadReplayPayload = {
+      v: LOAD_REPLAY_VERSION,
+      updates,
+      ...(anchorRecordId ? { anchorRecordId } : {}),
+      ...(hasMore ? { hasMore: true } : {}),
+      ...(loaded.projected.complete
+        ? {}
+        : {
+            partial: true as const,
+            replayError: 'Transcript file ended unexpectedly',
+          }),
+    };
+    const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    return { payload, bytes };
+  };
+
+  const fits = (candidate: {
+    readonly payload: LoadReplayPayload;
+    readonly bytes: number;
+  }): boolean =>
+    candidate.payload.updates.length <= LOAD_REPLAY_MAX_UPDATES &&
+    candidate.bytes <= maxBytes;
+
+  const initial = buildPayloadForStart(slice.start);
+  if (fits(initial)) {
+    return initial.payload;
   }
 
-  return {
-    v: LOAD_REPLAY_VERSION,
-    updates,
-    ...(anchorRecordId ? { anchorRecordId } : {}),
-    ...(hasMore ? { hasMore: true } : {}),
-    ...(loaded.projected.complete
-      ? {}
-      : {
-          partial: true as const,
-          replayError: 'Transcript file ended unexpectedly',
-        }),
+  const throwTooLarge = (observedBytes: number, observedUpdates: number) => {
+    throw new RequestError(
+      -32012,
+      `Load replay for session ${sessionId} exceeds maximum size`,
+      {
+        errorKind: 'transcript_page_too_large',
+        sessionId,
+        observed: observedBytes,
+        limit: maxBytes,
+        observedUpdates,
+        maxUpdates: LOAD_REPLAY_MAX_UPDATES,
+      },
+    );
   };
+
+  if (slice.start >= slice.end - 1) {
+    throwTooLarge(initial.bytes, initial.payload.updates.length);
+  }
+
+  const lastOnly = buildPayloadForStart(slice.end - 1);
+  if (!fits(lastOnly)) {
+    throwTooLarge(lastOnly.bytes, lastOnly.payload.updates.length);
+  }
+
+  let lo = slice.start + 1;
+  let hi = slice.end - 1;
+  let best = lastOnly;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = buildPayloadForStart(mid);
+    if (fits(candidate)) {
+      best = candidate;
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  return best.payload;
 }
 
 // ---------------------------------------------------------------------------

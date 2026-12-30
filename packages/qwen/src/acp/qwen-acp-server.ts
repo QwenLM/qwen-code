@@ -37,6 +37,7 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
   LOAD_REPLAY_PAGE_SIZE_META_KEY,
@@ -145,7 +146,9 @@ import {
   buildSessionLoadReplayPayload,
   createSessionDataHandlers,
   LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
   SessionRuntimeStatsTracker,
+  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   type SessionDataHost,
 } from './ext/session-data.js';
 import { handleSessionFeedback } from './ext/session-feedback.js';
@@ -251,6 +254,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly reportedModels = new Map<string, string>();
   private readonly reportedTitles = new Map<string, string>();
   private readonly sessionReasoningOverrides = new Map<string, Set<string>>();
+  private readonly persistedReasoningSyncGen = new Map<string, number>();
   private readonly titleSources = new Map<
     string,
     { source: SessionTitleSource; token: symbol }
@@ -1587,33 +1591,63 @@ export class QwenAcpServer extends AcpServer {
         this.isDaemonChild() &&
         params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
       if (bulkReplay) {
+        const wasLiveBefore =
+          this.resolveLiveSessionId(params.sessionId) !== undefined;
         const response = await super.resumeSession(params);
-        const normalized = this.normalizeSessionStateResponse(
-          params.sessionId,
-          response,
-        );
-        const rawPageSize = params._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY];
-        const pageSize =
-          typeof rawPageSize === 'number' &&
-          Number.isSafeInteger(rawPageSize) &&
-          rawPageSize >= 1
-            ? rawPageSize
-            : undefined;
-        const replayPayload = await buildSessionLoadReplayPayload(
-          {
-            sessionId: params.sessionId,
-            cwd: params.cwd,
-            ...(pageSize !== undefined ? { pageSize } : {}),
-          },
-          this.sessionDataHost,
-        );
-        return {
-          ...normalized,
-          _meta: {
-            ...normalized._meta,
-            [LOAD_REPLAY_META_KEY]: replayPayload,
-          },
-        };
+        try {
+          const normalized = this.normalizeSessionStateResponse(
+            params.sessionId,
+            response,
+          );
+          const rawPageSize = params._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY];
+          const pageSize =
+            typeof rawPageSize === 'number' &&
+            Number.isSafeInteger(rawPageSize) &&
+            rawPageSize >= 1
+              ? rawPageSize
+              : undefined;
+          const hideInheritedHistory =
+            params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true;
+          const baseResponseBytes = Buffer.byteLength(
+            JSON.stringify(normalized),
+            'utf8',
+          );
+          const maxBytes =
+            this.sessionDataHost.maxLoadUpdatesBytes !== undefined
+              ? this.sessionDataHost.maxLoadUpdatesBytes
+              : Math.max(
+                  0,
+                  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES -
+                    baseResponseBytes -
+                    LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
+                );
+          const replayPayload = await buildSessionLoadReplayPayload(
+            {
+              sessionId: params.sessionId,
+              cwd: params.cwd,
+              ...(pageSize !== undefined ? { pageSize } : {}),
+              ...(hideInheritedHistory ? { hideInheritedHistory: true } : {}),
+              maxBytes,
+            },
+            this.sessionDataHost,
+          );
+          return {
+            ...normalized,
+            _meta: {
+              ...normalized._meta,
+              [LOAD_REPLAY_META_KEY]: replayPayload,
+            },
+          };
+        } catch (replayError) {
+          if (!wasLiveBefore) {
+            await this.closeSession({ sessionId: params.sessionId }).catch(
+              () => {},
+            );
+            this.cleanupSession(params.sessionId);
+            this.options.updateMeta?.clearSession(params.sessionId);
+          }
+          throw replayError;
+        }
       }
       const response = await super.loadSession(params);
       return this.normalizeSessionStateResponse(params.sessionId, response);
@@ -2332,10 +2366,13 @@ export class QwenAcpServer extends AcpServer {
     const sessionKey = normalizeSessionId(params.sessionId);
     if (persisted) {
       this.sessionReasoningOverrides.get(sessionKey)?.delete(model.key);
+      const nextGen = (this.persistedReasoningSyncGen.get(model.key) ?? 0) + 1;
+      this.persistedReasoningSyncGen.set(model.key, nextGen);
       void this.syncPersistedReasoningToSiblingSessions(
         sessionKey,
         model,
         nextEffort,
+        nextGen,
       );
     } else {
       let overrides = this.sessionReasoningOverrides.get(sessionKey);
@@ -2376,6 +2413,7 @@ export class QwenAcpServer extends AcpServer {
     sourceSessionKey: string,
     model: Model,
     effort: ReasoningEffortLevel | undefined,
+    syncGen: number,
   ): Promise<void> {
     for (const siblingId of this.manager.getActiveSessionIds?.() ?? []) {
       const siblingKey = normalizeSessionId(siblingId);
@@ -2398,6 +2436,17 @@ export class QwenAcpServer extends AcpServer {
           model.key,
         );
         if (!siblingModel || siblingModel.key !== model.key) continue;
+        // Re-check after awaiting model resolution: sibling may have gained a
+        // session-local override, closed/reopened, or been superseded by a newer save.
+        if (this.persistedReasoningSyncGen.get(model.key) !== syncGen) {
+          return;
+        }
+        if (this.sessionReasoningOverrides.get(siblingKey)?.has(model.key)) {
+          continue;
+        }
+        if (this.getLiveSessionConfig(siblingId) !== siblingConfig) {
+          continue;
+        }
         siblingProviderManager.setModelConfig(
           siblingModel,
           effort === undefined
