@@ -30,6 +30,11 @@
   min-width: 0;
 }
 
+.filterInput {
+  flex: 1 1 220px;
+  min-width: 220px;
+}
+
 .filters {
   display: grid;
   grid-template-columns: 1fr 2fr 1fr 1.25fr;
@@ -41,18 +46,17 @@
     width: 100%;
   }
 
+  .filterInput {
+    min-width: 0;
+  }
+
   .filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.filterInput {
-  flex: 1 1 220px;
-}
-
 .filterInput,
 .filters select {
-  min-width: 0;
   min-height: 34px;
   text-overflow: ellipsis;
   padding: 6px 10px;
@@ -61,6 +65,10 @@
   background: var(--background);
   color: var(--foreground);
   font-size: 13px;
+}
+
+.filters select {
+  min-width: 0;
 }
 
 .filterInput:focus-visible,

@@ -137,6 +137,13 @@ function ids() {
     (row) => row.dataset.artifactId,
   );
 }
+function rowIconClass(id: string): string {
+  return (
+    container
+      .querySelector(`[data-artifact-id="${id}"] svg`)
+      ?.getAttribute('class') ?? ''
+  );
+}
 async function pick(label: string, value: string) {
   const select = container.querySelector<HTMLSelectElement>(
     `select[aria-label="${label}"]`,
@@ -217,6 +224,10 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
             url: '?download=1',
             title: 'report.pdf',
           }),
+          file('html-by-mime', {
+            workspacePath: 'landing',
+            mimeType: 'text/html; charset=utf-8',
+          }),
           file('notebook-file', {
             workspacePath: 'analysis.ipynb',
             mimeType: 'application/x-ipynb+json',
@@ -229,15 +240,28 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
             workspacePath: 'src/mod.mts',
             mimeType: 'video/mp2t',
           }),
+          file('cts-source', {
+            workspacePath: 'src/app.cts',
+            mimeType: 'video/mp2t',
+          }),
+          file('tsx-source', {
+            workspacePath: 'src/app.tsx',
+            mimeType: 'video/mp2t',
+          }),
           file('mpeg-ts-video', {
             kind: 'video',
             workspacePath: 'stream.ts',
             mimeType: 'video/mp2t',
           }),
           file('index.html', { kind: 'html' }),
+          file('heic-photo', {
+            workspacePath: 'images/IMG_0001.heic',
+          }),
           file('scan.tiff'),
           file('report.pdf#final.svg'),
           file('voice.flac'),
+          file('holiday.m4v'),
+          file('voice.opus'),
           file('demo.mkv'),
           file('run.log'),
           file('memo.rtf'),
@@ -271,6 +295,7 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
   await pick('Artifact type', 'web');
   expect(ids().sort()).toEqual([
     'external-link',
+    'html-by-mime',
     'index.html',
     'mailto-link',
     'protocol-relative-tld',
@@ -291,9 +316,22 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
       ?.getAttribute('data-file-type-icon'),
   ).toBe('file');
   await pick('Artifact type', 'image');
-  expect(ids().sort()).toEqual(['report.pdf#final.svg', 'scan.tiff']);
+  expect(ids().sort()).toEqual([
+    'heic-photo',
+    'report.pdf#final.svg',
+    'scan.tiff',
+  ]);
+  expect(rowIconClass('heic-photo')).toContain('lucide-file-image');
   await pick('Artifact type', 'media');
-  expect(ids().sort()).toEqual(['demo.mkv', 'mpeg-ts-video', 'voice.flac']);
+  expect(ids().sort()).toEqual([
+    'demo.mkv',
+    'holiday.m4v',
+    'mpeg-ts-video',
+    'voice.flac',
+    'voice.opus',
+  ]);
+  expect(rowIconClass('holiday.m4v')).toContain('lucide-file-play');
+  expect(rowIconClass('voice.opus')).toContain('lucide-file-headphone');
   expect(
     container
       .querySelector('[data-artifact-id="mpeg-ts-video"] [data-file-type-icon]')
@@ -328,11 +366,13 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
   expect(ids()).toEqual(['macro-sheet']);
   await pick('Artifact type', 'other');
   expect(ids().sort()).toEqual([
+    'cts-source',
     'managed-hash-other',
     'mts-source',
     'query-only-url',
     'report.pdf#draft',
     'ts-source',
+    'tsx-source',
   ]);
   expect(
     container
@@ -341,16 +381,14 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
       )
       ?.getAttribute('data-file-type-icon'),
   ).toBe('file');
-  expect(
-    container
-      .querySelector('[data-artifact-id="ts-source"] [data-file-type-icon]')
-      ?.getAttribute('data-file-type-icon'),
-  ).not.toBe('video');
-  expect(
-    container
-      .querySelector('[data-artifact-id="mts-source"] [data-file-type-icon]')
-      ?.getAttribute('data-file-type-icon'),
-  ).not.toBe('video');
+  for (const id of ['ts-source', 'mts-source', 'cts-source', 'tsx-source']) {
+    expect(rowIconClass(id)).toContain('lucide-file-code-corner');
+    expect(
+      container
+        .querySelector(`[data-artifact-id="${id}"] [data-file-type-icon]`)
+        ?.getAttribute('data-file-type-icon'),
+    ).not.toBe('video');
+  }
 });
 it('intersects same-name session IDs, archive state, type and search and resets on workspace change', async () => {
   await render();

@@ -15,8 +15,14 @@ const css = readFileSync(
   'utf8',
 ).replace(/\/\*[\s\S]*?\*\//g, '');
 
-function extractContainerBlocks(source: string, query: string): string[] {
-  const blocks: string[] = [];
+interface CssBlock {
+  start: number;
+  end: number;
+  body: string;
+}
+
+function extractContainerBlocks(source: string, query: string): CssBlock[] {
+  const blocks: CssBlock[] = [];
   let cursor = 0;
   while (true) {
     const start = source.indexOf(query, cursor);
@@ -32,15 +38,97 @@ function extractContainerBlocks(source: string, query: string): string[] {
         if (depth === 0) break;
       }
     }
-    blocks.push(source.slice(open + 1, end));
+    blocks.push({
+      start,
+      end: end + 1,
+      body: source.slice(open + 1, end),
+    });
     cursor = end + 1;
   }
   return blocks;
 }
 
+function blankBlocks(source: string, blocks: CssBlock[]): string {
+  const chars = source.split('');
+  for (const block of blocks) {
+    for (let index = block.start; index < block.end; index += 1) {
+      chars[index] = ' ';
+    }
+  }
+  return chars.join('');
+}
+
+function lastRuleStart(source: string, selector: RegExp): number {
+  let last = -1;
+  for (const match of source.matchAll(selector)) {
+    if (match.index !== undefined) last = match.index;
+  }
+  return last;
+}
+
+function narrowBlockStart(narrowBlocks: CssBlock[], rule: RegExp): number {
+  const matches = narrowBlocks.filter((block) => rule.test(block.body));
+  expect(matches).toHaveLength(1);
+  return matches[0].start;
+}
+
+const narrowOverrides: Array<{
+  name: string;
+  narrowRule: RegExp;
+  baseRule: RegExp;
+}> = [
+  {
+    name: '.toolbarControls',
+    narrowRule: /\.toolbarControls\s*\{[^}]*width:\s*100%;/,
+    baseRule: /\.toolbarControls\s*\{/g,
+  },
+  {
+    name: '.filterInput',
+    narrowRule: /\.filterInput\s*\{[^}]*min-width:\s*0;/,
+    baseRule: /\.filterInput\s*\{/g,
+  },
+  {
+    name: '.filters',
+    narrowRule:
+      /\.filters\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/,
+    baseRule: /\.filters\s*\{/g,
+  },
+  {
+    name: '.body',
+    narrowRule:
+      /\.body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*flex:\s*0 0 auto;[^}]*min-height:\s*auto;/,
+    baseRule: /\.body\s*\{/g,
+  },
+  {
+    name: '.sessionLink',
+    narrowRule:
+      /\.sessionLink\s*\{[^}]*flex-wrap:\s*wrap;[^}]*text-align:\s*start;/,
+    baseRule: /\.sessionLink\s*\{/g,
+  },
+  {
+    name: '.sessionLink > span:first-child',
+    narrowRule:
+      /\.sessionLink\s*>\s*span:first-child\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/,
+    baseRule: /\.sessionLink\s*>\s*span:first-child\s*\{/g,
+  },
+  {
+    name: '.listPane',
+    narrowRule:
+      /\.listPane\s*\{[^}]*max-height:\s*clamp\(220px,\s*42dvh,\s*420px\);[^}]*overflow-y:\s*auto;/,
+    baseRule: /\.listPane\s*\{/g,
+  },
+  {
+    name: '.detailPane',
+    narrowRule:
+      /\.detailPane\s*\{[^}]*height:\s*clamp\(360px,\s*65dvh,\s*640px\);[^}]*overflow-y:\s*auto;/,
+    baseRule: /\.detailPane\s*\{/g,
+  },
+];
+
 describe('WorkspaceArtifactLibraryPage responsive and accessibility stylesheet rules', () => {
-  it('declares an inline-size query container and narrow-layout collapse rules in winning cascade order', () => {
+  it('declares an inline-size query container and every narrow override after its base rule', () => {
     expect(css).toMatch(/\.container \{[^}]*container-type: inline-size;/);
+    expect(css).toMatch(/\.filterInput \{[^}]*min-width: 220px;/);
     expect(css).toMatch(/\.detailPane \{[^}]*position: relative;/);
 
     const narrowBlocks = extractContainerBlocks(
@@ -48,44 +136,17 @@ describe('WorkspaceArtifactLibraryPage responsive and accessibility stylesheet r
       '@container (max-width: 660px)',
     );
     expect(narrowBlocks.length).toBeGreaterThanOrEqual(4);
-    const narrowCss = narrowBlocks.join('\n');
+    const baseCss = blankBlocks(css, narrowBlocks);
 
-    expect(narrowCss).toMatch(/\.toolbarControls \{[^}]*width: 100%;/);
-    expect(narrowCss).toMatch(
-      /\.filters \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
-    );
-    expect(narrowCss).toMatch(
-      /\.body \{[^}]*grid-template-columns: minmax\(0, 1fr\);[^}]*flex: 0 0 auto;[^}]*min-height: auto;/,
-    );
-    expect(narrowCss).toMatch(
-      /\.listPane \{[^}]*max-height: clamp\(220px, 42dvh, 420px\);[^}]*overflow-y: auto;/,
-    );
-    expect(narrowCss).toMatch(
-      /\.detailPane \{[^}]*height: clamp\(360px, 65dvh, 640px\);[^}]*overflow-y: auto;/,
-    );
-    expect(narrowCss).toMatch(
-      /\.sessionLink > span:first-child \{[^}]*white-space: normal;/,
-    );
-
-    const listPaneBase = css.indexOf('.listPane {');
-    const detailPaneBase = css.indexOf('.detailPane {');
-    const listPaneOverride = css.indexOf(
-      '.listPane {\n    max-height: clamp(220px, 42dvh, 420px);',
-    );
-    const detailPaneOverride = css.indexOf(
-      '.detailPane {\n    height: clamp(360px, 65dvh, 640px);',
-    );
-    expect(listPaneBase).toBeGreaterThan(-1);
-    expect(detailPaneBase).toBeGreaterThan(-1);
-    expect(listPaneOverride).toBeGreaterThan(listPaneBase);
-    expect(detailPaneOverride).toBeGreaterThan(detailPaneBase);
-
-    const sessionLinkBase = css.indexOf('.sessionLink > span:first-child {');
-    const sessionLinkOverride = css.indexOf(
-      '.sessionLink > span:first-child {\n    white-space: normal;',
-    );
-    expect(sessionLinkBase).toBeGreaterThan(-1);
-    expect(sessionLinkOverride).toBeGreaterThan(sessionLinkBase);
+    for (const { name, narrowRule, baseRule } of narrowOverrides) {
+      const blockStart = narrowBlockStart(narrowBlocks, narrowRule);
+      const baseStart = lastRuleStart(baseCss, baseRule);
+      expect(baseStart).toBeGreaterThan(-1);
+      expect({ name, ordered: blockStart > baseStart }).toEqual({
+        name,
+        ordered: true,
+      });
+    }
   });
 
   it('guards visible keyboard focus rings and badge/size non-wrapping', () => {

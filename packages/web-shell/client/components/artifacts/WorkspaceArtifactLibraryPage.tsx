@@ -57,10 +57,18 @@ const artifactTypes = [
   'other',
 ] as const;
 
-const EXTRA_IMAGE_EXTENSIONS = new Set(['.tif', '.tiff']);
-const EXTRA_MEDIA_EXTENSIONS = new Set(['.aac', '.flac', '.avi', '.mkv']);
+const EXTRA_IMAGE_EXTENSIONS = new Set(['.tif', '.tiff', '.heic', '.heif']);
+const EXTRA_MEDIA_EXTENSIONS = new Set([
+  '.aac',
+  '.flac',
+  '.avi',
+  '.mkv',
+  '.m4v',
+  '.opus',
+]);
 const EXTRA_DOCUMENT_EXTENSIONS = new Set(['.txt', '.log', '.rtf', '.ipynb']);
-const TYPESCRIPT_MP2T_EXTENSIONS = new Set(['.ts', '.mts']);
+// Mirrors the TypeScript guard in packages/core/src/utils/fileUtils.ts.
+const TYPESCRIPT_MP2T_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.tsx']);
 
 function urlPathForArtifact(rawUrl: string): string {
   const trimmed = rawUrl.trim();
