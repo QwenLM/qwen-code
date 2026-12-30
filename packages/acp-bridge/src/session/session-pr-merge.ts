@@ -6,6 +6,7 @@
 
 import {
   capSessionPrListByAuthority,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   SESSION_PR_LIST_LIMIT,
   sessionPrSourceAuthority,
@@ -27,8 +28,12 @@ function parseTimestampMs(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
+function prIdentityUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
+}
+
 function prIdentityKey(pr: { number: number; url: string }): string {
-  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
+  return `${pr.number}\0${prIdentityUrl(pr.url)}`;
 }
 
 function mergePrActivity(
@@ -130,7 +135,7 @@ function mergeSingleSessionPr(
   // provably fresher in-memory observations; otherwise follow the sidecar. An
   // activity-less sidecar entry cannot be proven older than the live
   // observation, and it names the persisted binding, so it wins.
-  if (canonicalSessionPrUrl(live.url) !== canonicalSessionPrUrl(sidecar.url)) {
+  if (prIdentityUrl(live.url) !== prIdentityUrl(sidecar.url)) {
     if (preserveLiveOnly) return toSessionPrInfo(live);
     if (hasLiveObs && hasSidecarObs && liveObsMs > sidecarObsMs) {
       return toSessionPrInfo(live);
@@ -250,7 +255,9 @@ function mergeSingleSessionPr(
 
   return toSessionPrInfo({
     number: live.number,
-    url: live.url,
+    url: sidecar.dependsOnPrs ? sidecar.url : live.url,
+    dependsOnPrs: sidecar.dependsOnPrs,
+    dependsOnPrsUpdatedAt: sidecar.dependsOnPrsUpdatedAt,
     ...(state !== undefined ? { state } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(activity !== undefined ? { activity } : {}),

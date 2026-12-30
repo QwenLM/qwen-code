@@ -8,6 +8,7 @@ import type {
   Content,
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
+import type { AuthType } from '../utils/auth-type.js';
 import {
   DEFAULT_IMAGE_TOKEN_ESTIMATE,
   TOKEN_TO_CHAR_RATIO,
@@ -62,6 +63,8 @@ export function estimateContentTokens(
   contents: Content[],
   imageTokenEstimate: number = DEFAULT_IMAGE_TOKEN_ESTIMATE,
   imageTokenFloor?: number,
+  authType?: AuthType,
+  baseUrl?: string,
 ): number {
   let totalChars = 0;
   for (const content of contents) {
@@ -69,6 +72,8 @@ export function estimateContentTokens(
       content,
       imageTokenEstimate,
       imageTokenFloor,
+      authType,
+      baseUrl,
     );
   }
   return Math.ceil(totalChars / CHARS_PER_TOKEN);
@@ -110,12 +115,17 @@ export function estimatePromptTokens(
   lastOutputTokenCount: number = 0,
   imageTokenEstimate: number = DEFAULT_IMAGE_TOKEN_ESTIMATE,
   conservative: boolean = false,
+  authType?: AuthType,
+  baseUrl?: string,
 ): number {
   const newContent = Array.isArray(userMessage) ? userMessage : [userMessage];
   if (lastPromptTokenCount > 0) {
     const newContentTokens = estimateContentTokens(
       newContent,
       imageTokenEstimate,
+      undefined,
+      authType,
+      baseUrl,
     );
     return (
       lastPromptTokenCount +
@@ -130,7 +140,13 @@ export function estimatePromptTokens(
   // skill content, and cache headers — typically ~15-20K of under-estimate.
   // The reactive overflow handler is the safety net if the hard-tier rescue
   // misses for that reason. See review #4168 R3.3.
-  return estimateContentTokens([...history, ...newContent], imageTokenEstimate);
+  return estimateContentTokens(
+    [...history, ...newContent],
+    imageTokenEstimate,
+    undefined,
+    authType,
+    baseUrl,
+  );
 }
 
 export function getUsageOutputTokenCountForPromptEstimate(
