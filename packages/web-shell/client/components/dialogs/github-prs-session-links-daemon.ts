@@ -47,12 +47,18 @@ export function useWorkspacePrSessionLinks(
     sessions?: readonly DaemonSessionSummary[];
     complete?: boolean;
   }>();
-  const linksRef = useRef<ReadonlyMap<string, readonly LinkedPrSession[]>>(
-    new Map(),
-  );
-  const activityRef = useRef<ReadonlyMap<string, DaemonSessionPrActivity>>(
-    new Map(),
-  );
+  const journalLinksRef = useRef<
+    ReadonlyMap<string, readonly LinkedPrSession[]>
+  >(new Map());
+  const journalActivityRef = useRef<
+    ReadonlyMap<string, DaemonSessionPrActivity>
+  >(new Map());
+  const sessionLinksRef = useRef<
+    ReadonlyMap<string, readonly LinkedPrSession[]>
+  >(new Map());
+  const sessionActivityRef = useRef<
+    ReadonlyMap<string, DaemonSessionPrActivity>
+  >(new Map());
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
   const optimisticBoundSessionsRef = useRef<{
     workspaceCwd: string;
@@ -72,8 +78,10 @@ export function useWorkspacePrSessionLinks(
       scopeRef.current = { client, workspaceCwd };
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
       sessionTitlesRef.current = new Map();
-      linksRef.current = new Map();
-      activityRef.current = new Map();
+      journalLinksRef.current = new Map();
+      journalActivityRef.current = new Map();
+      sessionLinksRef.current = new Map();
+      sessionActivityRef.current = new Map();
       setLinksByPrUrl(new Map());
       setActivityByPrUrl(new Map());
       setSnapshot(undefined);
@@ -117,22 +125,51 @@ export function useWorkspacePrSessionLinks(
       | { ok: false; value: null }
     > =
       typeof ws.listWorkspaceSessionsPage === 'function'
-        ? Promise.resolve(ws.listWorkspaceSessionsPage({ pageSize: 100 }))
-            .then((page) =>
-              page && Array.isArray(page.sessions)
-                ? {
-                    ok: true as const,
-                    value: {
-                      sessions: page.sessions,
-                      complete:
-                        !page.nextCursor &&
-                        page.truncated !== true &&
-                        page.liveMergeFailed !== true,
-                    },
-                  }
-                : { ok: false as const, value: null },
-            )
-            .catch(() => ({ ok: false as const, value: null }))
+        ? (async () => {
+            const sessions: DaemonSessionSummary[] = [];
+            const seenCursors = new Set<string>();
+            let cursor: string | undefined;
+            let complete = true;
+            for (;;) {
+              let page;
+              try {
+                page = await ws.listWorkspaceSessionsPage({
+                  pageSize: 100,
+                  ...(cursor !== undefined ? { cursor } : {}),
+                });
+              } catch {
+                if (sessions.length === 0 && cursor === undefined) {
+                  return { ok: false as const, value: null };
+                }
+                return {
+                  ok: true as const,
+                  value: { sessions, complete: false },
+                };
+              }
+              if (!page || !Array.isArray(page.sessions)) {
+                if (sessions.length === 0 && cursor === undefined) {
+                  return { ok: false as const, value: null };
+                }
+                return {
+                  ok: true as const,
+                  value: { sessions, complete: false },
+                };
+              }
+              sessions.push(...page.sessions);
+              if (page.truncated === true || page.liveMergeFailed === true) {
+                complete = false;
+              }
+              const nextCursor = page.nextCursor;
+              if (!nextCursor) break;
+              if (seenCursors.has(nextCursor)) {
+                complete = false;
+                break;
+              }
+              seenCursors.add(nextCursor);
+              cursor = nextCursor;
+            }
+            return { ok: true as const, value: { sessions, complete } };
+          })()
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
               .then((sessions) =>
@@ -170,17 +207,22 @@ export function useWorkspacePrSessionLinks(
           });
         }
         const titles = sessionTitlesRef.current;
-        const fromLinks = prLinksRes?.links
-          ? indexPrSessionLinks(prLinksRes.links, titles)
-          : new Map<string, LinkedPrSession[]>();
-        const fromSessions = sessionsOk
-          ? indexPrLinksFromSessions(sessions)
-          : new Map<string, LinkedPrSession[]>();
-        const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
-        const preserveMissing = !sessionsOk || !sessionResult.value?.complete;
-        const finalLinks = preserveMissing
-          ? mergePrSessionLinkMaps(mergedLinks, linksRef.current)
-          : mergedLinks;
+        if (prLinksUsable) {
+          journalLinksRef.current = prLinksRes?.links
+            ? indexPrSessionLinks(prLinksRes.links, titles)
+            : new Map();
+          journalActivityRef.current = prLinksRes?.links
+            ? indexPrActivitiesFromLinks(prLinksRes.links)
+            : new Map();
+        }
+        if (sessionsOk) {
+          sessionLinksRef.current = indexPrLinksFromSessions(sessions);
+          sessionActivityRef.current = indexPrActivitiesFromSessions(sessions);
+        }
+        const finalLinks = mergePrSessionLinkMaps(
+          journalLinksRef.current,
+          sessionLinksRef.current,
+        );
         const retainedOptimistic: typeof optimisticBoundSessionsRef.current.entries =
           [];
         for (const entry of optimisticBoundSessionsRef.current.entries) {
@@ -200,23 +242,12 @@ export function useWorkspacePrSessionLinks(
           }
         }
         optimisticBoundSessionsRef.current.entries = retainedOptimistic;
-        linksRef.current = finalLinks;
         setLinksByPrUrl(finalLinks);
 
-        const activitiesFromLinks = prLinksRes?.links
-          ? indexPrActivitiesFromLinks(prLinksRes.links)
-          : new Map<string, DaemonSessionPrActivity>();
-        const activitiesFromSessions = sessionsOk
-          ? indexPrActivitiesFromSessions(sessions)
-          : new Map<string, DaemonSessionPrActivity>();
-        const mergedActivities = mergePrActivityMaps(
-          activitiesFromLinks,
-          activitiesFromSessions,
+        const finalActivities = mergePrActivityMaps(
+          journalActivityRef.current,
+          sessionActivityRef.current,
         );
-        const finalActivities = preserveMissing
-          ? mergePrActivityMaps(mergedActivities, activityRef.current)
-          : mergedActivities;
-        activityRef.current = finalActivities;
         setActivityByPrUrl(finalActivities);
       },
     );

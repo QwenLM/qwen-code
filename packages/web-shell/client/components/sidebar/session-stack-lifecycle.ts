@@ -96,19 +96,19 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 /**
  * A stack edge must come from a binding that is this session's own delivery
- * unit. A `review` binding is a PR the session merely reviewed, so letting it
- * define the edge would stack unrelated work. Active bindings outrank terminal
- * ones, matching every other PR summary surface.
+ * unit. Review and verification bindings belong to somebody else's PR, so
+ * letting them define the edge would stack unrelated work. Active bindings
+ * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review' && isActivePr(pr)) return pr;
+    if (isDelivery(pr) && isActivePr(pr)) return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review') return pr;
+    if (isDelivery(pr)) return pr;
   }
   return undefined;
 }
@@ -177,11 +177,11 @@ function matchingUpstreamPr(
   const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepoKey(pr.url) !== targetRepo) continue;
+    if (prRepoKey(pr) !== targetRepo) continue;
     return pr;
   }
   return undefined;
@@ -221,9 +221,9 @@ function dependencyPr(
   const deliveries = deliveryPrs(upstream);
   if (deliveries.length !== 1) return undefined;
   const pr = deliveries[0]!;
-  const repo = prRepoKey(pr.url);
+  const repo = prRepoKey(pr);
   if (!repo) return undefined;
-  if (deliveryPrs(target).some((other) => prRepoKey(other.url) !== repo)) {
+  if (deliveryPrs(target).some((other) => prRepoKey(other) !== repo)) {
     return undefined;
   }
   return pr;
@@ -243,7 +243,7 @@ function bindingForBranch(
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
@@ -262,12 +262,30 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     if (!pr.baseRefName?.trim()) continue;
-    if (!prRepoKey(pr.url)) return undefined;
+    if (!prRepoKey(pr)) return undefined;
     return pr;
   }
   return undefined;
+}
+
+function explicitEdgeHasGitEvidence(
+  targetPr: StackPrInfo,
+  upstreamPr: StackPrInfo,
+): boolean {
+  const targetRepo = prRepoKey(targetPr);
+  if (!targetRepo || targetRepo !== prRepoKey(upstreamPr)) return false;
+  const base = nonEmpty(targetPr.baseRefName);
+  const head = nonEmpty(upstreamPr.headRefName);
+  if (!base || !head) return false;
+  const shortBase = shortBranchName(base);
+  const shortHead = shortBranchName(head);
+  return (
+    !isTrunkBranch(shortBase) &&
+    !isTrunkBranch(shortHead) &&
+    shortBase === shortHead
+  );
 }
 
 function explicitPrDependency(
@@ -279,10 +297,7 @@ function explicitPrDependency(
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
   if (allDeclaring.length === 0) return undefined;
-  const primary = pickDeliveryPr(target);
-  const activeDeclaring = allDeclaring.filter(
-    (pr) => isActivePr(pr) && pr === primary,
-  );
+  const activeDeclaring = allDeclaring.filter(isActivePr);
   const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
   const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
@@ -343,7 +358,9 @@ function explicitPrDependency(
     return {
       ...matches[0],
       targetPr,
-      dependencyOnly: true,
+      ...(explicitEdgeHasGitEvidence(targetPr, matches[0]!.matchedPr)
+        ? {}
+        : { dependencyOnly: true }),
     };
   }
   return {
@@ -379,7 +396,7 @@ function resolveUpstreamEdge(
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
   const targetBase = targetPr?.baseRefName?.trim();
-  const targetRepo = targetPr ? prRepoKey(targetPr.url) : undefined;
+  const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = sessions.filter(
     (session) =>
       session.sessionId !== target.sessionId &&
@@ -387,10 +404,15 @@ function resolveUpstreamEdge(
   );
 
   const explicitPr = explicitPrDependency(candidates, target);
-  if (explicitPr === null) return undefined;
+  const suppressInferred = explicitPr === null;
   if (explicitPr) return explicitPr;
 
-  if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
+  if (
+    !suppressInferred &&
+    targetBase &&
+    !isTrunkBranch(shortBranchName(targetBase)) &&
+    targetRepo
+  ) {
     const shortBase = shortBranchName(targetBase);
     const byRef = candidates
       .map((session) => ({
@@ -405,22 +427,24 @@ function resolveUpstreamEdge(
     }
   }
 
-  const byBranch = candidates.filter((session) =>
-    branchBaseMatches(target, session),
-  );
-  if (byBranch.length > 0) {
-    const upstream = lowestId(byBranch);
-    // A Git edge names a branch, not a PR. Attach a binding only when its head
-    // actually names that branch; otherwise `upstreamPr` stays absent and the
-    // verdict degrades to `unknown` rather than borrowing the upstream's newest
-    // open PR, which may sit on unrelated work.
-    const base = baseBranch(target);
-    return {
-      upstream,
-      matchedPr: base
-        ? bindingForBranch(upstream, shortBranchName(base))
-        : undefined,
-    };
+  if (!suppressInferred) {
+    const byBranch = candidates.filter((session) =>
+      branchBaseMatches(target, session),
+    );
+    if (byBranch.length > 0) {
+      const upstream = lowestId(byBranch);
+      // A Git edge names a branch, not a PR. Attach a binding only when its head
+      // actually names that branch; otherwise `upstreamPr` stays absent and the
+      // verdict degrades to `unknown` rather than borrowing the upstream's newest
+      // open PR, which may sit on unrelated work.
+      const base = baseBranch(target);
+      return {
+        upstream,
+        matchedPr: base
+          ? bindingForBranch(upstream, shortBranchName(base))
+          : undefined,
+      };
+    }
   }
 
   const dependsOn = declaredDependencyIds(target);

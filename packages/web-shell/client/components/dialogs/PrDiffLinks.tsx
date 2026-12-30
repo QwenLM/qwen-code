@@ -118,12 +118,11 @@ function resolveLayer(
   const prBase = branchName(pr.baseRefName);
   const downHead = branchName(down.headRefName);
   const downBase = branchName(down.baseRefName);
-  const targetBranch = branchName(
-    target.worktree?.branch ?? target.branch?.name,
-  );
-  const targetBaseBranch = branchName(
-    target.worktree?.baseBranch ?? target.branch?.baseBranch,
-  );
+  const targetBranch =
+    branchName(target.worktree?.branch) ?? branchName(target.branch?.name);
+  const targetBaseBranch =
+    branchName(target.worktree?.baseBranch) ??
+    branchName(target.branch?.baseBranch);
   const exact =
     down.dependsOnPrs !== undefined || down.dependsOnPrsUpdatedAt !== undefined;
   let up: typeof down | undefined;
@@ -168,11 +167,6 @@ function resolveLayer(
     // bindings only on these copies, never the caller's session objects.
     for (const { bound, key } of bindings) {
       if (key) bound.url = key;
-    }
-    for (const session of deliveries) {
-      session.prs = session.prs?.filter((bound) =>
-        isActiveBinding(bound.state),
-      );
     }
     const upstreams = deriveSessionStacks(deliveries).get(
       target.sessionId,
@@ -358,12 +352,14 @@ export function PrDiffLinks({
       )
     : undefined;
   const compare = `https://${parsed.repoSlug}/compare/`;
-  const stale =
-    layer?.stale ||
-    (layer?.head &&
-      [pr.headSha, matchingDecision?.headSha, filesHead]
-        .map(fullSha)
-        .some((value) => value && value !== layer.head));
+  const stale = Boolean(
+    layer?.base &&
+      layer?.head &&
+      (layer.stale ||
+        [pr.headSha, matchingDecision?.headSha, filesHead]
+          .map(fullSha)
+          .some((value) => value && value !== layer.head)),
+  );
   const link = (href: string, label: string) => (
     <a
       className={styles.openGitHubLink}

@@ -718,6 +718,51 @@ describe('the edge binding drives the verdict', () => {
     expect(deriveStackLifecycle(sessions, target)?.blockedReasons).toEqual([]);
     expect(collectStackDownstream(sessions, upstream)).toEqual([]);
   });
+
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])(
+    'keeps a terminal delivery when a newer %o binding is active on a PR edge',
+    (tag) => {
+      const upstream = session('up', {
+        worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+        prs: [
+          pr(11, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+        prs: [
+          pr(21, {
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            state: 'merged',
+          }),
+          {
+            ...pr(22, {
+              headRefName: 'feat/down',
+              baseRefName: 'feat/up',
+            }),
+            ...tag,
+          },
+        ],
+      });
+
+      const lifecycle = deriveStackLifecycle([upstream, target], target)!;
+      expect(lifecycle.targetPr?.number).toBe(21);
+    },
+  );
 });
 
 describe('a Git edge never borrows an unrelated PR', () => {
@@ -799,9 +844,13 @@ describe('a Git edge never borrows an unrelated PR', () => {
     expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
   });
 
-  it('never attaches a PR the upstream only reviewed', () => {
-    // A `review` binding names somebody else's branch. Attaching it would drive
-    // the verdict and the rebase prompt from work this session never delivered.
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])('never attaches a PR the upstream did not deliver: %o', (tag) => {
+    // A review or verification binding names somebody else's branch. Attaching
+    // it would drive the verdict from work this session never delivered.
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
       prs: [
@@ -811,7 +860,7 @@ describe('a Git edge never borrows an unrelated PR', () => {
             baseRefName: 'main',
             activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
           }),
-          source: 'review' as const,
+          ...tag,
         },
       ],
     });
@@ -938,6 +987,13 @@ describe('shared PR repository parsing', () => {
     ['https://github.com/acme/widgets/pull/1', true],
     ['https://github.com/acme/widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1/commits', true],
+    ['HTTPS://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/2', false],
+    ['https://user@github.com/acme/widgets/pull/1', false],
+    ['https://github.com/acme/widgets/pull/1/checks/123', false],
+    ['https://github.com/acme/widgets/pull/2/checks', false],
+    ['https://user@github.com/acme/widgets/pull/1/checks', false],
     ['https://github.com/acme/widgets/pull/1/', true],
     ['http://github.com/Acme/Widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1?diff=split', true],
@@ -1105,6 +1161,212 @@ describe('explicit PR dependency', () => {
       ],
     });
     expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('keeps a declared session dependency after an explicit PR clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/decoy',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      dependsOnSessionIds: ['up'],
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/decoy',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, decoy, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.blockedReasons).toEqual([]);
+    expect(
+      deriveSessionStacks([upstream, decoy, target]).get('down')
+        ?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('drops branch-derived stack edges after an active PR clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('keeps Git stack evidence when an explicit dependency mirrors the base branch', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      baseCommit: OTHER_SHA,
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.dependencyOnly).toBeUndefined();
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeDefined();
+  });
+
+  it('uses an older open declaring PR instead of a branch decoy', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/decoy',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/decoy',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, decoy, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(lifecycle?.blockedReasons).toEqual([]);
+    expect(
+      deriveSessionStacks([upstream, decoy, target]).get('down')
+        ?.upstreamSessionIds,
+    ).toContain('up');
+  });
+
+  it('treats divergent terminal declarations as ambiguous without transferring blockers', () => {
+    const upA = session('up-a', {
+      prs: [
+        pr(11, {
+          source: 'create',
+          headRefName: 'feat/a',
+          baseRefName: 'main',
+          activity: {
+            observedAt: OBSERVED_AT,
+            headSha: EDGE_SHA,
+            checks: 'failing',
+          },
+        }),
+      ],
+    });
+    const upB = session('up-b', {
+      prs: [
+        pr(12, {
+          source: 'create',
+          headRefName: 'feat/b',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'old-1',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            { number: 11, url: 'https://github.com/acme/widgets/pull/11' },
+          ],
+        }),
+        pr(22, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'old-2',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            { number: 12, url: 'https://github.com/acme/widgets/pull/12' },
+          ],
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upA, upB, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up-a');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.blockedReasons).toEqual([]);
+  });
+
+  it('suppresses active multi-ref declarations', () => {
+    const upA = session('up-a', {
+      prs: [
+        pr(11, {
+          source: 'create',
+          headRefName: 'feat/a',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/a',
+          dependsOnPrs: [
+            { number: 11, url: 'https://github.com/acme/widgets/pull/11' },
+            { number: 12, url: 'https://github.com/acme/widgets/pull/12' },
+          ],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upA, target], target)).toBeUndefined();
   });
 
   it('falls back to branch evidence for an unmatched historical declaration', () => {

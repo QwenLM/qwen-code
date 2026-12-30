@@ -40,8 +40,11 @@ export function prBindingIdentity(pr: { number: number; url: string }) {
     return;
   }
   const pathname = parsed.pathname.replace(/\/+$/, '');
+  // Mirror canonicalDependencyBindingUrl's suffix rule (any `/…` tail or
+  // `.diff`/`.patch`) while keeping the stricter segment, number and credential
+  // guards for browser-safe link construction.
   const match =
-    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:(?:\/(?:files|commits))|\.(?:diff|patch))?$/i.exec(
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*|\.(?:diff|patch))?$/i.exec(
       pathname,
     );
   if (!match) return;
@@ -129,26 +132,63 @@ interface StackEdge {
   source: SessionStackRelationSource;
 }
 
+export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  const match =
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+      url.trim(),
+    );
+  if (!match || Number(match[2]) !== number) return url;
+  const parent = `${match[1]}/pull/${number}`;
+  const suffix = match[3] ?? '';
+  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+}
+
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
-export function prRepoKey(url: string): string | undefined {
+export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(stackDeliveryUrl(pr));
   } catch {
     return undefined;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
+  if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/i.exec(path);
-  if (!match) return undefined;
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
+      path,
+    );
+  if (!match || Number(match[3]) !== pr.number) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
 function isBranchName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function activeExplicitDeclaration(session: DaemonSessionSummary): {
+  active: boolean;
+  usable: boolean;
+  prs: DaemonSessionPrInfo[];
+} {
+  const prs = (session.prs ?? []).filter(
+    (pr) =>
+      isDelivery(pr) &&
+      (pr.state === undefined || pr.state === 'open') &&
+      (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
+  );
+  if (prs.length === 0) return { active: false, usable: false, prs: [] };
+  const usable = prs.every((pr) => {
+    const raw = pr.dependsOnPrs;
+    if (!Array.isArray(raw) || raw.length !== 1) return false;
+    const ref = raw[0];
+    return Boolean(
+      ref && typeof ref === 'object' && prBindingIdentity(ref) !== undefined,
+    );
+  });
+  return { active: true, usable, prs };
 }
 
 /**
@@ -194,10 +234,10 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const base = pr.baseRefName?.trim();
     if (!isBranchName(base)) continue;
-    const repo = prRepoKey(pr.url);
+    const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
   }
@@ -326,10 +366,10 @@ export function collectStackCandidates(
       );
     }
     for (const pr of session.prs ?? []) {
-      if (pr.source === 'review') continue;
+      if (!isDelivery(pr)) continue;
       const head = pr.headRefName?.trim();
       if (!isBranchName(head)) continue;
-      const repo = prRepoKey(pr.url);
+      const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
         headRefOwners,
@@ -360,28 +400,36 @@ export function collectStackCandidates(
   };
   for (const session of sessions) {
     const downstream = session.sessionId;
-    const prBase = latestPrBaseRef(session);
-    if (
-      prBase !== undefined &&
-      !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
-    ) {
-      for (const upstream of headRefOwners.get(
-        `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
-      ) ?? []) {
-        offer({ upstream, downstream, source: 'pr-branch' });
+    const declaration = activeExplicitDeclaration(session);
+    if (!declaration.active) {
+      const prBase = latestPrBaseRef(session);
+      if (
+        prBase !== undefined &&
+        !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
+      ) {
+        for (const upstream of headRefOwners.get(
+          `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
+        ) ?? []) {
+          offer({ upstream, downstream, source: 'pr-branch' });
+        }
+      }
+      const baseBranch = sessionBaseBranch(session);
+      // No trunk check here: the index above already refuses to own a trunk
+      // branch, so a trunk base can never find an upstream.
+      if (baseBranch !== undefined) {
+        for (const upstream of branchOwners.get(
+          `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
+        ) ?? []) {
+          offer({ upstream, downstream, source: 'worktree-branch' });
+        }
       }
     }
-    const baseBranch = sessionBaseBranch(session);
-    // No trunk check here: the index above already refuses to own a trunk
-    // branch, so a trunk base can never find an upstream.
-    if (baseBranch !== undefined) {
-      for (const upstream of branchOwners.get(
-        `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
-      ) ?? []) {
-        offer({ upstream, downstream, source: 'worktree-branch' });
-      }
-    }
-    for (const pr of session.prs ?? []) {
+    const declaringPrs = declaration.active
+      ? declaration.usable
+        ? declaration.prs
+        : []
+      : (session.prs ?? []);
+    for (const pr of declaringPrs) {
       if (
         !isDelivery(pr) ||
         !Array.isArray(pr.dependsOnPrs) ||

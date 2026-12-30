@@ -665,6 +665,167 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     });
   });
 
+  it('follows session page cursors and publishes the complete stack catalog', async () => {
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'sess-1',
+            workspaceCwd: '/repo',
+            displayName: 'Lower task',
+            prs: [],
+          },
+        ],
+        nextCursor: 'cursor-2',
+      })
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'sess-2',
+            workspaceCwd: '/repo',
+            displayName: 'Upper task',
+            prs: [],
+          },
+        ],
+      });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(1, {
+      pageSize: 100,
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(2, {
+      pageSize: 100,
+      cursor: 'cursor-2',
+    });
+    expect(
+      result.current.stackSessions?.map((session) => session.sessionId),
+    ).toEqual(['sess-1', 'sess-2']);
+  });
+
+  it('drops authoritative journal state when only an incomplete session page remains', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listPrLinks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [
+          {
+            url: prUrl,
+            sessionId: 'sess-1',
+            activity: {
+              observedAt: '2026-12-29T00:00:00.000Z',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+        partial: false,
+        bindingsPartial: false,
+      })
+      .mockResolvedValueOnce({
+        links: [],
+        partial: false,
+        bindingsPartial: false,
+      });
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [],
+      nextCursor: 'cursor-repeat',
+    });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'sess-1' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
+    expect(result.current.activityByPrUrl.get(prUrl)).toBeUndefined();
+  });
+
+  it('preserves journal-only link and activity state when a later journal scan fails', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listPrLinks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [
+          {
+            url: prUrl,
+            sessionId: 'sess-j',
+            activity: {
+              observedAt: '2026-12-29T00:00:00.000Z',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+        partial: false,
+        bindingsPartial: false,
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValue({ sessions: [] });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-j', label: 'sess-j' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-j', label: 'sess-j' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+  });
+
   it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
     daemonMocks.useWorkspace.mockReturnValue({
       client: {

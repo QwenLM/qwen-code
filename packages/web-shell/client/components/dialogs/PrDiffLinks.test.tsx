@@ -280,6 +280,7 @@ describe('PR layer diff', () => {
       'http://git.example.org:8443/o/r/pull/1',
       `${repo}/pull/1/files`,
       `${repo}/pull/1/commits`,
+      `${repo}/pull/1/checks`,
       `${repo}/pull/1/`,
     ]) {
       const legacyUp: DaemonSessionSummary = {
@@ -607,6 +608,24 @@ describe('PR layer diff', () => {
     ).toHaveLength(3);
     expect(
       detail(
+        [
+          parent,
+          {
+            ...target,
+            worktree: {
+              slug: 'b',
+              path: '/tmp/b',
+              branch: '',
+              baseBranch: '',
+              baseCommit: '',
+            },
+          },
+        ],
+        selected,
+      )?.querySelectorAll('a'),
+    ).toHaveLength(3);
+    expect(
+      detail(
         [parent, { ...target, branch: { name: 'other', baseBranch: 'lower' } }],
         selected,
       )?.querySelectorAll('a'),
@@ -627,6 +646,23 @@ describe('PR layer diff', () => {
     const view = detail([up, target]);
     expect(view?.textContent).toContain('may be stale');
     expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+  });
+
+  it('does not show a stale warning when there is no pinned comparison', () => {
+    const target = {
+      ...down,
+      baseCommit: 'c'.repeat(40),
+      prs: [
+        {
+          ...delivery,
+          activity: { observedAt: '2026-12-29T00:00:00Z' },
+        },
+      ],
+    };
+    const view = detail([up, target]);
+    expect(view?.textContent).toContain('Not enough evidence');
+    expect(view?.textContent).not.toContain('may be stale');
+    expect(view?.querySelectorAll('a')).toHaveLength(2);
   });
 
   it('marks a conflicting live head or creation base without repinning', () => {

@@ -180,7 +180,7 @@ it('rejects duplicate ids, paths in public metadata and unsafe timer delays', ()
   for (const malformed of [
     { ...job, id: 1 },
     { ...job, name: 1 },
-    { ...job, type: 'oss' },
+    { ...job, type: 'unknown' },
   ]) {
     const scheduler = new BackupScheduler([
       malformed as never,
