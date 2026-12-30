@@ -93,15 +93,23 @@ class QwenHostedHarnessShellEnvironmentTest {
     @Test
     void aSessionWithInstructionsNeverGoesToAnOlderHarness() {
         var sessions = mock(AgentStateStore.class);
-        var older = connector(sessions, List.of("shell-environment/1"));
-        assertThat(older.supportsHostInstructions()).isFalse();
+        var disabled = connector(sessions, List.of("input-attachments/1", "shell-environment/1"));
+        assertThat(disabled.supportsHostInstructions()).isFalse();
         assertThat(connector(sessions, List.of("host-instructions/1")).supportsHostInstructions()).isTrue();
 
+        // When host instructions are disabled, a plain Session skips the active-Turn read on an older Harness.
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        assertThat(disabled.serves(TENANT, SESSION_ID, null)).isTrue();
+        verify(sessions, never()).findActiveTurns(any(), any());
+
+        // Session-level instructions are refused cheaply even while the deployment switch is off.
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false, true)));
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false, true));
-        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        assertThat(disabled.serves(TENANT, SESSION_ID, null)).isFalse();
 
-        // The text of one Turn counts too: the Session itself never had any.
+        // When the feature is on, the text of one Turn counts too: the Session itself never had any.
+        var older = connector(sessions, List.of("shell-environment/1"), true);
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
         activeTurn(sessions);
@@ -163,7 +171,14 @@ class QwenHostedHarnessShellEnvironmentTest {
     }
 
     private static QwenHostedHarnessConnector connector(AgentStateStore sessions, List<String> features) {
-        var connector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
+        return connector(sessions, features, false);
+    }
+
+    private static QwenHostedHarnessConnector connector(AgentStateStore sessions, List<String> features,
+            boolean hostInstructionsEnabled) {
+        var props = properties();
+        props.setHostInstructionsEnabled(hostInstructionsEnabled);
+        var connector = new QwenHostedHarnessConnector(props, sessions, mock(JdbcWorkspaceExecutionStore.class));
         ReflectionTestUtils.setField(connector, "client", client(features));
         return connector;
     }

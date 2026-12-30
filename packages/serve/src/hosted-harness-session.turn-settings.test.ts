@@ -67,6 +67,11 @@ describe('Hosted Harness Turn settings', () => {
         },
         { timeout: settleTimeoutMs() },
       );
+    const gamma = {
+      ...request,
+      shellEnvironment: { PROJECT_ID: 'gamma' },
+      hostInstructionsRef: await published('GAMMA_RULES'),
+    };
     const beta = {
       ...request,
       shellEnvironment: { PROJECT_ID: 'beta' },
@@ -102,6 +107,9 @@ describe('Hosted Harness Turn settings', () => {
     await idle();
     for (const conflict of conflicts) await send(conflict).expect(409);
     await send(request).expect(202);
+    // A second Turn on the same live Session must replace the cached text.
+    await send({ ...gamma, promptId: randomUUID() }).expect(202);
+    await idle();
 
     await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
       .set('X-Qwen-Client-Id', clientId)
@@ -125,7 +133,7 @@ describe('Hosted Harness Turn settings', () => {
       path.join(state.root, `${SESSION_ID}.jsonl`),
       'utf8',
     );
-    expect(transcript).not.toMatch(/ALPHA_RULES|BETA_RULES/);
+    expect(transcript).not.toMatch(/ALPHA_RULES|BETA_RULES|GAMMA_RULES/);
     expect(
       state.model.mock.calls.map(([input]) => ({
         text: input.hostInstructions,
@@ -133,8 +141,14 @@ describe('Hosted Harness Turn settings', () => {
           .turnSettings,
       })),
     ).toEqual(
-      [request, beta, undefined].map((sent) => ({
-        text: sent && (sent === request ? 'ALPHA_RULES' : 'BETA_RULES'),
+      [request, gamma, beta, undefined].map((sent) => ({
+        text:
+          sent &&
+          (sent === request
+            ? 'ALPHA_RULES'
+            : sent === gamma
+              ? 'GAMMA_RULES'
+              : 'BETA_RULES'),
         shellEnvironment: sent?.shellEnvironment,
         hostInstructionsRef: sent?.hostInstructionsRef,
       })),

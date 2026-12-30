@@ -49,16 +49,26 @@ export async function readHostedTurnSettings(
   const rawRef = accepted.payload['admissionRef'];
   if (rawRef === undefined) return {};
   const ref = assertManagedSessionDurableRef(rawRef, 'Turn settings admission');
-  const admission = JSON.parse(
-    (await session.resources.read(ref)).toString('utf8'),
-  ) as Record<string, unknown> | null;
   if (
     ref.kind !== 'managed-admission' ||
     ref.schemaVersion !== 1 ||
-    admission?.['promptId'] !== promptId
+    ref.byteLength > 64 * 1024
   )
     throw new Error('Invalid Hosted Turn settings admission.');
-  return parseHostedTurnSettings(admission);
+  const admission: unknown = JSON.parse(
+    (await session.resources.read(ref)).toString('utf8'),
+  );
+  if (!admission || typeof admission !== 'object' || Array.isArray(admission))
+    throw new Error('Invalid Hosted Turn settings admission.');
+  const fields = admission as Record<string, unknown>;
+  if (
+    fields['shellEnvironment'] === undefined &&
+    fields['hostInstructionsRef'] === undefined
+  )
+    return {};
+  if (fields['promptId'] !== promptId)
+    throw new Error('Hosted Turn settings belong to another input.');
+  return parseHostedTurnSettings(fields);
 }
 
 /** Reads a Turn's host instructions; keeps the last text, which rarely changes. */

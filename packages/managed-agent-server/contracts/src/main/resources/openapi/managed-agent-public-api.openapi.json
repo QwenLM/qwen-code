@@ -9960,7 +9960,8 @@
       "HostInstructions": {
         "type": "string",
         "maxLength": 65536,
-        "description": "Additional instructions that the host supplies for the main conversation. At most 65,536 UTF-8 bytes of well-formed Unicode without NUL; a longer text is refused, never truncated. Plain host context, not credentials: the model can repeat it, and callers with read access to the Session can read it."
+        "x-qwen-max-utf8-bytes": 65536,
+        "description": "Additional instructions that the host supplies for the main conversation. At most 65,536 UTF-8 bytes of well-formed Unicode without NUL (maxLength is the ASCII/code-point ceiling; multi-byte UTF-8 sequences count toward the 65,536-byte limit and over-limit payloads return 413 instructions_too_large, never truncated). Plain host context, not credentials: the model can repeat it, and callers with read access to the Session can read it."
       },
       "PublicHostInstructions": {
         "type": "object",

@@ -167,5 +167,39 @@ describe('HTTP Managed Session store Turn settings', () => {
     } finally {
       await dropped.stores.stopLocal();
     }
+    const downgraded = await openStores(both, environment, {
+      shellEnvironment: true,
+    });
+    try {
+      await expect(downgraded.stores.turnSettings('loop:1')).resolves.toEqual({
+        shellEnvironment: environment,
+      });
+      expect(downgraded.queries).toEqual([
+        {
+          route: ENVIRONMENT_ONLY,
+          body: {
+            workspaceId: SESSION_KEY.workspaceId,
+            writerId: 'harness-a',
+            writerGeneration: 1,
+            inputId: 'loop:1',
+          },
+        },
+      ]);
+    } finally {
+      await downgraded.stores.stopLocal();
+    }
+    const droppedLegacy = await openStores(
+      { shellEnvironment: true },
+      environment,
+      {},
+    );
+    try {
+      await expect(
+        droppedLegacy.stores.turnSettings('loop:1'),
+      ).resolves.toEqual({});
+      expect(droppedLegacy.queries).toHaveLength(0);
+    } finally {
+      await droppedLegacy.stores.stopLocal();
+    }
   });
 });

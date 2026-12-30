@@ -2573,8 +2573,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 }
             }
         }
+        if (session.hostInstructions() && !supportsHostInstructions()) {
+            throw new IllegalStateException("Hosted host instructions are unavailable");
+        }
         boolean checkEnvironment = !supportsShellEnvironment() && session.workspace() != null;
-        boolean checkInstructions = !supportsHostInstructions();
+        boolean checkInstructions = settings.isHostInstructionsEnabled() && !supportsHostInstructions();
         if (checkEnvironment || checkInstructions) {
             if (activeTurn == null && !attachmentsRefusable) {
                 activeTurn = activeTurn(session);

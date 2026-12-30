@@ -64,6 +64,13 @@ public class SessionHostInstructionsService {
 
     /** The parent's resource that a launch record names, or null. */
     static String resourceId(JsonNode ref) {
-        return ref == null ? null : ref.required("resourceId").asText();
+        if (ref == null) {
+            return null;
+        }
+        JsonNode id = ref.get("resourceId");
+        if (id == null || !id.isTextual() || id.textValue().isBlank()) {
+            throw new ManagedAgentException(400, "invalid_request", "Invalid host instructions reference.");
+        }
+        return id.textValue();
     }
 }
