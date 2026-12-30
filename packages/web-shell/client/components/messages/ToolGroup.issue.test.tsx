@@ -128,6 +128,26 @@ it('keeps non-shell timeouts separate from failures on expansion', () => {
   expect(header.textContent).toContain('1 failed · 1 timed out');
 });
 
+it('counts a failed agent without offering a jump to its card', () => {
+  expect(mount({ toolName: 'task' }, { status: 'completed' })).toBeUndefined();
+  expect(div.querySelector('button')?.textContent).toContain('1 failed');
+});
+
+it('skips a failed agent and focuses the next failed read', () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+    frames.push(cb),
+  );
+  const action = mount({ toolName: 'Agent' }, { toolName: 'read_file' })!;
+  act(() => action.click());
+  const read = div.querySelector<HTMLElement>(
+    '[data-transcript-tool-call-id="id:1"]',
+  )!;
+  read.scrollIntoView = vi.fn();
+  frames.forEach((cb) => cb(0));
+  expect(read.contains(document.activeElement)).toBe(true);
+});
+
 it('leaves single MCP failures to their own summary', () => {
   expect(mount({ toolName: 'mcp__browser__click' })).toBeUndefined();
 });

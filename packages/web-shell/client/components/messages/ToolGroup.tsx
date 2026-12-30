@@ -1289,7 +1289,15 @@ function formatOutcomeSummary(
         { count: outcomes.failed - timedOut },
       ),
     );
-  if (timedOut) parts.push(t('toolGroup.issue.timeout', { count: timedOut }));
+  if (timedOut)
+    parts.push(
+      t(
+        outcomes.separateShellFailures
+          ? 'toolGroup.summary.nonShellTimeout'
+          : 'toolGroup.issue.timeout',
+        { count: timedOut },
+      ),
+    );
   if (outcomes.cancelled)
     parts.push(
       t('runningCommands.history.cancelled', { count: outcomes.cancelled }),

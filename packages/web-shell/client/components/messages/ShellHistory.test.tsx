@@ -386,33 +386,44 @@ it('owns shell timeouts without duplicating the group action', () => {
   expect(div.textContent).not.toContain('Go to first issue');
 });
 
-it('keeps command and non-command timeouts in separate summaries', () => {
-  const div = mount(
-    <I18nProvider language="en">
-      <ToolGroup
-        tools={[
-          shell('a', 'test', {
-            rawOutput: { ...result, outcome: 'timed_out' },
-          }),
-          shell('b'),
-          {
-            callId: 'c',
-            toolName: 'read_file',
-            status: 'failed',
-            rawOutput: { outcome: 'timed_out' },
-          },
-          { callId: 'd', toolName: 'read_file', status: 'failed' },
-        ]}
-      />
-    </I18nProvider>,
-  );
-  const header = div.querySelector('button')!;
-  act(() => header.click());
-  expect(header.textContent).toContain('Non-shell: 1 failed · 1 timed out');
-  expect(
-    div.querySelector('[aria-label*="first failed command"]')?.textContent,
-  ).toBe('1 timed out');
-});
+it.each([false, true])(
+  'separates timeouts with an additional failure: %s',
+  (withFailure) => {
+    const div = mount(
+      <I18nProvider language="en">
+        <ToolGroup
+          tools={[
+            shell('a', 'test', {
+              rawOutput: { ...result, outcome: 'timed_out' },
+            }),
+            shell('b'),
+            {
+              callId: 'c',
+              toolName: 'read_file',
+              status: 'failed',
+              rawOutput: { outcome: 'timed_out' },
+            },
+            {
+              callId: 'd',
+              toolName: 'read_file',
+              status: withFailure ? 'failed' : 'completed',
+            },
+          ]}
+        />
+      </I18nProvider>,
+    );
+    const header = div.querySelector('button')!;
+    const expected = withFailure
+      ? 'Non-shell: 1 failed · Non-shell: 1 timed out'
+      : 'Non-shell: 1 timed out';
+    expect(header.textContent).toContain(expected);
+    act(() => header.click());
+    expect(header.textContent).toContain(expected);
+    expect(
+      div.querySelector('[aria-label*="first failed command"]')?.textContent,
+    ).toBe('1 timed out');
+  },
+);
 
 it('pauses list follow before revealing the first failure', () => {
   const tools = [
@@ -576,44 +587,51 @@ it.each([
   ).toEqual(expected);
 });
 
-it('keeps the failure jump button neutral at rest and underlines only on hover or focus-visible', () => {
-  const dir = dirname(fileURLToPath(import.meta.url));
-  const root = postcss.parse(
-    readFileSync(resolve(dir, 'ShellHistory.module.css'), 'utf8'),
-  );
-  const destructiveDecls: string[] = [];
-  const baseFailureDecls = new Map<string, string>();
-  const interactiveFailureSelectors = new Map<string, Map<string, string>>();
+it.each([
+  ['ShellHistory', '.failure'],
+  ['ToolIssue', '.action'],
+])(
+  'keeps the %s jump button neutral at rest and underlines only on hover or focus-visible',
+  (moduleName, selector) => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const root = postcss.parse(
+      readFileSync(resolve(dir, `${moduleName}.module.css`), 'utf8'),
+    );
+    const interactive = [`${selector}:hover`, `${selector}:focus-visible`];
+    const destructiveDecls: string[] = [];
+    const baseFailureDecls = new Map<string, string>();
+    const interactiveFailureSelectors = new Map<string, Map<string, string>>();
 
-  root.walkRules((rule) => {
-    const selectors = rule.selector.split(',').map((s) => s.trim());
-    rule.walkDecls((decl) => {
-      if (decl.value.includes('--destructive')) {
-        destructiveDecls.push(
-          `${rule.selector} { ${decl.prop}: ${decl.value} }`,
-        );
-      }
-      if (selectors.includes('.failure')) {
-        baseFailureDecls.set(decl.prop, decl.value.trim());
-      }
-      for (const target of ['.failure:hover', '.failure:focus-visible']) {
-        if (selectors.includes(target)) {
-          const map =
-            interactiveFailureSelectors.get(target) ??
-            new Map<string, string>();
-          map.set(decl.prop, decl.value.trim());
-          interactiveFailureSelectors.set(target, map);
+    root.walkRules((rule) => {
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      rule.walkDecls((decl) => {
+        if (decl.value.includes('--destructive')) {
+          destructiveDecls.push(
+            `${rule.selector} { ${decl.prop}: ${decl.value} }`,
+          );
         }
-      }
+        if (selectors.includes(selector)) {
+          baseFailureDecls.set(decl.prop, decl.value.trim());
+        }
+        for (const target of interactive) {
+          if (selectors.includes(target)) {
+            const map =
+              interactiveFailureSelectors.get(target) ??
+              new Map<string, string>();
+            map.set(decl.prop, decl.value.trim());
+            interactiveFailureSelectors.set(target, map);
+          }
+        }
+      });
     });
-  });
 
-  expect(destructiveDecls).toEqual([]);
-  expect(baseFailureDecls.get('color')).toBe('var(--muted-foreground)');
-  expect(baseFailureDecls.get('text-decoration')).toBe('none');
-  for (const target of ['.failure:hover', '.failure:focus-visible']) {
-    const decls = interactiveFailureSelectors.get(target);
-    expect(decls?.get('color')).toBe('var(--foreground)');
-    expect(decls?.get('text-decoration')).toBe('underline');
-  }
-});
+    expect(destructiveDecls).toEqual([]);
+    expect(baseFailureDecls.get('color')).toBe('var(--muted-foreground)');
+    expect(baseFailureDecls.get('text-decoration')).toBe('none');
+    for (const target of interactive) {
+      const decls = interactiveFailureSelectors.get(target);
+      expect(decls?.get('color')).toBe('var(--foreground)');
+      expect(decls?.get('text-decoration')).toBe('underline');
+    }
+  },
+);

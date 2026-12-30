@@ -5571,6 +5571,8 @@ ${v?.facts ?? ''}`,
   'toolGroup.summary': actionCount('ツール', '実行 '),
   'toolGroup.issue.first': '最初の問題に移動',
   'toolGroup.issue.timeout': (v) => `タイムアウト ${v?.count} 件`,
+  'toolGroup.summary.nonShellTimeout': (v) =>
+    `シェル以外のタイムアウト: ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `シェル以外の失敗: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
     `${v?.text}（${v?.prefix ?? ''}${v?.count} ファイルで成功）`,

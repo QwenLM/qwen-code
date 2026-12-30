@@ -5694,6 +5694,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : ({
         'toolGroup.issue.first': 'Go to first issue',
         'toolGroup.issue.timeout': (v) => `${v?.count} timed out`,
+        'toolGroup.summary.nonShellTimeout': (v) =>
+          `Non-shell: ${v?.count} timed out`,
         'toolGroup.summary.nonShellFailed': (v) =>
           `Non-shell: ${v?.count} failed`,
         'toolGroup.summary.successfulFiles': (v) =>
