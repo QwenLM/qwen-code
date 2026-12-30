@@ -26,6 +26,8 @@ export default {
     'Der Automatikmodus konnte mehrere Aktionen in Folge nicht klassifizieren. Bitte prüfen Sie diese Aktion manuell.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'Der Automatikmodus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen. Um ohne Klassifikator fortzufahren, empfehlen wir den Wechsel in den Standardmodus.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'Der Automatikmodus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen.',
   'Media upload failed. No video generation request was sent.':
     'Medien-Upload fehlgeschlagen. Es wurde keine Anfrage zur Videogenerierung gesendet.',
   'Video submission timed out.':
@@ -819,6 +821,9 @@ export default {
     'In diesem Arbeitsbereich sind keine Erweiterungen aktiv. Verwenden Sie --all, um alle installierten Versionen anzuzeigen.',
   'Removes unreferenced versioned extensions.':
     'Entfernt nicht referenzierte versionierte Erweiterungen.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Prüft den Mod in einer lokalen Erweiterung und listet auf, was in Qwen Code läuft.',
+  'The directory of the extension.': 'Das Verzeichnis der Erweiterung.',
   'Show what would be pruned without modifying disk or store state.':
     'Zeigt an, was bereinigt würde, ohne Datenträger oder Store-Zustand zu ändern.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

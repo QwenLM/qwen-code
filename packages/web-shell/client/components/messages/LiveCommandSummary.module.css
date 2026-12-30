@@ -58,8 +58,24 @@
   justify-self: end;
 }
 
-.row[data-waiting] .command {
+.row[data-waiting] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  max-width: 24em;
+}
+
+.track {
   grid-area: 2 / 1;
+  align-self: center;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
 }
 
 @container (max-width: 34em) {

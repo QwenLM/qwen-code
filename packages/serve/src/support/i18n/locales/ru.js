@@ -36,6 +36,8 @@ export default {
     'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную.',
   'Media upload failed. No video generation request was sent.':
     'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
   'Video submission timed out.':
@@ -842,6 +844,9 @@ export default {
     'В этом рабочем пространстве нет активных расширений. Используйте --all, чтобы показать все установленные версии.',
   'Removes unreferenced versioned extensions.':
     'Удаляет неиспользуемые версионированные расширения без ссылок.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Проверяет мод в локальном расширении и показывает, что работает в Qwen Code.',
+  'The directory of the extension.': 'Каталог расширения.',
   'Show what would be pruned without modifying disk or store state.':
     'Показать, что будет удалено, без изменения диска и состояния хранилища.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

@@ -42,6 +42,8 @@ export default {
     'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا.',
   'Media upload failed. No video generation request was sent.':
     'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
   'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
@@ -1257,6 +1259,9 @@ export default {
     'لا توجد إضافات مفعّلة في مساحة العمل هذه. استخدم --all لعرض جميع الإصدارات المثبتة.',
   'Removes unreferenced versioned extensions.':
     'يزيل الإضافات متعددة الإصدارات غير المرجعية.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'يفحص الـ Mod في إضافة محلية ويعرض ما يعمل منه في Qwen Code.',
+  'The directory of the extension.': 'مجلد الإضافة.',
   'Show what would be pruned without modifying disk or store state.':
     'عرض ما سيتم تنظيفه دون تعديل القرص أو حالة المخزن.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
