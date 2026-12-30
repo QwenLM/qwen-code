@@ -3083,8 +3083,12 @@ export const ZH: Messages = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢复默认',
   'sidebar.recentSessions': '最近',
-  'sidebar.continueWork': '继续工作',
-  'sidebar.recentActivity': '最近活动',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.continueWork': '继续工作',
+        'sidebar.recentActivity': '最近活动',
+      }),
   'sidebar.standalonePinUnavailable': '暂不支持置顶无工作区会话。',
   'sidebar.workspaceSelectLabel': '工作区',
   'sidebar.noWorkspace': '无工作区',

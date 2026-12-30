@@ -752,10 +752,22 @@ export class SessionCatalogStore {
             `${workspaceCwd}\0${sessionId}`,
           )
         : this.archivedSessionIds.delete(sessionId);
-      if (workspaceCwd) {
+      const cachedArchived =
+        workspaceCwd !== undefined &&
+        [...this.entries.values()].some(
+          (entry) =>
+            entry.query.workspaceCwd === workspaceCwd &&
+            entry.snapshot.page?.sessions.some(
+              (session) =>
+                session.workspaceCwd === workspaceCwd &&
+                session.sessionId === sessionId &&
+                session.isArchived === true,
+            ),
+        );
+      if (cachedArchived && workspaceCwd) {
         this.patchSession(workspaceCwd, sessionId, { isArchived: false });
       }
-      changed = removed || changed;
+      changed = removed || cachedArchived || changed;
     }
     if (changed) this.notifySessionVisibilityChanged(workspaceCwd);
   }

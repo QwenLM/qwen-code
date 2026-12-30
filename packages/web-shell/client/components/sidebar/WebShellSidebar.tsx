@@ -5834,11 +5834,24 @@ export function WebShellSidebar({
             );
             if (itemError) {
               onError(new Error(itemError.error), t('sidebar.unarchiveFailed'));
+            } else if (result.notFound?.includes(sessionId)) {
+              onError(
+                new Error(t('sidebar.unarchiveFailed')),
+                t('sidebar.unarchiveFailed'),
+              );
+              removeArchivedExtraSessions(scope.cwd, [sessionId]);
             } else {
               succeeded = true;
             }
           } else if (scope.kind === 'primary') {
             succeeded = await unarchiveSession(sessionId);
+            if (!succeeded) {
+              onError(
+                new Error(t('sidebar.unarchiveFailed')),
+                t('sidebar.unarchiveFailed'),
+              );
+              removeArchivedExtraSessions(scope.cwd, [sessionId]);
+            }
           } else {
             return;
           }

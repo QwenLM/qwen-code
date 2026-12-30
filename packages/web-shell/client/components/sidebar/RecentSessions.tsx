@@ -1354,11 +1354,17 @@ export function RecentSessions({
     value: string;
     element: HTMLElement;
   } | null>(null);
+  const focusMovedRef = useRef(false);
   const previousHasVisitsRef = useRef(hasRenderableVisits);
   useLayoutEffect(() => {
     const previous = previousHasVisitsRef.current;
     previousHasVisitsRef.current = hasRenderableVisits;
     if (previous === hasRenderableVisits) return;
+    if (focusMovedRef.current) {
+      focusMovedRef.current = false;
+      focusedControlRef.current = null;
+      return;
+    }
     const focused = focusedControlRef.current;
     if (!focused) return;
     const section = sectionRef.current;
@@ -1408,6 +1414,7 @@ export function RecentSessions({
       onFocus={(event) => {
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
+        focusMovedRef.current = false;
         const key = target.dataset.focusKey;
         if (key) {
           focusedControlRef.current = {
@@ -1424,6 +1431,12 @@ export function RecentSessions({
         focusedControlRef.current = title
           ? { kind: 'title', value: title, element: target }
           : null;
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+          focusMovedRef.current = true;
+        }
       }}
     >
       <div className={styles.projectsHeader} data-has-actions="true">

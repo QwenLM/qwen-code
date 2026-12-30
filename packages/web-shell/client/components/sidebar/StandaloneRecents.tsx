@@ -455,21 +455,25 @@ export function StandaloneRecents({
         pageSize: PAGE_SIZE,
       });
       if (loadGenerationRef.current !== generation) return;
-      if (archiveState === 'active') {
-        for (const session of page.sessions) {
-          if (
-            catalogStore.getSessionArchivedRevision(session.sessionId) <=
-            archiveRevisionAtStart
-          ) {
-            catalogStore.unmarkSessionsArchived([session.sessionId]);
-          }
-        }
-      }
-      const appended = withoutChildren(page.sessions);
+      const pageSessions =
+        archiveState === 'active'
+          ? page.sessions.filter((session) => {
+              const markRevision = catalogStore.getSessionArchivedRevision(
+                session.sessionId,
+              );
+              if (markRevision === 0) return true;
+              if (markRevision <= archiveRevisionAtStart) {
+                catalogStore.unmarkSessionsArchived([session.sessionId]);
+                return true;
+              }
+              return false;
+            })
+          : page.sessions;
+      const appended = withoutChildren(pageSessions);
       rememberSessionDisplayNames(workspace.client, appended);
       rawSessionsRef.current = appendUnique(
         rawSessionsRef.current,
-        page.sessions,
+        pageSessions,
       );
       syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) => appendUnique(current, appended));
