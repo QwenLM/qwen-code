@@ -15,6 +15,7 @@ import { getTranslator, I18nProvider, WEB_SHELL_LANGUAGES } from '../../i18n';
 import * as hubMessages from './channels-hub-messages';
 import * as hubMessagesStub from './channels-hub-messages.transcript-stub';
 import type { ChannelsHubTab } from './ChannelsHubPage';
+import { ChannelSessionNavigation } from './ChannelSessionNavigation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -64,7 +65,9 @@ vi.mock('./ChannelEventsPage', () => ({
         data-embedded={String(props['embedded'])}
         data-workspace={String(props['workspaceCwd'] ?? '')}
         data-channel={String(props['initialChannel'] ?? '')}
-      />
+      >
+        <button data-testid="events-focus">Focus</button>
+      </div>
     );
   },
 }));
@@ -111,6 +114,99 @@ describe('ChannelsHubPage', () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it.each(['settings', 'logs'] as const)(
+    'blocks a removed explicit workspace on %s even outside session returns',
+    (tab) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelSessionNavigation.Provider
+              value={{ workspaces: ['/primary'], open: vi.fn() }}
+            >
+              <StatefulHub initialTab={tab} initialWorkspaceCwd="/removed" />
+            </ChannelSessionNavigation.Provider>
+          </I18nProvider>,
+        );
+      });
+      expect(container.textContent).toContain(
+        'Workspace unavailable or untrusted',
+      );
+      expect(eventsPropsHistory).toHaveLength(0);
+      expect(managerPropsHistory).toHaveLength(0);
+      const choose = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === '/primary',
+      );
+      act(() => choose!.click());
+      const history = tab === 'logs' ? eventsPropsHistory : managerPropsHistory;
+      expect(history.at(-1)?.['workspaceCwd']).toBe('/primary');
+      expect(history.at(-1)?.['initialChannel']).toBeUndefined();
+    },
+  );
+
+  it('opens a session return directly in the specified journal and channel', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <StatefulHub
+            initialTab="logs"
+            initialWorkspaceCwd="/repo-b"
+            initialChannel="bot"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsPropsHistory[0]).toMatchObject({
+      workspaceCwd: '/repo-b',
+      initialChannel: 'bot',
+    });
+    expect(managerPropsHistory).toHaveLength(0);
+  });
+
+  it('keeps a switched journal scoped when registration disappears and returns', () => {
+    function render(workspaces: string[]) {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelSessionNavigation.Provider
+              value={{ workspaces, open: vi.fn() }}
+            >
+              <StatefulHub
+                initialTab="logs"
+                initialWorkspaceCwd="/a"
+                initialChannel="bot"
+              />
+            </ChannelSessionNavigation.Provider>
+          </I18nProvider>,
+        );
+      });
+    }
+    render(['/a', '/b']);
+    const changeChannel = eventsPropsHistory[0]['onChannelChange'] as (
+      channel: string | undefined,
+    ) => void;
+    for (const channel of ['other', undefined]) {
+      act(() => changeChannel(channel));
+      render(['/b']);
+      render(['/a', '/b']);
+      expect(eventsPropsHistory.at(-1)).toMatchObject({
+        workspaceCwd: '/a',
+        initialChannel: channel,
+      });
+    }
+    act(() => changeChannel('bot'));
+    const select = eventsPropsHistory[0]['onWorkspaceCwdChange'] as (
+      cwd: string,
+    ) => void;
+    act(() => select('/b'));
+    render(['/a']);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    render(['/a', '/b']);
+    expect(eventsPropsHistory.at(-1)).toMatchObject({
+      workspaceCwd: '/b',
+      initialChannel: undefined,
+    });
   });
 
   it('renders Configuration by default without mounting Activity logs', () => {
@@ -227,12 +323,41 @@ describe('ChannelsHubPage', () => {
     expect(container.querySelector('button[aria-label="Back"]')).toBeNull();
   });
 
+  it('moves focus to the selected tab when the workspace becomes blocked', () => {
+    const render = (workspaces: string[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelSessionNavigation.Provider
+              value={{ workspaces, open: vi.fn() }}
+            >
+              <StatefulHub initialTab="logs" initialWorkspaceCwd="/a" />
+            </ChannelSessionNavigation.Provider>
+          </I18nProvider>,
+        );
+      });
+    render(['/a']);
+    const focusButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="events-focus"]',
+    );
+    expect(focusButton).not.toBeNull();
+    focusButton!.focus();
+    expect(document.activeElement).toBe(focusButton);
+    render([]);
+    expect(document.activeElement).toBe(
+      container.querySelector('[role="tab"][aria-selected="true"]'),
+    );
+  });
+
   it('provides localized labels for all ChannelsHub keys across every supported language', () => {
     const staticKeys = [
       'channels.tabs.sections',
       'channels.tabs.settings',
       'channels.tabs.logs',
       'channels.action.viewLogs',
+      'channels.session.recent',
+      'channels.session.logs',
+      'channels.workspace.noneAvailable',
     ] as const;
 
     for (const lang of WEB_SHELL_LANGUAGES) {

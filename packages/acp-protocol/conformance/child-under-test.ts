@@ -5,6 +5,7 @@
  */
 
 import type { MethodName } from '../src/child/contract.js';
+import type { MemoryImportPlanResult } from '../src/child/families/memory.js';
 import type {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
@@ -35,6 +36,9 @@ export interface Actions {
   giveTitle: { title: string };
   /** The same for a request for an agent definition. */
   giveAgent: { name: string; description: string; systemPrompt: string };
+  /** The same for a request for a plan of an import into the memory. */
+  giveImportPlan: MemoryImportPlanResult;
+  useSkill: { name: string };
   /** In the background, the tool call ends while the agent still runs. */
   startAgent: { description: string; prompt: string; background: boolean };
   /** Only for a child where a session has no team until it makes one. */
