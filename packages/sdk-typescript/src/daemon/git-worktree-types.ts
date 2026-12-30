@@ -16,6 +16,34 @@ export type {
   DaemonGitWorktreeTerminalPrState,
 };
 
+/** Response from previewing artifact release for one worktree. */
+export interface DaemonGitWorktreeArtifactReleasePreviewResult {
+  v: 1;
+  path: string;
+  planId: string;
+  releasableBytes: number;
+  paths: string[];
+  skipped: Array<{ path: string; reason: string }>;
+  blocked: boolean;
+  blockReason?: string;
+  beforeBytes: number;
+  afterBytes: number;
+}
+
+/** Response from executing artifact release for one worktree. */
+export interface DaemonGitWorktreeArtifactReleaseResult {
+  v: 1;
+  path: string;
+  planId: string;
+  releasableBytes: number;
+  paths: string[];
+  skipped: Array<{ path: string; reason: string }>;
+  blocked: boolean;
+  blockReason?: string;
+  beforeBytes: number;
+  afterBytes: number;
+  releasedBytes: number;
+}
 /** One worktree of the workspace's repository. */
 export interface DaemonGitWorktree extends DaemonGitWorktreeArtifacts {
   /** Absolute path as git records it. */

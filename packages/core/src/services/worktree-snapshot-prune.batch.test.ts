@@ -8,6 +8,7 @@ import fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanupRemovedSessionFiles } from './session-delete-cleanup.js';
 import {
   buildWorktreeSnapshotDirIndex,
   removeWorktreeSidecarsAndSnapshots,
@@ -187,6 +188,89 @@ describe('worktree-snapshot-prune batch indexing and async cleanup', () => {
     expect(warnings[0]).toContain('worktree sidecar not removed');
     expect(warnings[0]).toContain('permission denied');
     await expect(fs.lstat(archivedSidecar)).rejects.toThrow();
+  });
+
+  it('prunes snapshots after unlocking even if artifact release fails', async () => {
+    const sessionId = 'deferred';
+    const snap = await writeSnapshotPair(activeDir, sessionId, '303.1');
+    await fs.writeFile(
+      path.join(activeDir, `${sessionId}.worktree.json`),
+      '{}',
+    );
+    const failure = new Error('artifact release failed');
+    await expect(
+      cleanupRemovedSessionFiles(
+        {
+          sessionId,
+          chatsDirs: { active: activeDir, archived: archivedDir },
+          projectDir: tmpDir,
+          runtimeBaseDir: tmpDir,
+          warn: vi.fn(),
+        },
+        {
+          commitTranscripts: async () => true,
+          releaseArtifacts: async () => {
+            for (const dir of [activeDir, archivedDir]) {
+              const lock = path.join(dir, `${sessionId}.pr.json.lock`);
+              expect(fsSync.existsSync(lock)).toBe(false);
+            }
+            expect(fsSync.existsSync(snap.tarPath)).toBe(true);
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(fsSync.existsSync(snap.tarPath)).toBe(false);
+    expect(fsSync.existsSync(snap.metaPath)).toBe(false);
+  });
+
+  it('keeps the fresh scan when a second sidecar in the same directory is absent', async () => {
+    const file = path.join(activeDir, 'late.worktree.json');
+    await fs.writeFile(file, '{}');
+    const index = await buildWorktreeSnapshotDirIndex([activeDir]);
+    const snap = await writeSnapshotPair(activeDir, 'late', '304.1');
+
+    await removeWorktreeSidecarsAndSnapshots(
+      [file, path.join(activeDir, 'missing.worktree.json')],
+      'late',
+      vi.fn(),
+      index,
+    );
+
+    expect(fsSync.existsSync(snap.tarPath)).toBe(false);
+    expect(fsSync.existsSync(snap.metaPath)).toBe(false);
+  });
+
+  it('finishes pruning the first directory before moving to the next sidecar', async () => {
+    const first = path.join(activeDir, 'move.worktree.json');
+    const second = path.join(archivedDir, 'move.worktree.json');
+    await fs.writeFile(first, '{}');
+    await fs.writeFile(second, '{}');
+    const snap = await writeSnapshotPair(activeDir, 'move', '305.1');
+    const lost = new Error('writer ownership lost');
+    const lstat = fs.lstat;
+    let owned = true;
+    vi.spyOn(fs, 'lstat').mockImplementation((target, options) => {
+      if (target === second) owned = false;
+      return lstat(target, options);
+    });
+
+    await expect(
+      removeWorktreeSidecarsAndSnapshots(
+        [first, second],
+        'move',
+        vi.fn(),
+        undefined,
+        {
+          assertCleanupOwned: () => {
+            if (!owned) throw lost;
+          },
+        },
+      ),
+    ).rejects.toBe(lost);
+    expect(fsSync.existsSync(second)).toBe(true);
+    expect(fsSync.existsSync(snap.tarPath)).toBe(false);
+    expect(fsSync.existsSync(snap.metaPath)).toBe(false);
   });
 
   it('re-checks cleanup ownership after awaiting lstat before deleting sidecars or snapshots', async () => {

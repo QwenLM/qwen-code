@@ -294,12 +294,24 @@ disk quotas or a dedicated data volume as appropriate for the host.
 
 Failed cycles retry with jittered exponential backoff: 10 s doubling to a
 60 s cap for ordinary failures (including permission-only 403). For 429 or
-confirmed rate limiting the pool honors numeric or HTTP-date Retry-After and
-exhausted Core reset times even beyond 300 s up to a two-hour sanity bound,
-falling back to 30 s doubling to a 300 s cap with jitter. Responses to requests
+confirmed rate limiting (including secondary-rate-limit or abuse-detection
+markers on any status) the pool honors positive numeric or future HTTP-date
+Retry-After on non-2xx responses (2xx, zero and already-past values are
+ignored) and exhausted Core reset times even beyond 300 s up to a two-hour
+sanity bound,
+falling back to 30 s doubling to a 300 s cap with jitter. A synthetic fallback
+window may be shortened by a shorter Retry-After or an authoritative reset;
+explicit longer retry deadlines are never shortened. Responses to requests
 sent before a window expired do not alter the new window's supply or cooldown;
-fresh responses still honor Retry-After even when their reset header is stale.
-Shutdown interrupts the wait. The pool reserves two requests per slot
+fresh non-2xx responses still honor Retry-After even when their reset header is stale.
+A response whose reset header is older than the known window keeps the new
+window's remaining supply and honors its Retry-After; without Retry-After the
+exhausted response holds the known reset.
+Confirmed rate-limit signals on a JIT failure whose status could still have
+created a registration (3xx/408/5xx) retain a rejected cleanup anchor instead
+of falling into the uncertain/lost-JIT fail-closed path. Shared retry deadlines
+add up to 5 s of bounded post-reset wake jitter. Shutdown interrupts the wait.
+The pool reserves two requests per slot
 for reconciliation before requesting JIT or checking health. This estimate
 cannot account for other clients or guarantee enough pages for cleanup.
 At exhaustion keep the state directory intact: reconciliation retries after
@@ -308,16 +320,18 @@ reset, including when Fleet remains draining. No extra quota probes are sent.
 `stallAlertSeconds` (default 1800, thirty minutes) sets how long a slot may
 repeat the same failure before the manager logs `STALL ALERT` instead of the
 ordinary retry line. The threshold is wall-clock, so it holds under any retry
-cadence, and the default sits well above the 300 s backoff ceiling on purpose:
-a pool-wide rate-limit storm stalls every slot at once, and a threshold shorter
-than the cadence would put one alert per slot in the journal simultaneously.
-The clock resets whenever a cycle succeeds or the failure changes, and each
-stall episode alerts once. Because the check happens when a failure is
-observed, the alert lands on the first failure at or after the threshold, so
-the reported duration is the threshold rounded up to the current cadence. A
-stall alert means the slot is serving no jobs and needs reconciliation; the
-manager keeps retrying and never exits on its own, so systemd does not restart
-it. Alert on that journal marker rather than on service state.
+cadence. The clock resets whenever a cycle succeeds, the failure changes, or
+the slot waits out a future rate-limit retry time: a quota reset cooldown is
+expected, so neither the cooldown nor the quota failure after it counts as a
+stall. Sustained rate-limit failures therefore keep logging ordinary retry
+lines rather than stall alerts; watch the budget diagnostics for prolonged
+quota starvation. Each stall episode alerts once. Because the check happens
+when a failure is observed, the alert lands on the first failure at or after
+the threshold, so the reported duration is the threshold rounded up to the
+current cadence. A stall alert means the slot is serving no jobs and needs
+reconciliation; the manager keeps retrying and never exits on its own, so
+systemd does not restart it. Alert on that journal marker rather than on
+service state.
 
 `drainTimeoutSeconds` (default 0, disabled; the example config sets 1800)
 turns SIGTERM into a drain instead of a fixed grace deadline. Replenishment
@@ -417,7 +431,8 @@ time for final cleanup. Run `systemctl daemon-reload` and enable only the
 fleet unit with `systemctl enable --now qwen-runner-fleet.service`.
 
 At startup and after shutdown of a manager, fleet takes the manager lock
-and reconciles only slots with local state files, containers or networks.
+and reconciles slots with local state files, identity markers, containers
+or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
 reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
@@ -476,12 +491,13 @@ timed-out report also stops replenishment. In-flight jobs get the existing `drai
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
-SIGTERM or
-SIGINT drains and exits without changing the saved enablement. If a runner
-settlement is still pending during shutdown, fleet logs that cleanup is
-deferred, retains the slot record, sends one bounded final `draining` report
-with the pending cleanup count, and exits zero; non-deferred cleanup failures
-are retried once and exit nonzero if resources still cannot be verified clean. Restart after changing either
+SIGTERM or SIGINT drains running slots and also stops an in-progress
+cleanup-only reconciliation while draining at its next cleanup step, exiting
+without changing the saved enablement. If a runner settlement is still pending
+during shutdown, fleet logs that cleanup is deferred, retains the slot record,
+sends one bounded final `draining` report with the pending cleanup count, and
+exits zero; non-deferred cleanup failures are retried once and exit nonzero if
+resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
 the host again. Label order and repository or pool ID casing do not affect approval.
@@ -498,6 +514,9 @@ shows the configured ID. In fleet mode the manager uses a stable
 and pool ID for GitHub registrations, Docker labels and logs. This keeps
 orphan cleanup scoped to the pairing. Stop the old manager before re-pairing.
 Fleet records the repository and derived name in `stateDir/fleet-pool.json`.
+It keeps retired pool IDs there while their diagnostics remain in `logDir`.
+Current and retired pools from that state directory share the seven-day,
+100 MiB retention limit. Other pools sharing `logDir` are excluded.
 On the same host, keep that directory, Docker daemon and access to the old
 repository so a replacement can retire crash leftovers before taking over.
 If upgrading from a version without this file, finish cleanup under the old
@@ -580,7 +599,22 @@ label-recovered identity, the network anchor, and is retried, instead of
 dropping the only record that can remove the registration. The identity-less
 sweep deletes registrations before removing the resources for the same
 reason: a rejected deletion is still retried on the next cycle while the pile
-remains.
+remains. A manager that has already lost the pool lock records the rejection
+in a separate identity-scoped marker instead of rewriting shared slot state,
+so a successor's record cannot be overwritten. A slot record replaced without
+lock loss is handled the same way: provisioning and cleanup preserve successor
+resources and roll back only this manager's own runner, container and network;
+rejected or ambiguous JIT failures persist an identity-scoped marker for later
+reconciliation, and the manager stops instead of adopting the successor on the
+next cycle. Cleanup checks the marker against its filename, pool and slot.
+It keeps invalid records for manual reconciliation and processes markers
+that arrive during a deletion in a new pass. A definitive JIT rejection
+never authorizes deleting a matching registration, even at zero quota.
+If filesystem failures prevent
+persisting the rejected marker, or a reconciled registration is deleted but
+the slot record cannot be removed, the manager (shared across fleet manager
+replacements) remembers that identity for its retries; after a restart the
+unmarked preflight fails closed for manual reconciliation.
 
 ```sh
 sudo systemctl stop qwen-ephemeral-runner.service

@@ -28,10 +28,12 @@ import {
 } from './inbox-case-wake';
 import {
   button,
+  chooseModel,
   decision,
   deferred,
   makeCase,
   makeClient,
+  makeSettingsDirty,
   openCase,
   renderScheduler,
   settings,
@@ -101,10 +103,12 @@ describe('InboxScheduler', () => {
         />
       </I18nProvider>,
     );
-    const save = await screen.findByRole('button', {
+    await screen.findByRole('button', {
       name: 'Save settings',
       exact: true,
     });
+    makeSettingsDirty();
+    const save = button('Save settings');
     save.focus();
     fireEvent.click(save);
     await waitFor(() =>
@@ -134,18 +138,20 @@ describe('InboxScheduler', () => {
         />
       </I18nProvider>,
     );
-    const save = await screen.findByRole('button', {
+    await screen.findByRole('button', {
       name: 'Save settings',
       exact: true,
     });
+    makeSettingsDirty();
+    const save = button('Save settings');
     save.focus();
     fireEvent.click(save);
     await screen.findByText('Settings saved');
     const panel = screen.getByTestId('inbox-scheduler-settings-panel');
     await waitFor(() => expect(document.activeElement).toBe(panel));
     panel.scrollTop = 120;
-    fireEvent.change(screen.getByLabelText('Decision model'), {
-      target: { value: 'model1' },
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited again' },
     });
     expect(screen.queryByText('Settings saved')).toBeNull();
     expect(panel.scrollTop).toBe(120);
@@ -169,6 +175,7 @@ describe('InboxScheduler', () => {
     fireEvent.click(button('Settings'));
     const callsBeforeSave = listInboxCases.mock.calls.length;
     listInboxCases.mockReturnValueOnce(refresh.promise);
+    makeSettingsDirty();
     const save = button('Save settings');
     save.focus();
     fireEvent.click(save);
@@ -284,6 +291,7 @@ describe('InboxScheduler', () => {
     fireEvent.click(button('In progress'));
     expect(await screen.findByText('Running task')).toBeTruthy();
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     listInboxCases.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(
@@ -347,12 +355,10 @@ describe('InboxScheduler', () => {
     const { rerender } = render(renderSchedulerWith(snapshot()));
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
-    fireEvent.change(await screen.findByLabelText('Mode'), {
-      target: { value: 'assist' },
-    });
-    fireEvent.change(screen.getByLabelText('Decision model'), {
-      target: { value: 'model1' },
-    });
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'Require confirmation' }),
+    );
+    chooseModel('Decision model', 'model1');
     listInboxCases.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
@@ -427,6 +433,7 @@ describe('InboxScheduler', () => {
       expect(button('Needs my decision').disabled).toBe(false),
     );
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(
@@ -474,6 +481,7 @@ describe('InboxScheduler', () => {
     const { rerender } = render(renderSchedulerWith(snapshot()));
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
@@ -684,6 +692,7 @@ describe('InboxScheduler', () => {
     await openCase('PR maintenance');
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     getInboxCase.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(
@@ -729,6 +738,7 @@ describe('InboxScheduler', () => {
     await openCase('PR maintenance');
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     getInboxCase.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(
@@ -764,6 +774,7 @@ describe('InboxScheduler', () => {
     await openCase('PR maintenance');
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     const pending = deferred<Sdk.DaemonInboxCaseDetail>();
     getInboxCase.mockReturnValueOnce(pending.promise);
     fireEvent.click(button('Save settings'));
@@ -860,6 +871,7 @@ describe('InboxScheduler', () => {
     await openCase('PR maintenance');
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
+    makeSettingsDirty();
     getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(
@@ -1293,7 +1305,17 @@ describe('InboxScheduler', () => {
       target: { value: 'draft' },
     });
     expect(button('Pause').disabled).toBe(true);
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
     fireEvent.click(button('Needs my decision'));
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('draft');
+    fireEvent.click(button('Needs my decision'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockRestore();
     expect(button('Pause').disabled).toBe(false);
   });
 
@@ -1369,6 +1391,9 @@ describe('InboxScheduler', () => {
     expect(await screen.findByText(/kept-detail/)).toBeTruthy();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
     fireEvent.click(button('Save settings'));
     await waitFor(() =>
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
@@ -1476,8 +1501,15 @@ describe('InboxScheduler', () => {
       Object.assign(new Error('missing'), { status: 404 }),
     );
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
+    expect(getInboxAgentSettings).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/Request failed/)).toBeNull();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Refresh'));
