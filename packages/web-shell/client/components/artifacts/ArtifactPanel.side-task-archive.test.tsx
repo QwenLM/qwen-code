@@ -8,6 +8,7 @@ import {
   rerenderReact,
 } from '../../test/reactHarness';
 import { ArtifactPanel } from './ArtifactPanel';
+import styles from './ArtifactPanel.module.css';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -23,6 +24,36 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(cleanupReact);
 
 describe('ArtifactPanel side-task archive', () => {
+  it('uses the truncating hint before the chevron for long localized errors', () => {
+    const container = mountReact(
+      <I18nProvider language="ru">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[]}
+          activeTabId={null}
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          sideTaskAvailable
+          sideTaskListError={{ retrying: false, retry: vi.fn() }}
+          onCreateSideTask={vi.fn()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const label = 'Не удалось загрузить активные побочные задачи';
+    const hint = Array.from(container.querySelectorAll('button span')).find(
+      (span) => span.textContent === label,
+    )!;
+    expect(hint.classList.contains(styles.emptyActionHint)).toBe(true);
+    expect(hint.getAttribute('title')).toBe(label);
+    expect(
+      hint.nextElementSibling?.classList.contains(styles.emptyActionChevron),
+    ).toBe(true);
+  });
+
   it('keeps the archive menu open and shows progress after selecting retry', () => {
     const retryArchive = vi.fn();
     const panel = (retrying: boolean) => (

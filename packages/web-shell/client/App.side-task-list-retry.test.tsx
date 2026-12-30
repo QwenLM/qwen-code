@@ -81,6 +81,7 @@ describe('active side task catalog recovery', () => {
     const retry = menuItem('Try again')!;
     expect(retry.textContent).toContain(failure);
     await act(async () => {
+      retry.focus();
       retry.click();
       retry.click();
     });
@@ -91,6 +92,7 @@ describe('active side task catalog recovery', () => {
     await flush();
     expect(trigger().textContent).not.toContain(failure);
     expect(menuItem('Cached child')).toBeDefined();
+    expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull();
     expect(active).toHaveBeenCalledTimes(2);
     active.mockRejectedValueOnce(new Error('refresh failed'));
     await act(async () => {
@@ -105,6 +107,33 @@ describe('active side task catalog recovery', () => {
     expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
   });
 
+  it('does not reopen a dismissed menu when tasks appear after an empty retry', async () => {
+    const { active } = await setup();
+    active.mockResolvedValueOnce({ sessions: [] });
+    await act(async () => {
+      const retry = menuItem('Try again')!;
+      retry.focus();
+      retry.click();
+    });
+    await flush();
+    expect(trigger().hasAttribute('aria-haspopup')).toBe(false);
+    const focusedAfterRetry = document.activeElement === trigger();
+    await act(async () => {
+      testState.latestArtifactPanelProps!.onSideTaskMenuOpen!();
+    });
+    expect(active).toHaveBeenCalledTimes(3);
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    expect(
+      document.querySelector('[role="menu"], [role="menuitem"]'),
+    ).toBeNull();
+    expect(focusedAfterRetry).toBe(true);
+    await act(async () => {
+      trigger().dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(menuItem('Cached child')).toBeDefined();
+    expect(active).toHaveBeenCalledTimes(4);
+  });
+
   it('keeps archive recovery independent and disables retry while paused', async () => {
     overloadPauseStub.paused = true;
     const { active, archived, rerender } = await setup(true);
@@ -114,7 +143,12 @@ describe('active side task catalog recovery', () => {
     expect(active).toHaveBeenCalledTimes(1);
     overloadPauseStub.paused = false;
     rerender();
+    const beforeArchiveRetry = archived.mock.calls.length;
+    await act(async () => menuItem('Click to retry')!.click());
     const archiveCalls = archived.mock.calls.length;
+    expect(archiveCalls).toBeGreaterThan(beforeArchiveRetry);
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(menuItem(failure)).toBeDefined();
     await act(async () => menuItem('Try again')!.click());
     expect(menuItem('Click to retry')).toBeDefined();
     expect(menuItem(failure)).toBeUndefined();

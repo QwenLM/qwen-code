@@ -70,6 +70,7 @@ export interface RightPanelEmptyAction {
   icon?: ReactNode;
   title?: string;
   hint?: string;
+  autoFocus?: boolean;
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
@@ -408,6 +409,7 @@ export function RightPanelShell({
                     key={action.key}
                     type="button"
                     className={styles.emptyAction}
+                    autoFocus={action.autoFocus}
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}

@@ -158,7 +158,10 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
-import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
+import {
+  SideTaskArchiveMenuItems,
+  SideTaskRetryMenuItem,
+} from './SideTaskArchiveMenuItems';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -971,14 +974,28 @@ export function ArtifactPanel({
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
-  const menuWasOpen = useRef(false);
+  const showSideTaskMenuItems =
+    items.includes('sideTask') &&
+    sideTaskAvailable &&
+    Boolean(onCreateSideTask);
   const listFailed = Boolean(sideTaskListError);
+  const listError = sideTaskListError && t('sideTask.listLoadFailed');
+  const hasSideTaskMenu =
+    sideTasks.length > 0 ||
+    archivedSideTasks.length > 0 ||
+    listFailed ||
+    sideTaskArchiveLoadFailed ||
+    sideTaskArchiveRetrying;
+  const menuMounted =
+    showSideTaskMenuItems && hasSideTaskMenu && !restoring && tabs.length === 0;
+  const menuWasOpen = useRef(false);
   useEffect(() => {
-    if (sideTaskMenuOpen && !menuWasOpen.current && !listFailed) {
-      onSideTaskMenuOpen?.();
-    }
-    menuWasOpen.current = sideTaskMenuOpen;
-  }, [onSideTaskMenuOpen, sideTaskMenuOpen, listFailed]);
+    // Radix does not call onOpenChange(false) when the trigger is replaced.
+    if (!menuMounted && sideTaskMenuOpen) setSideTaskMenuOpen(false);
+    const open = menuMounted && sideTaskMenuOpen;
+    if (open && !menuWasOpen.current && !listFailed) onSideTaskMenuOpen?.();
+    menuWasOpen.current = open;
+  }, [menuMounted, onSideTaskMenuOpen, sideTaskMenuOpen, listFailed]);
   useEffect(
     () => () => {
       if (sideTaskMenuCloseTimerRef.current) {
@@ -1037,24 +1054,12 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
-  const showSideTaskMenuItems =
-    items.includes('sideTask') &&
-    sideTaskAvailable &&
-    Boolean(onCreateSideTask);
   const sideTaskRetryItem = sideTaskListError && (
-    <DropdownMenuItem
-      aria-busy={sideTaskListError.retrying}
-      disabled={sideTaskListError.retrying || overloadPaused}
-      onSelect={(event) => {
-        event.preventDefault();
-        sideTaskListError.retry();
-      }}
-    >
-      <span aria-live="polite">
-        {t('sideTask.listLoadFailed')} ·{' '}
-        {t(sideTaskListError.retrying ? 'common.loading' : 'common.retry')}
-      </span>
-    </DropdownMenuItem>
+    <SideTaskRetryMenuItem
+      {...sideTaskListError}
+      disabled={overloadPaused}
+      error={listError}
+    />
   );
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
@@ -1315,13 +1320,10 @@ export function ArtifactPanel({
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          sideTasks.length === 0 &&
-          archivedSideTasks.length === 0 &&
-          !sideTaskListError &&
-          !sideTaskArchiveLoadFailed &&
-          !sideTaskArchiveRetrying
+          !hasSideTaskMenu
             ? {
                 key: 'sideTask',
+                autoFocus: sideTaskMenuOpen,
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
@@ -1354,15 +1356,13 @@ export function ArtifactPanel({
                         <span className={styles.emptyActionTitle}>
                           {t('sideTask.title')}
                         </span>
-                        {sideTaskListError ? (
-                          <span className="ms-auto text-xs text-destructive">
-                            {t('sideTask.listLoadFailed')}
-                          </span>
-                        ) : (
-                          <span className={styles.emptyActionHint}>
-                            {t('sideTask.description')}
-                          </span>
-                        )}
+                        <span
+                          className={styles.emptyActionHint}
+                          data-error={listFailed}
+                          title={listError}
+                        >
+                          {listError ?? t('sideTask.description')}
+                        </span>
                         <ChevronRightIcon
                           className={styles.emptyActionChevron}
                           strokeWidth={1.6}
