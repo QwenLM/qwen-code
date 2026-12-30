@@ -1514,12 +1514,65 @@ const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   'subscription_credentials.json',
 ]);
 
+export const CREDENTIAL_DIRS = [
+  '.ssh',
+  '.aws',
+  '.azure',
+  '.gnupg',
+  '.kube',
+] as const;
+
+export function hasCredentialDirectory(filePath: string): boolean {
+  const segments = filePath.toLowerCase().split(/[\\/]/);
+  return CREDENTIAL_DIRS.some((dir) => segments.includes(dir));
+}
+
+function isSensitiveQwenRead(normalized: string): boolean {
+  const roots = new Set([
+    path.join(os.homedir(), QWEN_DIR),
+    Storage.getGlobalQwenDir(),
+    Storage.getRuntimeBaseDir(),
+  ]);
+  for (const dir of roots) {
+    for (const alias of getCanonicalPathAliases(dir)) {
+      const root = alias.toLowerCase();
+      if (normalized === root) return true;
+      if (!normalized.startsWith(root + '/')) continue;
+      const rel = normalized.slice(root.length + 1);
+      if (
+        /^settings(?:\.[^/]*)?\.json$/.test(rel) ||
+        /^(?:projects|hooks)(?:\/|$)/.test(rel)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function isSensitiveCredentialPath(filePath: string): boolean {
+  return matchesSensitivePath(filePath, 'read');
+}
+
+function matchesSensitivePath(
+  filePath: string,
+  operation: 'read' | 'write',
+): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
   const filename = path.posix.basename(normalized);
   const isQwenCredential = QWEN_CREDENTIAL_FILES.has(filename);
+  const read = operation === 'read';
+  if (
+    read &&
+    (/^\/proc(?:\/|$)/.test(normalized) ||
+      /^(?:[a-z]:)?\/$/.test(normalized) ||
+      hasCredentialDirectory(filePath) ||
+      isSensitiveQwenRead(normalized))
+  ) {
+    return true;
+  }
   if (
     isQwenCredential &&
     getCanonicalPathAliases(path.normalize(Storage.getGlobalQwenDir())).some(
@@ -1530,10 +1583,17 @@ export function isSensitiveCredentialPath(filePath: string): boolean {
   }
   for (const home of getCanonicalHomes()) {
     const prefix = `${home.toLowerCase()}/`;
+    if (read && normalized === home.toLowerCase()) return true;
     if (!normalized.startsWith(prefix)) continue;
     const rel = normalized.slice(prefix.length);
     if (
-      /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
+      (read &&
+        (/^\.env(?:\.[^/]*)?$/.test(rel) ||
+          /^(?:\.config(?:\/(?:gh|gcloud))?|\.docker)$/.test(rel))) ||
+      (!read &&
+        CREDENTIAL_DIRS.some(
+          (dir) => rel === dir || rel.startsWith(dir + '/'),
+        )) ||
       rel === '.git-credentials' ||
       rel === '.npmrc' ||
       rel === '.netrc' ||
@@ -1551,7 +1611,7 @@ export function isSensitiveCredentialPath(filePath: string): boolean {
 }
 
 export function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
-  if (isSensitiveCredentialPath(filePath)) return true;
+  if (matchesSensitivePath(filePath, 'write')) return true;
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();

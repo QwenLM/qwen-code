@@ -664,6 +664,11 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it.each([
     ['head -c 64 "$HOME/.npmrc"', true],
+    ['cat ~/.env', true],
+    ['cat ~/.qwen/settings.json', true],
+    ['cat ~/.qwen/projects/example/chats/session.jsonl', true],
+    ['cat /proc/self/environ', true],
+    ['cat ~/reports/settings.json', false],
     ['tail -n 1 "${HOME}/.npmrc"', true],
     ['head -c 64 "$HOME/notes.txt"', false],
     ['grep -e "$HOME/.npmrc" notes.txt', false],

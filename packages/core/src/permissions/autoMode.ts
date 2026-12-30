@@ -27,7 +27,7 @@ import {
 import type { PermissionDeniedReason } from '../hooks/types.js';
 export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
+import { inspectGlobPattern } from '../tools/glob-native.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import type {
   AnyToolInvocation,
@@ -61,7 +61,9 @@ import { extractLastUserPrompt } from './destructive-commands.js';
 import {
   checkExecutableDestructiveCommand,
   collectShellCommandHeads,
+  CREDENTIAL_DIRS,
   evaluateShellAutoReview,
+  hasCredentialDirectory,
   hasExecutableGitAmend,
   hasProtectedShellWrite,
   hasUncertainShellGuardMatch,
@@ -330,45 +332,52 @@ function isNetworkPath(target: string): boolean {
   return /^[\\/]{2}/.test(target);
 }
 
-function isRestrictedPath(
-  target: string,
-  operation: 'read' | 'write',
-): boolean {
+function isRestrictedWrite(target: string): boolean {
   return (
     isNetworkPath(target) ||
-    /(?:^|[\\/])\.(?:ssh|aws|azure|gnupg|kube)(?:[\\/]|$)/i.test(target) ||
-    (operation === 'read'
-      ? isSensitiveCredentialPath(target)
-      : isSensitiveCredentialOrSystemPath(target))
+    hasCredentialDirectory(target) ||
+    isSensitiveCredentialOrSystemPath(target)
   );
 }
 
-function readTargets(ctx: PermissionCheckContext, config: Config): string[] {
+function isRestrictedRead(target: string): boolean {
+  if (isNetworkPath(target) || isSensitiveCredentialPath(target)) return true;
+  const resolved = realpathNearestExisting(target);
+  return (
+    resolved !== target &&
+    (isNetworkPath(resolved) || isSensitiveCredentialPath(resolved))
+  );
+}
+
+function readTargets(
+  ctx: PermissionCheckContext,
+  config: Config,
+): { paths: string[]; sensitivePattern?: boolean } {
   const paths = ctx.filePath ? [ctx.filePath] : [];
   const glob = ctx.toolName === ToolNames.GLOB;
-  if (!glob && ctx.toolName !== ToolNames.GREP) return paths;
+  if (!glob && ctx.toolName !== ToolNames.GREP) return { paths };
   const pattern = ctx.toolParams?.[glob ? 'pattern' : 'glob'];
-  if (typeof pattern !== 'string') return paths;
-  if (isNetworkPath(pattern)) return [pattern];
+  if (typeof pattern !== 'string') return { paths };
+  if (isNetworkPath(pattern)) return { paths: [pattern] };
   const roots = ctx.filePath
     ? paths
     : config.getWorkspaceContext().getDirectories?.();
   const dirs = roots?.length ? roots : [config.getCwd()];
-  // The concrete prefix stops before a wildcard in e.g. **/.ssh/*.
-  if (isRestrictedPath(pattern, 'read'))
-    return [...paths, ...dirs.map((dir) => path.resolve(dir, pattern))];
-  return glob
-    ? [...paths, ...getGlobPatternConcreteTargets(pattern, dirs)]
-    : paths;
+  const result = inspectGlobPattern(pattern, dirs, CREDENTIAL_DIRS);
+  return {
+    // Grep's glob filters entries within the search root, even for /-anchored filters.
+    paths: glob ? [...new Set([...paths, ...result.paths])] : paths,
+    sensitivePattern: result.sensitivePattern,
+  };
 }
 
 function externalWritePermission(
   file: string,
   config: Config,
 ): 'allow' | 'ask' | 'review' {
-  if (isRestrictedPath(file, 'write')) return 'ask';
+  if (isRestrictedWrite(file)) return 'ask';
   const target = realpathNearestExisting(file);
-  if (isRestrictedPath(target, 'write')) return 'ask';
+  if (isRestrictedWrite(target)) return 'ask';
 
   // The project's scratch root can itself be below .qwen. Only exempt
   // that prefix, never a settings or hook path nested under it.
@@ -524,6 +533,13 @@ async function requiresShellReview(
 ): Promise<boolean> {
   if (!ctx.command) return true;
   const cwd = ctx.cwd ?? config.getCwd();
+  if (
+    ctx.cwd &&
+    isRestrictedRead(cwd) &&
+    !config.getWorkspaceContext().isPathWithinWorkspace(cwd)
+  ) {
+    return true;
+  }
   const command =
     toolName === ToolNames.MONITOR
       ? normalizeMonitorCommand(ctx.command).safetyCommand
@@ -993,11 +1009,10 @@ export async function evaluateAutoMode(
       }
     }
     if (EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)) {
-      for (const target of readTargets(input.ctx, input.config)) {
+      const { paths, sensitivePattern } = readTargets(input.ctx, input.config);
+      for (const target of paths) {
         if (
-          (!auto ||
-            isRestrictedPath(target, 'read') ||
-            isRestrictedPath(realpathNearestExisting(target), 'read')) &&
+          (!auto || sensitivePattern || isRestrictedRead(target)) &&
           !input.config.getWorkspaceContext().isPathWithinWorkspace(target) &&
           !(await input.hasSessionAccess?.(target))
         ) {

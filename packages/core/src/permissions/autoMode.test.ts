@@ -652,6 +652,96 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('requires confirmation for sensitive external files and search roots', async () => {
+    const home = os.homedir();
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, path.join(home, '.env')),
+      onFile(ToolNames.READ_FILE, path.join(home, '.qwen/settings.json')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(home, '.qwen/projects/p/chat.jsonl'),
+      ),
+      onFile(ToolNames.READ_FILE, '/proc/self/environ'),
+      onFile(ToolNames.GREP, 'C:/'),
+      ...['', '.qwen', '.docker', '.config/gh', '.config/gcloud'].map((dir) =>
+        onFile(ToolNames.GREP, path.join(home, dir)),
+      ),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['**/{src,.ssh}/*', '**/.[a]ws/*', '**/[.]ssh/*'])(
+    'checks credential components after a wildcard in %s',
+    async (pattern) => {
+      for (const ctx of [
+        {
+          toolName: ToolNames.GLOB,
+          toolParams: { pattern: '/other/' + pattern },
+        },
+        { ...onFile(ToolNames.GREP, '/other'), toolParams: { glob: pattern } },
+      ]) {
+        expect(await evaluate(ctx)).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
+      }
+    },
+  );
+
+  it('keeps ordinary external filters and search text on the local fast path', async () => {
+    for (const ctx of [
+      {
+        ...onFile(ToolNames.GREP, '/other'),
+        toolParams: { pattern: '.ssh', glob: '**/*' },
+      },
+      {
+        ...onFile(ToolNames.GREP, '/other'),
+        toolParams: { pattern: 'import', glob: '/*.ts' },
+      },
+      {
+        toolName: ToolNames.GLOB,
+        toolParams: { pattern: '/other/**/{src,lib}/*.[jt]s' },
+      },
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), 'reports/settings.json'),
+      ),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.qwen/extensions')),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({ via: 'fast-path:non-shell' });
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('checks configured Qwen roots without blocking ordinary scratch output', async () => {
+    const profile = path.resolve(os.tmpdir(), 'test-auto-profile');
+    const runtime = path.resolve(os.tmpdir(), 'test-auto-runtime');
+    vi.stubEnv('QWEN_HOME', profile);
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+    try {
+      for (const file of [
+        path.join(profile, 'settings.json'),
+        path.join(runtime, 'projects/p/chats/session.jsonl'),
+      ]) {
+        expect(await evaluate(onFile(ToolNames.READ_FILE, file))).toMatchObject(
+          { reason: 'external_read' },
+        );
+      }
+      expect(
+        await evaluate(
+          onFile(ToolNames.READ_FILE, path.join(runtime, 'tmp/out.txt')),
+        ),
+      ).toEqual({ via: 'fast-path:non-shell' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps external credentials, network shares and protected writes on manual approval', async () => {
     for (const ctx of [
       onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.ssh/id_ed25519')),
@@ -916,6 +1006,35 @@ describe('evaluateAutoMode', () => {
       await evaluate({ ...ctx, command: 'cat data.csv > backup' }),
     ).toMatchObject({ reason: 'external_directory' });
     expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('checks implicit Shell search roots and their actual destinations', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-search-'));
+    try {
+      const target = path.join(dir, '.ssh');
+      const alias = path.join(dir, 'alias');
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, alias, 'junction');
+      const shell = { toolName: ToolNames.SHELL, command: 'rg --hidden .' };
+      expect((await evaluate({ ...shell, cwd: dir })).via).toBe(
+        'fast-path:shell',
+      );
+      for (const cwd of [target, alias]) {
+        expect(await evaluate({ ...shell, cwd })).toEqual({
+          via: 'fallback',
+          reason: 'external_directory',
+        });
+      }
+      expect(
+        await evaluate(
+          { ...shell, cwd: target },
+          { config: makeConfig([target]) },
+        ),
+      ).toEqual({ via: 'fast-path:shell' });
+      expect(classifyAction).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('limits routine script execution to a network-closed execution sandbox', async () => {
