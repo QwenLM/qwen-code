@@ -456,11 +456,19 @@ class WorkspaceGitFenceTest {
                 if (JdbcLockClauses.isH2(connection)) {
                     await().atMost(Duration.ofSeconds(5)).until(() -> !jdbc.queryForList(
                             "SELECT 1 FROM information_schema.sessions WHERE blocker_id IS NOT NULL"
-                                    + " AND executing_statement LIKE '%ma_storage %'").isEmpty());
+                                    + " AND executing_statement LIKE '%s.storage_id = (SELECT w.storage_id FROM ma_workspace w%'")
+                            .isEmpty());
                 } else {
-                    MySqlLockProbe.awaitLockWaits(jdbc, connection.getCatalog(), 1, "mount admission");
+                    String schema = connection.getCatalog();
+                    MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "mount admission");
+                    assertThat(jdbc.queryForList("SELECT t.trx_query FROM information_schema.INNODB_TRX t"
+                            + " JOIN information_schema.PROCESSLIST p ON p.ID = t.trx_mysql_thread_id"
+                            + " WHERE t.trx_state = 'LOCK WAIT' AND p.DB = ?", String.class, schema))
+                            .anySatisfy(sql -> assertThat(sql)
+                                    .contains("s.storage_id = (SELECT w.storage_id FROM ma_workspace w"));
                 }
                 blocker.executeQuery("SELECT workspace_id FROM ma_workspace FOR UPDATE NOWAIT").close();
+                blocker.executeQuery("SELECT physical_id FROM ma_storage_owner FOR UPDATE NOWAIT").close();
                 connection.commit();
                 mounts.finish(mount.get(5, TimeUnit.SECONDS), true);
             } finally {
