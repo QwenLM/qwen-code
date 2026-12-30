@@ -10522,6 +10522,9 @@ class QwenAgent implements Agent {
         instructionFiles: usage.instructionFiles,
         memoryFiles: usage.memoryFiles,
         skills: usage.skills,
+        ...('residentSkills' in usage && {
+          residentSkills: usage.residentSkills,
+        }),
         isEstimated: usage.isEstimated,
         showDetails: usage.showDetails,
       },

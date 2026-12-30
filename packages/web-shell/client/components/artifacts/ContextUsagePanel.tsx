@@ -104,7 +104,11 @@ export function ContextUsagePanel({
   const feedbackId = `${id}-compression-feedback`;
   const disabledReasonId = `${id}-compression-disabled-reason`;
   const [samples, setSamples] = useState<Samples>();
-  const [status, setStatus] = useState<ContextUsageReading | null>(null);
+  const [reading, setStatus] = useState<ContextUsageReading | null>(null);
+  const status =
+    reading?.sessionId === undefined || reading.sessionId === sessionId
+      ? reading
+      : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
   const compressionRevision = useRef(0);
@@ -150,6 +154,16 @@ export function ContextUsagePanel({
         completedHere ? collect(compressionResult.usage.usage) : undefined,
       );
       setError(false);
+    } else if (compressionResult?.kind === 'refreshFailed') {
+      compressionRevision.current++;
+      setStatus((current) =>
+        current?.usage.residentSkills
+          ? {
+              ...current,
+              usage: { ...current.usage, residentSkills: undefined },
+            }
+          : current,
+      );
     } else if (
       sourceRef.current &&
       (compressionResult?.kind === 'compressed' ||
