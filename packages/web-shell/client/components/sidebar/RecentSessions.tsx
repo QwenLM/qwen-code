@@ -866,6 +866,7 @@ export function RecentSessions({
         pendingFullReload = false;
         pendingDirtyWorkspaces.clear();
       }
+      const archiveRevisionAtStart = catalogStore.getArchiveMarkRevision();
       inFlight = new AbortController();
       const { signal } = inFlight;
       try {
@@ -1080,7 +1081,13 @@ export function RecentSessions({
           })),
         );
         for (const entry of freshEntries) {
-          if (entry.session.isArchived !== true) {
+          if (
+            entry.session.isArchived !== true &&
+            catalogStore.getSessionArchivedRevision(
+              entry.session.sessionId,
+              entry.workspaceCwd,
+            ) <= archiveRevisionAtStart
+          ) {
             catalogStore.unmarkSessionsArchived(
               [entry.session.sessionId],
               entry.workspaceCwd,
@@ -1360,12 +1367,13 @@ export function RecentSessions({
       ? getShadowAwareActiveElement(section)
       : document.activeElement;
     const root = section?.getRootNode();
-    if (
-      focused.element.isConnected ||
-      (active &&
-        active !== document.body &&
-        !(root instanceof ShadowRoot && active === root.host))
-    ) {
+    const focusOutside =
+      root instanceof ShadowRoot
+        ? active === null
+          ? document.activeElement !== root.host
+          : active !== root.host
+        : Boolean(active && active !== document.body);
+    if (focused.element.isConnected || focusOutside) {
       focusedControlRef.current = null;
       return;
     }

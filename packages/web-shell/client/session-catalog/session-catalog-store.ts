@@ -381,8 +381,9 @@ export class SessionCatalogStore {
   private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
   private readonly deletedSessionIds = new Map<string, true>();
   private readonly deletedStandaloneSessionIds = new Map<string, true>();
-  private readonly archivedSessionIdsByWorkspace = new Map<string, true>();
-  private readonly archivedSessionIds = new Map<string, true>();
+  private readonly archivedSessionIdsByWorkspace = new Map<string, number>();
+  private readonly archivedSessionIds = new Map<string, number>();
+  private archiveMarkRevision = 0;
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -718,11 +719,20 @@ export class SessionCatalogStore {
       if (workspaceCwd) {
         const key = `${workspaceCwd}\0${sessionId}`;
         if (!this.archivedSessionIdsByWorkspace.has(key)) {
-          this.rememberBounded(this.archivedSessionIdsByWorkspace, key, true);
+          this.rememberBounded(
+            this.archivedSessionIdsByWorkspace,
+            key,
+            ++this.archiveMarkRevision,
+          );
           changed = true;
         }
+        this.patchSession(workspaceCwd, sessionId, { isArchived: true });
       } else if (!this.archivedSessionIds.has(sessionId)) {
-        this.rememberBounded(this.archivedSessionIds, sessionId, true);
+        this.rememberBounded(
+          this.archivedSessionIds,
+          sessionId,
+          ++this.archiveMarkRevision,
+        );
         changed = true;
       }
     }
@@ -745,6 +755,19 @@ export class SessionCatalogStore {
       changed = removed || changed;
     }
     if (changed) this.notifySessionVisibilityChanged(workspaceCwd);
+  }
+
+  getArchiveMarkRevision(): number {
+    return this.archiveMarkRevision;
+  }
+
+  getSessionArchivedRevision(sessionId: string, workspaceCwd?: string): number {
+    if (!sessionId) return 0;
+    return workspaceCwd
+      ? (this.archivedSessionIdsByWorkspace.get(
+          `${workspaceCwd}\0${sessionId}`,
+        ) ?? 0)
+      : (this.archivedSessionIds.get(sessionId) ?? 0);
   }
 
   isSessionArchived(sessionId: string, workspaceCwd?: string): boolean {
@@ -2268,6 +2291,7 @@ export class SessionCatalogStore {
     this.deletedStandaloneSessionIds.clear();
     this.archivedSessionIdsByWorkspace.clear();
     this.archivedSessionIds.clear();
+    this.archiveMarkRevision = 0;
     this.entries.clear();
     this.peekIndex = null;
     this.queue.length = 0;

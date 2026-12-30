@@ -29,6 +29,7 @@ import {
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
 import {
+  getSessionCatalogStore,
   markSessionCatalogArchived,
   markStandaloneSessionCatalogDeleted,
   rememberSessionDisplayNames,
@@ -247,6 +248,7 @@ export function StandaloneRecents({
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [loadedSort, setLoadedSort] = useState(sortBy);
+  const [catalogVersion, setCatalogVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<{ cursor?: string }>();
@@ -272,6 +274,8 @@ export function StandaloneRecents({
       if (!supported) return;
       const generation = loadGenerationRef.current + 1;
       loadGenerationRef.current = generation;
+      const catalogStore = getSessionCatalogStore(workspace.client);
+      const archiveRevisionAtStart = catalogStore.getArchiveMarkRevision();
       setLoadingMore(false);
       setLoading(true);
       // A discarded page must not leave its cursor behind: it is bound to the
@@ -303,6 +307,16 @@ export function StandaloneRecents({
         rememberSessionDisplayNames(workspace.client, loaded);
         rawSessionsRef.current = rawLoaded;
         syncRawFamilyChildren(rawLoaded);
+        if (archiveState === 'active') {
+          for (const session of loaded) {
+            if (
+              catalogStore.getSessionArchivedRevision(session.sessionId) <=
+              archiveRevisionAtStart
+            ) {
+              catalogStore.unmarkSessionsArchived([session.sessionId]);
+            }
+          }
+        }
         setSessions(loaded);
         onSessionsChangeRef.current?.(rawLoaded);
         setCursor(page.nextCursor);
@@ -317,6 +331,13 @@ export function StandaloneRecents({
     },
     [archiveState, sortBy, supported, syncRawFamilyChildren, workspace.client],
   );
+
+  useEffect(() => {
+    const store = getSessionCatalogStore(workspace.client);
+    return store.subscribeCatalog(() =>
+      setCatalogVersion((version) => version + 1),
+    );
+  }, [workspace.client]);
 
   useEffect(() => {
     setSessionError((current) =>
@@ -362,14 +383,22 @@ export function StandaloneRecents({
 
   const query = searchQuery.trim().toLowerCase();
   const visibleSessions = useMemo(() => {
+    void catalogVersion;
+    const catalogStore = getSessionCatalogStore(workspace.client);
+    const available =
+      archiveState === 'active'
+        ? sessions.filter(
+            (session) => !catalogStore.isSessionArchived(session.sessionId),
+          )
+        : sessions;
     const filtered = query
-      ? sessions.filter((session) =>
+      ? available.filter((session) =>
           archiveState === 'archived'
             ? matchesArchivedSearch(session, query)
             : sessionLabel(session).toLowerCase().includes(query) ||
               session.sessionId.toLowerCase().includes(query),
         )
-      : sessions;
+      : available;
     if (
       archiveState === 'archived' &&
       (clientSort === 'createdAt' || clientSort === 'alphabetical') &&
@@ -380,7 +409,15 @@ export function StandaloneRecents({
       );
     }
     return filtered;
-  }, [archiveState, clientSort, query, sessions, sortBy]);
+  }, [
+    archiveState,
+    catalogVersion,
+    clientSort,
+    query,
+    sessions,
+    sortBy,
+    workspace.client,
+  ]);
 
   const hasMore = Boolean(cursor);
   useEffect(() => {

@@ -435,6 +435,23 @@ it('does not clear an archive mark when a targeted load refreshes only another w
   expect(container.textContent).not.toContain('/one:0');
 });
 
+it('keeps an archive mark set while a fresh workspace list response is in flight', async () => {
+  await render(one);
+  list.mockImplementation(async (cwd: string) => {
+    if (cwd === '/one') {
+      markSessionCatalogArchived(client, ['0'], '/one');
+    }
+    return { sessions: [session('0')], nextCursor: 'more' };
+  });
+  refreshKey++;
+  await render(one);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(isSessionCatalogArchived(client, '0', '/one')).toBe(true);
+  expect(container.textContent).not.toContain('/one:0');
+});
+
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {
   await render(one);
   await render(two);
