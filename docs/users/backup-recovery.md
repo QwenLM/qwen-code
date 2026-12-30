@@ -141,10 +141,29 @@ Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/pr
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+**Directory and OSS in parallel:** This schedule backs up to [disk](#directory) daily and [OSS](#alibaba-cloud-oss-via-cli) hourly. Initialize both repositories first, or remove the unused target. Match each entry to its own `target` and `opts` above. After each first run, select the corresponding variables and run `qwen backup list --from "$target" "${opts[@]}"` separately for each repository.
+
+- For `oss://example-backup/archive`, use just `archive` as `prefix`. Use 1–906 ASCII bytes, with nonempty `/`-separated segments matching `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`. The daemon reads the schedule only at startup. An invalid prefix, inline credentials or an `endpoint` field prevents the whole schedule from starting. Only the default public HTTPS endpoint is supported, without redirects.
+- Renew STS credentials externally before expiry. Replace the private JSON file at `credentialsFile` with the same permissions. Each OSS run rereads it without a restart. Keep the original recovery key for each repository; do not rotate it with STS.
+- Once running, targets retry independently at their next interval. If STS expires, `Backup target cloud: Backup failed` does not stop `disk`. Check credential validity, prefix permissions and `GetBucketVersioning` access. The bucket must never have had versioning enabled.
 
 Start a local unsandboxed [daemon](./qwen-serve.md) from a separate workspace, with the default profile and a loopback bind. Pass the [configuration flag](./qwen-serve-config.md) explicitly on launch:
 
