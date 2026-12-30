@@ -1,21 +1,31 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it, vi } from 'vitest';
 import { reachableEntries } from '../../../src/peer/directory.js';
 import type { SessionRecord } from '../../../src/peer/registry.js';
 
+function makeRecords(length: number): SessionRecord[] {
+  return Array.from({ length }, (_, index) => ({
+    schemaVersion: 1,
+    pid: 100 + index,
+    procStart: null,
+    pidNs: null,
+    sessionId: `session-${index}`,
+    cwd: '/work',
+    name: `peer-${index}`,
+    startedAt: index,
+    qwenVersion: null,
+    ipcPath: `/tmp/peer-${index}.sock`,
+  }));
+}
+
 describe('peer discovery under a finite descriptor budget', () => {
   it('finds every live peer without exhausting the probe capacity', async () => {
-    const records: SessionRecord[] = Array.from({ length: 80 }, (_, index) => ({
-      schemaVersion: 1,
-      pid: 100 + index,
-      procStart: null,
-      pidNs: null,
-      sessionId: `session-${index}`,
-      cwd: '/work',
-      name: `peer-${index}`,
-      startedAt: index,
-      qwenVersion: null,
-      ipcPath: `/tmp/peer-${index}.sock`,
-    }));
+    const records = makeRecords(80);
     records.splice(10, 0, {
       ...records[0]!,
       sessionId: 'shared-inbox-session',
@@ -47,8 +57,7 @@ describe('peer discovery under a finite descriptor budget', () => {
     releaseFirst();
     const peers = await finding;
 
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(16);
+    expect(peak).toBe(16);
     expect(completed.indexOf(secondPath)).toBeLessThan(
       completed.indexOf(firstPath),
     );
@@ -62,5 +71,27 @@ describe('peer discovery under a finite descriptor budget', () => {
       records.map((record) => record.sessionId),
     );
     expect(inFlight).toBe(0);
+  });
+
+  it('gives overlapping discoveries separate probe budgets', async () => {
+    const records = makeRecords(17);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const probe = vi.fn(async () => {
+      await gate;
+      return 'alive' as const;
+    });
+    const first = reachableEntries(records, probe);
+    const second = reachableEntries(records, probe);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(probe).toHaveBeenCalledTimes(32);
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(probe).toHaveBeenCalledTimes(34);
   });
 });
