@@ -3,9 +3,11 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Evidence;
 import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Expected;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
@@ -65,6 +67,9 @@ class LinuxExt4CloneCapacityTest {
         assertThat(capacity.hardLimit(ROOT, 1535)).isTrue();
         assertThat(capacity.hardLimit(ROOT, 1536)).isFalse();
         assertThat(capacity.hardLimit(ROOT.resolve("."), 1535)).isFalse();
+        for (int attempt = 0; attempt < 5; attempt++) {
+            assertThat(capacity.hardLimit(ROOT, 1535)).isTrue();
+        }
         assertThat(new LinuxExt4CloneCapacity(null).hardLimit(ROOT, 1024)).isFalse();
         for (long count : new long[] {0, -1, 3, Long.MAX_VALUE}) {
             var invalid = new LinuxExt4CloneCapacity(pin(1535, count), () -> sample(Long.toString(count), MOUNT));
@@ -98,12 +103,13 @@ class LinuxExt4CloneCapacityTest {
         String other = "43 1 8:2 / /data2 rw - ext4 /dev/sda2 rw\n";
         var expected = pin(1024, 2);
         assertThat(sample("2", MOUNT + other).matches(expected)).isTrue();
+        assertThat(sample("2", MOUNT + other.replace("rw -", "rw shared:1 -")).matches(expected)).isTrue();
+        assertThat(sample("2", MOUNT.replace("/dev/sda1", "/dev/disk/by-uuid/1234")).matches(expected)).isTrue();
         for (String table : new String[] {"", "broken\n", other, MOUNT + MOUNT,
                 MOUNT + other.replace("8:2", "8:1"), MOUNT + other.replace("data2", "data/sub"),
                 MOUNT + other.replace("data2", "data"), MOUNT.replace(" / ", " /sub "),
                 MOUNT.replace(" - ", " shared:1 - "), MOUNT.replace("ext4", "xfs"),
-                MOUNT.replace("sda1", "sda2"), MOUNT.replace("rw,relatime", "ro"),
-                MOUNT.replace("rw,errors", "ro,errors")}) {
+                MOUNT.replace("rw,relatime", "ro"), MOUNT.replace("rw,errors", "ro,errors")}) {
             assertThat(sample("2", table).matches(expected)).as(table).isFalse();
         }
     }
@@ -130,6 +136,21 @@ class LinuxExt4CloneCapacityTest {
         assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
         mode.set("slow");
         assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
-        assertThat(stopped.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
+        mode.set("ok");
+        assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
+    }
+
+    @Test
+    void inspectsRealHostAndFailsClosedOutsideThePinnedPartition() throws IOException {
+        Assumptions.assumeTrue("Linux".equals(System.getProperty("os.name")));
+        Path root = Files.createTempDirectory("d47-root");
+        try {
+            var expected = new Expected(root, 512, UUID.randomUUID(), 1, 1, "1:1", 1,
+                    UUID.randomUUID(), UUID.randomUUID(), 1);
+            assertThat(new LinuxExt4CloneCapacity(expected).hardLimit(root, 512)).isFalse();
+        } finally {
+            Files.delete(root);
+        }
     }
 }

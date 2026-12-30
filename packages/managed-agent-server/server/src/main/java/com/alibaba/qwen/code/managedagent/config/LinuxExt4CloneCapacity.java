@@ -14,6 +14,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class LinuxExt4CloneCapacity implements CloneCapacity {
     public record Expected(Path root, long maxBytes, UUID boot, long mountNamespace, long mountId,
@@ -28,13 +29,15 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
                     && rootDevice.equals(pin.device()) && inode == 2 && pin.diskSequence() > 0
                     && diskSequence.equals(Long.toString(pin.diskSequence()))
                     && sectors.equals(Long.toString(pin.sectors())) && node.equals(partitionLink)
-                    && node.equals(filesystemLink) && mounted(pin, node, mounts);
+                    && node.equals(filesystemLink) && mounted(pin, mounts);
         }
     }
 
+    private static final System.Logger LOG = System.getLogger(LinuxExt4CloneCapacity.class.getName());
     private final Expected expected;
     private final Callable<Evidence> probe;
     private final Semaphore slots = new Semaphore(4);
+    private final AtomicLong lastFailure = new AtomicLong();
 
     public LinuxExt4CloneCapacity(Expected expected) {
         this(expected, () -> inspect(expected));
@@ -53,7 +56,12 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
             return false;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
-        var task = new FutureTask<>(() -> probe.call().matches(expected));
+        var sampledAt = new AtomicLong(Long.MAX_VALUE);
+        var task = new FutureTask<>(() -> {
+            Evidence evidence = probe.call();
+            sampledAt.set(System.nanoTime());
+            return evidence.matches(expected);
+        });
         try {
             Thread.ofVirtual().name("clone-capacity").start(() -> {
                 try {
@@ -68,14 +76,32 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
             return false;
         }
         try {
-            return task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) && System.nanoTime() - deadline < 0;
+            if (task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) && sampledAt.get() - deadline < 0
+                    && !Thread.currentThread().isInterrupted()) {
+                return true;
+            }
+            warn("Clone capacity evidence rejected.", null);
+            return false;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return false;
         } catch (ExecutionException | TimeoutException unavailable) {
+            warn("Clone capacity probe failed.", unavailable);
             return false;
         } finally {
             task.cancel(true);
+        }
+    }
+
+    private void warn(String message, Throwable failure) {
+        long now = System.currentTimeMillis();
+        long last = lastFailure.get();
+        if (now - last >= TimeUnit.MINUTES.toMillis(1) && lastFailure.compareAndSet(last, now)) {
+            if (failure == null) {
+                LOG.log(System.Logger.Level.WARNING, message);
+            } else {
+                LOG.log(System.Logger.Level.WARNING, message, failure);
+            }
         }
     }
 
@@ -101,7 +127,8 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
         Path disk = part.getParent();
         String name = part.getFileName().toString();
         String drive = disk.getFileName().toString();
-        if (!part.toString().startsWith("/sys/devices/pci") || !disk.getParent().endsWith("block")
+        if (!part.toString().startsWith("/sys/devices/pci") || part.toString().contains("/usb")
+                || !disk.getParent().endsWith("block")
                 || !drive.matches("sd[a-z]+") || !name.matches(drive + "[1-9][0-9]*")
                 || !value(part.resolve("partition")).equals(name.substring(drive.length()))
                 || !value(part.resolve("dev")).equals(pin.device())) {
@@ -124,7 +151,7 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
         return ((dev >> 8) & 0xfff) + ":" + ((dev & 0xff) | ((dev >> 12) & 0xfff00));
     }
 
-    static boolean mounted(Expected pin, Path node, String table) {
+    static boolean mounted(Expected pin, String table) {
         String root = pin.root().toString();
         boolean found = false;
         for (String line : table.split("\n")) {
@@ -138,8 +165,7 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
             if (fields[4].equals(root) || fields[2].equals(pin.device())) {
                 if (found || fields.length != 10 || !fields[0].equals(Long.toString(pin.mountId()))
                         || !fields[2].equals(pin.device()) || !fields[3].equals("/") || !fields[4].equals(root)
-                        || !writable(fields[5]) || !fields[7].equals("ext4") || !fields[8].equals(node.toString())
-                        || !writable(fields[9])) {
+                        || !writable(fields[5]) || !fields[7].equals("ext4") || !writable(fields[9])) {
                     return false;
                 }
                 found = true;
