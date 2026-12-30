@@ -265,6 +265,17 @@ describe('App settings leave-guard regressions', () => {
       'Autofix PR #42',
     );
   });
+  it('withdraws a queued split when the host clears the panes', async () => {
+    const { container, rerender } = renderApp({ splitSessionIds: [] });
+    await openSettings(container);
+    const guard = Object.assign(vi.fn(), { withdraw: vi.fn() });
+    testState.latestSettingsRegisterCloseGuard?.(guard);
+    rerender({ splitSessionIds: ['pane-session'] });
+    await flush();
+    expect(guard).toHaveBeenCalledOnce();
+    rerender({ splitSessionIds: [] });
+    expect(guard.withdraw).toHaveBeenCalledWith(guard.mock.calls[0][0]);
+  });
   it('keeps restored pane usage tabs while a controlled split waits on Settings guard', async () => {
     mockConnection.sessionId = 'session-1';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };

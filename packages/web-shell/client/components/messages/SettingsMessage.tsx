@@ -976,6 +976,16 @@ export function SettingsMessage({
 
   const handledFocusNonceRef = useRef<number | undefined>(undefined);
   const promptedFocusNonceRef = useRef<number | undefined>(undefined);
+  const pendingFocusActionRef = useRef<(() => void) | null>(null);
+  // A palette jump queues a focus action in addition to the category change.
+  // The host can replace the route while keeping the same focus nonce.
+  useEffect(() => {
+    const pending = pendingFocusActionRef.current;
+    if (pending) {
+      withdrawNavigation(pending);
+      pendingFocusActionRef.current = null;
+    }
+  }, [focusRequest?.nonce, initialCategory, initialScope, withdrawNavigation]);
   const [focusApplyToken, setFocusApplyToken] = useState(0);
   const highlightTimerRef = useRef<number | undefined>(undefined);
   const highlightedNodeRef = useRef<HTMLElement | null>(null);
@@ -1044,6 +1054,7 @@ export function SettingsMessage({
               });
             }
           : undefined;
+      pendingFocusActionRef.current = apply;
       guardNavigation(apply, cancelFocus);
       return;
     }

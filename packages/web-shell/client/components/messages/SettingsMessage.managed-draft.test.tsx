@@ -306,22 +306,12 @@ describe('SettingsMessage managed model default draft guard', () => {
       ),
     });
     await chooseModel(container, 'Beta');
-    const chooseWorkspaceB = () => {
-      const trigger = container.querySelector<HTMLButtonElement>(
+    await chooseOption(
+      container.querySelector<HTMLButtonElement>(
         'button[aria-label="Workspace selector"]',
-      )!;
-      act(() => {
-        trigger.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-        );
-      });
-      const option = Array.from(
-        document.querySelectorAll<HTMLElement>('[role="option"]'),
-      ).find((candidate) => candidate.textContent?.trim() === '/repo/b');
-      expect(option).toBeTruthy();
-      act(() => option!.click());
-    };
-    chooseWorkspaceB();
+      )!,
+      '/repo/b',
+    );
     expect(onWorkspaceChange).not.toHaveBeenCalled();
     const dialog = alertDialog();
     expect(dialog).not.toBeNull();
@@ -362,6 +352,16 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(alertDialog()).toBeNull();
     expect(indicator(container)).toBeNull();
     expect(activeCategory()).toContain('General');
+  });
+  it('withdraws a pending focus jump when the route returns to Model', async () => {
+    const { container, rerender } = await renderManagedSettings();
+    await chooseModel(container, 'Beta');
+    const focusRequest = { targetId: 'setting:some', nonce: 1 };
+    await rerender({ initialCategory: 'General', focusRequest });
+    expect(alertDialog()).not.toBeNull();
+    await rerender({ initialCategory: 'Model', focusRequest });
+    expect(alertDialog()).toBeNull();
+    expect(indicator(container)).not.toBeNull();
   });
   it('does not replay a cancelled focusRequest after the draft is saved', async () => {
     const { container, rerender } = await renderManagedSettings();

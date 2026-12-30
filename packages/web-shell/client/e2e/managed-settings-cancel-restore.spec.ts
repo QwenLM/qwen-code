@@ -124,6 +124,10 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
   await page.goBack();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
+  await page.goForward();
+  await expect(dialog).toBeHidden();
+  await expect(modelSelect).toContainText('Beta');
+  await page.goBack();
   await expect(dialog).toContainText('Unsaved model default changes');
   await dialog.getByRole('button', { name: 'Continue editing' }).click();
   await expect(dialog).toBeHidden();

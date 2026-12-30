@@ -11817,6 +11817,7 @@ export function App({
   // dependency (it changes on every pane add/remove).
   const splitSessionIdsRef = useRef<string[]>(splitSessionIds);
   const splitClassificationGenerationRef = useRef(0);
+  const withdrawSplitGuardRef = useRef<(() => void) | null>(null);
   const artifactLibraryJumpGenRef = useRef(0);
   const artifactLibraryJumpDispatchingRef = useRef<string | undefined>(
     undefined,
@@ -12531,6 +12532,7 @@ export function App({
     handleSidebarCollapsedChange,
   ]);
   const navigationAppliedRef = useRef<number | undefined>(undefined);
+  const withdrawRouteGuardRef = useRef<(() => void) | null>(null);
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
   const pendingCustomPanelRef = useRef<{
@@ -12599,7 +12601,11 @@ export function App({
       }
       if (!allowed) navigation.reconcilePage(undefined);
     };
-    runPanelChange(nextPanel, apply, () => {
+    // Back followed by Forward can return to Settings before the user answers.
+    // A revision check inside apply is too late: confirmation discards first.
+    withdrawRouteGuardRef.current?.();
+    withdrawSplitGuardRef.current?.();
+    withdrawRouteGuardRef.current = runPanelChange(nextPanel, apply, () => {
       navigationRef.current?.openPage('settings', lastSettingsRouteRef.current);
     });
   }, [
@@ -12732,6 +12738,7 @@ export function App({
   const settlePendingSplitOpen = useCallback((generation: number) => {
     if (pendingSplitOpenRef.current?.generation === generation) {
       pendingSplitOpenRef.current = null;
+      withdrawSplitGuardRef.current = null;
     }
     setPendingSplitPaneIds((current) =>
       current?.generation === generation ? null : current,
@@ -12928,6 +12935,7 @@ export function App({
     workspaceContextActive,
   ]);
   useEffect(() => {
+    withdrawSplitGuardRef.current?.();
     if (!externalSplitControlled) return;
     if (suppressSplitRevertGuardRef.current !== undefined) {
       if (externalSplitSignature === suppressSplitRevertGuardRef.current) {
@@ -13001,7 +13009,7 @@ export function App({
         const splitRequestIsCurrent = () =>
           splitClassificationGenerationRef.current === generation &&
           externalSplitSignatureRef.current === signature;
-        runPanelChange(
+        const withdraw = runPanelChange(
           null,
           () => {
             if (!splitRequestIsCurrent()) {
@@ -13045,6 +13053,15 @@ export function App({
             onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
           },
         );
+        // A synchronous commit already settled. Only a queued request needs
+        // withdrawal if navigation or a new host pane list supersedes it.
+        if (pendingSplitOpenRef.current?.generation === generation) {
+          withdrawSplitGuardRef.current = () => {
+            withdraw();
+            settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
+          };
+        }
       } else {
         settlePendingSplitOpen(generation);
         setSplitViewSettled(true);
