@@ -63,6 +63,7 @@ import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSe
 import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
+  managedSidebarMixed,
   shouldHideManagedWorkspaces,
   shouldResetArchivedWorkspaceFilter,
   useManagedSidebarHostSync,
@@ -236,6 +237,15 @@ import {
   reorderWorkspace,
 } from './workspaceOrder';
 import { useWorkspaceOrder } from './useWorkspaceOrder';
+import {
+  ManagedWorkspaceSlot,
+  mixedWorkspaceView,
+  workspaceMoveActions,
+} from './MixedWorkspaceList';
+import {
+  ManagedWorkspaceHost,
+  ManagedWorkspaceImportButton,
+} from './ManagedWorkspaceSidebar';
 import { WorkspaceRenameDialog } from './WorkspaceRenameDialog';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -1626,6 +1636,11 @@ export function WebShellSidebar({
   const changeWorkspaceFilter = (value: WorkspaceFilter) => {
     writeWorkspaceFilter(sortHost, value);
     setWorkspaceFilterPreference({ host: sortHost, value });
+    // A collapsed list would leave the selected group nowhere to render.
+    if (isManagedWorkspaceFilter(value) && !projectsExpanded) {
+      setProjectsExpanded(true);
+      writeWorkspaceExpanded('projects', true);
+    }
   };
   // Display-only ordering preference, scoped per daemon host so two hosts
   // never share one list. Workspaces the stored order does not mention (new
@@ -2867,13 +2882,15 @@ export function WebShellSidebar({
   // Only the rendered list is reordered: the derived cwd lists above feed
   // order-sensitive catalog query keys, so reordering them would re-subscribe
   // every secondary workspace's session catalog.
-  const orderedProjectWorkspaces = useMemo(
-    () => orderWorkspaces(projectWorkspaces, workspaceOrder),
-    [projectWorkspaces, workspaceOrder],
+  const showManagedHost = Boolean(managedWorkspaces) && !sectionView;
+  const managedOptions = managedSidebarSnapshot?.workspaces;
+  const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
+  const workspaceView = mixedWorkspaceView(
+    projectWorkspaces,
+    dualSource ? (managedOptions ?? []) : undefined,
+    workspaceOrder,
+    workspaceFilter,
   );
-  const renderedProjectWorkspaces = activityDateMode
-    ? []
-    : orderedProjectWorkspaces;
   useEffect(() => {
     const sourceCwd = workspaceDrag?.cwd ?? workspaceDragStartRef.current?.cwd;
     if (
@@ -2928,14 +2945,14 @@ export function WebShellSidebar({
   const moveWorkspaceInList = useCallback(
     (cwd: string, direction: -1 | 1) => {
       const next = moveWorkspace(
-        orderedProjectWorkspaces.map((entry) => entry.cwd),
+        workspaceView.ordered.map((entry) => entry.cwd),
         cwd,
         direction,
       );
       if (!next) return;
       void saveOrder(next);
     },
-    [orderedProjectWorkspaces, saveOrder],
+    [workspaceView.ordered, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
     (session: DaemonSessionSummary): SessionWorkspaceScope =>
@@ -3574,7 +3591,7 @@ export function WebShellSidebar({
     fastModelDiagnostic: effectiveFastModelDiagnostic,
     hostMemory,
     loadAdmission,
-    showResourceStrip,
+    showResourceStrip: showResourceStrip && !homeHidden,
     language,
   });
   const renderHealthStrips = (compactRail = false) => (
@@ -3597,7 +3614,7 @@ export function WebShellSidebar({
       onInspectDiskSpace={() =>
         openNavigation(onInspectDiskSpace ?? onOpenDaemonStatus)
       }
-      showResourceStrip={showResourceStrip}
+      showResourceStrip={showResourceStrip && !homeHidden}
       language={language}
       compactRail={compactRail}
       showLabel={!compactRail && (!collapsed || homePreviewOpen)}
@@ -8774,7 +8791,7 @@ export function WebShellSidebar({
     activityDateGroupingSupported ||
     sessionSortSupported ||
     standaloneSessionsVisible ||
-    sidebarWorkspaces.length > 1 ||
+    sidebarWorkspaces.length + (managedOptions?.length ?? 0) > 1 ||
     workspaceFilter !== 'all';
   const sessionActionControlsVisible =
     !hideSessionActionControls &&
@@ -8813,21 +8830,51 @@ export function WebShellSidebar({
       paletteNav: navInfo(projectFeaturesEnabled, primaryNavItems, footerItems),
     },
   );
-  const { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode } =
-    useManagedSidebarHostSync({
-      searchOpen,
-      onDismissSearch: () => {
-        setSearchOpen(false);
-        onSearchQueryChange?.('');
-      },
-      filters: {
-        workspaceFilter,
-        archivedSearchQuery,
-        archivedWorkspaceFilter,
-        useActionSheet,
-      },
-      onManagedHostFiltersChange,
-    });
+  const {
+    setManagedSearchSlot,
+    setManagedHomeNode,
+    setManagedHostNode,
+    registerWorkspace,
+  } = useManagedSidebarHostSync({
+    searchOpen,
+    onDismissSearch: () => {
+      setSearchOpen(false);
+      onSearchQueryChange?.('');
+    },
+    filters: {
+      mixed: managedSidebarMixed(sidebarWorkspaces, managedSidebarSnapshot),
+      workspaceFilter,
+      archivedSearchQuery,
+      archivedWorkspaceFilter,
+      useActionSheet,
+    },
+    onManagedHostFiltersChange,
+  });
+  const renderWorkspaceRows = (
+    renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
+  ) =>
+    activityDateMode
+      ? null
+      : workspaceView.visible.map((row) =>
+          'cwd' in row ? (
+            renderLocal(row)
+          ) : (
+            <ManagedWorkspaceSlot
+              key={`managed:${row.workspaceId}`}
+              id={row.workspaceId}
+              register={registerWorkspace}
+            />
+          ),
+        );
+  const managedHostBlock = showManagedHost && (
+    <ManagedWorkspaceHost
+      homeRef={setManagedHomeNode}
+      hostRef={setManagedHostNode}
+      hidden={shouldHideManagedWorkspaces(workspaceFilter)}
+    >
+      {managedWorkspaces}
+    </ManagedWorkspaceHost>
+  );
   // The activity panel replaces the session list, so a query typed there
   // filters rows the panel never shows.
   const topRowSearchVisible =
@@ -9105,10 +9152,17 @@ export function WebShellSidebar({
   const railResourceStatusLevel = overloadPaused
     ? 'critical'
     : sidebarResources.headroom.highestLevel;
+  const compactRail =
+    railLayout &&
+    !mobileOpen &&
+    !hasFooterRender &&
+    !slots?.above &&
+    !slots?.primary &&
+    !slots?.actions;
   const showRailResourceTrigger =
-    homeHidden &&
-    !homePreviewOpen &&
-    showResourceStrip &&
+    railLayout &&
+    !mobileOpen &&
+    footerItems.has('daemonStatus') &&
     sidebarResources.headroom.hasAny;
   const themeControl = footerItems.has('theme')
     ? {
@@ -9433,6 +9487,12 @@ export function WebShellSidebar({
   ) : undefined;
   const Navigation = phoneNav ? SidebarNavigationSheet : SidebarRail;
   const showDock = railLayout && !phoneNav && !homeHidden;
+  const waterline =
+    showDock &&
+    !sectionView &&
+    !selectionMode &&
+    sidebarResources.hasStrips &&
+    renderHealthStrips();
   const navigationTrigger = phoneNav && (
     <button
       ref={homeTriggerRef}
@@ -10109,6 +10169,7 @@ export function WebShellSidebar({
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             theme={theme}
+            disconnected={connection.status === 'disconnected'}
             statusLevel={railResourceStatusLevel}
             aboveFooter={
               !phoneNav &&
@@ -10116,13 +10177,9 @@ export function WebShellSidebar({
               (resolveSidebarSlot(slots?.above) ?? footerOptions?.render?.())
             }
             expandedFooter={
-              showDock
+              showDock && !compactRail
                 ? {
-                    waterline:
-                      !sectionView &&
-                      !selectionMode &&
-                      sidebarResources.hasStrips &&
-                      renderHealthStrips(),
+                    waterline,
                     primary: resolveSidebarSlot(slots?.primary),
                     actions: resolveSidebarSlot(slots?.actions),
                     versionLabel: footerItems.has('version')
@@ -10131,7 +10188,9 @@ export function WebShellSidebar({
                   }
                 : undefined
             }
-            railFooterSlot={homeHidden && resolveSidebarSlot(slots?.railFooter)}
+            railFooterSlot={
+              homeHidden ? resolveSidebarSlot(slots?.railFooter) : undefined
+            }
             collapsedHeadroom={
               showRailResourceTrigger && (
                 <DaemonResourcePills
@@ -10400,7 +10459,9 @@ export function WebShellSidebar({
                         onGroupChange={changeSessionGroupBy}
                         groupEnabled={activityDateGroupingSupported}
                         workspaces={sidebarWorkspaces}
-                        managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                        managedWorkspaces={managedOptions}
+                        managedSourcePresent={dualSource}
+                        workspaceOrder={workspaceOrder}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
                         createdAtEnabled={createdAtEnabled}
@@ -10728,7 +10789,9 @@ export function WebShellSidebar({
                           onGroupChange={changeSessionGroupBy}
                           groupEnabled={activityDateGroupingSupported}
                           workspaces={sidebarWorkspaces}
-                          managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                          managedWorkspaces={managedOptions}
+                          managedSourcePresent={dualSource}
+                          workspaceOrder={workspaceOrder}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
                           createdAtEnabled={createdAtEnabled}
@@ -10813,26 +10876,6 @@ export function WebShellSidebar({
                     )}
                 </div>
               )}
-              {/* Managed 历史由外部 App Host 注入，不受本地 Workspaces
-                  折叠状态控制；否则折叠分组会把仍有效的 Managed 会话一起隐藏。 */}
-              {!channelView && !liveView && managedWorkspaces && (
-                <div
-                  ref={setManagedHomeNode}
-                  hidden={shouldHideManagedWorkspaces(workspaceFilter)}
-                >
-                  <div ref={setManagedHostNode}>{managedWorkspaces}</div>
-                  {managedWorkspaceImport && (
-                    <button
-                      type="button"
-                      className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                      data-testid="sidebar-managed-local-import-trigger"
-                      onClick={managedWorkspaceImport.onOpenDialog}
-                    >
-                      {t('managedImport.sidebar.openDialog')}
-                    </button>
-                  )}
-                </div>
-              )}
               <div
                 className="flex flex-col"
                 hidden={liveView || (!projectsExpanded && !activityDateMode)}
@@ -10871,9 +10914,9 @@ export function WebShellSidebar({
                           }
                         />
                       )}
-                      {renderedProjectWorkspaces.map((ws) => (
+                      {renderWorkspaceRows((ws) => (
                         <div
-                          key={ws.id}
+                          key={`local:${ws.cwd}`}
                           data-sidebar-workspace={ws.cwd}
                           className={cx(
                             workspaceDrag?.cwd !== ws.cwd &&
@@ -10920,9 +10963,7 @@ export function WebShellSidebar({
                             const bounds =
                               event.currentTarget.getBoundingClientRect();
                             const next = reorderWorkspace(
-                              orderedProjectWorkspaces.map(
-                                (entry) => entry.cwd,
-                              ),
+                              workspaceView.ordered.map((entry) => entry.cwd),
                               workspaceDrag.cwd,
                               ws.cwd,
                               event.clientY > bounds.top + bounds.height / 2,
@@ -10955,7 +10996,7 @@ export function WebShellSidebar({
                               !selectionMode &&
                               !lockedWorkspaceCwd &&
                               canReorderWorkspaces &&
-                              orderedProjectWorkspaces.length > 1
+                              workspaceView.ordered.length > 1
                                 ? {
                                     draggable: true,
                                     onDragStart: (event) => {
@@ -11242,7 +11283,7 @@ export function WebShellSidebar({
                                         },
                                       );
                                     const workspaceIndex =
-                                      orderedProjectWorkspaces.findIndex(
+                                      workspaceView.ordered.findIndex(
                                         (entry) => entry.cwd === ws.cwd,
                                       );
                                     const canMoveWorkspace =
@@ -11250,7 +11291,7 @@ export function WebShellSidebar({
                                       canReorderWorkspaces &&
                                       ws.trusted &&
                                       workspaceIndex >= 0 &&
-                                      orderedProjectWorkspaces.length > 1;
+                                      workspaceView.ordered.length > 1;
                                     const menuActions: WorkspaceMenuActions = {
                                       importSessions: overloadPaused
                                         ? undefined
@@ -11353,20 +11394,13 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
-                                      ...(canMoveWorkspace && workspaceIndex > 0
-                                        ? {
-                                            moveUp: () =>
-                                              moveWorkspaceInList(ws.cwd, -1),
-                                          }
-                                        : {}),
-                                      ...(canMoveWorkspace &&
-                                      workspaceIndex <
-                                        orderedProjectWorkspaces.length - 1
-                                        ? {
-                                            moveDown: () =>
-                                              moveWorkspaceInList(ws.cwd, 1),
-                                          }
-                                        : {}),
+                                      ...workspaceMoveActions(
+                                        ws.cwd,
+                                        canMoveWorkspace,
+                                        workspaceIndex,
+                                        workspaceView.ordered.length,
+                                        moveWorkspaceInList,
+                                      ),
                                       ...(canManage
                                         ? {
                                             openManagement: (
@@ -11568,6 +11602,7 @@ export function WebShellSidebar({
                           ) : null}
                         </div>
                       ))}
+                      {managedHostBlock}
                     </div>
                   </div>
                 </div>
@@ -11579,6 +11614,13 @@ export function WebShellSidebar({
                   />
                 )}
               </div>
+              {showManagedHost &&
+                managedWorkspaceImport &&
+                !shouldHideManagedWorkspaces(workspaceFilter) && (
+                  <ManagedWorkspaceImportButton
+                    onOpen={managedWorkspaceImport.onOpenDialog}
+                  />
+                )}
               {!liveView &&
               standaloneSessionsVisible &&
               handleLoadStandaloneSession &&
@@ -11690,6 +11732,22 @@ export function WebShellSidebar({
                 <Trash2Icon size={16} />
                 <span>{t('sidebar.delete')}</span>
               </button>
+            </div>
+          )}
+          {compactRail && waterline && (
+            <div
+              className={styles.sessionReadings}
+              data-web-shell-unified-footer
+              onFocus={({ target }) => {
+                if (target.matches(':focus-visible')) {
+                  target.scrollIntoView({
+                    block: 'nearest',
+                    inline: 'nearest',
+                  });
+                }
+              }}
+            >
+              {waterline}
             </div>
           )}
           {railLayout &&

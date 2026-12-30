@@ -2589,6 +2589,7 @@ export class ContentGenerationPipeline {
         | Record<string, unknown>
         | undefined;
       if (
+        this.contentGeneratorConfig.thinkingOffRequired !== true &&
         (!retry?.singleAttempt || retry.requiredThinking === 'retry') &&
         (wireRequest?.['enable_thinking'] === false ||
           chatTemplateKwargs?.['enable_thinking'] === false ||

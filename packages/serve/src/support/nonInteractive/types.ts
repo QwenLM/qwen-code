@@ -383,6 +383,7 @@ export interface CLIMcpServerConfig {
 
 export interface CLIControlInitializeRequest {
   subtype: 'initialize';
+  askPermissionsByDefault?: boolean;
   hooks?: HookRegistration[] | null;
   timeout?: {
     canUseTool?: number;

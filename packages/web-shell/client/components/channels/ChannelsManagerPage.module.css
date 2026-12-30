@@ -344,7 +344,7 @@
 
     .toolbar {
       align-items: stretch;
-      flex-direction: column;
+      flex-flow: column nowrap;
     }
 
     .refreshButton {
