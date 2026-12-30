@@ -255,11 +255,10 @@ it('shares one statfs read per hung path and stops after two concurrent reads', 
         settles.push(resolve);
       }),
   );
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const pending = diskFreeBytes('/hung-mount');
-    await vi.advanceTimersByTimeAsync(200);
-    expect(await pending).toBeUndefined();
-  }
+  const pending = diskFreeBytes('/hung-mount');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(await pending).toBeUndefined();
+  expect(diskFreeBytes('/hung-mount')).toBe(pending);
   expect(statfs).toHaveBeenCalledTimes(1);
   const sibling = diskFreeBytes('/hung-sibling');
   await vi.advanceTimersByTimeAsync(200);
@@ -269,4 +268,6 @@ it('shares one statfs read per hung path and stops after two concurrent reads', 
   expect(statfs).toHaveBeenCalledTimes(2);
   for (const settle of settles) settle({ bavail: 1, bsize: 1 } as never);
   await vi.advanceTimersByTimeAsync(0);
+  statfs.mockResolvedValueOnce({ bavail: 1, bsize: 4096 } as never);
+  expect(await diskFreeBytes('/hung-mount')).toBe(4096);
 });

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useState } from 'react';
+import { act, useLayoutEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
@@ -96,6 +96,34 @@ it('keeps specs after expiry, never shows offline usage or multi-root estimates 
   });
   expect(first.textContent).toContain('arm64 · 8 CPUs · 16.0 GiB RAM');
   expect(first.textContent).not.toMatch(/%|available|free|Low resources/);
+});
+
+it('expires a snapshot that crosses the deadline before effects run', () => {
+  const node = makeWorkerNode({
+    resources: {
+      arch: 'arm64',
+      cpuPercent: 94,
+      sampledAt: new Date(Date.now() - 89_999).toISOString(),
+    },
+  });
+  function Picker() {
+    useLayoutEffect(() => {
+      expect(container.textContent).toContain('CPU 94%');
+      vi.advanceTimersByTime(2);
+    }, []);
+    return <WorkerResourceSummary node={node} showRoot />;
+  }
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <Picker />
+      </I18nProvider>,
+    ),
+  );
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(container.textContent).toBe('arm64');
 });
 
 it('still shows a snapshot stamped slightly ahead when the gateway clock leads the browser', () => {

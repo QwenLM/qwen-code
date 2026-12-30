@@ -17,26 +17,17 @@ const GiB = 1024 ** 3;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 
 function useFresh(sampledAt: number) {
-  const [, expire] = useReducer((n: number) => n + 1, 0);
+  const [tick, recheck] = useReducer((n: number) => n + 1, 0);
   const expires = sampledAt + 90_000;
   const now = Date.now();
   const fresh = sampledAt <= now + CLOCK_SKEW_TOLERANCE_MS && now < expires;
   useEffect(() => {
     if (!fresh) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // Re-arm after firing: a backward wall-clock jump can leave the snapshot
-    // fresh again, and a single timer would never schedule its successor.
-    const schedule = () => {
-      const remaining = expires - Date.now();
-      if (remaining <= 0) return;
-      timer = setTimeout(() => {
-        expire();
-        schedule();
-      }, remaining);
-    };
-    schedule();
+    // The deadline can pass before this effect runs. A clock rollback can
+    // also leave the snapshot fresh on the next tick, requiring another timer.
+    const timer = setTimeout(recheck, Math.max(0, expires - Date.now()));
     return () => clearTimeout(timer);
-  }, [expires, fresh]);
+  }, [expires, fresh, tick]);
   return fresh;
 }
 

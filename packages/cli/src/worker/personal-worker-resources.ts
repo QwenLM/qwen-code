@@ -62,12 +62,14 @@ export function diskFreeBytes(directory: string) {
     if (inFlightDiskReads.size >= MAX_CONCURRENT_DISK_READS) {
       return Promise.resolve(undefined);
     }
-    pending = readDiskFreeBytes(directory).finally(() =>
+    const read = readDiskFreeBytes(directory).finally(() =>
       inFlightDiskReads.delete(directory),
     );
+    // Each new timeout race would retain callbacks until statfs settles.
+    pending = bestEffort(() => read);
     inFlightDiskReads.set(directory, pending);
   }
-  return bestEffort(() => pending);
+  return pending;
 }
 
 async function memory() {
