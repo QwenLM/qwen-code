@@ -8437,39 +8437,21 @@ export function App({
           : null,
       );
     };
-    if (connection.loadingTranscript) {
+    if (
+      connection.loadingTranscript ||
+      connection.status !== 'connected' ||
+      artifactsLoading ||
+      !workspace.capabilities
+    ) {
       saveCurrentState();
       artifactPanelRestoredSessionKeyRef.current = undefined;
       const pendingState =
         artifactPanelStateBySessionRef.current.get(nextSessionId) ??
         artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
-      setSuppressArtifactDockOpenAnimation(shouldOpen);
-      setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
-      return;
-    }
-    if (connection.status !== 'connected') {
-      saveCurrentState();
-      artifactPanelRestoredSessionKeyRef.current = undefined;
-      const pendingState =
-        artifactPanelStateBySessionRef.current.get(nextSessionId) ??
-        artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
-      setSuppressArtifactDockOpenAnimation(shouldOpen);
-      setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
-      return;
-    }
-    if (artifactsLoading || !workspace.capabilities) {
-      saveCurrentState();
-      artifactPanelRestoredSessionKeyRef.current = undefined;
-      const pendingState =
-        artifactPanelStateBySessionRef.current.get(nextSessionId) ??
-        artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
+      const shouldOpen =
+        previousSessionId === nextSessionId
+          ? artifactPanelOpenRef.current
+          : Boolean(pendingState?.open);
       setArtifactPanelRestoring(shouldOpen);
       setSuppressArtifactDockOpenAnimation(shouldOpen);
       setArtifactPanelOpen(shouldOpen);

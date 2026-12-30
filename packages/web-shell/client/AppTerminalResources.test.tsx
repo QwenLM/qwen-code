@@ -98,8 +98,8 @@ async function jumpToTests(targetOpen = false, direct = false) {
     rerender();
     await flush();
   }
-  return () => {
-    mockConnection.loadingTranscript = false;
+  return (loading = false) => {
+    mockConnection.loadingTranscript = loading;
     rerender();
   };
 }
@@ -149,6 +149,22 @@ it('keeps a terminal manually opened while the jump target is restoring', async 
   expect(targetPanel().tabs).toContainEqual(
     expect.objectContaining({ id: 'terminal:Tests' }),
   );
+});
+
+it('respects a dismissal across reconnects while the target transcript loads', async () => {
+  const update = await jumpToTests(true);
+  expect(testState.latestArtifactPanelProps?.restoring).toBe(true);
+  act(() => testState.latestArtifactPanelProps!.onClose());
+  mockConnection.status = 'disconnected';
+  update(true);
+  await flush();
+  mockConnection.status = 'connected';
+  update();
+  await flush();
+  expect(targetPanel()).toMatchObject({
+    open: false,
+    activeTabId: 'terminal:Build',
+  });
 });
 
 it('does not reopen a panel closed while the jump target is restoring', async () => {
