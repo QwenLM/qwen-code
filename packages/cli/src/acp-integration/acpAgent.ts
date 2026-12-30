@@ -18316,6 +18316,18 @@ class QwenAgent implements Agent {
       config.bindProjectMemoryToWorkspace(
         this.config.getProjectMemoryOwner().memoryBaseDir,
       );
+      if (
+        executionEngine !== 'managed' &&
+        this.hostExecutionEngine !== 'managed' &&
+        !this.conversationsRuntimeProvenance
+      ) {
+        config.restoreSessionImages = async (history) => {
+          const { restoreSessionImages } = await import(
+            './session/restore-session-images.js'
+          );
+          await restoreSessionImages(config, history);
+        };
+      }
     }
     workflowAncestorTrustSession.config = config;
     // /clear rotates the recording ID while the ACP transport keeps its ID.
