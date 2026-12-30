@@ -273,27 +273,91 @@ describe('McpPoolReconnects', () => {
       expect(late.waiting).toBe(false);
     });
 
-    it('lets a late success bring along a follower that has failed again', async () => {
+    it.each([true, false])(
+      'lets an earlier follower reconnect when the late attempt ends (success: %s)',
+      async (lateSucceeds) => {
+        let available = false;
+        const retrying = session((owner) => (available ? up(owner) : down()));
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 18_000));
+          available = true;
+          await (lateSucceeds ? up(owner) : down());
+        });
+        await vi.advanceTimersByTimeAsync(19_000);
+
+        expect(retrying.at).toEqual([1, 5, 9, 17, 21]);
+        expect(pending.waiting).toBe(false);
+      },
+    );
+
+    it('lets an earlier follower retry when the late attempt fails during another timed attempt', async () => {
       let available = false;
       const retrying = session((owner) => (available ? up(owner) : down()));
+      const leader = session(async () => {
+        if (now() === 9) await new Promise(() => {});
+        await down();
+      });
       wait(up);
       wait(async (owner) => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         await up(owner);
       });
       const pending = wait(retrying.connect);
+      wait(leader.connect);
       await vi.advanceTimersByTimeAsync(2_000);
 
-      wait(async (owner) => {
-        await new Promise((resolve) => setTimeout(resolve, 18_000));
+      wait(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 7_000));
         available = true;
-        await up(owner);
+        await down();
       });
-      await vi.advanceTimersByTimeAsync(19_000);
+      await vi.advanceTimersByTimeAsync(8_000);
 
-      expect(retrying.at).toEqual([1, 5, 9, 17, 21]);
+      expect(retrying.at).toEqual([1, 5, 10]);
+      expect(leader.at).toEqual([1, 9]);
       expect(pending.waiting).toBe(false);
     });
+
+    it.each([
+      [0, 9_000],
+      [4_000, 10_001],
+    ])(
+      'keeps the next scheduled retry when an immediate attempt takes %i ms to fail',
+      async (failureDelay, retryAt) => {
+        const retrying = session(async (owner) => {
+          if (now() === 6) {
+            if (failureDelay)
+              await new Promise((resolve) => setTimeout(resolve, failureDelay));
+            return down();
+          }
+          return now() >= 6.5 ? up(owner) : down();
+        });
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 3_000));
+          await up(owner);
+        });
+        await vi.advanceTimersByTimeAsync(retryAt - 2_000);
+
+        expect(retrying.at).toEqual([1, 5, 6, retryAt / 1000]);
+        expect(pending.waiting).toBe(false);
+      },
+    );
 
     it('brings along a late session again after the next loss', async () => {
       const owners = [{}, {}, {}];

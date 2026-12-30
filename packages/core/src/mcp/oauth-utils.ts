@@ -178,7 +178,7 @@ export class OAuthUtils {
       return (await response.json()) as OAuthProtectedResourceMetadata;
     } catch (error) {
       debugLogger.debug(
-        `Failed to fetch protected resource metadata from ${resourceMetadataUrl}: ${getErrorMessage(error)}`,
+        `Failed to fetch protected resource metadata: ${getErrorMessage(error)}`,
       );
       return null;
     }
@@ -204,7 +204,7 @@ export class OAuthUtils {
       return (await response.json()) as OAuthAuthorizationServerMetadata;
     } catch (error) {
       debugLogger.debug(
-        `Failed to fetch authorization server metadata from ${authServerMetadataUrl}: ${getErrorMessage(error)}`,
+        `Failed to fetch authorization server metadata: ${getErrorMessage(error)}`,
       );
       return null;
     }
@@ -298,7 +298,7 @@ export class OAuthUtils {
     }
 
     debugLogger.debug(
-      `Metadata discovery failed for authorization server ${authServerUrl}`,
+      `Metadata discovery failed for authorization server ${base}`,
     );
     return null;
   }
@@ -355,7 +355,7 @@ export class OAuthUtils {
       }
 
       // Fallback: try well-known endpoints at the base URL
-      debugLogger.debug(`Trying OAuth discovery fallback at ${serverUrl}`);
+      debugLogger.debug('Trying OAuth discovery fallback');
       const authServerMetadata =
         await this.discoverAuthorizationServerMetadata(serverUrl);
 

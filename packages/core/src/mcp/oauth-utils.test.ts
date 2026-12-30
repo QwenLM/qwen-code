@@ -11,6 +11,11 @@ import type {
 } from './oauth-utils.js';
 import { OAuthUtils } from './oauth-utils.js';
 
+const mockDebug = vi.hoisted(() => vi.fn());
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({ debug: mockDebug }),
+}));
+
 // Mock fetch globally
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
@@ -367,6 +372,26 @@ describe('OAuthUtils', () => {
       expect(result).not.toBeNull();
       // Protected resource scopes win over the auth server's.
       expect(result!.scopes).toEqual(['mcp-read', 'mcp-write']);
+    });
+
+    it('omits configured endpoint credentials from fallback discovery logs', async () => {
+      const endpoint =
+        'https://example.com/test-path-secret/mcp?key=test-query-secret';
+      await mockFetch.withImplementation(
+        () => Promise.reject(new Error('metadata unavailable')),
+        async () => {
+          await expect(OAuthUtils.discoverOAuthConfig(endpoint)).resolves.toBe(
+            null,
+          );
+        },
+      );
+
+      expect(mockDebug).toHaveBeenCalledWith(
+        expect.stringContaining('Trying OAuth discovery fallback'),
+      );
+      expect(mockDebug.mock.calls.flat().join('\n')).not.toMatch(
+        /test-(?:path|query)-secret/,
+      );
     });
   });
 });

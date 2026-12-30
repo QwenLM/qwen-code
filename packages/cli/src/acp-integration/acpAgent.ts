@@ -13132,7 +13132,18 @@ class QwenAgent implements Agent {
             try {
               try {
                 const oauthConfig = server.oauth ?? { enabled: false };
-                const mcpServerUrl = server.httpUrl || server.url;
+                const authServer =
+                  server.scope === 'project' &&
+                  !config.isMcpServerDisabled(serverName) &&
+                  config.isTrustedFolder() &&
+                  loadMcpApprovals().getState(
+                    config.getWorkingDir(),
+                    serverName,
+                    server,
+                  ) === 'approved'
+                    ? resolveProjectMcpServerEnvVars(server)
+                    : server;
+                const mcpServerUrl = authServer.httpUrl || authServer.url;
                 const authProvider = new MCPOAuthProvider(
                   new MCPOAuthTokenStorage(),
                 );

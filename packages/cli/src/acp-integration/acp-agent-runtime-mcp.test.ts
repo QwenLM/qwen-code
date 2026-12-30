@@ -1053,6 +1053,50 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
+  it('uses the expanded project MCP URL for authentication', async () => {
+    const { MCPOAuthProvider } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+    );
+    const authenticate = vi
+      .spyOn(MCPOAuthProvider.prototype, 'authenticate')
+      .mockRejectedValue(new Error('Stopped at the OAuth provider'));
+    const url = 'https://mcp.example/mcp';
+    vi.stubEnv('QWEN_TEST_PROJECT_MCP_ENDPOINT', url);
+    mockConfig = {
+      ...mockConfig,
+      getWorkingDir: vi.fn().mockReturnValue('/work/project'),
+      isTrustedFolder: vi.fn().mockReturnValue(true),
+      isMcpServerDisabled: vi.fn().mockReturnValue(false),
+      getMcpServers: vi.fn().mockReturnValue({
+        docs: {
+          scope: 'project',
+          httpUrl: '${QWEN_TEST_PROJECT_MCP_ENDPOINT}',
+        },
+      }),
+    } as unknown as Config;
+
+    const { agent, agentPromise } = await getAgent();
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+          serverName: 'docs',
+          action: 'authenticate',
+        }),
+      ).rejects.toThrow('Stopped at the OAuth provider');
+      expect(authenticate).toHaveBeenCalledWith(
+        'docs',
+        { enabled: false },
+        url,
+        expect.anything(),
+      );
+    } finally {
+      authenticate.mockRestore();
+      vi.unstubAllEnvs();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('revokes stored credentials on MCP clear-auth', async () => {
     const { MCPOAuthProvider } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'

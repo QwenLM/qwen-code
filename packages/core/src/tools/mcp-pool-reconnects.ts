@@ -49,6 +49,8 @@ interface LostConnection {
   leader?: Waiter;
   /** Another session can follow if the leader's own attempt still fails. */
   reached: boolean;
+  /** The timer expired while every waiting session was connecting. */
+  retryDue: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -81,6 +83,7 @@ export class McpPoolReconnects {
         attempts: 0,
         lastAttemptAt: 0,
         reached: false,
+        retryDue: false,
       };
       this.lost.set(id, lost);
     }
@@ -104,15 +107,16 @@ export class McpPoolReconnects {
   connected(id: ConnectionId, owner?: object): void {
     const lost = this.lost.get(id);
     if (!lost) return;
-    const follower = [...lost.followers].find(
+    const joinedDuring = [...lost.followers].find(
       ([waiter]) => waiter.owner === owner && lost.waiters.has(waiter),
-    );
+    )?.[1];
     // Only the first confirmation after each timed attempt brings along
     // sessions that already tried. Later followers can still pass it to new
     // sessions without letting a flapping server bypass the delay.
     const passedOn =
-      follower !== undefined &&
-      (lost.reached || follower[1] === null || follower[1] === lost.attempts);
+      joinedDuring !== undefined &&
+      (lost.reached || joinedDuring === null || joinedDuring === lost.attempts);
+    const late = passedOn || typeof joinedDuring === 'number';
     if (!passedOn) lost.reached = true;
     for (const waiter of [...lost.waiters]) {
       if (
@@ -121,7 +125,7 @@ export class McpPoolReconnects {
         !lost.followers.has(waiter) &&
         !(passedOn && lost.served.has(waiter.owner))
       ) {
-        this.follow(id, lost, waiter, passedOn);
+        this.follow(id, lost, waiter, late);
       }
     }
     if (owner && (lost.leader || lost.followers.size)) lost.served.add(owner);
@@ -156,6 +160,7 @@ export class McpPoolReconnects {
   private clearTimer(lost: LostConnection): void {
     clearTimeout(lost.timer);
     lost.timer = undefined;
+    lost.retryDue = false;
   }
 
   private forgetSettled(): void {
@@ -189,21 +194,27 @@ export class McpPoolReconnects {
       for (const waiter of ready) this.remove(lost, waiter);
       return;
     }
+    const delay =
+      strategy.kind === 'fixed'
+        ? strategy.delayMs
+        : Math.min(strategy.baseMs * 2 ** lost.attempts, strategy.capMs);
     lost.timer = setTimeout(
       () => {
         lost.timer = undefined;
         void this.attempt(id, lost);
       },
-      strategy.kind === 'fixed'
-        ? strategy.delayMs
-        : Math.min(strategy.baseMs * 2 ** lost.attempts, strategy.capMs),
+      lost.retryDue ? 0 : delay,
     );
     lost.timer.unref();
   }
 
   private async attempt(id: ConnectionId, lost: LostConnection): Promise<void> {
     const { waiters } = lost;
-    if (![...waiters].some((waiter) => !lost.followers.has(waiter))) return;
+    if (![...waiters].some((waiter) => !lost.followers.has(waiter))) {
+      lost.retryDue = waiters.size > 0;
+      return;
+    }
+    lost.retryDue = false;
     lost.attempts += 1;
     lost.reached = false;
     // One session goes first: while the server is down, the others would only
@@ -230,10 +241,31 @@ export class McpPoolReconnects {
     late = false,
   ): void {
     if (!late) this.clearTimer(lost);
-    lost.followers.set(waiter, late ? lost.attempts : null);
+    const joinedDuring = late ? lost.attempts : null;
+    lost.followers.set(waiter, joinedDuring);
     lost.served.add(waiter.owner);
-    void this.connect(id, lost, waiter).then(() => {
+    void this.connect(id, lost, waiter).then((connected) => {
       lost.followers.delete(waiter);
+      // Timed retries may have failed while the last late connection kept the
+      // server busy. Give the other waiters a chance while keeping their timer.
+      if (
+        !connected &&
+        joinedDuring !== null &&
+        joinedDuring < lost.attempts &&
+        !lost.reached &&
+        !lost.followers.size &&
+        lost.waiters.has(waiter)
+      ) {
+        for (const other of lost.waiters) {
+          if (
+            other !== lost.leader &&
+            other.owner !== waiter.owner &&
+            !lost.followers.has(other)
+          ) {
+            this.follow(id, lost, other, true);
+          }
+        }
+      }
       this.finish(id, lost);
     });
   }
@@ -246,7 +278,7 @@ export class McpPoolReconnects {
     if (!lost.waiters.has(waiter)) return true;
     try {
       await waiter.connect();
-      lost.waiters.delete(waiter);
+      this.remove(lost, waiter);
       return true;
     } catch (error) {
       debugLogger.debug(`Could not reconnect ${id} for ${waiter.sessionId}.`);

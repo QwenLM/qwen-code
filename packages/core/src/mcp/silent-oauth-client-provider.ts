@@ -223,7 +223,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
         const hasCustomHeaders = Object.keys(
           this.mcpServerConfig.headers ?? {},
         ).some((header) => header.toLowerCase() !== 'authorization');
-        if (this.mcpServerConfig.oauth?.enabled || !hasCustomHeaders) {
+        if (!hasCustomHeaders) {
           throw new McpOAuthRefreshUnavailableError(this.serverName);
         }
         this.refreshUnavailableWithConfiguredHeaders = true;
