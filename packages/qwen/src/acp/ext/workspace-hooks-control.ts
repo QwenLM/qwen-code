@@ -209,7 +209,7 @@ function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
           if (!isRecord(hook)) return hook;
           const clonedHook: Record<string, unknown> = Object.create(null);
           for (const [hk, hv] of Object.entries(hook)) {
-            if (hk !== 'enabled') {
+            if (hk !== 'enabled' && hk !== 'requiresCheckout') {
               clonedHook[hk] = hv;
             }
           }

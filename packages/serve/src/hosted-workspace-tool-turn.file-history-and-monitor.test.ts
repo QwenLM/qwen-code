@@ -43,17 +43,26 @@ const broker = vi.hoisted(() => {
   const fns: Record<string, unknown> = {
     capabilityDigest: '',
     runtimeSessionId: undefined,
+    runtime: undefined,
   };
   return new Proxy(fns, {
     get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
   }) as unknown as HostedBrokerMock;
 });
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
-  (
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) => {
+  const mocked = await (
     await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
-  ).mockHostedWorkspaceBroker(importOriginal, broker),
-);
+  ).mockHostedWorkspaceBroker(importOriginal, broker);
+  return {
+    ...mocked,
+    HostedWorkspaceBroker: class extends mocked.HostedWorkspaceBroker {
+      get runtime() {
+        return (broker as unknown as Record<string, unknown>)['runtime'];
+      }
+    },
+  };
+});
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
   async (importOriginal) =>
@@ -90,23 +99,39 @@ const { createTurn, backgroundTurnRig, monitorTurnRig } =
   );
 
 it('persists the prepared history before effects and settled history before continuation', async () => {
-  broker.execute.mockImplementation(async () => {
-    expect((await readHostedFileHistory(session))?.pendingTurn).toBe('prompt');
-    return { executionStatus: 'success', responseParts: [{ text: 'written' }] };
-  });
-  await turn.execute(calls, parts, 'model', new AbortController().signal);
-  expect((await readHostedFileHistory(session))?.pendingTurn).toBeNull();
-  const projected = await readManagedSessionRecords({
-    runtimeBaseDir: root,
-    transcriptPath: path.join(root, 'transcript.jsonl'),
-    sessionKey: session.authority.sessionHeader.sessionKey,
-  });
-  expect(
-    projected.filter((record) => record.subtype === 'file_history_snapshot'),
-  ).toHaveLength(2);
-  expect(
-    broker.fileHistory.mock.calls.map(([operation]) => operation.action),
-  ).toEqual(['bind', 'prepare', 'snapshot']);
+  (broker as unknown as Record<string, unknown>)['runtime'] = {
+    bindingId: 'binding-1',
+    generation: '1',
+    workspaceGeneration: '1',
+  };
+  try {
+    broker.execute.mockImplementation(async () => {
+      const prepared = await readHostedFileHistory(session);
+      expect(prepared?.pendingTurn).toBe('prompt');
+      expect(prepared?.runtimeBindingId).toBe('binding-1');
+      return {
+        executionStatus: 'success',
+        responseParts: [{ text: 'written' }],
+      };
+    });
+    await turn.execute(calls, parts, 'model', new AbortController().signal);
+    const settled = await readHostedFileHistory(session);
+    expect(settled?.pendingTurn).toBeNull();
+    expect(settled?.runtimeBindingId).toBe('binding-1');
+    const projected = await readManagedSessionRecords({
+      runtimeBaseDir: root,
+      transcriptPath: path.join(root, 'transcript.jsonl'),
+      sessionKey: session.authority.sessionHeader.sessionKey,
+    });
+    expect(
+      projected.filter((record) => record.subtype === 'file_history_snapshot'),
+    ).toHaveLength(2);
+    expect(
+      broker.fileHistory.mock.calls.map(([operation]) => operation.action),
+    ).toEqual(['bind', 'prepare', 'snapshot']);
+  } finally {
+    (broker as unknown as Record<string, unknown>)['runtime'] = undefined;
+  }
 });
 
 it.each(['pendingTurn', 'pendingUndo'] as const)(

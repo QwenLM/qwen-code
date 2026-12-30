@@ -11,6 +11,10 @@ import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileW
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { z } from 'zod';
+import {
+  inboxModelRoutingAuditSchema,
+  type InboxModelRoutingAudit,
+} from './model-pool-runtime.js';
 
 export type InboxExecutableActionKind = 'archive_session' | 'dispatch_playbook';
 export type InboxExecutionSource = 'manual' | 'autopilot';
@@ -35,6 +39,7 @@ export interface InboxActionCandidate {
   /** Additional sibling events consolidated into this action; all must remain current on execute. */
   mergedEvents?: ReadonlyArray<{ eventId: string; eventVersion: string }>;
   playbookId?: string;
+  prSignals?: readonly string[];
   promptText?: string;
   /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
   watchKey?: string;
@@ -69,6 +74,7 @@ export interface InboxAuditEntry {
   undoneAt?: number;
   canUndo: boolean;
   source?: InboxExecutionSource;
+  modelRouting?: InboxModelRoutingAudit;
 }
 
 export interface InboxExecutorDeps<TRuntime = unknown> {
@@ -130,6 +136,25 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     runtime: TRuntime,
     sessionId: string,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional model-pool-aware playbook dispatcher invoked when `execute()`
+   * omits an explicit `modelServiceId`. Returns `{ mode: 'legacy' }` when no
+   * matching model pool is configured so the executor preserves legacy repair
+   * routing unchanged.
+   */
+  dispatchPlaybookWithModelPool?: (input: {
+    runtime: TRuntime;
+    workspaceId: string;
+    sessionId: string;
+    prSignals: readonly string[];
+    promptText: string;
+    idempotencyKey: string;
+    signal?: AbortSignal;
+  }) => Promise<
+    | { mode: 'legacy' }
+    | { ok: true; modelRouting: InboxModelRoutingAudit }
+    | { ok: false; reason: string; modelRouting?: InboxModelRoutingAudit }
+  >;
   /** Optional private audit persistence path (0600 atomic write). */
   auditFilePath?: string;
   /**
@@ -255,6 +280,7 @@ const auditEntrySchema = z
     undoneAt: z.number().finite().nonnegative().optional(),
     canUndo: z.boolean(),
     source: z.enum(['manual', 'autopilot']).optional(),
+    modelRouting: inboxModelRoutingAuditSchema.optional(),
   })
   .refine(
     (entry) =>
@@ -402,6 +428,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     eventId: candidate.eventId,
     eventVersion: candidate.eventVersion,
     ...(mergedEvents && mergedEvents.length > 0 ? { mergedEvents } : {}),
+    ...(candidate.prSignals?.length
+      ? { prSignals: [...candidate.prSignals] }
+      : {}),
     ...(candidate.playbookId !== undefined
       ? { playbookId: candidate.playbookId }
       : {}),
@@ -597,6 +626,7 @@ function makeAuditEntry(
   status: InboxAuditStatus,
   executedAt: number,
   detail?: string,
+  modelRouting?: InboxModelRoutingAudit,
 ): InboxAuditEntry {
   return {
     executionId: randomUUID(),
@@ -620,6 +650,9 @@ function makeAuditEntry(
     executedAt,
     canUndo: candidate.kind === 'archive_session' && status === 'succeeded',
     ...(candidate.source !== undefined ? { source: candidate.source } : {}),
+    ...(modelRouting !== undefined
+      ? { modelRouting: structuredClone(modelRouting) }
+      : {}),
   };
 }
 
@@ -1142,8 +1175,14 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       });
     }
 
-    const finish = (status: InboxAuditStatus, detail?: string) =>
-      recordAudit(makeAuditEntry(candidate, status, now(), detail));
+    const finish = (
+      status: InboxAuditStatus,
+      detail?: string,
+      modelRouting?: InboxModelRoutingAudit,
+    ) =>
+      recordAudit(
+        makeAuditEntry(candidate, status, now(), detail, modelRouting),
+      );
 
     if (signal?.aborted) {
       return finish('skipped_stale', 'Execution cancelled');
@@ -1261,7 +1300,10 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               ),
             );
           }
-        } else if (deps.applyDefaultRepairModel) {
+        } else if (
+          !deps.dispatchPlaybookWithModelPool &&
+          deps.applyDefaultRepairModel
+        ) {
           let poolOutcome: { ok: true } | { ok: false; reason: string };
           try {
             poolOutcome = await deps.applyDefaultRepairModel(
@@ -1371,6 +1413,64 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         candidate.kind === 'dispatch_playbook'
           ? 'Failed to dispatch playbook prompt'
           : 'Failed to archive session';
+      if (
+        candidate.kind === 'dispatch_playbook' &&
+        modelServiceId === undefined &&
+        deps.dispatchPlaybookWithModelPool
+      ) {
+        let poolDispatch:
+          | { mode: 'legacy' }
+          | { ok: true; modelRouting: InboxModelRoutingAudit }
+          | {
+              ok: false;
+              reason: string;
+              modelRouting?: InboxModelRoutingAudit;
+            };
+        try {
+          poolDispatch = await deps.dispatchPlaybookWithModelPool({
+            runtime,
+            workspaceId: candidate.workspaceId,
+            sessionId: candidate.sessionId,
+            prSignals: candidate.prSignals ?? [],
+            promptText: candidate.promptText,
+            idempotencyKey: computeIdempotencyKey(candidate),
+            signal,
+          });
+        } catch {
+          return finish('failed', fallbackError);
+        }
+        if (!('mode' in poolDispatch)) {
+          if (poolDispatch.ok) {
+            return finish('succeeded', undefined, poolDispatch.modelRouting);
+          }
+          return finish(
+            'failed',
+            sanitizeDetail(poolDispatch.reason, fallbackError),
+            poolDispatch.modelRouting,
+          );
+        }
+        if (deps.applyDefaultRepairModel) {
+          let legacyOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            legacyOutcome = await deps.applyDefaultRepairModel(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            return finish('failed', 'Failed to apply repair model');
+          }
+          if (!legacyOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                legacyOutcome.reason,
+                'Failed to apply repair model',
+              ),
+            );
+          }
+        }
+      }
+
       let outcome: InboxArchiveSessionResult;
       try {
         outcome =
@@ -1717,7 +1817,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     },
 
     listAudit(): InboxAuditEntry[] {
-      return auditEntries.map((entry) => ({ ...entry }));
+      return auditEntries.map((entry) => ({
+        ...entry,
+        ...(entry.modelRouting !== undefined
+          ? { modelRouting: structuredClone(entry.modelRouting) }
+          : {}),
+      }));
     },
 
     isAutopilotSuppressed,

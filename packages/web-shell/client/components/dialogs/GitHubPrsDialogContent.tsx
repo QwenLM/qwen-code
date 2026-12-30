@@ -427,7 +427,7 @@ function PullRequestRow({
 }
 
 const PR_URL_PATH_PATTERN =
-  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/;
+  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/i;
 
 function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
   if (!url) return undefined;
@@ -440,9 +440,8 @@ function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
     if (!match) return undefined;
     // `host`, not `hostname`: a non-default port names a distinct endpoint that
     // the backend's canonicalGhRepoHost keeps, while default ports are elided.
-    const host = parsed.host.toLowerCase();
-    const ownerRepo = `${match[1]}/${match[2]}`;
-    return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
+    // Even github.com must be explicit when the workspace sets GH_HOST.
+    return `${parsed.host.toLowerCase()}/${match[1]}/${match[2]}`;
   } catch {
     return undefined;
   }

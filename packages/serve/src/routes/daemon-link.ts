@@ -456,6 +456,7 @@ export function registerDaemonLinkRoutes(
       let settledStatus:
         | Exclude<OutgoingSubSessionStatus, 'running'>
         | undefined;
+      let settledLostContact = false;
       let keepalive: ReturnType<typeof setInterval> | undefined;
       let releasedStream = false;
       const releaseStream = () => {
@@ -509,7 +510,10 @@ export function registerDaemonLinkRoutes(
       };
       const finishIfDone = () => {
         if (!accepted || !resultWritten || !sentDone || !settledStatus) return;
-        emit('settled', { status: settledStatus });
+        emit('settled', {
+          status: settledStatus,
+          ...(settledLostContact ? { lostContact: true } : {}),
+        });
         end();
       };
       const caller = {
@@ -576,8 +580,13 @@ export function registerDaemonLinkRoutes(
           waiting(waitingForInput: boolean) {
             emit('waiting', { waitingForInput });
           },
-          settled(status: Exclude<OutgoingSubSessionStatus, 'running'>) {
+          settled(
+            status: Exclude<OutgoingSubSessionStatus, 'running'>,
+            _result?: string,
+            lostContact?: boolean,
+          ) {
             settledStatus = status;
+            if (lostContact) settledLostContact = true;
             finishIfDone();
           },
         },

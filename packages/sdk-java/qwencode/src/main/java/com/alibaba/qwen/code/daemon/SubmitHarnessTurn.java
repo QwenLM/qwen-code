@@ -25,6 +25,7 @@ public final class SubmitHarnessTurn {
     private final Long deadlineMillis;
     private final Map<String, Object> modelSelection;
     private final Map<String, Object> approvalSelection;
+    private final Map<String, String> shellEnvironment;
     private final String ingestTurnId;
 
     private SubmitHarnessTurn(Builder builder) {
@@ -53,6 +54,7 @@ public final class SubmitHarnessTurn {
         this.deadlineMillis = builder.deadlineMillis;
         this.modelSelection = builder.modelSelection;
         this.approvalSelection = builder.approvalSelection;
+        this.shellEnvironment = builder.shellEnvironment;
         this.ingestTurnId = builder.ingestTurnId;
     }
 
@@ -128,6 +130,8 @@ public final class SubmitHarnessTurn {
 
     Map<String, Object> getApprovalSelection() { return approvalSelection; }
 
+    Map<String, String> getShellEnvironment() { return shellEnvironment; }
+
     List<Map<String, Object>> getPromptContent() { return promptContent; }
 
     Map<String, Object> toJson() {
@@ -144,6 +148,9 @@ public final class SubmitHarnessTurn {
         if (approvalSelection != null) {
             result.put("approvalSelection", approvalSelection);
         }
+        if (shellEnvironment != null) {
+            result.put("shellEnvironment", shellEnvironment);
+        }
         if (ingestTurnId != null) {
             result.put("eventDelivery", Map.of("mode", "ingest", "turnId", ingestTurnId));
         }
@@ -159,6 +166,7 @@ public final class SubmitHarnessTurn {
         private Long deadlineMillis;
         private Map<String, Object> modelSelection;
         private Map<String, Object> approvalSelection;
+        private Map<String, String> shellEnvironment;
         private String ingestTurnId;
 
         private Builder() {
@@ -297,6 +305,16 @@ public final class SubmitHarnessTurn {
                 fields.put("permissionRules", rules);
             }
             approvalSelection = Collections.unmodifiableMap(fields);
+            return this;
+        }
+
+        /**
+         * The Turn's environment for Shell children: a string sets a variable,
+         * a null value removes it. Null sends no environment.
+         */
+        public Builder shellEnvironment(Map<String, String> environment) {
+            shellEnvironment = environment == null ? null
+                    : Collections.unmodifiableMap(new TreeMap<>(environment));
             return this;
         }
 
