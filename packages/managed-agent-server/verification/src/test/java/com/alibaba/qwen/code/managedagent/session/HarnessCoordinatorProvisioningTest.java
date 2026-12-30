@@ -400,6 +400,22 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     @Test
+    void submittedTurnOnWarmAttachedSessionStillPreparesSynchronously() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, true, "RUNNING", "epoch");
+            fixture.session = workspaceSession("boot");
+            when(fixture.warmer.isWarm("session")).thenReturn(true);
+            fixture.start();
+            fixture.join();
+
+            verify(fixture.warmer).warm("session");
+            verify(fixture.store).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.provisioning"), any(), anyBoolean(), anyString());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
     void coldWorkspaceSessionStillPreparesEvenIfWarmerReportsWarm() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
             when(fixture.warmer.isWarm("session")).thenReturn(true);
