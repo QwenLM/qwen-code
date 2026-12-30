@@ -65,14 +65,15 @@ public class ManagedArtifactConfiguration {
             String prefix) {
         // With automation off the positive-count validation stays out, so a
         // dormant value must still boot: the JDK refuses a 0-size pool, and
-        // the pool goes unused while the scanner is off.
+        // a non-positive queue would silently change the queue policy.
         int threads = Math.max(1, properties.getAutomation()
                 .getScannerThreads());
+        int queueCapacity = Math.max(1, properties.getAutomation()
+                .getScannerQueueCapacity());
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
-        executor.setQueueCapacity(properties.getAutomation()
-                .getScannerQueueCapacity());
+        executor.setQueueCapacity(queueCapacity);
         executor.setThreadNamePrefix(prefix);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(0);

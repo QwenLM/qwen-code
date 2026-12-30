@@ -112,9 +112,17 @@ class ManagedArtifactConfigurationTest {
         // the context that used to boot fine.
         var properties = new ManagedAgentProperties();
         properties.getAutomation().setScannerThreads(0);
+        properties.getAutomation().setScannerQueueCapacity(0);
         var executor = new ManagedArtifactConfiguration()
                 .automationScannerExecutor(properties);
-        assertThat(executor.getCorePoolSize()).isEqualTo(1);
-        assertThat(executor.getMaxPoolSize()).isEqualTo(1);
+        executor.afterPropertiesSet();
+        try {
+            assertThat(executor.getCorePoolSize()).isEqualTo(1);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(1);
+            assertThat(executor.getThreadPoolExecutor().getQueue()
+                    .remainingCapacity()).isEqualTo(1);
+        } finally {
+            executor.destroy();
+        }
     }
 }
