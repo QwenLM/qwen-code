@@ -5,6 +5,7 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import type { ACPToolCall } from '../../../adapters/types';
@@ -16,6 +17,7 @@ import styles from './ToolChrome.module.css';
 
 export interface ToolDetailsActionProps {
   tool: ACPToolCall;
+  groupSummary?: RefObject<HTMLElement | null>;
   target: { callId: string; records?: readonly string[] };
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
 }
@@ -35,8 +37,9 @@ export const ToolDetailsActionContext = createContext<
 export function ToolRowActions({
   tool,
   sourceRecordIds,
+  groupSummary,
   onTurnOutputOpen,
-}: Pick<ToolDetailsActionProps, 'tool' | 'onTurnOutputOpen'> & {
+}: Omit<ToolDetailsActionProps, 'target'> & {
   sourceRecordIds?: readonly string[];
 }) {
   const scope = useContext(ToolDetailsActionContext);
@@ -47,11 +50,14 @@ export function ToolRowActions({
   };
   return (
     <>
-      <TrajectoryLink target={target} className={styles.trajectoryLink} />
+      {!groupSummary && (
+        <TrajectoryLink target={target} className={styles.trajectoryLink} />
+      )}
       {scope && !loader && (
         <scope.Action
           key={JSON.stringify([scope.owner, tool.callId, tool.toolName])}
           tool={tool}
+          groupSummary={groupSummary}
           target={target}
           onTurnOutputOpen={onTurnOutputOpen}
         />

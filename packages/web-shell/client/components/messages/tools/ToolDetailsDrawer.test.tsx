@@ -14,12 +14,13 @@ import { MODEL_SHEET_QUERY } from '../../../hooks/useIsTouchComposer';
 import { registerOverlay } from '../../overlays/overlay-stack';
 import { WebShellPortalRootContext } from '../../../portalRoot';
 import { OpenTrajectory } from '../../../trajectory/TrajectoryLink';
+import { ShellDetailsProvider } from '../../../shellDetailsContext';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from './ToolDetailsContext';
 import { MessageList } from '../../MessageList';
-import { ToolGroup } from '../ToolGroup';
+import { MessageItem } from '../../MessageItem';
 import { ToolDetailsDrawerScope } from './ToolDetailsDrawer';
 
 vi.mock('../../../WebShellContexts', async () => {
@@ -82,7 +83,14 @@ function render(
                 sessionId={sessionId}
                 workspaceCwd={workspaceCwd}
               >
-                <ToolGroup tools={tools} sourceRecordIds={['message']} />
+                <MessageItem
+                  message={{
+                    role: 'tool_group',
+                    id: 'group',
+                    tools,
+                    sourceRecordIds: ['message'],
+                  }}
+                />
               </ToolDetailsDrawerScope>
             </ToolDetailsContext.Provider>
           </OpenTrajectory.Provider>
@@ -189,6 +197,38 @@ it.each(['collapse', 'moved', 'session', 'workspace', 'Escape'])(
     else expect(document.activeElement).toBe(document.body);
   },
 );
+
+it('keeps the original drawer through group growth and restores the group summary', async () => {
+  render([tool]);
+  act(() => details()!.click());
+  const original = dialog()!;
+  expect(original.contains(document.activeElement)).toBe(true);
+  render([
+    { ...tool, rawOutput: 'Updated' },
+    { ...tool, callId: 'second', rawOutput: 'Other' },
+  ]);
+  expect(dialog()).toBe(original);
+  expect(original.textContent).toContain('Updated');
+  expect(original.textContent).not.toContain('Other');
+  expect(original.contains(document.activeElement)).toBe(true);
+  expect(details()).toBeNull();
+  act(() => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(
+    host.querySelector('button[aria-expanded]'),
+  );
+});
 
 it('opens a scoped dialog without expanding and follows the mounted call', () => {
   render([{ ...tool, status: 'in_progress', rawOutput: undefined }]);
@@ -328,6 +368,44 @@ it('shows the display path and read content, not hidden payload fields', () => {
   expect(dialog()?.textContent).not.toMatch(/outside|hidden/);
 });
 
+it('only dismisses the drawer when the background shell handoff succeeds', async () => {
+  const onOpen = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const shell = {
+    ...tool,
+    toolName: 'run_shell_command',
+    args: { command: 'watch' },
+    rawOutput: 'Background shell bg_demo started.',
+  };
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portal}>
+          <ShellDetailsProvider onOpen={onOpen} getTask={() => undefined}>
+            <ToolDetailsDrawerScope sessionId="one">
+              <MessageItem
+                message={{ role: 'tool_group', id: 'group', tools: [shell] }}
+              />
+            </ToolDetailsDrawerScope>
+          </ShellDetailsProvider>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    ),
+  );
+  act(() => details()!.click());
+  const open = dialog()!.querySelector<HTMLButtonElement>(
+    '[data-testid="bg-shell-card"] button',
+  )!;
+  await act(async () => open.click());
+  expect(onOpen).toHaveBeenCalledWith({ taskId: 'bg_demo' });
+  expect(dialog()).not.toBeNull();
+  await act(async () => open.click());
+  expect(onOpen).toHaveBeenCalledTimes(2);
+  expect(dialog()).toBeNull();
+});
+
 it('retains the workspace-relative edit path', () => {
   render([
     {
@@ -343,6 +421,31 @@ it('retains the workspace-relative edit path', () => {
   act(() => details()!.click());
   expect(dialog()?.textContent).toContain('src/demo.ts');
   expect(dialog()?.textContent).not.toContain('/a/');
+});
+
+it('keeps real partial read output but never displays the cancelled input dump', () => {
+  const reason = '{"file_path":"/outside/notes.txt"}';
+  const read = {
+    ...tool,
+    toolName: 'read_file',
+    args: { file_path: '/outside/notes.txt' },
+    wasCancelled: true,
+    status: 'failed' as const,
+  };
+  render([
+    { ...read, rawOutput: { status: 'cancelled', reason, text: reason } },
+  ]);
+  act(() => details()!.click());
+  expect(dialog()?.textContent).toContain('Cancelled');
+  expect(dialog()?.textContent).not.toContain('/outside/');
+  render([
+    {
+      ...read,
+      rawOutput: { status: 'cancelled', reason, text: 'partial read' },
+    },
+  ]);
+  expect(dialog()?.textContent).toContain('partial read');
+  expect(dialog()?.textContent).not.toContain('/outside/');
 });
 
 it('never substitutes cancelled input echoes for output', () => {

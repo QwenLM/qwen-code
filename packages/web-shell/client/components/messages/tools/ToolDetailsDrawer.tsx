@@ -27,6 +27,11 @@ import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../../right-panel/RightPanelSh
 import { Button } from '../../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../../ui/drawer';
 import { getMcpAppDisplay } from '../McpApp';
+import { ToolFilePreviewButton } from '../ToolFilePreviewButton';
+import {
+  OptionalShellDetailsProvider,
+  useShellDetails,
+} from '../../../shellDetailsContext';
 import {
   GenericToolDetails,
   getToolHeaderKind,
@@ -94,16 +99,18 @@ function ToolDetailsAction(props: ToolDetailsActionProps) {
     return null;
   return (
     <>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        title={t('tools.details')}
-        aria-label={t('tools.details')}
-        className={styles.trajectoryLink}
-        onClick={(event) => setTrigger(event.currentTarget)}
-      >
-        <PanelRightOpenIcon size={14} aria-hidden="true" />
-      </button>
+      {!props.groupSummary && (
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          title={t('tools.details')}
+          aria-label={t('tools.details')}
+          className={styles.trajectoryLink}
+          onClick={(event) => setTrigger(event.currentTarget)}
+        >
+          <PanelRightOpenIcon size={14} aria-hidden="true" />
+        </button>
+      )}
       {trigger && (
         <ToolDetailsDrawer {...props} trigger={trigger} close={close} />
       )}
@@ -121,6 +128,7 @@ const statusKeys = {
 function ToolDetailsDrawer({
   tool,
   target,
+  groupSummary,
   onTurnOutputOpen,
   trigger,
   close,
@@ -142,7 +150,25 @@ function ToolDetailsDrawer({
   const scope = useContext(ToolDetailsActionContext);
   const turnId = useContext(ToolTurnContext);
   const layer = useOverlayLayer({ band: 'drawer', preserveImeEscape: true });
+  const shell = useShellDetails();
+  const drawer = useRef<HTMLDivElement>(null);
   const specialized = hasDetailView(tool);
+  const raw = tool.rawOutput;
+  // Cancelled daemon calls may repeat the input dump in reason and text.
+  if (
+    specialized &&
+    tool.wasCancelled &&
+    raw &&
+    typeof raw === 'object' &&
+    'status' in raw &&
+    (raw.status === 'cancelled' || raw.status === 'canceled') &&
+    'reason' in raw &&
+    typeof raw.reason === 'string'
+  ) {
+    const output = { ...raw, reason: undefined };
+    if ('text' in output && output.text === raw.reason) output.text = undefined;
+    tool = { ...tool, rawOutput: output };
+  }
   const pending = isActiveToolStatus(tool.status);
   return (
     <Drawer
@@ -172,7 +198,8 @@ function ToolDetailsDrawer({
           if (navigating.current || doc.activeElement !== doc.body) return;
           const destination = trigger.isConnected
             ? trigger
-            : turnId && scope?.collapsedTurns.get(turnId);
+            : (groupSummary?.current ??
+              (turnId && scope?.collapsedTurns.get(turnId)));
           if (destination) destination.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
@@ -193,6 +220,7 @@ function ToolDetailsDrawer({
           </Button>
         </div>
         <div
+          ref={drawer}
           className="min-h-0 space-y-4 overflow-auto p-4 [overflow-wrap:anywhere]"
           data-vaul-no-drag=""
         >
@@ -216,15 +244,40 @@ function ToolDetailsDrawer({
             </bdi>
           )}
           {specialized ? (
-            <ToolLine
-              tool={tool}
-              forceExpanded
-              hideHeader
-              workspaceCwd={scope?.workspaceCwd}
-              onTurnOutputOpen={openOutput}
-            />
+            <OptionalShellDetailsProvider
+              value={
+                shell && {
+                  ...shell,
+                  onOpen: async (request) => {
+                    const opened = await shell.onOpen(request);
+                    if (opened && drawer.current) {
+                      navigating.current = true;
+                      close();
+                    }
+                    return opened;
+                  },
+                }
+              }
+            >
+              <ToolLine
+                tool={tool}
+                forceExpanded
+                hideHeader
+                workspaceCwd={scope?.workspaceCwd}
+                onTurnOutputOpen={openOutput}
+              />
+            </OptionalShellDetailsProvider>
           ) : (
             <>
+              {['display_image', 'zoom_image'].includes(
+                tool.toolName.toLowerCase(),
+              ) && (
+                <ToolFilePreviewButton
+                  tool={tool}
+                  workspaceCwd={scope?.workspaceCwd}
+                  onOpen={openOutput}
+                />
+              )}
               <GenericToolDetails
                 tool={tool}
                 pending={pending}
