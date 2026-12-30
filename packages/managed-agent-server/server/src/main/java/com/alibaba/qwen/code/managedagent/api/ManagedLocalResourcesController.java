@@ -58,6 +58,21 @@ public class ManagedLocalResourcesController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("items", items));
     }
 
+    @PostMapping("/drain-personal-files")
+    public ResponseEntity<Map<String, Boolean>> drainPersonalFiles(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody Map<String, Object> body) throws InterruptedException, ExecutionException, TimeoutException {
+        authenticate(authorization);
+        if (body.size() != 3 || !(body.get("storageId") instanceof String storage) || storage.isBlank()
+                || !(body.get("leaseId") instanceof String lease) || lease.isBlank()
+                || !(body.get("runtimeInstanceId") instanceof String runtime) || runtime.isBlank()) {
+            throw new ManagedAgentException(400, "invalid_resources", "Expected a personal worker lease identity.");
+        }
+        boolean released = broker != null && broker.drainPersonalFiles(tenantId, storage, lease, runtime)
+                .toCompletableFuture().get(8, TimeUnit.SECONDS);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("released", released));
+    }
+
     @PostMapping("/release")
     public ResponseEntity<Map<String, Object>> release(
             @RequestHeader(value = "Authorization", required = false) String authorization,

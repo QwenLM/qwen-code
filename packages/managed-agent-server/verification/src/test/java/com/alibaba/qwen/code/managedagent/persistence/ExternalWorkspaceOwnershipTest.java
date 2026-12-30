@@ -85,18 +85,21 @@ class ExternalWorkspaceOwnershipTest {
 
     @BeforeEach
     void setUp(org.junit.jupiter.api.TestInfo test) throws Exception {
-        setUp(test.getTags().contains("shared-external-workspace"));
+        setUp(test.getTags().contains("shared-external-workspace"), test.getTags().contains("personal-files"));
     }
 
-    private void setUp(boolean shared) throws Exception {
+    private void setUp(boolean shared, boolean personal) throws Exception {
         var source = source();
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         registrations = new ExternalStorageRegistrationStore(jdbc, manager);
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 7),
-                new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace", shared ? "workspace" : null)));
-        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize", null);
+                personal ? new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace",
+                        "session", "local-user", true)
+                        : new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace", shared ? "workspace" : null)));
+        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name",
+                personal ? "local-user" : "actor", "materialize", null);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
@@ -303,7 +306,7 @@ class ExternalWorkspaceOwnershipTest {
 
     static SharedPackageRuntime preparePackageMembers(String extensionsMember, String mcpMember) throws Exception {
         var fixture = new ExternalWorkspaceOwnershipTest();
-        fixture.setUp(true);
+        fixture.setUp(true, false);
         var parent = fixture.preparePackageRuntime(extensionsMember);
         fixture.ownership.claim(fixture.context, fixture.session, fixture.binding, fixture.bindings);
         var catalogSession = fixture.readyMember(mcpMember);
@@ -952,6 +955,23 @@ class ExternalWorkspaceOwnershipTest {
                     assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified");
                     assertThat(error.isRetryable()).isFalse();
                 });
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @Test
+    void shutdownDrainRequiresAnIdlePersonalHolderAndDoesNotClearIt() {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
+        var intent = binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        session = bindings.completeSessionRelease(sessions, session);
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNotNull();
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 
     @Test

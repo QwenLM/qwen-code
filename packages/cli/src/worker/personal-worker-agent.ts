@@ -235,6 +235,7 @@ interface PendingProvisionEntry {
 }
 
 interface ManagedLocalRuntime {
+  readonly storageId: string;
   readonly runtimeInstanceId: string;
   readonly runtimeIncarnation: string;
   readonly leaseId: string;
@@ -416,6 +417,21 @@ export class PersonalWorkerAgent {
       }
     }
 
+    const reportLeases = (message: unknown) => {
+      if (message !== 'worker.listFiles' || !process.connected) return;
+      const leases = this.#config.allowShell
+        ? []
+        : [...this.#runtimes.values()].map(
+            ({ storageId, leaseId, runtimeInstanceId }) => ({
+              storageId,
+              leaseId,
+              runtimeInstanceId,
+            }),
+          );
+      process.send?.({ type: 'worker.files', leases }, () => {});
+    };
+    if (process.env['QWEN_MANAGED_WORKER_IPC'] === '1')
+      process.on('message', reportLeases);
     let useLongPoll = this.#preferLongPoll;
     let nextWsRetryAt = 0;
     let reconnectDelayMs = this.#initialReconnectDelayMs;
@@ -506,6 +522,7 @@ export class PersonalWorkerAgent {
         }
       }
     } finally {
+      process.off('message', reportLeases);
       reportGateway('offline');
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
@@ -1053,6 +1070,7 @@ export class PersonalWorkerAgent {
 
     presence.publishRuntimeUrl(handle.ready.url);
     const record: ManagedLocalRuntime = {
+      storageId: boot.storageId,
       runtimeInstanceId: boot.runtimeInstanceId,
       runtimeIncarnation: boot.runtimeIncarnation,
       leaseId: boot.leaseId,

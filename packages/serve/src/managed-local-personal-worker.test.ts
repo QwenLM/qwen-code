@@ -32,7 +32,8 @@ if (action === 'connect') {
 } else if (action === 'start') {
   if (!process.send || process.env.QWEN_MANAGED_WORKER_IPC !== '1') process.exit(6);
   process.on('message', event => {
-    if (event === 'disconnect') process.disconnect();
+    if (event === 'worker.listFiles') process.send({type:'worker.files',leases:[{}, {storageId:'workspace',leaseId:'lease',runtimeInstanceId:'runtime',token:'not-forwarded'}, {storageId:'second',leaseId:'lease2',runtimeInstanceId:'runtime2'}]});
+    else if (event === 'disconnect') process.disconnect();
     else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
     else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
   });
@@ -104,6 +105,38 @@ describe('ManagedLocalPersonalWorker', () => {
     expect((await worker.pair({ ...input, allowShell: true })).allowShell).toBe(
       true,
     );
+  });
+
+  it('requests only lease identities while the worker is live and reports a failed drain', async () => {
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env, {
+      internalUrl: 'http://127.0.0.1:20001',
+      harnessToken: 'internal',
+      isAlive: () => true,
+    });
+    await worker.pair(input);
+    await worker.start();
+    const child = worker['child']!;
+    child.send('ack');
+    await vi.waitFor(async () =>
+      expect((await worker.status()).gatewayState).toBe('online'),
+    );
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      expect(child.connected).toBe(true);
+      return new Response(null, { status: 404 });
+    });
+    try {
+      await expect(worker.close()).rejects.toThrow('HTTP 404');
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(post.mock.calls[0][1]?.body))).toEqual({
+        storageId: 'workspace',
+        leaseId: 'lease',
+        runtimeInstanceId: 'runtime',
+      });
+      expect(child.connected).toBe(false);
+    } finally {
+      post.mockRestore();
+      worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+    }
   });
 
   it('starts once, preserves opt-in across shutdown and disables on stop', async () => {

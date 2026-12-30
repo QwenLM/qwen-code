@@ -55,6 +55,11 @@ export class ManagedLocalPersonalWorker {
     directory: string,
     private readonly cliEntry: string,
     launcherEnv: NodeJS.ProcessEnv,
+    private readonly broker?: {
+      internalUrl: string;
+      harnessToken: string;
+      isAlive: () => boolean;
+    },
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
@@ -339,11 +344,77 @@ export class ManagedLocalPersonalWorker {
     });
   }
 
+  private async drainFiles() {
+    const child = this.child;
+    const broker = this.broker;
+    if (!broker || !child?.connected || this.gatewayState !== 'online') return;
+    const signal = AbortSignal.timeout(10000);
+    const leases = await new Promise<unknown[]>((resolve) => {
+      const finish = (items: unknown[]) => {
+        clearTimeout(timer);
+        child.off('message', receive);
+        resolve(items);
+      };
+      const receive = (message: unknown) => {
+        if (
+          message &&
+          typeof message === 'object' &&
+          'type' in message &&
+          message.type === 'worker.files' &&
+          'leases' in message &&
+          Array.isArray(message.leases)
+        )
+          finish(message.leases);
+      };
+      const timer = setTimeout(() => finish([]), 1000);
+      child.on('message', receive);
+      child.send('worker.listFiles', (error) => {
+        if (error) finish([]);
+      });
+    });
+    let failure: Error | undefined;
+    for (const lease of leases) {
+      if (signal.aborted || !child.connected || !broker.isAlive()) break;
+      if (!lease || typeof lease !== 'object') continue;
+      const { storageId, leaseId, runtimeInstanceId } = lease as Record<
+        string,
+        unknown
+      >;
+      if (
+        ![storageId, leaseId, runtimeInstanceId].every(
+          (id) => typeof id === 'string' && id.length > 0 && id.length <= 2048,
+        )
+      )
+        continue;
+      const response = await fetch(
+        `${broker.internalUrl}/internal/managed-ops/v1/resources/drain-personal-files`,
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers: {
+            Authorization: `Bearer ${broker.harnessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+        },
+      );
+      await response.body?.cancel();
+      if (!response.ok)
+        failure ??= new Error(
+          `Personal worker drain failed (HTTP ${response.status}).`,
+        );
+    }
+    if (failure) throw failure;
+  }
+
   close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
       this.pairing?.kill('SIGKILL');
-      this.queue = this.queue.then(() => this.terminate());
+      this.queue = this.queue
+        .then(() => this.drainFiles())
+        .finally(() => this.terminate());
     }
     return this.queue;
   }

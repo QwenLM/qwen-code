@@ -41,6 +41,20 @@ class ManagedLocalResourcesTest {
     }
 
     @Test
+    void personalDrainRequiresInternalAuthenticationAndTheExactLeaseTuple() throws Exception {
+        var settings = new ManagedAgentProperties();
+        settings.getHarness().setToken("secret");
+        var broker = mock(RuntimeBrokerService.class);
+        var controller = new ManagedLocalResourcesController(settings, null, broker, "tenant");
+        Map<String, Object> body = Map.of("storageId", "store", "leaseId", "lease", "runtimeInstanceId", "runtime");
+        assertThatThrownBy(() -> controller.drainPersonalFiles(null, body)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> controller.drainPersonalFiles("Bearer secret", Map.of("leaseId", "lease")))
+                .isInstanceOf(ManagedAgentException.class);
+        when(broker.drainPersonalFiles("tenant", "store", "lease", "runtime")).thenReturn(CompletableFuture.completedFuture(false));
+        assertThat(controller.drainPersonalFiles("Bearer secret", body).getBody()).containsEntry("released", false);
+    }
+
+    @Test
     void returnsCompletedResultsAndStopsSubmittingDrainsAfterTimeout() {
         var settings = new ManagedAgentProperties();
         settings.getHarness().setToken("secret");
