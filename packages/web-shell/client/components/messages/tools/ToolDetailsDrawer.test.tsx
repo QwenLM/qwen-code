@@ -345,6 +345,31 @@ it('retains the workspace-relative edit path', () => {
   expect(dialog()?.textContent).not.toContain('/a/');
 });
 
+it('keeps real partial read output but never displays the cancelled input dump', () => {
+  const reason = '{"file_path":"/outside/notes.txt"}';
+  const read = {
+    ...tool,
+    toolName: 'read_file',
+    args: { file_path: '/outside/notes.txt' },
+    wasCancelled: true,
+    status: 'failed' as const,
+  };
+  render([
+    { ...read, rawOutput: { status: 'cancelled', reason, text: reason } },
+  ]);
+  act(() => details()!.click());
+  expect(dialog()?.textContent).toContain('Cancelled');
+  expect(dialog()?.textContent).not.toContain('/outside/');
+  render([
+    {
+      ...read,
+      rawOutput: { status: 'cancelled', reason, text: 'partial read' },
+    },
+  ]);
+  expect(dialog()?.textContent).toContain('partial read');
+  expect(dialog()?.textContent).not.toContain('/outside/');
+});
+
 it('never substitutes cancelled input echoes for output', () => {
   render([
     {
