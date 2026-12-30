@@ -13,6 +13,7 @@ function clock(t) {
 test('Core exhaustion pauses the pool for 515s then replenishes without restart', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const messages = [];
   t.mock.method(console, 'log', (message) => messages.push(message));
   await writeFile(

@@ -25,7 +25,7 @@ export function pullRequestKey(
   }
   // GitHub also serves `/pull/N.diff` and `/pull/N.patch`.
   const match =
-    /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/.exec(
+    /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/i.exec(
       parsed.pathname,
     );
   if (!match) return undefined;
