@@ -2295,9 +2295,7 @@ function isAnyBackgroundRoundMarker(item: DisplayItem): item is Extract<
 
 function isBackgroundRoundStartItem(item: DisplayItem): boolean {
   return (
-    isAnyBackgroundRoundMarker(item) &&
-    !isTurnFromSession(item.message.data) &&
-    item.message.backgroundTurn?.kind !== 'peer'
+    isAnyBackgroundRoundMarker(item) && !isBackgroundMessageTurn(item.message)
   );
 }
 
@@ -2321,17 +2319,18 @@ function backgroundSystemNoticeStatus(data: unknown): string | undefined {
   return typeof status === 'string' ? status : undefined;
 }
 
-function isBackgroundSystemCrossSessionOrPeer(
+function isBackgroundMessageTurn(
   msg: Extract<Message, { role: 'system' }>,
 ): boolean {
-  if (isTurnFromSession(msg.data) || msg.backgroundTurn?.kind === 'peer') {
+  const kind = msg.backgroundTurn?.kind;
+  if (isTurnFromSession(msg.data) || kind === 'peer' || kind === 'teammate') {
     return true;
   }
   if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
     return false;
   }
   const rec = msg.data as { fromSession?: unknown; kind?: unknown };
-  if (rec.kind === 'peer') return true;
+  if (rec.kind === 'peer' || rec.kind === 'teammate') return true;
   return (
     typeof rec.fromSession === 'object' &&
     rec.fromSession !== null &&
@@ -2415,7 +2414,7 @@ function isFoldableBackgroundRoundSegment(
         break;
       case 'system': {
         if (msg.variant === 'error') return false;
-        if (isBackgroundSystemCrossSessionOrPeer(msg)) return false;
+        if (isBackgroundMessageTurn(msg)) return false;
         const noticeStatus = backgroundSystemNoticeStatus(msg.data);
         if (noticeStatus === 'failed' || noticeStatus === 'cancelled') {
           return false;

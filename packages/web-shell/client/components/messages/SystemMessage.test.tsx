@@ -1290,6 +1290,27 @@ describe('background continuation', () => {
     expect(details).not.toHaveBeenCalled();
   });
 
+  it('does not offer a dead task details button for a video artifact', () => {
+    const container = render(
+      <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={vi.fn()}>
+        <SystemMessage
+          content="clip"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-video',
+            taskId: 'clip',
+            kind: 'video',
+            startedAt: 100,
+            label: 'clip',
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+    expect(container.textContent).toContain('clip');
+    expect(container.textContent).not.toContain('View details');
+  });
+
   it('names a teammate message without offering unrelated task details', () => {
     const container = render(
       <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={vi.fn()}>

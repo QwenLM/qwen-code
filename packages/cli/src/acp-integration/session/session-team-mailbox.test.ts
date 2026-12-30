@@ -95,6 +95,7 @@ describe('Session', () => {
       await writeMessage('acp-team', 'leader', {
         from: 'researcher',
         text: 'The reproduction passed.',
+        summary: 'Keep **this** summary.',
         timestamp: new Date().toISOString(),
         read: false,
       });
@@ -119,7 +120,10 @@ describe('Session', () => {
         expect.objectContaining({
           update: expect.objectContaining({
             _meta: expect.objectContaining({
-              backgroundTurn: expect.objectContaining({ kind: 'teammate' }),
+              backgroundTurn: expect.objectContaining({
+                kind: 'teammate',
+                label: 'researcher: Keep **this** summary.',
+              }),
             }),
           }),
         }),

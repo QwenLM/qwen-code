@@ -48,3 +48,14 @@ describe('peer background sender prefix catalog parity', () => {
     },
   );
 });
+
+it.each([
+  ['en', 'Teammate message'],
+  ['zh-CN', '队友消息'],
+  ['zh-TW', '隊友訊息'],
+  ['ru', 'Сообщение от участника команды'],
+  ['ar', 'رسالة من زميل في الفريق'],
+  ['ja', 'チームメイトからのメッセージ'],
+] as const)('localizes teammate reports in %s', (language, expected) => {
+  expect(getTranslator(language)('background.teammate')).toBe(expected);
+});

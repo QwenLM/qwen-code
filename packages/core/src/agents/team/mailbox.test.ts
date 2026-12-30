@@ -21,6 +21,8 @@ import {
 } from './mailbox.js';
 import { mockCompromisedLock } from '../../test-utils/mock-compromised-lock.js';
 
+vi.mock('node:fs/promises', { spy: true });
+
 vi.mock('../../config/storage.js', async (importOriginal) => {
   const original =
     await importOriginal<typeof import('../../config/storage.js')>();
@@ -246,6 +248,17 @@ describe('mailbox', () => {
     expect(messages[0]!.summary).toBe('shutdown requested');
     expect(messages[0]!.read).toBe(false);
     expect(messages[0]!.timestamp).toBeDefined();
+  });
+
+  it('keeps a healthy teammate inbox intact after a transient read failure', async () => {
+    await post({ text: 'pending' });
+    const failure = Object.assign(new Error('temporary I/O failure'), {
+      code: 'EIO',
+    });
+    vi.mocked(fs.readFile).mockRejectedValueOnce(failure);
+    await expect(consumeUnread('team', 'worker')).rejects.toBe(failure);
+    const retried = await consumeUnread('team', 'worker');
+    expect(retried.map((message) => message.text)).toEqual(['pending']);
   });
 
   it('writeMessage quarantines a corrupt inbox and keeps delivering', async () => {

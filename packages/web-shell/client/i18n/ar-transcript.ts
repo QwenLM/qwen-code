@@ -464,6 +464,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.agent': 'وكيل في الخلفية',
   'background.task': 'مهمة في الخلفية',
   'background.peer': 'رسالة بين الجلسات',
+  'background.teammate': 'رسالة من زميل في الفريق',
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',

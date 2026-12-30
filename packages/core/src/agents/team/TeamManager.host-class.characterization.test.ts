@@ -362,6 +362,28 @@ describe('host-class characterization of leader delivery and terminal state (#13
     },
   );
 
+  it('stops a paused poll once the final report has been drained elsewhere', async () => {
+    const h = await createHarness();
+    const manager = h.teamManager;
+    const worker = await h.spawnTeammate('worker');
+    const deliver = vi.fn();
+    const terminated = vi.fn();
+    manager.setLeaderMessageCallback(deliver, () => false);
+    manager
+      .getEventEmitter()
+      .on(TeamEventType.ALL_TEAMMATES_TERMINATED, terminated);
+    await manager.sendMessage('leader', 'final report', 'worker');
+    worker.setStatus(AgentStatus.COMPLETED);
+    await manager.drainLeaderInbox();
+    expect(manager.isLeaderInboxPolling()).toBe(true);
+    expect(terminated).not.toHaveBeenCalled();
+    expect(await mailbox.consumeUnread(h.teamName, 'leader')).toHaveLength(1);
+    await manager.drainLeaderInbox();
+    expect(manager.isLeaderInboxPolling()).toBe(false);
+    expect(terminated).toHaveBeenCalledOnce();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('keeps polling when a teammate joins during the terminal inbox read', async () => {
     const h = await createHarness();
     const manager = h.teamManager;

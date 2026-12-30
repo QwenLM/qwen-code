@@ -1162,11 +1162,10 @@ export class TeamManager {
       return undefined;
     }
     const hasUnread = snapshot.some((m) => !m.read);
-    if (poll?.paused) {
-      if (!hasUnread && poll.isSettled()) this.setLeaderInboxWorkPending(false);
-      return undefined;
-    }
+    // Empty snapshots still need the terminal-state check in pollLeaderInbox.
+    // When paused, leave unread reports untouched for the next admission.
     if (!hasUnread) return [];
+    if (poll?.paused) return undefined;
     try {
       return await consumeUnread(
         this.teamFile.name,

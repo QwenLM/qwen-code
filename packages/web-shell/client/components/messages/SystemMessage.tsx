@@ -462,9 +462,13 @@ export const SystemMessage = memo(function SystemMessage({
               {t('background.source')}
             </Button>
           )}
-          {/* Message turns have no task behind them to show the details of. */}
+          {/* Messages have no task details. Videos open via their artifact tabs. */}
           {(openFromSession ||
-            (backgroundDetails && detailsTurn && !isPeer && !isTeammate)) && (
+            (backgroundDetails &&
+              detailsTurn &&
+              !isPeer &&
+              !isTeammate &&
+              turn?.kind !== 'video')) && (
             <Button
               type="button"
               variant="ghost"

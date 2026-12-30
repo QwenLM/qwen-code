@@ -108,13 +108,19 @@ export class SessionTeamInbox {
         }
         // Teammate messages, like session peers, start their own turn and
         // have no completed subagent task for the client to open.
+        // The transcript uses Markdown, but ACP status labels are plain text.
+        // Unwrap only TeamManager's sender prefix, never the report summary.
+        const label = displayText.replace(
+          /^(\*\*[^*\n]+\*\*(?:, \*\*[^*\n]+\*\*)*)(?=: | reported back$)/,
+          (names) => names.replaceAll('**', ''),
+        );
         this.host.getQueue().push({
           modelText,
           displayText,
           taskId: randomUUID(),
           status: 'completed',
           kind: 'teammate',
-          label: truncateNotificationLabel(displayText),
+          label: truncateNotificationLabel(label),
           team,
           onExpired: expire,
         });

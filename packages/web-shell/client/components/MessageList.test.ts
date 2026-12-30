@@ -3459,7 +3459,7 @@ describe('applyBackgroundRoundCollapse', () => {
     n: number,
     options?: {
       status?: 'completed' | 'failed';
-      kind?: 'shell' | 'monitor' | 'agent' | 'peer';
+      kind?: 'shell' | 'monitor' | 'agent' | 'peer' | 'teammate';
       editTool?: boolean;
       toolKind?: ACPToolCall['kind'];
       toolName?: string;
@@ -3847,6 +3847,10 @@ describe('applyBackgroundRoundCollapse', () => {
         badRound: shellRound(2, { agentReply: true }),
       },
       { name: 'peer', badRound: shellRound(2, { kind: 'peer' }) },
+      {
+        name: 'teammate',
+        badRound: shellRound(2, { kind: 'teammate', toolCount: 0 }),
+      },
       {
         name: 'cross-session',
         badRound: shellRound(2, {
