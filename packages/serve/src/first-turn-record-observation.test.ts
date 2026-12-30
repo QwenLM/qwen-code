@@ -48,6 +48,27 @@ describe('preferConfirmedFirstTurnOutcome', () => {
     });
   });
 
+  it('keeps a foreground confirmation queued after an async-generator hop', async () => {
+    const ac = new AbortController();
+    const outcome = { result: 'done', stopReason: 'end_turn' };
+    let confirm!: () => void;
+    const firstTurn = new Promise<typeof outcome>((resolve) => {
+      confirm = () => resolve(outcome);
+    });
+    const pending = preferConfirmedFirstTurnOutcome(
+      firstTurn,
+      never<never>(),
+      ac.signal,
+    );
+    ac.abort();
+    queueMicrotask(() => queueMicrotask(confirm));
+    await expect(pending).resolves.toEqual({
+      status: 'completed',
+      result: 'done',
+      lostContact: false,
+    });
+  });
+
   it('prefers dispatch failure over a rejected foreground wait', async () => {
     await expect(
       preferConfirmedFirstTurnOutcome(
