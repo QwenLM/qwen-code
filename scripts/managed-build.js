@@ -64,6 +64,12 @@ export const GLOBAL_BUILD_INPUT_PATHS = [
   'esbuild.config.js',
 ];
 
+// Copied into both the workspace CLI and bundled CLI outside the TS graph.
+export const CLI_RUNNER_INPUT_PATHS = [
+  'scripts/ci/ephemeral-runner/fleet.mjs',
+  'scripts/ci/ephemeral-runner/manager.mjs',
+];
+
 export const OPENAPI_SPEC_RELATIVE_PATH = path.join(
   'packages',
   'managed-agent-server',
@@ -1817,7 +1823,12 @@ export function runManagedBuild(
       computeDigest: () =>
         computeInputsDigest(
           root,
-          ['packages/cli', 'packages/channels', 'packages/audio-capture/dist'],
+          [
+            'packages/cli',
+            'packages/channels',
+            'packages/audio-capture/dist',
+            ...CLI_RUNNER_INPUT_PATHS,
+          ],
           {
             excludeFileRe: TEST_FILE_RE,
           },

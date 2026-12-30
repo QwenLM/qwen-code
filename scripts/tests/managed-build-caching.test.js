@@ -185,6 +185,34 @@ describe('runManagedBuild caching and failure recovery', () => {
     expect(coreRepairCall.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
   });
 
+  it('rebuilds the CLI and bundle when a copied runner module changes', () => {
+    const build = () => {
+      const runner = createFakeCommandRunner(tmp, m2Repo);
+      runManagedBuild(['--managed', '--no-java', '--no-web'], {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: runner.runCommand,
+        log: () => {},
+      });
+      return runner.calls.map((c) => `${c.command} ${c.args.join(' ')}`);
+    };
+    const cli = 'corepack pnpm -r --filter {./packages/cli} run build';
+    build();
+    const unchanged = build();
+    expect(unchanged).not.toContain(cli);
+    expect(unchanged).not.toContain('npm run bundle');
+    for (const file of ['fleet.mjs', 'manager.mjs']) {
+      writeText(tmp, `scripts/ci/ephemeral-runner/${file}`, '// updated\n');
+      const changed = build();
+      expect(changed).toContain(cli);
+      expect(changed).toContain('npm run bundle');
+      expect(changed).not.toContain(
+        'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',
+      );
+    }
+  });
+
   it('invalidates all cached stages and rebundles when global build inputs change', () => {
     const settled = createFakeCommandRunner(tmp, m2Repo);
     runManagedBuild(['--managed', '--no-java'], {

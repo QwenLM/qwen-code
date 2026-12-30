@@ -938,6 +938,8 @@ describe.skipIf(process.platform === 'win32')(
         OPENAPI_SPEC_RELATIVE_PATH,
         'scripts/esbuild-shims.js',
         'scripts/copy_bundle_assets.js',
+        'scripts/ci/ephemeral-runner/fleet.mjs',
+        'scripts/ci/ephemeral-runner/manager.mjs',
         'integrations/external-context/src',
         'docs/users',
       ]) {
@@ -971,6 +973,13 @@ describe.skipIf(process.platform === 'win32')(
         ],
         ['docs/users/guide.md', '# guide', 80_000, 90_000],
         ['scripts/esbuild-shims.js', '// shim', 100_000, 110_000],
+        ['scripts/ci/ephemeral-runner/fleet.mjs', '// fleet', 120_000, 130_000],
+        [
+          'scripts/ci/ephemeral-runner/manager.mjs',
+          '// manager',
+          140_000,
+          150_000,
+        ],
       ];
       for (const [rel, content, editOffset, rebuildOffset] of probes) {
         const full = path.join(repoRoot, rel);

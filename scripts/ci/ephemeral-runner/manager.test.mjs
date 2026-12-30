@@ -899,6 +899,13 @@ test('accepts immutable local image IDs and rejects mutable tags and invalid con
     () => createManager({ ...f.config, repo: `${'a'.repeat(101)}/repo` }),
     /Invalid manager configuration/,
   );
+  for (const key of ['repo', 'poolId']) {
+    // RegExp.test alone coerces a single-element array to a valid string.
+    assert.throws(
+      () => createManager({ ...f.config, [key]: [f.config[key]] }),
+      /Invalid manager configuration/,
+    );
+  }
   assert.doesNotThrow(() => createManager({ ...f.config, slots: 30 }));
   const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
   assert.doesNotThrow(() => createManager({ ...f.config, labels }));
@@ -1176,6 +1183,15 @@ test('rejects corrupted slot state without deleting a runner', async (t) => {
     {
       label: 'non-boolean uncertain',
       state: { name: validName, runnerId: 42, uncertain: 'no' },
+    },
+    {
+      label: 'non-string legacy display name',
+      state: {
+        name: validName,
+        runnerName: ['ecs-qwen-trial-01'],
+        runnerId: 42,
+        uncertain: false,
+      },
     },
     {
       label: 'foreign display name',

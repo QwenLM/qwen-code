@@ -676,6 +676,27 @@ test('orphan cleanup sweeps only this slot offline registration when labels disa
   assert.equal(await a.command('docker', ['ps']), '');
 });
 
+test('losing ownership during a state write preserves the successor record and removes the temp file', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const lock = join(f.config.stateDir, 'manager.lock');
+  const manager = createManager(f.config, {
+    command: f.command,
+    async writeFile(...args) {
+      await writeFile(...args);
+      await writeFile(lock, '99999999:foreign\n');
+      await writeFile(slot, 'successor');
+    },
+  });
+  await assert.rejects(manager.start(), /Manager lock ownership lost/);
+  assert.equal(await readFile(slot, 'utf8'), 'successor');
+  assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
+  assert.ok(
+    !(await readdir(f.config.stateDir)).some((p) => p.endsWith('.tmp')),
+  );
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+});
+
 test(
   'a displaced manager removes only its own pre-JIT record',
   { timeout: 5000 },

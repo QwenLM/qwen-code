@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withPersonalWorkerLock } from './personal-worker-policy.js';
 import {
   assertRunnerDisconnected,
+  checkRunnerPairing,
   manageRunnerService,
 } from './runner-service.js';
 
@@ -246,6 +247,20 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await expect(manageRunnerService('disable')).rejects.toThrow(/modified/);
     expect(await fs.readFile(file, 'utf8')).toContain('# edited');
   });
+
+  it.each(['missing', 'malformed'])(
+    'refuses new worker roots when the installed manager configuration is %s',
+    async (condition) => {
+      const manager = path.join(root, 'manager.json');
+      await manageRunnerService('enable', [...args.slice(0, -1), manager]);
+      if (condition === 'malformed') await fs.writeFile(manager, '{');
+      await expect(
+        checkRunnerPairing(args[6], [path.join(root, 'workspace')]),
+      ).rejects.toThrow(
+        /Cannot read the installed runner manager configuration/,
+      );
+    },
+  );
 
   it('blocks disconnect only for the exact installed configuration, even while drained', async () => {
     const config = args[6];

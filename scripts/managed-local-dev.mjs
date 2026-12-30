@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CLI_RUNNER_INPUT_PATHS,
   GLOBAL_BUILD_INPUT_PATHS,
   MANAGED_BUILD_STAMP_RELATIVE_PATH,
   OPENAPI_SPEC_RELATIVE_PATH,
@@ -842,6 +843,7 @@ export function collectCliSourceWatchPaths(repoRoot) {
   const root = path.resolve(repoRoot);
   const basePaths = [
     ...GLOBAL_BUILD_INPUT_PATHS.map((rel) => path.join(root, rel)),
+    ...CLI_RUNNER_INPUT_PATHS.map((rel) => path.join(root, rel)),
     path.join(root, OPENAPI_SPEC_RELATIVE_PATH),
     path.join(root, 'scripts', 'esbuild-shims.js'),
     path.join(root, 'scripts', 'copy_bundle_assets.js'),

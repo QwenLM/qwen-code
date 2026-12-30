@@ -992,7 +992,9 @@ export function createManager(config, dependencies = {}) {
   async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      await (dependencies.writeFile ?? writeFile)(temp, JSON.stringify(state), {
+        mode: 0o600,
+      });
       await assertStillOwner();
       await (dependencies.rename ?? rename)(temp, path);
     } catch (error) {

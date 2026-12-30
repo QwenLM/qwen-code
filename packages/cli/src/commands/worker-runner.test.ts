@@ -84,6 +84,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     );
   beforeEach(async () => {
     service.mockClear();
+    runFleet.mockClear();
     dir = await realpath(await mkdtemp(join(tmpdir(), 'runner unit ')));
     vi.stubEnv('QWEN_CODE_CLI', undefined);
     process.argv = [process.execPath, join(dir, 'cli.js')];
@@ -220,6 +221,13 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       /manager configuration/,
     );
     expect(service).not.toHaveBeenCalled();
+  });
+  it('requires a pairing before starting the foreground fleet', async () => {
+    await rm(worker);
+    await expect(parse('start', ...args)).rejects.toThrow(
+      /qwen worker connect --no-shell/,
+    );
+    expect(runFleet).not.toHaveBeenCalled();
   });
   it('requires a no-shell pairing before starting', async () => {
     await writeFile(worker, JSON.stringify({ ...pairing, allowShell: true }));
