@@ -1054,6 +1054,115 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.stackSessions).toBeUndefined();
   });
 
+  it('does not publish a complete stack snapshot when binding scan is partial', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 's',
+          workspaceCwd: '/repo',
+          displayName: 'S',
+          prs: [{ number: 77, url: prUrl, source: 'create', state: 'open' }],
+        },
+      ],
+    });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({
+          links: [],
+          partial: true,
+        }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 's', label: 'S' },
+    ]);
+    expect(result.current.stackSessions).toBeUndefined();
+  });
+
+  it('clears removed stack fields on an authoritative rescan', async () => {
+    const upstream = {
+      sessionId: 'up',
+      workspaceCwd: '/repo',
+      displayName: 'Up',
+      prs: [
+        {
+          number: 1,
+          url: 'https://github.com/org/repo/pull/1',
+          source: 'create',
+          state: 'open',
+          headRefName: 'lower',
+          baseRefName: 'main',
+        },
+      ],
+    };
+    const downstreamBefore = {
+      sessionId: 'down',
+      workspaceCwd: '/repo',
+      displayName: 'Down',
+      dependsOnSessionIds: ['up'],
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'upper',
+        baseBranch: 'lower',
+        baseCommit: 'abcdef1234567890',
+      },
+    };
+    const downstreamAfter = {
+      sessionId: 'down',
+      workspaceCwd: '/repo',
+      displayName: 'Down',
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [upstream, downstreamBefore],
+      })
+      .mockResolvedValueOnce({
+        sessions: [upstream, downstreamAfter],
+      });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const before = result.current.stackSessions?.find(
+      (session) => session.sessionId === 'down',
+    );
+    expect(before?.worktree).toBeDefined();
+    expect(before?.dependsOnSessionIds).toEqual(['up']);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const after = result.current.stackSessions?.find(
+      (session) => session.sessionId === 'down',
+    );
+    expect(after?.worktree).toBeUndefined();
+    expect(after?.dependsOnSessionIds).toBeUndefined();
+  });
+
   it('drops authoritative journal state when only an incomplete session page remains', async () => {
     const prUrl = 'https://github.com/org/repo/pull/77';
     const listPrLinks = vi

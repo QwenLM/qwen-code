@@ -725,6 +725,12 @@ describe('PR layer diff', () => {
     const view = detail([up, target]);
     expect(view?.textContent).toContain('may be stale');
     expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+
+    const duplicated = detail([up, { ...target, prs: [delivery, delivery] }]);
+    expect(duplicated?.textContent).toContain('may be stale');
+    expect(
+      duplicated?.querySelector(`a[href$="${base}...${head}"]`),
+    ).toBeTruthy();
   });
 
   it('does not show a stale warning when there is no pinned comparison', () => {
@@ -907,6 +913,30 @@ describe('PR layer diff', () => {
     expect(detail([conflictingUp, down])?.querySelectorAll('a')).toHaveLength(
       1,
     );
+  });
+
+  it('treats duplicate target bindings with different declarations as conflicting', () => {
+    const cleared = {
+      ...down.prs![0]!,
+      dependsOnPrsUpdatedAt: '2026-12-29T00:00:00Z',
+    };
+    for (const prs of [
+      [delivery, cleared],
+      [cleared, delivery],
+    ]) {
+      expect(
+        detail([up, { ...down, prs }])?.querySelectorAll('a'),
+      ).toHaveLength(1);
+    }
+    const alias = { ...delivery, url: `${repo}/pull/2/files` };
+    for (const prs of [
+      [delivery, alias],
+      [alias, delivery],
+    ]) {
+      expect(
+        detail([up, { ...down, prs }])?.querySelectorAll('a'),
+      ).toHaveLength(1);
+    }
   });
 
   it('does not treat a complete foreign-repo catalog as missing evidence', () => {

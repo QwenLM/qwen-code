@@ -139,11 +139,24 @@ function sameBindingActivity(
   );
 }
 
+function declarationSnapshotKey(pr: DaemonSessionPrInfo) {
+  const declared = exactDeclaredDependency(pr);
+  if (declared) {
+    return `exact:${declared.ownKey}->${declared.refKey}`;
+  }
+  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
+    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
+  }`;
+}
+
 function sameBindingSnapshot(
   first: DaemonSessionPrInfo,
   second: DaemonSessionPrInfo,
 ) {
   return (
+    first.url === second.url &&
+    first.source === second.source &&
+    declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
     (first.state ?? 'open') === (second.state ?? 'open') &&
     normalizedBindingBranch(first.headRefName) ===
       normalizedBindingBranch(second.headRefName) &&
@@ -205,6 +218,12 @@ function resolveLayer(
   const { session: target, bound: down } = targetBinding;
   const slug = targetBinding.slug;
   if (!slug) return null;
+  const targetBindingKeys = new Set(
+    bindings
+      .filter((binding) => binding.session.sessionId === target.sessionId)
+      .map((binding) => binding.key)
+      .filter(Boolean),
+  );
   const prHead = branchName(pr.headRefName);
   const prBase = branchName(pr.baseRefName);
   const downHead = branchName(down.headRefName);
@@ -250,7 +269,7 @@ function resolveLayer(
     if (hasCycle(key)) return null;
     stale = Boolean(
       owners[0]!.session.sessionId !== target.sessionId &&
-        target.prs?.length === 1 &&
+        targetBindingKeys.size === 1 &&
         staleAgainstCreationBase(up, target),
     );
   } else {

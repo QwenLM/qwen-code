@@ -1911,8 +1911,86 @@ describe('explicit PR dependency', () => {
     const target = session('down', { prs: [sibling, selfChild] });
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
     expect(
       deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
     ).toEqual(['up']);
+  });
+
+  it('aligns terminal self-owned declaration fallback in stack and lifecycle', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const ownPr = pr(22, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'feat/other',
+      baseRefName: 'feat/up',
+    });
+    const terminalDeclarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/old',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 22, url: ownPr.url }],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [terminalDeclarer, ownPr],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('treats duplicate owner bindings with different declarations as ambiguous', () => {
+    const plain = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const declared = {
+      ...plain,
+      dependsOnPrs: [
+        { number: 21, url: 'https://github.com/acme/widgets/pull/21' },
+      ],
+    };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url: plain.url }],
+        }),
+      ],
+    });
+    for (const prs of [
+      [plain, declared],
+      [declared, plain],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+    }
   });
 });

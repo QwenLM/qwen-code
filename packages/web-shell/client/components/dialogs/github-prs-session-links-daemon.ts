@@ -34,8 +34,17 @@ function isSessionSummary(value: unknown): value is DaemonSessionSummary {
 function mergeObservedSession(
   prior: DaemonSessionSummary | undefined,
   observed: DaemonSessionSummary,
+  preserveUnknownFields: boolean,
 ): DaemonSessionSummary {
   if (!prior) return observed;
+  if (!preserveUnknownFields) {
+    return {
+      ...observed,
+      ...(observed.prs === undefined && prior.prs !== undefined
+        ? { prs: prior.prs }
+        : {}),
+    };
+  }
   return {
     ...prior,
     ...observed,
@@ -126,24 +135,27 @@ export function useWorkspacePrSessionLinks(
                 (value as { partial?: boolean })?.partial === true;
               const bindingsPartial = (value as { bindingsPartial?: boolean })
                 ?.bindingsPartial;
+              const bindingsIncomplete =
+                bindingsPartial === true ||
+                (bindingsPartial === undefined && partial);
               return {
                 ok: true,
                 value: value ?? null,
-                bindingsUsable: !(
-                  bindingsPartial === true ||
-                  (bindingsPartial === undefined && partial)
-                ),
+                bindingsUsable: !bindingsIncomplete,
+                bindingsIncomplete,
               };
             })
             .catch(() => ({
               ok: false,
               value: null,
               bindingsUsable: false,
+              bindingsIncomplete: false,
             }))
         : Promise.resolve({
             ok: false,
             value: null,
             bindingsUsable: false,
+            bindingsIncomplete: false,
           });
     const sessionsPromise: Promise<
       | {
@@ -258,11 +270,14 @@ export function useWorkspacePrSessionLinks(
       .then(([prLinksResult, sessionResult]) => {
         if (cancelled) return;
         const prLinksUsable = prLinksResult.ok && prLinksResult.bindingsUsable;
+        const bindingsIncomplete = prLinksResult.bindingsIncomplete === true;
         const sessionsOk = sessionResult.ok;
         if (!prLinksUsable && !sessionsOk) return;
         const prLinksRes = prLinksUsable ? prLinksResult.value : null;
         const sessionsAuthoritative =
-          sessionsOk && sessionResult.value.complete === true;
+          sessionsOk &&
+          sessionResult.value.complete === true &&
+          !bindingsIncomplete;
         const sessions = sessionsOk ? sessionResult.value.sessions : [];
         if (sessionsOk) {
           const titles = new Map(sessionTitlesRef.current);
@@ -281,7 +296,11 @@ export function useWorkspacePrSessionLinks(
               ]),
             );
             const merged = sessions.map((session) =>
-              mergeObservedSession(priorById.get(session.sessionId), session),
+              mergeObservedSession(
+                priorById.get(session.sessionId),
+                session,
+                false,
+              ),
             );
             sessionCatalogRef.current = merged;
             setSnapshot({
@@ -294,9 +313,12 @@ export function useWorkspacePrSessionLinks(
             const observed = new Map(
               sessions.map((session) => [session.sessionId, session]),
             );
+            const preserveSessionFields = sessionResult.value.complete !== true;
             const merged = sessionCatalogRef.current.map((session) => {
               const next = observed.get(session.sessionId);
-              return next ? mergeObservedSession(session, next) : session;
+              return next
+                ? mergeObservedSession(session, next, preserveSessionFields)
+                : session;
             });
             const known = new Set(merged.map((session) => session.sessionId));
             for (const session of sessions) {
@@ -310,7 +332,11 @@ export function useWorkspacePrSessionLinks(
               prev.client === client &&
               prev.workspaceCwd === workspaceCwd &&
               prev.complete === true
-                ? { ...prev, sessions: merged }
+                ? {
+                    ...prev,
+                    sessions: merged,
+                    complete: !bindingsIncomplete,
+                  }
                 : prev,
             );
           }

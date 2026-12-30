@@ -338,8 +338,19 @@ function sameActivitySnapshot(
   );
 }
 
+function declarationSnapshotKey(pr: StackPrInfo): string {
+  const declared = exactDeclaredDependency(pr);
+  if (declared) return `exact:${declared.ownKey}->${declared.refKey}`;
+  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
+    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
+  }`;
+}
+
 function samePrSnapshot(first: StackPrInfo, second: StackPrInfo): boolean {
   return (
+    first.url === second.url &&
+    first.source === second.source &&
+    declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
     (first.state ?? 'open') === (second.state ?? 'open') &&
     normalizedBranchName(first.headRefName) ===
       normalizedBranchName(second.headRefName) &&
