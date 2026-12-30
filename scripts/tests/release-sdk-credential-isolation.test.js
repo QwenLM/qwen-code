@@ -261,7 +261,12 @@ describe('Batch 4 Slice 2 finalize-release & Java SDK credential isolation', () 
       expect(draftJob['runs-on']).toBe('ubuntu-latest');
       expect(draftJob.needs).toEqual(['prepare']);
       expect(draftJob.environment).toBeUndefined();
-      expect(draftJob.permissions).toEqual({ contents: 'read' });
+      // Load-bearing: the AI-notes step reads PR metadata over GraphQL and is
+      // continue-on-error, so contents-only would silently drop the notes.
+      expect(draftJob.permissions).toEqual({
+        contents: 'read',
+        'pull-requests': 'read',
+      });
       const serialized = JSON.stringify(draftJob);
       expect(serialized).not.toContain('production-release');
       expect(serialized).not.toContain('CI_BOT_PAT');

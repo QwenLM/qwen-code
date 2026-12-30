@@ -32,7 +32,6 @@ jobs:
     env:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
     outputs:
-      is_stable: '${{ steps.meta.outputs.is_stable }}'
       release_branch: '${{ steps.meta.outputs.release_branch }}'
       release_sha: '${{ steps.resolve.outputs.release_sha }}'
       previous_tag: '${{ steps.resolve.outputs.previous_tag }}'
@@ -144,6 +143,10 @@ jobs:
     timeout-minutes: 50
     permissions:
       contents: 'read'
+      # generate-release-notes.js reads PR bodies and labels over gh api
+      # graphql, which GITHUB_TOKEN serves only with pull-requests read; that
+      # step is continue-on-error, so omitting it silently drops the AI notes.
+      pull-requests: 'read'
     env:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
     outputs:
