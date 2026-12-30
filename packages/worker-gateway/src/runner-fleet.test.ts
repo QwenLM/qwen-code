@@ -5,6 +5,7 @@
  */
 
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -63,7 +64,19 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           ),
         read: async () =>
           (await fetch(url(), { headers })).json() as Promise<{
-            fleet?: { revision: string; remainingMs?: number };
+            fleet?: {
+              revision: string;
+              remainingMs?: number;
+              enabled?: boolean;
+              report?: {
+                resources: {
+                  busyRunners?: Array<Record<string, unknown>>;
+                  budget?: Record<string, unknown>;
+                  [key: string]: unknown;
+                };
+                runner: Record<string, unknown>;
+              };
+            };
           }>,
       };
     };
@@ -123,6 +136,28 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(
       ((await tooLarge.json()) as { error: { code: string } }).error.code,
     ).toBe('payload_too_large');
+    const boundaryBase = JSON.stringify({
+      ...body,
+      resources: { ...body.resources, padding: '' },
+    });
+    const exactBody = JSON.stringify({
+      ...body,
+      resources: {
+        ...body.resources,
+        padding: 'x'.repeat(8192 - Buffer.byteLength(boundaryBase)),
+      },
+    });
+    expect(Buffer.byteLength(exactBody)).toBe(8192);
+    const boundaryAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: exactBody,
+      },
+    );
+    expect(boundaryAuthenticated.status).toBe(200);
+    expect(await boundaryAuthenticated.json()).toEqual({ enabled: false });
     for (const invalid of measurements.invalidCapacity) {
       expect(
         (
@@ -138,6 +173,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       a.report({ ...body, runner: { ...body.runner, ...runner } });
     for (const invalid of [
       { repo: 'org/repo/sub' },
+      { repo: '../x' },
+      { repo: 'org/.' },
+      { repo: 'org/..' },
       { poolId: 'host/a' },
       { labels: [] },
       { labels: [{}] },
@@ -147,6 +185,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ]) {
       expect((await reportRunner(invalid)).status).toBe(400);
     }
+    expect((await reportRunner({ repo: 'acme_ci/repo.name' })).status).toBe(
+      200,
+    );
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
@@ -541,6 +582,305 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toBe(409);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
+  } finally {
+    await gateway.close();
+    vi.useRealTimers();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('validates and projects runner job and budget metadata with rotation and rollback guards', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-jobs-'));
+  let now = Date.now();
+  let mono = now;
+  const open = () =>
+    createWorkerGateway({
+      dbPath: join(dir, 'jobs.db'),
+      managementToken: 'management',
+      providerToken: 'provider',
+      now: () => now,
+      monotonic: () => mono,
+    });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const gateway = await open();
+  try {
+    const owner = actorHeaders('tenant', 'alice', 'management');
+    const base = () => gateway.publicUrl + '/v1/personal-workers';
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
+      const { json, status } = await postJson(
+        gateway.publicUrl + '/v1/worker/v1/enroll',
+        { enrollmentToken: issued.json['enrollmentToken'] },
+      );
+      expect(status).toBe(200);
+      const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
+      return {
+        url,
+        headers: deviceHeaders,
+        token: json['deviceToken'] as string,
+        report: (body: unknown) =>
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
+        read: async () =>
+          (await fetch(url(), { headers })).json() as Promise<{
+            fleet?: {
+              revision: string;
+              remainingMs?: number;
+              enabled?: boolean;
+              report?: {
+                resources: {
+                  busyRunners?: Array<Record<string, unknown>>;
+                  budget?: Record<string, unknown>;
+                  [key: string]: unknown;
+                };
+                runner: Record<string, unknown>;
+              };
+            };
+          }>,
+      };
+    };
+    const a = await enroll();
+    const body = {
+      resources: {
+        cpuCount: 1,
+        memoryBytes: 1024,
+        freeDiskBytes: 0,
+        slots: 2,
+      },
+      runner: {
+        repo: 'team/code',
+        poolId: 'ci',
+        labels: ['x'],
+        state: 'draining',
+      },
+    };
+    const job = {
+      id: 78,
+      runId: 42,
+      name: 'Linux',
+      branch: 'fix/one',
+      pr: 17,
+      elapsedMs: 60000,
+      validMs: 5000,
+    };
+    const busyRunners = [{ slot: 2, runnerId: 71, validMs: 9000, job }];
+    const budget = {
+      remaining: 0,
+      windowMs: 60000,
+      reset: true,
+      cooldownMs: 75000,
+      cleanupFailed: true,
+    };
+    const slotUsage = { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 };
+    const resources = { ...body.resources, slotUsage, busyRunners, budget };
+    const sample = { sampledAt: now, resources, runner: body.runner };
+    const sampleAt = now;
+    expect((await a.report(sample)).status).toBe(200);
+    const initial = await a.read();
+    expect(initial.fleet?.report).toMatchObject({
+      resources: { busyRunners, budget, slotUsage },
+      runner: body.runner,
+    });
+    expect(
+      (
+        await a.report({
+          ...sample,
+          resources: {
+            ...resources,
+            busyRunners: [{ slot: 3, runnerId: 71, validMs: 1000 }],
+            budget: { remaining: -1, windowMs: 1000, cooldownMs: 'secret' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.budget.remaining',
+    );
+    expect(
+      (
+        await a.report({
+          ...sample,
+          resources: {
+            ...resources,
+            busyRunners: [
+              {
+                ...busyRunners[0],
+                job: { ...job, url: 'secret', steps: ['secret'] },
+              },
+            ],
+            budget: { ...budget, stderr: 'secret' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.stringify(await a.read())).not.toContain('secret');
+    for (const headers of [
+      actorHeaders('tenant', 'bob', 'management'),
+      actorHeaders('other', 'alice', 'management'),
+    ]) {
+      expect((await fetch(a.url(), { headers })).status).toBe(404);
+    }
+    now = sampleAt + 2500;
+    const refreshed = await a.read();
+    expect(refreshed.fleet?.remainingMs).toBe(27500);
+    expect(
+      refreshed.fleet?.report?.resources.busyRunners?.[0]?.['job'],
+    ).toMatchObject({
+      elapsedMs: 60000,
+    });
+    now += 2500;
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    await a.report({ ...sample, sampledAt: now - 5000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    expect(await a.read()).toHaveProperty(
+      'fleet.report.resources.busyRunners.0.runnerId',
+      71,
+    );
+    await a.report({ ...sample, sampledAt: now - 10000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).toMatchObject({
+      fleet: {
+        report: {
+          resources: {
+            budget: { windowMs: 50000, cooldownMs: 65000 },
+          },
+        },
+      },
+    });
+    const d = await enroll();
+    const staleBody = JSON.stringify(body);
+    const slow = httpRequest(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${d.token}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(staleBody),
+        },
+      },
+    );
+    const staleResponse = new Promise<{
+      status: number;
+      json: Record<string, unknown>;
+    }>((resolve, reject) => {
+      slow.on('response', (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => (text += chunk));
+        response.on('end', () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            json: JSON.parse(text) as Record<string, unknown>,
+          }),
+        );
+      });
+      slow.on('error', reject);
+    });
+    slow.write(staleBody.slice(0, 5));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const rotated = await postJson(d.url() + '/rotate-token', {}, owner);
+    expect(rotated.status).toBe(200);
+    const nextToken = rotated.json['deviceToken'] as string;
+    const nextReport = (payload: unknown) =>
+      postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', payload, {
+        Authorization: `Bearer ${nextToken}`,
+      });
+    const freshBody = { ...body, runner: { ...body.runner, poolId: 'host-d' } };
+    expect((await nextReport(freshBody)).json).toEqual({ enabled: false });
+    const freshNode = await d.read();
+    expect(
+      (
+        await postJson(
+          d.url() + '/runner',
+          { enabled: true, revision: freshNode.fleet?.revision },
+          owner,
+        )
+      ).status,
+    ).toBe(200);
+    slow.end(staleBody.slice(5));
+    const stale = await staleResponse;
+    expect(stale.status).toBe(401);
+    expect((stale.json['error'] as { code?: string } | undefined)?.code).toBe(
+      'worker_token_revoked',
+    );
+    expect((await nextReport(freshBody)).json).toEqual({ enabled: true });
+    const e = await enroll();
+    const expiryBody = {
+      ...body,
+      runner: { ...body.runner, poolId: 'host-e' },
+    };
+    expect((await e.report(expiryBody)).json).toEqual({ enabled: false });
+    const expiryRevision = (await e.read()).fleet?.revision;
+    now += 30_001;
+    expect(await e.read()).not.toHaveProperty('fleet');
+    now -= 15_000;
+    expect(await e.read()).not.toHaveProperty('fleet');
+    expect(
+      (
+        await postJson(
+          e.url() + '/runner',
+          { enabled: true, revision: expiryRevision },
+          owner,
+        )
+      ).status,
+    ).toBe(409);
+    const g = await enroll();
+    const rollbackNow = now + 100_000;
+    now = rollbackNow;
+    mono = rollbackNow;
+    const rollbackBody = {
+      sampledAt: rollbackNow,
+      resources: {
+        cpuCount: 1,
+        memoryBytes: 1024,
+        freeDiskBytes: 0,
+        slots: 2,
+        slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+        busyRunners: [{ slot: 2, runnerId: 71, validMs: 9000, job }],
+        budget: {
+          remaining: 3,
+          windowMs: 60_000,
+          reset: true,
+          cooldownMs: 90_000,
+        },
+      },
+      runner: { ...body.runner, poolId: 'host-g', state: 'running' },
+    };
+    expect((await g.report(rollbackBody)).status).toBe(200);
+    expect((await g.read()).fleet).toMatchObject({
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          busyRunners: [{ job: { id: 78 } }],
+          budget: { remaining: 3 },
+        },
+      },
+    });
+    mono = rollbackNow + 7000;
+    const rolledBack = await g.read();
+    expect(rolledBack.fleet?.remainingMs).toBe(23_000);
+    expect(
+      rolledBack.fleet?.report?.resources.busyRunners?.[0]?.['job'],
+    ).toBeUndefined();
+    expect(
+      rolledBack.fleet?.report?.resources.busyRunners?.[0]?.['runnerId'],
+    ).toBe(71);
   } finally {
     await gateway.close();
     vi.useRealTimers();

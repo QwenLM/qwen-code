@@ -124,6 +124,14 @@ async function fixture(root) {
     files[mainSource(main)] =
       'class Main { public static void main(String[] args) {} }\n';
   }
+  for (const [source] of DOCUMENTATION) {
+    if (source.startsWith('docs/design/')) {
+      files[source] = await readFile(
+        new URL(`../../${source}`, import.meta.url),
+        'utf8',
+      );
+    }
+  }
   for (const [relative, contents] of Object.entries(files)) {
     const file = path.join(root, relative);
     await mkdir(path.dirname(file), { recursive: true });
@@ -465,11 +473,11 @@ test('the shipped documents reach each other by their archive names', async () =
     const now = [...after.matchAll(pattern)];
     assert.equal(now.length, before.length, destination);
     before.forEach(([, target], index) => {
-      const named = shipped.get(
-        path.posix.normalize(
-          path.posix.join(path.posix.dirname(source), target),
-        ),
-      );
+      const linked = path.posix.join(path.posix.dirname(source), target);
+      const named = shipped.get(linked);
+      if (linked.startsWith('docs/design/managed-git-')) {
+        assert.ok(named, `${source} links to an unpackaged guide: ${target}`);
+      }
       if (named !== undefined) {
         const resolved = path.posix.join(
           path.posix.dirname(destination),

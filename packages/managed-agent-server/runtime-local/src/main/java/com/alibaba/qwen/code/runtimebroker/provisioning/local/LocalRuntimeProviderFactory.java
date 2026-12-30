@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
@@ -24,7 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
-public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory {
+public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory,
+        LocalGitCloneSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
     private static final String MAX_IDLE = "physical-worker-pool-max-idle";
 
@@ -41,6 +43,25 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
             }
         }
         throw new IllegalStateException("Local provider-options." + MAX_IDLE + " must be a nonnegative integer");
+    }
+
+    @Override
+    public LocalGitCloneSupervisor createCloneSupervisor(ManagedAgentSettings settings) throws IOException {
+        Path groups = requireGitIsolation(settings);
+        var broker = settings.getRuntimeBroker();
+        var options = broker.getProviderOptions();
+        String socket = options.get("git-clone-relay");
+        String identity = options.get("git-clone-relay-id");
+        String digest = options.get("git-clone-sha256");
+        String limit = options.get("git-clone-max-bytes");
+        String root = broker.getWorkspaceCreationRoot();
+        if (StringUtils.isAnyBlank(socket, identity, digest, limit, root)
+                || !socket.startsWith("/") || !root.startsWith("/") || !identity.matches("[0-9]+:[0-9]+")
+                || !digest.matches("[0-9a-f]{64}") || !limit.matches("[1-9][0-9]{0,17}")) {
+            throw new IOException("Invalid Clone deployment options.");
+        }
+        return new LinuxGitCloneSupervisor(groups, Path.of(broker.privateRootfs()),
+                Path.of(socket), identity, digest, Path.of(broker.getWorkspaceCreationRoot()), Long.parseLong(limit));
     }
 
     @Override
