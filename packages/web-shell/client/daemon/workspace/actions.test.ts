@@ -276,6 +276,31 @@ describe('workspace actions', () => {
     vi.useRealTimers();
   });
 
+  it('preserves daemon HTTP status when stat fails', async () => {
+    const fetch = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ error: 'source file deleted' }, { status: 404 }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: 'http://daemon',
+      token: 'test-token',
+    });
+    await expect(actions.stat('reports/report.html')).rejects.toMatchObject({
+      name: 'DaemonHttpError',
+      status: 404,
+      body: { error: 'source file deleted' },
+    });
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/stat',
+    ]);
+    client.dispose();
+  });
+
   it('forwards workspace updates to the daemon client', async () => {
     const workspace = {
       id: 'secondary',

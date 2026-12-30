@@ -1074,19 +1074,11 @@ export function createDaemonWorkspaceActions({
     },
 
     async stat(filePath) {
-      requireClient(getClient, 'Stat file failed');
-      const url = createDaemonRequestUrl(baseUrl, '/stat');
-      url.searchParams.set('path', filePath);
-      const res = await withActionTimeout(
-        requestRest(url, {
-          headers: createDaemonHeaders(token),
-        }),
+      const client = requireClient(getClient, 'Stat file failed');
+      return withActionTimeout(
+        client.fileStat(filePath) as Promise<DaemonFileStat>,
         'Stat file timed out',
       );
-      if (!res.ok) {
-        throw new Error(await readDaemonError(res, 'GET /stat'));
-      }
-      return (await res.json()) as DaemonFileStat;
     },
 
     async listDirectory(dirPath) {
