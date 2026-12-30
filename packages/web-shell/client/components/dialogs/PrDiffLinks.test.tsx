@@ -637,6 +637,53 @@ describe('PR layer diff', () => {
       )?.querySelectorAll('a'),
     ).toHaveLength(1);
   });
+
+  it('resolves the selected legacy PR despite sibling PR metadata', () => {
+    const selected = down.prs![0]!;
+    const sibling = {
+      ...lower,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'side',
+      baseRefName: 'main',
+      source: 'create' as const,
+    };
+    for (const extra of [
+      {},
+      { dependsOnPrsUpdatedAt: '2026-12-29T00:00:00Z' },
+      { dependsOnPrs: [ref] },
+    ]) {
+      for (const prs of [
+        [selected, { ...sibling, ...extra }],
+        [{ ...sibling, ...extra }, selected],
+      ]) {
+        const view = detail([up, { ...down, prs }]);
+        expect(view?.querySelectorAll('a')).toHaveLength(3);
+        expect(
+          view?.querySelector('a[href$="refs/pull/1/head...refs/pull/2/head"]'),
+        ).toBeTruthy();
+      }
+    }
+  });
+
+  it('does not treat a trunk upstream head as legacy layer evidence', () => {
+    const forkUp = {
+      ...up,
+      prs: [{ ...lower, headRefName: 'main', baseRefName: 'develop' }],
+    };
+    const target = {
+      ...down,
+      dependsOnSessionIds: ['a'],
+      prs: [{ ...down.prs![0]!, baseRefName: 'main' }],
+    };
+    expect(
+      detail([forkUp, target], {
+        ...pr,
+        baseRefName: 'main',
+      })?.querySelectorAll('a'),
+    ).toHaveLength(1);
+  });
+
   it('marks an exact separate-session creation-base conflict as possibly stale', () => {
     const target = {
       ...down,
@@ -800,6 +847,12 @@ describe('PR layer diff', () => {
     };
     const view = detail([draftUp, draftDown], { ...pr, state: 'draft' });
     expect(view?.querySelectorAll('a')).toHaveLength(3);
+    expect(
+      detail(
+        [draftUp, { ...down, prs: [{ ...delivery, state: 'draft' as const }] }],
+        { ...pr, state: 'draft' },
+      )?.querySelectorAll('a'),
+    ).toHaveLength(3);
   });
 
   it('ignores terminal duplicate bindings of the selected PR when resolving ownership', () => {

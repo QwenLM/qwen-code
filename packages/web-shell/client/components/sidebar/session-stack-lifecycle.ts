@@ -10,6 +10,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   collectStackCandidates,
+  exactDeclaredDependency,
   isDelivery,
   prBindingIdentity,
   prRepoKey,
@@ -304,34 +305,29 @@ function explicitPrDependency(
   const refs: string[] = [];
   const validDeclaring: StackPrInfo[] = [];
   for (const declaringPr of declaring) {
-    const raw = declaringPr.dependsOnPrs;
-    if (raw === undefined) {
+    const declared = exactDeclaredDependency(declaringPr);
+    if (!declared) {
       if (hasActiveDeclaration) return null;
       continue;
     }
-    if (!Array.isArray(raw) || raw.length !== 1) {
-      if (hasActiveDeclaration) return null;
-      continue;
-    }
-    const ref = raw[0];
-    if (!ref || typeof ref !== 'object') {
-      if (hasActiveDeclaration) return null;
-      continue;
-    }
-    const identity = prBindingIdentity(ref);
-    if (!identity) {
-      if (hasActiveDeclaration) return null;
-      continue;
-    }
-    refs.push(identity.url);
+    refs.push(declared.refKey);
     validDeclaring.push(declaringPr);
   }
   if (refs.length === 0) return hasActiveDeclaration ? null : undefined;
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
-    if (candidates.length === 0) return undefined;
+    const owners = new Map<string, StackSession>();
+    for (const upstream of candidates) {
+      for (const pr of deliveryPrs(upstream)) {
+        const identity = prBindingIdentity(pr);
+        if (identity && uniqueRefs.has(identity.url)) {
+          owners.set(upstream.sessionId, upstream);
+        }
+      }
+    }
+    if (owners.size === 0) return hasActiveDeclaration ? null : undefined;
     return {
-      upstream: lowestId(candidates),
+      upstream: lowestId([...owners.values()]),
       targetPr: pickDeliveryPr(target),
       dependencyOnly: true,
       dependencyAmbiguous: true,

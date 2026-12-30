@@ -14,6 +14,93 @@ export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
+const EXACT_DECLARATION_URL =
+  /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/;
+
+function isValidDeclarationHostname(hostname: string): boolean {
+  return (
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length > 0 &&
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
+export function isExactDeclarationRef(
+  value: unknown,
+): value is { number: number; url: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  const candidate = value as { number?: unknown; url?: unknown };
+  return (
+    keys.length === 2 &&
+    keys.includes('number') &&
+    keys.includes('url') &&
+    typeof candidate.number === 'number' &&
+    typeof candidate.url === 'string'
+  );
+}
+
+export function exactPrDeclarationKey(pr: {
+  number: number;
+  url: string;
+}): string | undefined {
+  if (typeof pr?.url !== 'string' || pr.url.length > 2048) return undefined;
+  const match = EXACT_DECLARATION_URL.exec(pr.url);
+  if (!match) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(pr.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.href !== pr.url || !isValidDeclarationHostname(parsed.hostname)) {
+    return undefined;
+  }
+  const number = Number(match[1]);
+  if (!Number.isSafeInteger(number) || number !== pr.number) return undefined;
+  return pr.url.toLowerCase();
+}
+
+function hasValidDeclarationTimestamp(pr: DaemonSessionPrInfo): boolean {
+  const updatedAt = pr.dependsOnPrsUpdatedAt;
+  return (
+    updatedAt === undefined ||
+    (typeof updatedAt === 'string' &&
+      updatedAt.length <= 64 &&
+      Number.isFinite(Date.parse(updatedAt)))
+  );
+}
+
+export function exactDeclaredDependency(
+  pr: DaemonSessionPrInfo,
+): { ownKey: string; refKey: string } | undefined {
+  if (!pr || typeof pr !== 'object') return undefined;
+  if (
+    (pr.source !== 'create' && pr.source !== 'worktree') ||
+    pr.role === 'review' ||
+    pr.role === 'verify'
+  ) {
+    return undefined;
+  }
+  if (!hasValidDeclarationTimestamp(pr)) return undefined;
+  const raw = pr.dependsOnPrs;
+  if (!Array.isArray(raw) || raw.length !== 1) return undefined;
+  const ref = raw[0];
+  if (!isExactDeclarationRef(ref)) return undefined;
+  const ownKey = exactPrDeclarationKey(pr);
+  const refKey = exactPrDeclarationKey(ref);
+  if (!ownKey || !refKey || ownKey === refKey) return undefined;
+  return { ownKey, refKey };
+}
+
 /** Canonical browser-safe PR identity for stored binding and compare matching. */
 export function prBindingIdentity(pr: { number: number; url: string }) {
   const raw = pr?.url;
@@ -180,14 +267,7 @@ function activeExplicitDeclaration(session: DaemonSessionSummary): {
       (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
   );
   if (prs.length === 0) return { active: false, usable: false, prs: [] };
-  const usable = prs.every((pr) => {
-    const raw = pr.dependsOnPrs;
-    if (!Array.isArray(raw) || raw.length !== 1) return false;
-    const ref = raw[0];
-    return Boolean(
-      ref && typeof ref === 'object' && prBindingIdentity(ref) !== undefined,
-    );
-  });
+  const usable = prs.every((pr) => exactDeclaredDependency(pr) !== undefined);
   return { active: true, usable, prs };
 }
 
@@ -430,15 +510,11 @@ export function collectStackCandidates(
         : []
       : (session.prs ?? []);
     for (const pr of declaringPrs) {
-      if (
-        !isDelivery(pr) ||
-        !Array.isArray(pr.dependsOnPrs) ||
-        pr.dependsOnPrs.length !== 1 ||
-        !dependencyKey(session, pr)
-      )
-        continue;
-      const key = dependencyKey(session, pr.dependsOnPrs[0]!);
-      const owners = key && prOwners.get(key);
+      if (!isDelivery(pr) || !session.workspaceCwd) continue;
+      const declared = exactDeclaredDependency(pr);
+      if (!declared) continue;
+      const key = `${session.workspaceCwd}\u0000${declared.refKey}`;
+      const owners = prOwners.get(key);
       if (owners && owners.length === 1)
         offer({ upstream: owners[0]!, downstream, source: 'explicit' });
     }

@@ -1337,10 +1337,84 @@ describe('explicit PR dependency', () => {
         }),
       ],
     });
-    const lifecycle = deriveStackLifecycle([upA, upB, target], target);
+    const lifecycle = deriveStackLifecycle(
+      [upA, upB, session('aaa-decoy'), target],
+      target,
+    );
     expect(lifecycle?.upstream.sessionId).toBe('up-a');
     expect(lifecycle?.upstreamPr).toBeUndefined();
     expect(lifecycle?.blockedReasons).toEqual([]);
+  });
+
+  it.each([
+    ['http', 'http://github.com/acme/widgets/pull/11'],
+    ['uppercase host', 'https://GITHUB.COM/acme/widgets/pull/11'],
+    ['trailing slash', 'https://github.com/acme/widgets/pull/11/'],
+    ['files suffix', 'https://github.com/acme/widgets/pull/11/files'],
+    ['query', 'https://github.com/acme/widgets/pull/11?tab=files'],
+  ])('rejects noncanonical explicit refs (%s)', (_label, url) => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url }],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('rejects malformed explicit declaring metadata without branch fallback', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const base = {
+      source: 'create' as const,
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    };
+    for (const declaring of [
+      pr(21, {
+        ...base,
+        dependsOnPrs: [
+          {
+            number: 11,
+            url: upstreamPr.url,
+            extra: true,
+          } as never,
+        ],
+      }),
+      pr(21, {
+        ...base,
+        dependsOnPrs: [{ number: 21, url: pr(21).url }],
+      }),
+      pr(21, {
+        ...base,
+        url: 'http://github.com/acme/widgets/pull/21',
+        dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+      }),
+      pr(21, {
+        ...base,
+        dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        dependsOnPrsUpdatedAt: 'not-a-date',
+      }),
+    ]) {
+      const target = session('down', { prs: [declaring] });
+      expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+      expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    }
   });
 
   it('suppresses active multi-ref declarations', () => {

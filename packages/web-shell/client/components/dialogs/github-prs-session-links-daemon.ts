@@ -60,6 +60,7 @@ export function useWorkspacePrSessionLinks(
     ReadonlyMap<string, DaemonSessionPrActivity>
   >(new Map());
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
+  const snapshotCompleteRef = useRef(false);
   const optimisticBoundSessionsRef = useRef<{
     workspaceCwd: string;
     entries: Array<{ key: string; sessionId: string; fresh: boolean }>;
@@ -71,6 +72,7 @@ export function useWorkspacePrSessionLinks(
 
   useEffect(() => {
     let cancelled = false;
+    const abortController = new AbortController();
     if (
       scopeRef.current.client !== client ||
       scopeRef.current.workspaceCwd !== workspaceCwd
@@ -78,6 +80,7 @@ export function useWorkspacePrSessionLinks(
       scopeRef.current = { client, workspaceCwd };
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
       sessionTitlesRef.current = new Map();
+      snapshotCompleteRef.current = false;
       journalLinksRef.current = new Map();
       journalActivityRef.current = new Map();
       sessionLinksRef.current = new Map();
@@ -120,42 +123,58 @@ export function useWorkspacePrSessionLinks(
           value: {
             sessions: readonly DaemonSessionSummary[];
             complete: boolean;
+            interrupted?: boolean;
           };
         }
       | { ok: false; value: null }
     > =
       typeof ws.listWorkspaceSessionsPage === 'function'
         ? (async () => {
-            const sessions: DaemonSessionSummary[] = [];
+            const sessions = new Map<string, DaemonSessionSummary>();
             const seenCursors = new Set<string>();
             let cursor: string | undefined;
             let complete = true;
             for (;;) {
+              if (cancelled) return { ok: false as const, value: null };
               let page;
               try {
-                page = await ws.listWorkspaceSessionsPage({
-                  pageSize: 100,
-                  ...(cursor !== undefined ? { cursor } : {}),
-                });
+                page = await ws.listWorkspaceSessionsPage(
+                  {
+                    pageSize: 100,
+                    ...(cursor !== undefined ? { cursor } : {}),
+                  },
+                  { signal: abortController.signal },
+                );
               } catch {
-                if (sessions.length === 0 && cursor === undefined) {
+                if (cursor === undefined) {
                   return { ok: false as const, value: null };
                 }
                 return {
                   ok: true as const,
-                  value: { sessions, complete: false },
+                  value: {
+                    sessions: [...sessions.values()],
+                    complete: false,
+                    interrupted: true,
+                  },
                 };
               }
+              if (cancelled) return { ok: false as const, value: null };
               if (!page || !Array.isArray(page.sessions)) {
-                if (sessions.length === 0 && cursor === undefined) {
+                if (cursor === undefined) {
                   return { ok: false as const, value: null };
                 }
                 return {
                   ok: true as const,
-                  value: { sessions, complete: false },
+                  value: {
+                    sessions: [...sessions.values()],
+                    complete: false,
+                    interrupted: true,
+                  },
                 };
               }
-              sessions.push(...page.sessions);
+              for (const session of page.sessions) {
+                sessions.set(session.sessionId, session);
+              }
               if (page.truncated === true || page.liveMergeFailed === true) {
                 complete = false;
               }
@@ -168,7 +187,10 @@ export function useWorkspacePrSessionLinks(
               seenCursors.add(nextCursor);
               cursor = nextCursor;
             }
-            return { ok: true as const, value: { sessions, complete } };
+            return {
+              ok: true as const,
+              value: { sessions: [...sessions.values()], complete },
+            };
           })()
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
@@ -190,8 +212,13 @@ export function useWorkspacePrSessionLinks(
         const sessionsOk = sessionResult.ok;
         if (!prLinksUsable && !sessionsOk) return;
         const prLinksRes = prLinksUsable ? prLinksResult.value : null;
+        const preserveSessionState =
+          sessionsOk &&
+          sessionResult.value.interrupted === true &&
+          snapshotCompleteRef.current;
+        const sessionsApplied = sessionsOk && !preserveSessionState;
         const sessions = sessionsOk ? sessionResult.value.sessions : [];
-        if (sessionsOk) {
+        if (sessionsApplied) {
           const titles = new Map(sessionTitlesRef.current);
           for (const session of sessions) {
             if (session.displayName?.trim()) {
@@ -199,6 +226,7 @@ export function useWorkspacePrSessionLinks(
             }
           }
           sessionTitlesRef.current = titles;
+          snapshotCompleteRef.current = sessionResult.value.complete;
           setSnapshot({
             client,
             workspaceCwd,
@@ -215,7 +243,7 @@ export function useWorkspacePrSessionLinks(
             ? indexPrActivitiesFromLinks(prLinksRes.links)
             : new Map();
         }
-        if (sessionsOk) {
+        if (sessionsApplied) {
           sessionLinksRef.current = indexPrLinksFromSessions(sessions);
           sessionActivityRef.current = indexPrActivitiesFromSessions(sessions);
         }
@@ -254,6 +282,7 @@ export function useWorkspacePrSessionLinks(
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [client, listPrLinks, workspaceCwd, refreshNonce]);
 

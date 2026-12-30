@@ -12,9 +12,9 @@ import type {
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
-import { isDaemonSessionPrInfo } from '@qwen-code/sdk-protocol/session-pr';
 import {
   deriveSessionStacks,
+  exactDeclaredDependency,
   isDelivery,
   prBindingIdentity as bindingIdentity,
 } from '../sidebar/session-stack';
@@ -49,6 +49,11 @@ function staleSha(value?: string) {
 function branchName(value?: string) {
   const trimmed = value?.trim();
   return trimmed ? trimmed.replace(/^origin\//, '') : undefined;
+}
+
+function isTrunkBranch(value?: string) {
+  const branch = branchName(value);
+  return branch === 'main' || branch === 'master' || branch === 'HEAD';
 }
 
 function staleAgainstCreationBase(
@@ -128,13 +133,12 @@ function resolveLayer(
   let up: typeof down | undefined;
   let stale = false;
   if (exact) {
-    const ref = down.dependsOnPrs?.[0];
-    if (!ref || !isDaemonSessionPrInfo(down)) return null;
-    const key = ref.url.toLowerCase();
+    const declared = exactDeclaredDependency(down);
+    if (!declared) return null;
+    const key = declared.refKey;
     const owners = bindings.filter((b) => b.key === key);
     if (owners.length !== 1) return null;
     up = owners[0]!.bound;
-    if (!isDaemonSessionPrInfo(up)) return null;
     const visited = new Set<string>();
     const visiting = new Set<string>();
     const hasCycle = (current: string): boolean => {
@@ -168,14 +172,22 @@ function resolveLayer(
     for (const { bound, key } of bindings) {
       if (key) bound.url = key;
     }
-    const upstreams = deriveSessionStacks(deliveries).get(
+    const scopedTarget = { ...target, prs: [down] };
+    const scopedDeliveries = deliveries.map((session) =>
+      session.sessionId === target.sessionId ? scopedTarget : session,
+    );
+    const upstreams = deriveSessionStacks(scopedDeliveries).get(
       target.sessionId,
     )?.upstreamSessionIds;
     if (!upstreams?.length) return;
     if (upstreams.length !== 1) return null;
-    const edge = deriveStackLifecycle(deliveries, target);
+    const edge = deriveStackLifecycle(scopedDeliveries, scopedTarget);
     if (edge) {
-      if (edge.upstream.sessionId !== upstreams[0] || !edge.upstreamPr)
+      if (
+        edge.dependencyOnly ||
+        edge.upstream.sessionId !== upstreams[0] ||
+        !edge.upstreamPr
+      )
         return null;
       const edgeUpstream = edge.upstreamPr;
       const edgeHead = branchName(edgeUpstream.headRefName);
@@ -190,7 +202,7 @@ function resolveLayer(
       up = openSiblings.length === 1 ? openSiblings[0]!.bound : edgeUpstream;
       stale = staleAgainstCreationBase(up, target);
     } else {
-      const targetPrs = target.prs ?? [];
+      const targetPrs = scopedTarget.prs ?? [];
       const targetPr =
         [...targetPrs].reverse().find((bound) => bound.state === 'open') ??
         [...targetPrs].reverse()[0];
@@ -219,6 +231,7 @@ function resolveLayer(
     const upBase = branchName(up?.baseRefName);
     if (
       !upHead ||
+      isTrunkBranch(upHead) ||
       !prHead ||
       !prBase ||
       downHead !== prHead ||

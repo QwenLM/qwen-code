@@ -682,6 +682,12 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       .mockResolvedValueOnce({
         sessions: [
           {
+            sessionId: 'sess-1',
+            workspaceCwd: '/repo',
+            displayName: 'Lower task refreshed',
+            prs: [],
+          },
+          {
             sessionId: 'sess-2',
             workspaceCwd: '/repo',
             displayName: 'Upper task',
@@ -703,16 +709,89 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(1, {
-      pageSize: 100,
-    });
-    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(2, {
-      pageSize: 100,
-      cursor: 'cursor-2',
-    });
+    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(
+      1,
+      { pageSize: 100 },
+      { signal: expect.objectContaining({ aborted: false }) },
+    );
+    expect(listWorkspaceSessionsPage).toHaveBeenNthCalledWith(
+      2,
+      { pageSize: 100, cursor: 'cursor-2' },
+      { signal: expect.objectContaining({ aborted: false }) },
+    );
     expect(
       result.current.stackSessions?.map((session) => session.sessionId),
     ).toEqual(['sess-1', 'sess-2']);
+    expect(result.current.stackSessions?.[0]?.displayName).toBe(
+      'Lower task refreshed',
+    );
+  });
+
+  it('keeps the previous complete session catalog when a later page fails', async () => {
+    const firstPage = {
+      sessionId: 'sess-1',
+      workspaceCwd: '/repo',
+      displayName: 'Lower task',
+      prs: [],
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [firstPage] })
+      .mockResolvedValueOnce({
+        sessions: [firstPage],
+        nextCursor: 'cursor-2',
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      result.current.stackSessions?.map((session) => session.sessionId),
+    ).toEqual(['sess-1']);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      result.current.stackSessions?.map((session) => session.sessionId),
+    ).toEqual(['sess-1']);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts an in-flight session page request on unmount', async () => {
+    let signal: AbortSignal | undefined;
+    const listWorkspaceSessionsPage = vi.fn(
+      (_options?: unknown, request?: { signal?: AbortSignal }) => {
+        signal = request?.signal;
+        return new Promise(() => {});
+      },
+    );
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { unmount } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    unmount();
+    expect(signal?.aborted).toBe(true);
   });
 
   it('drops authoritative journal state when only an incomplete session page remains', async () => {
