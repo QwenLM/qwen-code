@@ -27,7 +27,33 @@ function normalizeTimestamp(candidate: unknown, fallbackIso: string): string {
   if (typeof candidate === 'string' && Number.isFinite(Date.parse(candidate))) {
     return candidate;
   }
+  if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+    return new Date(candidate).toISOString();
+  }
   return fallbackIso;
+}
+
+const VALID_MANUAL_SKILL_SOURCES = new Set([
+  'bundled',
+  'project',
+  'user',
+  'extension',
+]);
+
+function extractSafeManualSkillActivation(
+  raw: unknown,
+): { trigger: 'manual'; source?: string } | undefined {
+  if (!isPlainObject(raw) || raw['trigger'] !== 'manual') return undefined;
+  const source = raw['source'];
+  return typeof source === 'string' && VALID_MANUAL_SKILL_SOURCES.has(source)
+    ? { trigger: 'manual', source }
+    : { trigger: 'manual' };
+}
+
+function normalizeRuntimeReasoningEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function serializeToolResultContent(
@@ -528,6 +554,18 @@ export function projectHarnessTranscript(
   const { activeChain, resolvedLeafUuid } =
     resolveActiveHarnessChainWithLeaf(entries);
 
+  const rawIndexByEntry = new Map<Record<string, unknown>, number>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry) rawIndexByEntry.set(entry, i);
+  }
+  const activeEntrySet = new Set<Record<string, unknown>>(activeChain);
+  const activeChainUuids = new Set<string>();
+  for (const entry of activeChain) {
+    const id = nonEmptyString(entry['uuid']);
+    if (id) activeChainUuids.add(id);
+  }
+
   const effectiveSessionId = fileSessionId ?? options.fallbackSessionId ?? '';
   const effectiveCwd = fileCwd ?? options.fallbackCwd ?? '';
   const records: ProjectedChatRecord[] = [];
@@ -537,12 +575,181 @@ export function projectHarnessTranscript(
   let lastUserPromptText: string | undefined;
   let lastUserPromptAt: string | undefined;
   let lastAssistantModel: string | undefined;
+  let hasConversationContent = false;
+  let trackedModelId: string | undefined;
+  let trackedReasoningEffort: string | undefined;
+  let hasSeenRuntimeConfig = false;
+
+  const projectInterleavedEntriesInRange = (
+    startExclusive: number,
+    endExclusive: number,
+    allowEmit: boolean,
+  ): void => {
+    let scanStart = startExclusive + 1;
+    // Skip only abandoned-branch metadata written before an explicit rewind
+    // active-leaf marker; routine turn-checkpoint active-leaf entries stay in order.
+    for (let i = scanStart; i < endExclusive; i++) {
+      const candidate = entries[i];
+      if (
+        candidate?.['type'] === 'active-leaf' &&
+        candidate['rewound'] === true
+      ) {
+        scanStart = i + 1;
+      }
+    }
+    for (let i = scanStart; i < endExclusive; i++) {
+      const candidate = entries[i];
+      if (!candidate) continue;
+
+      // Compaction with a preservedSegment re-anchors active-leaf onto the
+      // preserved tail, leaving compact_boundary linked via logicalParentUuid
+      // outside activeChain. Project it chronologically when its logical parent
+      // is on the active chain.
+      if (
+        candidate['type'] === 'system' &&
+        candidate['subtype'] === 'compact_boundary' &&
+        !activeEntrySet.has(candidate)
+      ) {
+        const logicalParent = nonEmptyString(candidate['logicalParentUuid']);
+        const cbUuid = nonEmptyString(candidate['uuid']);
+        if (
+          allowEmit &&
+          cbUuid &&
+          logicalParent &&
+          activeChainUuids.has(logicalParent)
+        ) {
+          const compactMeta = isPlainObject(candidate['compactMetadata'])
+            ? candidate['compactMetadata']
+            : undefined;
+          const base = extractBaseFields(
+            candidate,
+            effectiveSessionId,
+            effectiveCwd,
+            fallbackIso,
+          );
+          records.push({
+            uuid: cbUuid,
+            parentUuid: lastProjectedUuid,
+            ...base,
+            type: 'system',
+            subtype: 'chat_compression',
+            systemPayload: {
+              info: {
+                originalTokenCount:
+                  typeof compactMeta?.['preTokens'] === 'number'
+                    ? compactMeta['preTokens']
+                    : 0,
+                ...(typeof compactMeta?.['postTokens'] === 'number'
+                  ? { newTokenCount: compactMeta['postTokens'] }
+                  : {}),
+                compressionStatus: 1,
+                triggerReason:
+                  compactMeta?.['trigger'] === 'manual'
+                    ? 'manual'
+                    : 'token_limit',
+              },
+              compressedHistory: [],
+            },
+          });
+          lastProjectedUuid = cbUuid;
+          hasConversationContent = true;
+        }
+        continue;
+      }
+
+      if (candidate['type'] !== 'runtime-config') continue;
+      const modelId = nonEmptyString(candidate['model']);
+      if (!modelId) continue;
+      const hasEffortField = Object.hasOwn(candidate, 'reasoningEffort');
+      const rawEffort = candidate['reasoningEffort'];
+      const explicitEffort = normalizeRuntimeReasoningEffort(rawEffort);
+      const isInitialPrefixedSeed =
+        !hasSeenRuntimeConfig &&
+        trackedModelId !== undefined &&
+        !trackedModelId.includes('/') &&
+        modelId.endsWith(`/${trackedModelId}`);
+      const modelChanged =
+        trackedModelId !== undefined &&
+        trackedModelId !== modelId &&
+        !isInitialPrefixedSeed;
+      const previousModelId = modelChanged ? trackedModelId : undefined;
+
+      let previousReasoningEffort: string | undefined;
+      let nextReasoningEffort: string | undefined;
+      if (hasEffortField && !modelChanged) {
+        if (explicitEffort !== undefined) {
+          if (
+            trackedReasoningEffort !== undefined &&
+            trackedReasoningEffort !== explicitEffort
+          ) {
+            previousReasoningEffort = trackedReasoningEffort;
+            nextReasoningEffort = explicitEffort;
+          } else if (
+            trackedReasoningEffort === undefined &&
+            hasSeenRuntimeConfig
+          ) {
+            nextReasoningEffort = explicitEffort;
+          }
+        } else if (
+          rawEffort === null &&
+          trackedReasoningEffort !== undefined &&
+          trackedReasoningEffort !== 'default'
+        ) {
+          previousReasoningEffort = trackedReasoningEffort;
+          nextReasoningEffort = 'default';
+        }
+      }
+
+      if (
+        allowEmit &&
+        hasConversationContent &&
+        (previousModelId !== undefined || nextReasoningEffort !== undefined)
+      ) {
+        const recUuid = `runtime-config:${i}`;
+        records.push({
+          uuid: recUuid,
+          parentUuid: lastProjectedUuid,
+          sessionId:
+            nonEmptyString(candidate['sessionId']) ?? effectiveSessionId,
+          cwd: effectiveCwd,
+          version: 'harness',
+          timestamp: normalizeTimestamp(candidate['timestamp'], fallbackIso),
+          type: 'system',
+          subtype: 'session_model',
+          systemPayload: {
+            modelId,
+            ...(previousModelId ? { previousModelId } : {}),
+            ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+            ...(previousReasoningEffort ? { previousReasoningEffort } : {}),
+            ...(nextReasoningEffort ? { nextReasoningEffort } : {}),
+          },
+        });
+        lastProjectedUuid = recUuid;
+      }
+
+      trackedModelId = modelId;
+      if (hasEffortField) {
+        trackedReasoningEffort = explicitEffort;
+      }
+      hasSeenRuntimeConfig = true;
+    }
+  };
 
   const consumedCompactSummaryIndices = new Set<number>();
+  let lastRawIndex = -1;
 
   for (let chainIdx = 0; chainIdx < activeChain.length; chainIdx++) {
     if (consumedCompactSummaryIndices.has(chainIdx)) continue;
     const entry = activeChain[chainIdx]!;
+    const entryRawIndex = rawIndexByEntry.get(entry);
+    if (entryRawIndex !== undefined && entryRawIndex > lastRawIndex) {
+      projectInterleavedEntriesInRange(
+        lastRawIndex,
+        entryRawIndex,
+        hasConversationContent,
+      );
+      lastRawIndex = entryRawIndex;
+    }
     const type = entry['type'];
     const uuid = entry['uuid'] as string;
     const base = extractBaseFields(
@@ -595,6 +802,7 @@ export function projectHarnessTranscript(
           },
         });
         lastProjectedUuid = recUuid;
+        hasConversationContent = true;
       }
 
       // Skip hidden internal meta user entries and compact summary user
@@ -604,6 +812,46 @@ export function projectHarnessTranscript(
         entry['isMeta'] !== true &&
         entry['isCompactSummary'] !== true
       ) {
+        const rawSystemPayload = isPlainObject(entry['systemPayload'])
+          ? entry['systemPayload']
+          : undefined;
+        let skillActivation = extractSafeManualSkillActivation(
+          rawSystemPayload?.['skillActivation'],
+        );
+        if (!skillActivation) {
+          for (
+            let nextIdx = chainIdx + 1;
+            nextIdx < activeChain.length;
+            nextIdx++
+          ) {
+            const candidate = activeChain[nextIdx]!;
+            if (candidate['type'] === 'attachment') continue;
+            if (candidate['type'] !== 'user' || candidate['isMeta'] !== true) {
+              break;
+            }
+            const invoked = isPlainObject(candidate['invokedSkill'])
+              ? candidate['invokedSkill']
+              : undefined;
+            if (invoked && nonEmptyString(invoked['name'])) {
+              skillActivation = { trigger: 'manual' };
+              break;
+            }
+          }
+        }
+        const sanitizedSystemPayload =
+          rawSystemPayload || skillActivation
+            ? {
+                ...(rawSystemPayload ? { ...rawSystemPayload } : {}),
+                ...(skillActivation ? { skillActivation } : {}),
+              }
+            : undefined;
+        if (
+          sanitizedSystemPayload &&
+          !skillActivation &&
+          'skillActivation' in sanitizedSystemPayload
+        ) {
+          delete sanitizedSystemPayload['skillActivation'];
+        }
         const recUuid = toolResults.length > 0 ? `${uuid}:user` : uuid;
         records.push({
           uuid: recUuid,
@@ -619,8 +867,13 @@ export function projectHarnessTranscript(
             role: 'user',
             parts: userParts,
           },
+          ...(sanitizedSystemPayload &&
+          Object.keys(sanitizedSystemPayload).length > 0
+            ? { systemPayload: sanitizedSystemPayload }
+            : {}),
         });
         lastProjectedUuid = recUuid;
+        hasConversationContent = true;
 
         const plain = extractPlainTextFromParts(userParts);
         if (plain) {
@@ -652,6 +905,9 @@ export function projectHarnessTranscript(
       const model = nonEmptyString(message['model']) ?? runtimeModel;
       if (model) {
         lastAssistantModel = model;
+        if (trackedModelId === undefined) {
+          trackedModelId = model;
+        }
       }
       const usageMetadata = mapHarnessUsage(message['usage']);
 
@@ -668,6 +924,7 @@ export function projectHarnessTranscript(
         },
       });
       lastProjectedUuid = uuid;
+      hasConversationContent = true;
       continue;
     }
 
@@ -745,8 +1002,17 @@ export function projectHarnessTranscript(
           },
         });
         lastProjectedUuid = uuid;
+        hasConversationContent = true;
       }
     }
+  }
+
+  if (lastRawIndex < entries.length - 1) {
+    projectInterleavedEntriesInRange(
+      lastRawIndex,
+      entries.length,
+      hasConversationContent,
+    );
   }
 
   const resolvedStartTime =

@@ -37,9 +37,19 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
   META_KEYS,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  PERSIST_REASONING_SELECTION_META_KEY,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   REQUESTED_SESSION_ID_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   CHILD_NOTIFICATIONS,
@@ -72,6 +82,8 @@ import {
   sessionIdContext,
   spawnForkSubtask,
   subscribeCommandQueueChanges,
+  type Model,
+  type ReasoningEffortLevel,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -123,12 +135,18 @@ import {
   buildSessionModelsData,
   createQwenAcpModelAdapter,
   handleSessionContext,
+  hasSavedReasoningPreference,
   normalizeModeConfigOptions,
+  resolveModelForConfig,
+  resolveReasoningPersistScope,
 } from './ext/session-context.js';
 import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
+  buildSessionLoadReplayPayload,
   createSessionDataHandlers,
+  LOAD_REPLAY_BULK_MODE,
   SessionRuntimeStatsTracker,
+  type SessionDataHost,
 } from './ext/session-data.js';
 import { handleSessionFeedback } from './ext/session-feedback.js';
 import {
@@ -182,6 +200,7 @@ import {
 import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import { mapSkillLevel } from './ext/workspace-skills-status.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { PermissionCancellationTracker } from './permission-cancellation.js';
 import { RetryStatusTracker } from './retry-status.js';
@@ -190,6 +209,10 @@ import {
   parseRequestedSessionId,
   sessionIdConflict,
 } from './session-id.js';
+import {
+  manualSkillActivation,
+  type SkillActivation,
+} from './skill-activation.js';
 import { TurnLifecycleController } from './turn-lifecycle.js';
 import type { UpdateMetaTracker } from './update-meta.js';
 
@@ -227,6 +250,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly reportedModels = new Map<string, string>();
   private readonly reportedTitles = new Map<string, string>();
+  private readonly sessionReasoningOverrides = new Map<string, Set<string>>();
   private readonly titleSources = new Map<
     string,
     { source: SessionTitleSource; token: symbol }
@@ -272,6 +296,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
   private readonly sessionContinueHost: SessionContinueHost;
+  private readonly sessionDataHost: SessionDataHost;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -963,6 +988,51 @@ export class QwenAcpServer extends AcpServer {
       getLatestTurnResult: (sessionId) =>
         this.turnLedger.find(normalizeSessionId(sessionId)),
     };
+    this.sessionDataHost = {
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      hasActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
+      isTurnRunning: (sessionId) =>
+        this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+      persistSessionCheckpoint: (sessionId) =>
+        this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+      getLiveMessages: (sessionId) =>
+        this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+      getSessionWorkspaceCwd: (sessionId) => {
+        const config = this.manager.get?.(sessionId)?.requireConfig?.();
+        return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+      },
+      getSessionProjectRoot: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getSessionArtifactProjectRoot?.(),
+      getDefaultWorkspaceCwd: () => {
+        for (const id of this.manager.getActiveSessionIds?.() ?? []) {
+          const config = this.manager.get?.(id)?.requireConfig?.();
+          const dir =
+            config?.getSessionArtifactProjectRoot?.() ??
+            config?.getWorkingDir?.() ??
+            config?.getTargetDir?.();
+          if (dir) return dir;
+        }
+        return process.cwd();
+      },
+      getSessionTranscriptPath: (projectRoot, sessionId) =>
+        getSessionTranscriptPath(projectRoot, sessionId),
+      getLiveTranscriptPath: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getActiveSessionTranscriptPath?.(),
+      getFileHistoryManager: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getFileHistoryManager?.(),
+      getSessionRuntimeStats: (sessionId) =>
+        this.sessionStats.snapshot(sessionId),
+    };
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
@@ -1235,52 +1305,7 @@ export class QwenAcpServer extends AcpServer {
       ],
       [SKIP_RETRY_DELAY_EXT_METHOD, (request) => this.skipRetryDelay(request)],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
-      ...createSessionDataHandlers({
-        isLive: (sessionId) => this.manager.isLive(sessionId),
-        hasActivePrompt: (sessionId) =>
-          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
-          0,
-        isTurnRunning: (sessionId) =>
-          this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
-        persistSessionCheckpoint: (sessionId) =>
-          this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-        getLiveMessages: (sessionId) =>
-          this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
-        getSessionWorkspaceCwd: (sessionId) => {
-          const config = this.manager.get?.(sessionId)?.requireConfig?.();
-          return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
-        },
-        getSessionProjectRoot: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getSessionArtifactProjectRoot?.(),
-        getDefaultWorkspaceCwd: () => {
-          for (const id of this.manager.getActiveSessionIds?.() ?? []) {
-            const config = this.manager.get?.(id)?.requireConfig?.();
-            const dir =
-              config?.getSessionArtifactProjectRoot?.() ??
-              config?.getWorkingDir?.() ??
-              config?.getTargetDir?.();
-            if (dir) return dir;
-          }
-          return process.cwd();
-        },
-        getSessionTranscriptPath: (projectRoot, sessionId) =>
-          getSessionTranscriptPath(projectRoot, sessionId),
-        getLiveTranscriptPath: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getActiveSessionTranscriptPath?.(),
-        getFileHistoryManager: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getFileHistoryManager?.(),
-        getSessionRuntimeStats: (sessionId) =>
-          this.sessionStats.snapshot(sessionId),
-      }),
+      ...createSessionDataHandlers(this.sessionDataHost),
       ...createWorkspaceStatusHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         getSessionConfig: (sessionId) =>
@@ -1558,6 +1583,38 @@ export class QwenAcpServer extends AcpServer {
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
     try {
+      const bulkReplay =
+        this.isDaemonChild() &&
+        params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
+      if (bulkReplay) {
+        const response = await super.resumeSession(params);
+        const normalized = this.normalizeSessionStateResponse(
+          params.sessionId,
+          response,
+        );
+        const rawPageSize = params._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY];
+        const pageSize =
+          typeof rawPageSize === 'number' &&
+          Number.isSafeInteger(rawPageSize) &&
+          rawPageSize >= 1
+            ? rawPageSize
+            : undefined;
+        const replayPayload = await buildSessionLoadReplayPayload(
+          {
+            sessionId: params.sessionId,
+            cwd: params.cwd,
+            ...(pageSize !== undefined ? { pageSize } : {}),
+          },
+          this.sessionDataHost,
+        );
+        return {
+          ...normalized,
+          _meta: {
+            ...normalized._meta,
+            [LOAD_REPLAY_META_KEY]: replayPayload,
+          },
+        };
+      }
       const response = await super.loadSession(params);
       return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
@@ -1590,17 +1647,90 @@ export class QwenAcpServer extends AcpServer {
   override async unstable_setSessionModel(
     params: SetSessionModelRequest,
   ): Promise<SetSessionModelResponse> {
-    const response = await super.unstable_setSessionModel(params);
+    const normalizedId = normalizeSessionId(params.sessionId);
+    const previousModel =
+      this.getLiveSessionConfig(params.sessionId)?.getModel?.()?.trim() ||
+      this.reportedModels.get(normalizedId);
+    const persistDefault =
+      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+    let response: SetSessionModelResponse;
+    if (!persistDefault && this.isDaemonChild()) {
+      const config = this.getLiveSessionConfig(params.sessionId);
+      if (config) {
+        await this.ensureAuthenticated();
+        const state = this.getSessionState(params.sessionId);
+        if (state) state.active = true;
+        const models = await buildSessionModelsData(config);
+        const validModel = models.availableModels.find(
+          (model) => model.modelId === params.modelId,
+        );
+        if (!validModel) {
+          throw RequestError.invalidParams(
+            { modelId: params.modelId },
+            `Invalid or unavailable model: ${params.modelId}`,
+          );
+        }
+        const liveSessionId = this.manager.isLive(params.sessionId)
+          ? params.sessionId
+          : normalizedId;
+        if (params.modelId !== models.currentModelId) {
+          await this.manager.setModel(
+            this.getCallContext(liveSessionId),
+            liveSessionId,
+            {
+              model: params.modelId,
+              persisted: false,
+            },
+          );
+          const refreshedModes = buildSessionModesData(config);
+          const refreshedModels = await buildSessionModelsData(config);
+          const refreshedConfigOptions = buildSessionConfigOptions(
+            refreshedModels,
+            refreshedModes,
+          );
+          if (state) {
+            state.modes = refreshedModes;
+            state.models = refreshedModels;
+            state.configOptions = refreshedConfigOptions;
+          }
+          this.options.updateMeta?.rememberAdvertisedConfig(
+            params.sessionId,
+            refreshedConfigOptions,
+          );
+          await this.connection.sessionUpdate({
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: refreshedConfigOptions,
+            },
+          });
+        }
+        response = {};
+      } else {
+        response = await super.unstable_setSessionModel(params);
+      }
+    } else {
+      response = await super.unstable_setSessionModel(params);
+    }
     const currentModel =
-      this.getLiveSessionConfig(params.sessionId)?.getModel?.() ||
+      this.getLiveSessionConfig(params.sessionId)?.getModel?.()?.trim() ||
       params.modelId;
     if (currentModel) {
-      this.reportedModels.set(
-        normalizeSessionId(params.sessionId),
-        currentModel,
-      );
+      this.reportedModels.set(normalizedId, currentModel);
     }
-    return response;
+    if (!currentModel) return response;
+    return {
+      ...response,
+      _meta: {
+        ...response._meta,
+        [META_KEYS.modelSwitch]: {
+          modelId: currentModel,
+          ...(previousModel && previousModel !== currentModel
+            ? { previousModelId: previousModel }
+            : {}),
+        },
+      },
+    };
   }
 
   override async setSessionMode(
@@ -1675,9 +1805,54 @@ export class QwenAcpServer extends AcpServer {
         });
         const modes = buildSessionModesData(config);
         const models = await buildSessionModelsData(config);
-        return {
-          configOptions: buildSessionConfigOptions(models, modes),
-        };
+        const configOptions = buildSessionConfigOptions(models, modes);
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          params.sessionId,
+          configOptions,
+        );
+        return { configOptions };
+      }
+    }
+    if (params.configId === 'model' && typeof params.value === 'string') {
+      const persistDefault =
+        params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+      if (!persistDefault) {
+        const config = this.getLiveSessionConfig(params.sessionId);
+        if (config) {
+          await this.unstable_setSessionModel({
+            sessionId: params.sessionId,
+            modelId: params.value,
+            _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+          });
+          const modes = buildSessionModesData(config);
+          const models = await buildSessionModelsData(config);
+          const configOptions = buildSessionConfigOptions(models, modes);
+          this.options.updateMeta?.rememberAdvertisedConfig(
+            params.sessionId,
+            configOptions,
+          );
+          return { configOptions };
+        }
+      }
+    }
+    if (
+      params.configId === 'reasoning_effort' &&
+      typeof params.value === 'string'
+    ) {
+      const config = this.getLiveSessionConfig(params.sessionId);
+      const hasReasoningStore =
+        typeof config?.getModelProviderManager?.()?.setModelConfig ===
+        'function';
+      const meta =
+        params._meta && typeof params._meta === 'object'
+          ? (params._meta as Record<string, unknown>)
+          : undefined;
+      const requestsPersistence =
+        meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true ||
+        meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true ||
+        meta?.[SEED_REASONING_DEFAULT_META_KEY] === true;
+      if (config && (hasReasoningStore || requestsPersistence)) {
+        return this.setDaemonReasoningEffort(params, config);
       }
     }
     const response = await super.setSessionConfigOption(params);
@@ -1686,6 +1861,24 @@ export class QwenAcpServer extends AcpServer {
     const configOptions = normalizeModeConfigOptions(
       response.configOptions,
       buildSessionModesData(config),
+    );
+    const finalOptions = configOptions ?? response.configOptions;
+    if (params.configId === 'model') {
+      const currentModel =
+        config.getModel?.()?.trim() ||
+        finalOptions.find(
+          (option) => option.type === 'select' && option.id === 'model',
+        )?.currentValue;
+      if (typeof currentModel === 'string' && currentModel.length > 0) {
+        this.reportedModels.set(
+          normalizeSessionId(params.sessionId),
+          currentModel,
+        );
+      }
+    }
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      params.sessionId,
+      finalOptions,
     );
     return configOptions !== undefined
       ? { ...response, configOptions }
@@ -1779,6 +1972,17 @@ export class QwenAcpServer extends AcpServer {
       }
       const response = await super.prompt(forwardedParams);
       const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
+      const isRetry = params._meta?.[META_KEYS.retry] === true;
+      const skillActivation =
+        !isContinue && !isRetry
+          ? this.detectManualSkillActivation(
+              sessionId,
+              effectivePromptId,
+              record.promptText,
+              response.stopReason,
+              record.resultText,
+            )
+          : undefined;
       if (effectivePromptId) {
         this.turnLifecycle.recordCompletedPrompt(sessionId, effectivePromptId);
         const promptSlice = truncateTurnText(record.promptText);
@@ -1809,6 +2013,16 @@ export class QwenAcpServer extends AcpServer {
             ? { originatorClientId: record.originatorClientId }
             : {}),
         });
+      }
+      if (skillActivation) {
+        return {
+          ...response,
+          _meta: {
+            ...response._meta,
+            skillActivation,
+            ...(effectivePromptId ? { promptId: effectivePromptId } : {}),
+          },
+        };
       }
       return response;
     } catch (error) {
@@ -1951,6 +2165,10 @@ export class QwenAcpServer extends AcpServer {
     // Standalone ACP clients use Harness's native mode vocabulary (including
     // `dontAsk`); only daemon children translate to the daemon's five modes.
     if (!this.isDaemonChild()) {
+      this.options.updateMeta?.rememberAdvertisedConfig(
+        sessionId,
+        response.configOptions,
+      );
       return response;
     }
 
@@ -1960,11 +2178,21 @@ export class QwenAcpServer extends AcpServer {
         response.configOptions?.find(
           (option) => option.type === 'select' && option.id === 'mode',
         )?.currentValue;
-      if (typeof rawModeId !== 'string') return response;
+      if (typeof rawModeId !== 'string') {
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          sessionId,
+          response.configOptions,
+        );
+        return response;
+      }
       const modes = buildSessionModesDataFromId(rawModeId);
       const configOptions = normalizeModeConfigOptions(
         response.configOptions,
         modes,
+      );
+      this.options.updateMeta?.rememberAdvertisedConfig(
+        sessionId,
+        configOptions ?? response.configOptions,
       );
       return {
         ...response,
@@ -1981,11 +2209,275 @@ export class QwenAcpServer extends AcpServer {
       response.configOptions,
       modes,
     );
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      sessionId,
+      configOptions ?? response.configOptions,
+    );
     return {
       ...response,
       modes,
       ...(configOptions !== undefined ? { configOptions } : {}),
     };
+  }
+
+  private async setDaemonReasoningEffort(
+    params: SetSessionConfigOptionRequest,
+    config: NonNullable<ReturnType<QwenAcpServer['getLiveSessionConfig']>>,
+  ): Promise<SetSessionConfigOptionResponse> {
+    await this.ensureAuthenticated();
+    const state = this.getSessionState(params.sessionId);
+    if (state) state.active = true;
+
+    const value = String(params.value).trim();
+    const providerManager = config.getModelProviderManager?.();
+    const model = await resolveModelForConfig(config);
+    const reasoning = model?.capabilities?.reasoning;
+    const supportedEfforts = reasoning?.supportedEfforts ?? [];
+    if (
+      !providerManager ||
+      !model ||
+      !reasoning?.supported ||
+      !Array.isArray(supportedEfforts) ||
+      supportedEfforts.length === 0
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        `Reasoning effort is not supported for model: ${config.getModel?.() ?? 'unknown'}`,
+      );
+    }
+
+    const isDefaultSelection = value === 'default';
+    if (
+      !isDefaultSelection &&
+      !supportedEfforts.includes(value as ReasoningEffortLevel)
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        `Invalid reasoning effort: ${value}`,
+      );
+    }
+
+    const meta =
+      params._meta && typeof params._meta === 'object'
+        ? (params._meta as Record<string, unknown>)
+        : undefined;
+    const persistExplicit =
+      meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
+    const persistModelPref =
+      meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true;
+    const seedDefault = meta?.[SEED_REASONING_DEFAULT_META_KEY] === true;
+
+    const persistScope = await resolveReasoningPersistScope(config, model);
+    const canPersistToScope =
+      persistScope === 'user' ||
+      this.isSessionWorkspaceTrusted(params.sessionId);
+    if (
+      persistExplicit &&
+      (!canPersistToScope ||
+        typeof providerManager.setModelConfig !== 'function')
+    ) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        'Could not persist reasoning effort preference',
+      );
+    }
+    const shouldSeed =
+      seedDefault &&
+      !isDefaultSelection &&
+      value !== 'none' &&
+      !hasSavedReasoningPreference(config, model);
+    const requestPersist =
+      canPersistToScope && (persistExplicit || persistModelPref || shouldSeed);
+
+    const nextEffort: ReasoningEffortLevel | undefined = isDefaultSelection
+      ? undefined
+      : (value as ReasoningEffortLevel);
+    const reasoningPatch = isDefaultSelection
+      ? { reasoning: { effort: undefined, thinking: undefined } }
+      : { reasoning: { effort: nextEffort } };
+
+    let persisted = false;
+    if (typeof providerManager.setModelConfig === 'function') {
+      const saved = providerManager.setModelConfig(
+        model,
+        reasoningPatch,
+        requestPersist,
+      );
+      persisted = requestPersist && saved !== false;
+    } else {
+      const liveSessionId = this.manager.isLive(params.sessionId)
+        ? params.sessionId
+        : normalizeSessionId(params.sessionId);
+      await this.manager.setModel(
+        this.getCallContext(liveSessionId),
+        liveSessionId,
+        {
+          model: model.key,
+          reasoningEffort: nextEffort ?? null,
+        },
+      );
+    }
+
+    if (persistExplicit && !persisted) {
+      throw RequestError.invalidParams(
+        { configId: params.configId, value: params.value },
+        'Could not persist reasoning effort preference',
+      );
+    }
+
+    this.getLiveSession(params.sessionId)
+      ?.peekQueryRunner?.()
+      ?.refreshRuntimeContext?.({ resetModelRouting: true });
+
+    const sessionKey = normalizeSessionId(params.sessionId);
+    if (persisted) {
+      this.sessionReasoningOverrides.get(sessionKey)?.delete(model.key);
+      void this.syncPersistedReasoningToSiblingSessions(
+        sessionKey,
+        model,
+        nextEffort,
+      );
+    } else {
+      let overrides = this.sessionReasoningOverrides.get(sessionKey);
+      if (!overrides) {
+        overrides = new Set();
+        this.sessionReasoningOverrides.set(sessionKey, overrides);
+      }
+      overrides.add(model.key);
+    }
+
+    const modes = buildSessionModesData(config);
+    const models = await buildSessionModelsData(config);
+    const configOptions = buildSessionConfigOptions(models, modes);
+    if (state) {
+      state.modes = modes;
+      state.models = models;
+      state.configOptions = configOptions;
+    }
+    this.options.updateMeta?.rememberAdvertisedConfig(
+      params.sessionId,
+      configOptions,
+    );
+
+    if (!persisted) {
+      return { configOptions };
+    }
+    return {
+      configOptions,
+      _meta: {
+        [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: persistScope,
+        [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+      },
+    };
+  }
+
+  private async syncPersistedReasoningToSiblingSessions(
+    sourceSessionKey: string,
+    model: Model,
+    effort: ReasoningEffortLevel | undefined,
+  ): Promise<void> {
+    for (const siblingId of this.manager.getActiveSessionIds?.() ?? []) {
+      const siblingKey = normalizeSessionId(siblingId);
+      if (siblingKey === sourceSessionKey) continue;
+      if (this.sessionReasoningOverrides.get(siblingKey)?.has(model.key)) {
+        continue;
+      }
+      const siblingConfig = this.getLiveSessionConfig(siblingId);
+      const siblingProviderManager = siblingConfig?.getModelProviderManager?.();
+      if (
+        !siblingConfig ||
+        !siblingProviderManager ||
+        typeof siblingProviderManager.setModelConfig !== 'function'
+      ) {
+        continue;
+      }
+      try {
+        const siblingModel = await resolveModelForConfig(
+          siblingConfig,
+          model.key,
+        );
+        if (!siblingModel || siblingModel.key !== model.key) continue;
+        siblingProviderManager.setModelConfig(
+          siblingModel,
+          effort === undefined
+            ? { reasoning: { effort: undefined, thinking: undefined } }
+            : { reasoning: { effort } },
+          false,
+        );
+      } catch {
+        // Best-effort sync to sibling live sessions.
+      }
+    }
+  }
+
+  private detectManualSkillActivation(
+    sessionId: string,
+    promptId: string | undefined,
+    promptText: string | undefined,
+    stopReason: PromptResponse['stopReason'],
+    resultText: string,
+  ): SkillActivation | undefined {
+    const trimmedPrompt = promptText?.trimStart();
+    if (!trimmedPrompt || !trimmedPrompt.startsWith('/')) {
+      return undefined;
+    }
+    const config = this.getLiveSessionConfig(sessionId);
+    const skillManager = config?.getSkillManager?.();
+    const messages =
+      this.getLiveSession(sessionId)?.peekQueryRunner?.()?.getMessages() ?? [];
+
+    let matchedSkillName: string | undefined;
+    let promptIndex = -1;
+    if (promptId) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const entry = messages[i] as unknown as
+          | Record<string, unknown>
+          | undefined;
+        if (entry?.['type'] === 'user' && entry['uuid'] === promptId) {
+          promptIndex = i;
+          break;
+        }
+      }
+    }
+    if (promptIndex >= 0) {
+      for (let i = promptIndex + 1; i < messages.length; i++) {
+        const entry = messages[i] as unknown as
+          | Record<string, unknown>
+          | undefined;
+        if (entry?.['type'] === 'attachment') continue;
+        if (!entry || entry['type'] !== 'user' || entry['isMeta'] !== true) {
+          break;
+        }
+        const invoked = entry['invokedSkill'] as { name?: unknown } | undefined;
+        if (typeof invoked?.name === 'string' && invoked.name.trim()) {
+          matchedSkillName = invoked.name.trim();
+          break;
+        }
+      }
+    }
+
+    if (matchedSkillName) {
+      const skill = skillManager?.getSkill?.(matchedSkillName);
+      return manualSkillActivation(skill ? mapSkillLevel(skill) : undefined);
+    }
+
+    // Forked skills execute via local_command_result without emitting an
+    // isMeta user message carrying `invokedSkill`.
+    if (
+      stopReason === 'end_turn' &&
+      !resultText.startsWith('Unknown command:') &&
+      skillManager
+    ) {
+      const token = trimmedPrompt.slice(1).split(/\s/, 1)[0]?.trim();
+      if (token) {
+        const skill = skillManager.getSkill?.(token);
+        if (skill && skill.context === 'fork') {
+          return manualSkillActivation(mapSkillLevel(skill));
+        }
+      }
+    }
+    return undefined;
   }
 
   private async skipRetryDelay(
@@ -2277,10 +2769,13 @@ export class QwenAcpServer extends AcpServer {
 
   private getSessionState(sessionId: string):
     | {
-        readonly active?: boolean;
+        active?: boolean;
         readonly disposed?: boolean;
         readonly eventChain?: Promise<void>;
         readonly updateChain?: Promise<void>;
+        modes?: SessionModeState;
+        models?: SessionModelState;
+        configOptions?: SessionConfigOption[];
         readonly host: { sendAvailableCommands(): Promise<void> };
       }
     | undefined {
@@ -2289,10 +2784,13 @@ export class QwenAcpServer extends AcpServer {
         sessions?: Map<
           string,
           {
-            readonly active?: boolean;
+            active?: boolean;
             readonly disposed?: boolean;
             readonly eventChain?: Promise<void>;
             readonly updateChain?: Promise<void>;
+            modes?: SessionModeState;
+            models?: SessionModelState;
+            configOptions?: SessionConfigOption[];
             readonly host: { sendAvailableCommands(): Promise<void> };
           }
         >;
@@ -2533,6 +3031,7 @@ export class QwenAcpServer extends AcpServer {
     this.reportedModels.delete(key);
     this.reportedTitles.delete(key);
     this.titleSources.delete(key);
+    this.sessionReasoningOverrides.delete(key);
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.pendingBackgroundNotifications.delete(key);

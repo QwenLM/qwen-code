@@ -1,0 +1,521 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  LoadSessionRequest,
+  PromptRequest,
+  SetSessionModelRequest,
+} from '@agentclientprotocol/sdk';
+import {
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+  META_KEYS,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { AcpServer } from '@qwen-code/cli/acp';
+import type { Config, Model, ModelConfig } from '@qwen-code/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  disposeCreatedQwenAcpServers,
+  setupQwenAcpServer,
+} from './qwen-acp-server.test-helpers.js';
+
+const ID_1 = '11111111-1111-4111-8111-11111111111a';
+const ID_2 = '22222222-2222-4222-8222-22222222222b';
+const MODEL_A = 'provider-a/reasoner-a';
+const MODEL_B = 'provider-b/reasoner-b';
+
+function makeReasoningModel(
+  key: string,
+  source: string,
+  supportedEfforts: readonly string[] = ['none', 'low', 'medium', 'high'],
+  defaultEffort = 'medium',
+): Model {
+  return {
+    source,
+    key,
+    displayName: key,
+    enabled: true,
+    capabilities: {
+      vision: false,
+      reasoning: {
+        supported: true,
+        supportedEfforts: [...supportedEfforts],
+      },
+      contextWindows: [],
+    },
+    limits: { maxContextTokens: 128_000 },
+    defaultModelConfig: {
+      reasoning: { effort: defaultEffort },
+    },
+  } as unknown as Model;
+}
+
+function makeFakeSessionConfig(
+  options: {
+    initialModel?: string;
+    models?: Model[];
+    initialConfigs?: Map<string, ModelConfig>;
+    persistReturn?: boolean;
+    providerScope?: 'user' | 'project';
+    liveMessages?: unknown[];
+    skills?: Record<
+      string,
+      { source: string; isBuiltin?: boolean; context?: string }
+    >;
+  } = {},
+) {
+  const modelA = makeReasoningModel(MODEL_A, 'provider-a');
+  const modelB = makeReasoningModel(MODEL_B, 'provider-b');
+  const models = options.models ?? [modelA, modelB];
+  let currentModel = options.initialModel ?? MODEL_A;
+  const configs = options.initialConfigs ?? new Map<string, ModelConfig>();
+  const setModelConfigCalls: Array<{
+    key: string;
+    patch: ModelConfig;
+    persist?: boolean;
+  }> = [];
+
+  const config = {
+    getPermissionMode: () => 'default',
+    isPlanMode: () => false,
+    isTrustedFolder: () => true,
+    getModel: () => currentModel,
+    setCurrentModelForTest: (next: string) => {
+      currentModel = next;
+    },
+    getEffectiveContextWindow: (m?: Model) =>
+      m?.limits?.maxContextTokens ?? 128_000,
+    getWorkingDir: () => '/work/repo',
+    getTargetDir: () => '/work/repo',
+    getModelProviderManager: () => ({
+      listModels: async () => models,
+      getModel: async (key: string) => models.find((m) => m.key === key),
+      getModelConfig: (model: Model) => configs.get(model.key),
+      setModelConfig: (model: Model, patch: ModelConfig, persist?: boolean) => {
+        setModelConfigCalls.push({ key: model.key, patch, persist });
+        const existing = configs.get(model.key)?.reasoning;
+        const nextEffort = patch.reasoning?.effort;
+        const nextThinking =
+          patch.reasoning && 'thinking' in patch.reasoning
+            ? patch.reasoning.thinking
+            : existing?.thinking;
+        if (nextEffort === undefined && nextThinking === undefined) {
+          configs.delete(model.key);
+        } else {
+          configs.set(model.key, {
+            reasoning: {
+              ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+              ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
+            },
+          });
+        }
+        return options.persistReturn ?? true;
+      },
+    }),
+    getCustomProviderManager: () => ({
+      list: async () =>
+        models.map((m) => ({
+          providerId: m.source,
+          protocol: 'openai',
+          baseUrl: 'https://api.example.com/v1',
+          ...(options.providerScope ? { scope: options.providerScope } : {}),
+        })),
+    }),
+    getSkillManager: () => ({
+      getSkill: (name: string) => options.skills?.[name],
+    }),
+  };
+
+  return {
+    config: config as unknown as Config & {
+      setCurrentModelForTest: (next: string) => void;
+    },
+    configs,
+    setModelConfigCalls,
+  };
+}
+
+afterEach(async () => {
+  await disposeCreatedQwenAcpServers();
+  vi.restoreAllMocks();
+});
+
+describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort persistence', () => {
+  it('persists per-model reasoning effort with PERSIST_MODEL_REASONING_PREFERENCE_META_KEY and returns persisted _meta', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig();
+    const session2 = makeFakeSessionConfig();
+    const refreshRuntimeContext = vi.fn();
+
+    live.add(ID_1);
+    live.add(ID_2);
+    manager['get'] = (id: string) => {
+      if (id === ID_1) {
+        return {
+          requireConfig: () => session1.config,
+          peekQueryRunner: () => ({ refreshRuntimeContext }),
+        };
+      }
+      if (id === ID_2) {
+        return { requireConfig: () => session2.config };
+      }
+      return undefined;
+    };
+    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+
+    const response = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+
+    expect(session1.setModelConfigCalls).toEqual([
+      {
+        key: MODEL_A,
+        patch: { reasoning: { effort: 'high' } },
+        persist: true,
+      },
+    ]);
+    expect(refreshRuntimeContext).toHaveBeenCalledWith({
+      resetModelRouting: true,
+    });
+    expect(response._meta).toEqual({
+      [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+      [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'user',
+      [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+    });
+    const effortOpt = response.configOptions.find(
+      (o) => o.id === 'reasoning_effort',
+    );
+    expect(effortOpt?.currentValue).toBe('high');
+
+    // Sibling live session without a local override receives the synced preference in memory.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(session2.setModelConfigCalls).toEqual([
+      {
+        key: MODEL_A,
+        patch: { reasoning: { effort: 'high' } },
+        persist: false,
+      },
+    ]);
+  });
+
+  it('preserves per-model effort across model switches and protects session-only overrides from sibling syncs', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig();
+    const session2 = makeFakeSessionConfig();
+    live.add(ID_1);
+    live.add(ID_2);
+    manager['get'] = (id: string) =>
+      id === ID_1
+        ? { requireConfig: () => session1.config }
+        : id === ID_2
+          ? { requireConfig: () => session2.config }
+          : undefined;
+    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+
+    // Session 2 sets a session-only (unpersisted) override for MODEL_A = 'low'.
+    const unpersisted = await server.setSessionConfigOption({
+      sessionId: ID_2,
+      configId: 'reasoning_effort',
+      value: 'low',
+    });
+    expect(unpersisted._meta).toBeUndefined();
+    expect(session2.setModelConfigCalls.at(-1)?.persist).toBe(false);
+
+    // Session 1 persists MODEL_A = 'high': must NOT clobber Session 2's local override.
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(session2.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
+
+    // Switch Session 1 to MODEL_B, set 'low', then switch back to MODEL_A -> remembers 'high'.
+    session1.config.setCurrentModelForTest(MODEL_B);
+    const onModelB = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'low',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    expect(
+      onModelB.configOptions.find((o) => o.id === 'reasoning_effort')
+        ?.currentValue,
+    ).toBe('low');
+
+    session1.config.setCurrentModelForTest(MODEL_A);
+    // Simulate a legacy thinking: disabled override alongside effort reset.
+    session1.configs.set(MODEL_A, {
+      reasoning: { thinking: { type: 'disabled' } },
+    });
+    const backOnModelA = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'default',
+    });
+    // Resetting to 'default' clears both effort and thinking overrides, falling back to model default ('medium').
+    expect(session1.setModelConfigCalls.at(-1)?.patch).toEqual({
+      reasoning: { effort: undefined, thinking: undefined },
+    });
+    expect(
+      backOnModelA.configOptions.find((o) => o.id === 'reasoning_effort')
+        ?.currentValue,
+    ).toBe('medium');
+  });
+
+  it('honors SEED_REASONING_DEFAULT_META_KEY only when unset and rejects failed explicit persist', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig({ providerScope: 'project' });
+    live.add(ID_1);
+    manager['get'] = () => ({ requireConfig: () => session1.config });
+    manager['getActiveSessionIds'] = () => [ID_1];
+
+    // Unset -> seeds and reports workspace scope.
+    const seeded = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+    });
+    expect(seeded._meta).toEqual({
+      [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+      [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
+      [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.preferences',
+    });
+
+    // Already set -> seed request does not persist again.
+    const secondSeed = await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'low',
+      _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+    });
+    expect(secondSeed._meta).toBeUndefined();
+    expect(session1.setModelConfigCalls.at(-1)?.persist).toBe(false);
+
+    // Explicit persist failure throws invalidParams.
+    const failing = makeFakeSessionConfig({ persistReturn: false });
+    manager['get'] = () => ({ requireConfig: () => failing.config });
+    await expect(
+      server.setSessionConfigOption({
+        sessionId: ID_1,
+        configId: 'reasoning_effort',
+        value: 'high',
+        _meta: { [PERSIST_REASONING_SELECTION_META_KEY]: true },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+  });
+
+  it('returns qwenModelSwitch _meta with previousModelId and honors persistDefault=false on unstable_setSessionModel', async () => {
+    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig({ initialModel: MODEL_A });
+    live.add(ID_1);
+    manager['get'] = () => ({ requireConfig: () => session1.config });
+    const setModelSpy = vi.fn(
+      async (_ctx: unknown, _id: string, req: { model: string }) => {
+        session1.config.setCurrentModelForTest(req.model);
+      },
+    );
+    manager['setModel'] = setModelSpy;
+    vi.spyOn(
+      server as unknown as { getCallContext: (id: string) => unknown },
+      'getCallContext',
+    ).mockReturnValue({ signal: new AbortController().signal });
+
+    const nonPersisted = await server.unstable_setSessionModel({
+      sessionId: ID_1,
+      modelId: MODEL_B,
+      _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+    } as SetSessionModelRequest);
+
+    expect(setModelSpy).toHaveBeenCalledWith(expect.anything(), ID_1, {
+      model: MODEL_B,
+      persisted: false,
+    });
+    expect(nonPersisted._meta).toEqual({
+      [META_KEYS.modelSwitch]: {
+        modelId: MODEL_B,
+        previousModelId: MODEL_A,
+      },
+    });
+    expect(sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: ID_1,
+        update: expect.objectContaining({
+          sessionUpdate: 'config_option_update',
+        }),
+      }),
+    );
+
+    vi.spyOn(
+      AcpServer.prototype,
+      'unstable_setSessionModel',
+    ).mockImplementation(async (req) => {
+      session1.config.setCurrentModelForTest(req.modelId);
+      return {};
+    });
+    const persistedSwitch = await server.unstable_setSessionModel({
+      sessionId: ID_1,
+      modelId: MODEL_A,
+    });
+    expect(persistedSwitch._meta).toEqual({
+      [META_KEYS.modelSwitch]: {
+        modelId: MODEL_A,
+        previousModelId: MODEL_B,
+      },
+    });
+  });
+
+  it('returns manual skillActivation metadata on prompt response when Harness activated a slash skill', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig({
+      skills: {
+        probe: { source: 'project' },
+      },
+    });
+    const messages = [
+      {
+        type: 'user',
+        uuid: 'prompt-1',
+        message: { role: 'user', content: '/probe sample' },
+      },
+      {
+        type: 'attachment',
+        uuid: 'att-1',
+        parentUuid: 'prompt-1',
+        attachment: { type: 'system_context' },
+      },
+      {
+        type: 'user',
+        uuid: 'meta-1',
+        parentUuid: 'att-1',
+        isMeta: true,
+        invokedSkill: {
+          name: 'probe',
+          path: '/repo/.qwen/skills/probe/SKILL.md',
+        },
+        message: { role: 'user', content: 'skill body' },
+      },
+    ];
+    live.add(ID_1);
+    manager['get'] = () => ({
+      requireConfig: () => session1.config,
+      peekQueryRunner: () => ({ getMessages: () => messages }),
+    });
+    vi.spyOn(AcpServer.prototype, 'prompt').mockResolvedValue({
+      stopReason: 'end_turn',
+      userMessageId: 'prompt-1',
+    });
+
+    const response = await server.prompt({
+      sessionId: ID_1,
+      messageId: 'prompt-1',
+      prompt: [{ type: 'text', text: '/probe sample' }],
+    } as PromptRequest);
+
+    expect(response._meta).toEqual({
+      skillActivation: { trigger: 'manual', source: 'project' },
+      promptId: 'prompt-1',
+    });
+  });
+
+  it('returns structured loadReplay envelope on daemon loadSession when loadReplayMode=bulk', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig({ initialModel: MODEL_A });
+    const liveMessages = [
+      {
+        type: 'user',
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: { role: 'user', content: 'hello' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: {
+          id: 'm-1',
+          role: 'assistant',
+          model: MODEL_A,
+          content: [
+            {
+              type: 'tool_use',
+              id: 'call-1',
+              name: 'Skill',
+              input: { skill: 'probe' },
+            },
+          ],
+        },
+      },
+    ];
+    live.add(ID_1);
+    manager['get'] = () => ({
+      requireConfig: () => session1.config,
+      peekQueryRunner: () => ({ getMessages: () => liveMessages }),
+    });
+    const resumeSpy = vi
+      .spyOn(AcpServer.prototype, 'resumeSession')
+      .mockResolvedValue({
+        modes: { currentModeId: 'default', availableModes: [] },
+      });
+    const loadSpy = vi.spyOn(AcpServer.prototype, 'loadSession');
+
+    const response = await server.loadSession({
+      sessionId: ID_1,
+      cwd: '/work/repo',
+      mcpServers: [],
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: 'bulk' },
+    } as LoadSessionRequest);
+
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(loadSpy).not.toHaveBeenCalled();
+    const replay = response._meta?.[LOAD_REPLAY_META_KEY] as {
+      v: number;
+      updates: Array<{
+        sessionUpdate: string;
+        _meta?: Record<string, unknown>;
+      }>;
+    };
+    expect(replay.v).toBe(1);
+    expect(
+      replay.updates.find((u) => u.sessionUpdate === 'tool_call')?._meta,
+    ).toMatchObject({
+      toolName: 'Skill',
+      skillActivation: { trigger: 'auto' },
+    });
+  });
+});

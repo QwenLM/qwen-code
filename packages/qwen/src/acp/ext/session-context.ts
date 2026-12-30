@@ -387,6 +387,118 @@ function resolveModelContextLimit(
   return positiveFinite(model?.limits?.maxContextTokens);
 }
 
+function resolveConfiguredReasoningEffort(
+  config: SessionContextConfig,
+  model: Model,
+): string | undefined {
+  const reasoning = config
+    .getModelProviderManager?.()
+    ?.getModelConfig?.(model)?.reasoning;
+  if (!reasoning) return undefined;
+  if (typeof reasoning.effort === 'string' && reasoning.effort.length > 0) {
+    return reasoning.effort;
+  }
+  if (reasoning.thinking?.type === 'disabled') {
+    return 'none';
+  }
+  return undefined;
+}
+
+export async function resolveModelForConfig(
+  config: SessionContextConfig,
+  modelId?: string,
+): Promise<Model | undefined> {
+  const providerManager = config.getModelProviderManager?.();
+  if (!providerManager) return undefined;
+  const targetModelId = (modelId ?? config.getModel?.() ?? '').trim();
+  if (!targetModelId) return undefined;
+  let model = providerManager.getModel
+    ? await providerManager.getModel(targetModelId).catch(() => undefined)
+    : undefined;
+  if (!model && providerManager.listModels) {
+    const listed = await providerManager
+      .listModels()
+      .catch(() => [] as Model[]);
+    model = findMatchingModel(listed, targetModelId);
+  }
+  return model;
+}
+
+export async function resolveReasoningPersistScope(
+  config: SessionContextConfig,
+  model: Model,
+): Promise<'user' | 'workspace'> {
+  if (!model.source) return 'user';
+  const loaded = config.getLoadedSettings?.() as
+    | {
+        project?: { settings?: unknown; originalSettings?: unknown };
+        local?: { settings?: unknown; originalSettings?: unknown };
+      }
+    | undefined;
+  const hasProviderInLayer = (layer: unknown): boolean => {
+    if (!isRecord(layer)) return false;
+    const providers = layer['providers'];
+    if (isRecord(providers) && Object.hasOwn(providers, model.source)) {
+      return true;
+    }
+    return false;
+  };
+  if (
+    hasProviderInLayer(loaded?.project?.settings) ||
+    hasProviderInLayer(loaded?.project?.originalSettings) ||
+    hasProviderInLayer(loaded?.local?.settings) ||
+    hasProviderInLayer(loaded?.local?.originalSettings)
+  ) {
+    return 'workspace';
+  }
+  const customProviders = await config
+    .getCustomProviderManager?.()
+    ?.list?.()
+    .catch(() => [] as CustomProviderInfoLike[]);
+  const matched = customProviders?.find(
+    (entry) => entry.providerId === model.source,
+  ) as (CustomProviderInfoLike & { scope?: unknown }) | undefined;
+  if (matched?.scope === 'project' || matched?.scope === 'workspace') {
+    return 'workspace';
+  }
+  return 'user';
+}
+
+export function hasSavedReasoningPreference(
+  config: SessionContextConfig,
+  model: Model,
+): boolean {
+  const providerConfig = config
+    .getModelProviderManager?.()
+    ?.getModelConfig?.(model);
+  if (
+    providerConfig?.reasoning?.effort !== undefined ||
+    providerConfig?.reasoning?.thinking !== undefined
+  ) {
+    return true;
+  }
+  const settingsRoot = readSettingsRoot(config);
+  const modelSettings = isRecord(settingsRoot?.['model'])
+    ? settingsRoot['model']
+    : undefined;
+  if (!modelSettings) return false;
+  if (modelSettings['reasoningEffort'] !== undefined) return true;
+  const genConfig = isRecord(modelSettings['generationConfig'])
+    ? modelSettings['generationConfig']
+    : undefined;
+  if (genConfig && Object.hasOwn(genConfig, 'reasoning')) return true;
+  const preferences = isRecord(modelSettings['preferences'])
+    ? modelSettings['preferences']
+    : undefined;
+  if (preferences) {
+    const entry = preferences[model.key];
+    if (isRecord(entry) && entry['reasoning'] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildReasoningOptionForModel(
   model: Model,
   currentEffort: string | undefined,
@@ -510,8 +622,7 @@ export async function buildSessionModelsData(
       ? computeModelChannelKey(authType, baseModelId, catalogBaseUrl, envKey)
       : undefined;
     const contextLimit = resolveModelContextLimit(config, model);
-    const configuredEffort =
-      providerManager?.getModelConfig?.(model)?.reasoning?.effort;
+    const configuredEffort = resolveConfiguredReasoningEffort(config, model);
     const reasoningOption = buildReasoningOptionForModel(
       model,
       configuredEffort,
@@ -591,22 +702,9 @@ export async function buildSessionReasoningEffortOption(
   config: SessionContextConfig,
   modelId?: string,
 ): Promise<SessionConfigOption | null> {
-  const providerManager = config.getModelProviderManager?.();
-  if (!providerManager) return null;
-  const targetModelId = (modelId ?? config.getModel?.() ?? '').trim();
-  if (!targetModelId) return null;
-  let model = providerManager.getModel
-    ? await providerManager.getModel(targetModelId).catch(() => undefined)
-    : undefined;
-  if (!model && providerManager.listModels) {
-    const listed = await providerManager
-      .listModels()
-      .catch(() => [] as Model[]);
-    model = findMatchingModel(listed, targetModelId);
-  }
+  const model = await resolveModelForConfig(config, modelId);
   if (!model) return null;
-  const configuredEffort =
-    providerManager.getModelConfig?.(model)?.reasoning?.effort;
+  const configuredEffort = resolveConfiguredReasoningEffort(config, model);
   return buildReasoningOptionForModel(model, configuredEffort);
 }
 

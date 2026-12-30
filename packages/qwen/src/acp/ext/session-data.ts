@@ -33,9 +33,14 @@ import {
   getDisplayablePromptText,
   isHiddenUserMessageInDefaultHistory,
   isSyntheticPromptText,
+  parseCommandPromptText,
   SYNTHETIC_MODEL,
 } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
+import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '../skill-activation.js';
 import { inferToolKind } from '../update-meta.js';
 
 const STATUS_SCHEMA_VERSION = 1;
@@ -1202,6 +1207,9 @@ function isUserPromptSubmitContextPartText(text: string): boolean {
   );
 }
 
+const COMMAND_ENVELOPE_RE =
+  /^\s*(?:<command-message>[\s\S]*?<\/command-message>\s*)?<command-name>/;
+
 function projectUserPartsForDisplay(
   record: ProjectedChatRecord,
 ): readonly ProjectedPart[] {
@@ -1226,10 +1234,23 @@ function projectUserPartsForDisplay(
       ? [{ text: displayText }, ...nonTextParts]
       : nonTextParts;
   }
-  if (payload === undefined && hasFinalHookContextPart) {
-    return parts.slice(0, -1);
-  }
-  return parts;
+  const baseParts = hasFinalHookContextPart ? parts.slice(0, -1) : parts;
+  let changed = false;
+  const unwrapped = baseParts.map((part) => {
+    if (
+      !part.thought &&
+      typeof part.text === 'string' &&
+      COMMAND_ENVELOPE_RE.test(part.text)
+    ) {
+      const display = parseCommandPromptText(part.text);
+      if (display && display !== part.text) {
+        changed = true;
+        return { ...part, text: display };
+      }
+    }
+    return part;
+  });
+  return changed ? unwrapped : baseParts;
 }
 
 /**
@@ -1243,6 +1264,7 @@ export function projectRecordsToSessionUpdates(
     readonly finalizeDangling: boolean;
     readonly resolvedCallIds?: ReadonlySet<string>;
     readonly precomputedCallIds?: PrecomputedToolCallIds;
+    readonly initialHasConversationContent?: boolean;
   },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
@@ -1255,12 +1277,16 @@ export function projectRecordsToSessionUpdates(
       readonly record: ProjectedChatRecord;
     }
   >();
+  let hasConversationContent = options.initialHasConversationContent === true;
 
   for (const record of records) {
     if (record.type === 'user') {
       const parts = projectUserPartsForDisplay(record);
       const promptId = record.daemonPromptId ?? record.uuid;
-      const userExtra: Record<string, unknown> = { promptId };
+      const userExtra: Record<string, unknown> = {
+        promptId,
+        ...recordedSkillActivation(record.systemPayload),
+      };
 
       for (const part of parts) {
         if (typeof part.text === 'string' && part.text.length > 0) {
@@ -1275,6 +1301,7 @@ export function projectRecordsToSessionUpdates(
               userExtra,
             ),
           );
+          hasConversationContent = true;
         } else if (
           part.inlineData &&
           part.inlineData.mimeType.startsWith('image/')
@@ -1294,6 +1321,7 @@ export function projectRecordsToSessionUpdates(
               userExtra,
             ),
           );
+          hasConversationContent = true;
         }
       }
       continue;
@@ -1315,6 +1343,7 @@ export function projectRecordsToSessionUpdates(
               record,
             ),
           );
+          hasConversationContent = true;
         } else if (
           !part.thought &&
           typeof part.text === 'string' &&
@@ -1330,6 +1359,7 @@ export function projectRecordsToSessionUpdates(
               record,
             ),
           );
+          hasConversationContent = true;
         } else if (part.functionCall) {
           const rawCallId = part.functionCall.id;
           const callId =
@@ -1337,6 +1367,7 @@ export function projectRecordsToSessionUpdates(
             rawCallId ??
             `${record.uuid}:${part.functionCall.name}:${partIdx}`;
           const toolName = part.functionCall.name;
+          const rawArgs = part.functionCall.args ?? {};
           pendingTools.set(callId, {
             toolName,
             record,
@@ -1351,12 +1382,16 @@ export function projectRecordsToSessionUpdates(
                 content: [],
                 locations: [],
                 kind: inferToolKind(toolName),
-                rawInput: boundToolInput(part.functionCall.args ?? {}),
+                rawInput: boundToolInput(rawArgs),
               },
               record,
-              { toolName },
+              {
+                toolName,
+                ...toolSkillActivation(toolName, rawArgs),
+              },
             ),
           );
+          hasConversationContent = true;
         }
       }
 
@@ -1425,6 +1460,133 @@ export function projectRecordsToSessionUpdates(
           { toolName },
         ),
       );
+      hasConversationContent = true;
+      continue;
+    }
+
+    if (record.type === 'system') {
+      const payload = isPlainObject(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      if (record.subtype === 'chat_compression') {
+        const info = isPlainObject(payload?.['info'])
+          ? payload['info']
+          : undefined;
+        const originalTokenCount = info?.['originalTokenCount'];
+        const newTokenCount = info?.['newTokenCount'];
+        if (
+          info?.['compressionStatus'] === 1 &&
+          typeof originalTokenCount === 'number' &&
+          Number.isInteger(originalTokenCount) &&
+          originalTokenCount >= 0 &&
+          typeof newTokenCount === 'number' &&
+          Number.isInteger(newTokenCount) &&
+          newTokenCount >= 0
+        ) {
+          const originalTokenCountIsEstimated =
+            info['originalTokenCountIsEstimated'] === true;
+          const newTokenCountIsEstimated =
+            info['newTokenCountIsEstimated'] === true;
+          const warning = nonEmptyString(info['warning']);
+          const fromText = `${originalTokenCountIsEstimated ? '~' : ''}${originalTokenCount}`;
+          const toText = `${newTokenCountIsEstimated ? '~' : ''}${newTokenCount}`;
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text:
+                    `Context compressed (${fromText} -> ${toText}).` +
+                    (warning ? `  \n⚠️ ${warning}` : ''),
+                },
+              },
+              record,
+              {
+                [META_KEYS.discreteMessage]: true,
+                source: 'chat_compression',
+                contextCompression: {
+                  phase: 'done',
+                  originalTokenCount,
+                  newTokenCount,
+                  originalTokenCountIsEstimated,
+                  newTokenCountIsEstimated,
+                  ...(warning ? { warning } : {}),
+                },
+              },
+            ),
+          );
+          hasConversationContent = true;
+        }
+        continue;
+      }
+
+      if (record.subtype === 'session_model' && hasConversationContent) {
+        const modelId = nonEmptyString(payload?.['modelId'])?.trim();
+        if (!modelId) continue;
+        const previousModelId = nonEmptyString(
+          payload?.['previousModelId'],
+        )?.trim();
+        const previousReasoningEffort = nonEmptyString(
+          payload?.['previousReasoningEffort'],
+        )?.trim();
+        const nextReasoningEffort = nonEmptyString(
+          payload?.['nextReasoningEffort'],
+        )?.trim();
+
+        if (previousModelId && previousModelId !== modelId) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text: `Model switched: ${modelId}`,
+                },
+              },
+              record,
+              {
+                [META_KEYS.discreteMessage]: true,
+                source: 'model_change',
+                modelChange: {
+                  previousModelId,
+                  modelId,
+                },
+              },
+            ),
+          );
+        }
+
+        if (
+          nextReasoningEffort &&
+          nextReasoningEffort !== previousReasoningEffort
+        ) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text: previousReasoningEffort
+                    ? `Thinking Effort: ${previousReasoningEffort} → ${nextReasoningEffort}`
+                    : `Thinking Effort: ${nextReasoningEffort}`,
+                },
+              },
+              record,
+              {
+                [META_KEYS.discreteMessage]: true,
+                source: 'reasoning_effort_change',
+                reasoningEffortChange: {
+                  ...(previousReasoningEffort
+                    ? { previous: previousReasoningEffort }
+                    : {}),
+                  next: nextReasoningEffort,
+                },
+              },
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -1886,9 +2048,22 @@ export async function handleSessionTranscript(
       ? collectResolvedToolCallIds(records, slice.end, precomputedCallIds)
       : undefined;
 
+  const initialHasConversationContent =
+    slice.start > 0 &&
+    records
+      .slice(0, slice.start)
+      .some(
+        (record) =>
+          record.type === 'user' ||
+          record.type === 'assistant' ||
+          record.type === 'tool_result' ||
+          (record.type === 'system' && record.subtype === 'chat_compression'),
+      );
+
   const updates = projectRecordsToSessionUpdates(pageRecords, {
     finalizeDangling,
     precomputedCallIds,
+    initialHasConversationContent,
     ...(resolvedCallIds ? { resolvedCallIds } : {}),
   });
 
@@ -2899,6 +3074,121 @@ export async function handleSessionStats(
     messages,
     runtimeStats: host.getSessionRuntimeStats(sessionId),
   });
+}
+
+export const LOAD_REPLAY_BULK_MODE = 'bulk';
+export const LOAD_REPLAY_VERSION = 1 as const;
+export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+
+export interface LoadReplayPayload {
+  readonly v: typeof LOAD_REPLAY_VERSION;
+  readonly updates: SessionUpdate[];
+  readonly anchorRecordId?: string;
+  readonly hasMore?: boolean;
+  readonly partial?: true;
+  readonly replayError?: string;
+}
+
+export async function buildSessionLoadReplayPayload(
+  params: {
+    readonly sessionId: string;
+    readonly cwd?: string;
+    readonly pageSize?: number;
+  },
+  host: SessionDataHost,
+): Promise<LoadReplayPayload> {
+  const sessionId = normalizeSessionId(params.sessionId);
+  const busyBeforeRead = isSessionBusy(host, sessionId);
+  const loaded = await loadProjectedTranscript(sessionId, params.cwd, host, {
+    flushLive: !busyBeforeRead,
+  });
+  if (!loaded || loaded.projected.records.length === 0) {
+    return {
+      v: LOAD_REPLAY_VERSION,
+      updates: [],
+      ...(loaded && !loaded.projected.complete
+        ? {
+            partial: true as const,
+            replayError: 'Transcript file ended unexpectedly',
+          }
+        : {}),
+    };
+  }
+
+  const records = loaded.projected.records;
+  const precomputedCallIds = allocateToolCallIdsForRecords(records);
+  const pageLimit =
+    typeof params.pageSize === 'number' &&
+    Number.isSafeInteger(params.pageSize) &&
+    params.pageSize >= 1
+      ? Math.min(params.pageSize, SESSION_TRANSCRIPT_MAX_LIMIT)
+      : undefined;
+
+  const slice =
+    pageLimit !== undefined
+      ? selectBackwardSlice(
+          records,
+          records.length,
+          pageLimit,
+          SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+        )
+      : { start: 0, end: records.length };
+  const pageRecords = records.slice(slice.start, slice.end);
+  const initialHasConversationContent =
+    slice.start > 0 &&
+    records
+      .slice(0, slice.start)
+      .some(
+        (record) =>
+          record.type === 'user' ||
+          record.type === 'assistant' ||
+          record.type === 'tool_result' ||
+          (record.type === 'system' && record.subtype === 'chat_compression'),
+      );
+  const finalizeDangling =
+    loaded.projected.complete &&
+    !busyBeforeRead &&
+    !isSessionBusy(host, sessionId);
+
+  let updates = projectRecordsToSessionUpdates(pageRecords, {
+    finalizeDangling,
+    precomputedCallIds,
+    initialHasConversationContent,
+  });
+  let hasMore = loaded.projected.complete && slice.start > 0;
+  let anchorRecordId: string | undefined = pageRecords[0]?.uuid;
+  if (updates.length > LOAD_REPLAY_MAX_UPDATES) {
+    let startIdx = updates.length - LOAD_REPLAY_MAX_UPDATES;
+    const droppedRecordId = updates[startIdx - 1]?._meta?.['recordId'];
+    if (typeof droppedRecordId === 'string') {
+      while (
+        startIdx < updates.length &&
+        updates[startIdx]?._meta?.['recordId'] === droppedRecordId
+      ) {
+        startIdx += 1;
+      }
+    }
+    updates = updates.slice(startIdx);
+    hasMore = true;
+    const retainedAnchor = updates[0]?._meta?.['recordId'];
+    anchorRecordId =
+      typeof retainedAnchor === 'string' && retainedAnchor.length > 0
+        ? retainedAnchor
+        : undefined;
+  }
+
+  return {
+    v: LOAD_REPLAY_VERSION,
+    updates,
+    ...(anchorRecordId ? { anchorRecordId } : {}),
+    ...(hasMore ? { hasMore: true } : {}),
+    ...(loaded.projected.complete
+      ? {}
+      : {
+          partial: true as const,
+          replayError: 'Transcript file ended unexpectedly',
+        }),
+  };
 }
 
 // ---------------------------------------------------------------------------

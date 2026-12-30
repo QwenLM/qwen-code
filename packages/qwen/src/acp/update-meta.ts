@@ -9,9 +9,11 @@ import type {
   AvailableCommand,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionConfigOption,
   SessionNotification,
   ToolKind,
 } from '@agentclientprotocol/sdk';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   BRAND_PROTOCOL_NAMESPACE,
   CoreEvent,
@@ -26,6 +28,7 @@ import {
 } from './ext/session-approval-mode.js';
 import { normalizeModeConfigOptions } from './ext/session-context.js';
 import { normalizeSessionId } from './session-id.js';
+import { toolSkillActivation } from './skill-activation.js';
 
 export interface UpdateMetaThreadEvent {
   kind: string;
@@ -76,11 +79,17 @@ interface SessionUsageState {
   emittedInTurn: boolean;
   seenAssistantIds: Set<string>;
   seenErrorAssistantIds: Set<string>;
+  seenCompactBoundaryIds: Set<string>;
 }
 
 interface TrackedToolCall {
   toolName?: string;
   kind?: ToolKind;
+}
+
+interface AdvertisedConfigSnapshot {
+  modelId?: string;
+  reasoningEffort?: string;
 }
 
 const MAX_SEEN_ASSISTANT_IDS = 256;
@@ -146,6 +155,10 @@ export class UpdateMetaTracker {
   private readonly states = new Map<string, SessionUsageState>();
   private readonly commands = new Map<string, AvailableCommand[]>();
   private readonly toolCalls = new Map<string, Map<string, TrackedToolCall>>();
+  private readonly advertisedConfigs = new Map<
+    string,
+    AdvertisedConfigSnapshot
+  >();
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
   private readConfig?: ReadSessionConfig;
@@ -184,6 +197,15 @@ export class UpdateMetaTracker {
 
   setOutboundHooks(hooks: OutboundConnectionHooks | undefined): void {
     this.outboundHooks = hooks;
+  }
+
+  rememberAdvertisedConfig(
+    sessionId: string,
+    configOptions: readonly SessionConfigOption[] | null | undefined,
+  ): void {
+    const snapshot = extractAdvertisedConfigSnapshot(configOptions);
+    if (!snapshot) return;
+    this.advertisedConfigs.set(normalizeSessionId(sessionId), snapshot);
   }
 
   async beforeOutbound(sessionId: string): Promise<void> {
@@ -281,25 +303,62 @@ export class UpdateMetaTracker {
     }
 
     if (update.sessionUpdate === 'config_option_update') {
-      if (!this.daemonModeVocabulary) return notification;
-      const modeOption = update.configOptions.find(
-        (option) => option.type === 'select' && option.id === 'mode',
-      );
-      if (!modeOption || modeOption.type !== 'select') return notification;
-      const config = this.readConfig?.(notification.sessionId);
-      const modes = config
-        ? buildSessionModesData(config)
-        : buildSessionModesDataFromId(modeOption.currentValue);
-      const configOptions = normalizeModeConfigOptions(
-        update.configOptions,
-        modes,
-      );
-      if (!configOptions) return notification;
+      const sessionKey = normalizeSessionId(notification.sessionId);
+      const previousConfig = this.advertisedConfigs.get(sessionKey);
+      let nextConfigOptions = update.configOptions;
+      let optionsChanged = false;
+      if (this.daemonModeVocabulary) {
+        const modeOption = update.configOptions.find(
+          (option) => option.type === 'select' && option.id === 'mode',
+        );
+        if (modeOption && modeOption.type === 'select') {
+          const config = this.readConfig?.(notification.sessionId);
+          const modes = config
+            ? buildSessionModesData(config)
+            : buildSessionModesDataFromId(modeOption.currentValue);
+          const normalized = normalizeModeConfigOptions(
+            update.configOptions,
+            modes,
+          );
+          if (normalized) {
+            nextConfigOptions = normalized;
+            optionsChanged = true;
+          }
+        }
+      }
+      const nextConfig = extractAdvertisedConfigSnapshot(nextConfigOptions);
+      if (nextConfig) {
+        this.advertisedConfigs.set(sessionKey, nextConfig);
+      }
+      const meta = isMetaRecord(update._meta) ? update._meta : undefined;
+      const shouldAttachEffortChange =
+        previousConfig !== undefined &&
+        nextConfig !== undefined &&
+        previousConfig.modelId === nextConfig.modelId &&
+        previousConfig.reasoningEffort !== undefined &&
+        nextConfig.reasoningEffort !== undefined &&
+        previousConfig.reasoningEffort !== nextConfig.reasoningEffort &&
+        meta?.['qwenReasoningEffortChange'] === undefined;
+
+      if (!optionsChanged && !shouldAttachEffortChange) {
+        return notification;
+      }
       return {
         ...notification,
         update: {
           ...update,
-          configOptions,
+          configOptions: nextConfigOptions,
+          ...(shouldAttachEffortChange
+            ? {
+                _meta: {
+                  ...meta,
+                  qwenReasoningEffortChange: {
+                    previous: previousConfig.reasoningEffort,
+                    next: nextConfig.reasoningEffort,
+                  },
+                },
+              }
+            : {}),
         },
       };
     }
@@ -343,7 +402,16 @@ export class UpdateMetaTracker {
       });
     }
 
-    const needsMeta = toolName !== undefined && meta?.['toolName'] !== toolName;
+    const skillMeta =
+      toolName !== undefined &&
+      (update.sessionUpdate === 'tool_call' || update.rawInput !== undefined) &&
+      meta?.['skillActivation'] === undefined
+        ? toolSkillActivation(toolName, update.rawInput)
+        : {};
+    const hasSkillMeta = 'skillActivation' in skillMeta;
+    const needsToolNameMeta =
+      toolName !== undefined && meta?.['toolName'] !== toolName;
+    const needsMeta = needsToolNameMeta || hasSkillMeta;
     const needsKind = kind !== undefined && update.kind !== kind;
     if (!needsMeta && !needsKind) return notification;
 
@@ -352,7 +420,15 @@ export class UpdateMetaTracker {
       update: {
         ...update,
         ...(needsKind ? { kind } : {}),
-        ...(needsMeta ? { _meta: { ...meta, toolName } } : {}),
+        ...(needsMeta
+          ? {
+              _meta: {
+                ...meta,
+                ...(needsToolNameMeta ? { toolName } : {}),
+                ...skillMeta,
+              },
+            }
+          : {}),
       },
     };
   }
@@ -389,6 +465,8 @@ export class UpdateMetaTracker {
           duration_api_ms?: unknown;
           duration_ms?: unknown;
           usage?: unknown;
+          compact_metadata?: unknown;
+          compactMetadata?: unknown;
           event?: {
             type?: string;
             message?: { id?: string; usage?: unknown };
@@ -405,6 +483,11 @@ export class UpdateMetaTracker {
 
     if (message.type === 'system' && message.subtype === 'api_retry') {
       this.stateFor(sessionId).pendingApiRetries += 1;
+      return;
+    }
+
+    if (message.type === 'system' && message.subtype === 'compact_boundary') {
+      this.handleCompactBoundary(sessionId, message);
       return;
     }
 
@@ -513,6 +596,7 @@ export class UpdateMetaTracker {
     this.states.delete(key);
     this.commands.delete(key);
     this.toolCalls.delete(key);
+    this.advertisedConfigs.delete(key);
   }
 
   dispose(): void {
@@ -522,6 +606,7 @@ export class UpdateMetaTracker {
     this.states.clear();
     this.commands.clear();
     this.toolCalls.clear();
+    this.advertisedConfigs.clear();
   }
 
   private getTrackedToolCall(
@@ -674,6 +759,73 @@ export class UpdateMetaTracker {
     emit();
   }
 
+  private handleCompactBoundary(
+    sessionId: string,
+    message: {
+      uuid?: string;
+      compact_metadata?: unknown;
+      compactMetadata?: unknown;
+    },
+  ): void {
+    const rawMeta = isMetaRecord(message.compact_metadata)
+      ? message.compact_metadata
+      : isMetaRecord(message.compactMetadata)
+        ? message.compactMetadata
+        : undefined;
+    if (!rawMeta) return;
+    const preTokens = nonNegativeInteger(
+      rawMeta['pre_tokens'] ?? rawMeta['preTokens'],
+    );
+    const postTokens = nonNegativeInteger(
+      rawMeta['post_tokens'] ?? rawMeta['postTokens'],
+    );
+    if (preTokens === undefined || postTokens === undefined) return;
+    const state = this.stateFor(sessionId);
+    if (typeof message.uuid === 'string' && message.uuid.length > 0) {
+      if (state.seenCompactBoundaryIds.has(message.uuid)) return;
+      this.rememberIds(state.seenCompactBoundaryIds, [message.uuid]);
+    }
+
+    const emit = () => {
+      if (
+        this.disposed ||
+        this.shouldSuppressOutboundUpdate(sessionId, 'agent_message_chunk')
+      ) {
+        return;
+      }
+      const notification = this.prepareOutboundUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: `Context compressed (${preTokens} -> ${postTokens}).`,
+          },
+          _meta: {
+            [META_KEYS.discreteMessage]: true,
+            source: 'chat_compression',
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount: preTokens,
+              newTokenCount: postTokens,
+              originalTokenCountIsEstimated: false,
+              newTokenCountIsEstimated: false,
+            },
+          },
+        },
+      });
+      void this.sendUpdate(notification).catch(() => {
+        // Advisory: the connection is closed.
+      });
+    };
+    const gate = this.outboundHooks?.getOutboundGate?.(sessionId);
+    if (gate) {
+      void gate.then(emit, emit);
+      return;
+    }
+    emit();
+  }
+
   private seedExistingAssistantIds(
     sessionId: string,
     state: SessionUsageState,
@@ -776,6 +928,7 @@ export class UpdateMetaTracker {
         emittedInTurn: false,
         seenAssistantIds: new Set(),
         seenErrorAssistantIds: new Set(),
+        seenCompactBoundaryIds: new Set(),
       };
       this.states.set(key, state);
     }
@@ -934,6 +1087,42 @@ function hasNonZeroUsage(usage: ParsedUsage): boolean {
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
     ? value
+    : undefined;
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function extractAdvertisedConfigSnapshot(
+  configOptions: readonly SessionConfigOption[] | null | undefined,
+): AdvertisedConfigSnapshot | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  let modelId: string | undefined;
+  let reasoningEffort: string | undefined;
+  for (const option of configOptions) {
+    if (option.type !== 'select') continue;
+    if (
+      option.id === 'model' &&
+      typeof option.currentValue === 'string' &&
+      option.currentValue.trim().length > 0
+    ) {
+      modelId = option.currentValue.trim();
+    } else if (
+      option.id === 'reasoning_effort' &&
+      typeof option.currentValue === 'string' &&
+      option.currentValue.trim().length > 0
+    ) {
+      reasoningEffort = option.currentValue.trim();
+    }
+  }
+  return modelId !== undefined || reasoningEffort !== undefined
+    ? {
+        ...(modelId !== undefined ? { modelId } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      }
     : undefined;
 }
 
