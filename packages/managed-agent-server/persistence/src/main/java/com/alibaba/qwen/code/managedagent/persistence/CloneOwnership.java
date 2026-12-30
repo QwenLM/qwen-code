@@ -29,6 +29,10 @@ final class CloneOwnership {
     }
 
     boolean consume(long generation, String instance, String digest) {
+        return consume(generation, instance, digest, null);
+    }
+
+    boolean consume(long generation, String instance, String digest, CloneColdDrain.Clearance clearance) {
         if (TransactionSynchronizationManager.isActualTransactionActive() || generation <= 0
                 || StringUtils.isBlank(instance) || instance.length() > 256
                 || digest == null || !digest.matches("[0-9a-f]{64}")) {
@@ -44,9 +48,22 @@ final class CloneOwnership {
                                 + " WHERE domain_id=1 FOR UPDATE",
                         (row, index) -> new Gate(row.getLong(1), row.getString(2)));
                 if (gate == null || gate.generation() < 0 || generation <= gate.generation()
-                        || !approval(gate.generation(), generation, instance, digest).equals(gate.approved())
                         || !Long.valueOf(gate.generation()).equals(jdbc.queryForObject(
                                 "SELECT COALESCE(MAX(generation),0) FROM ma_clone_claim", Long.class))) {
+                    return false;
+                }
+                String permit = approval(gate.generation(), generation, instance, digest);
+                if (clearance != null) {
+                    if (gate.approved() != null || gate.generation() != clearance.previous().generation()
+                            || !clearance.successor().equals(new CloneColdDrain.Claim(generation, instance, digest))) {
+                        return false;
+                    }
+                    CloneColdDrain.reconcile(jdbc, transaction.getTransactionManager(), gate.generation(), clearance);
+                    if (jdbc.update("UPDATE ma_clone_gate SET approved_digest=? WHERE domain_id=1"
+                            + " AND generation=? AND approved_digest IS NULL", permit, gate.generation()) != 1) {
+                        throw new IllegalStateException("Clone approval failed");
+                    }
+                } else if (!permit.equals(gate.approved())) {
                     return false;
                 }
                 if (jdbc.update("INSERT INTO ma_clone_claim (generation,instance_id,inventory_digest,"
@@ -54,7 +71,7 @@ final class CloneOwnership {
                         generation, identity, digest) != 1
                         || jdbc.update("UPDATE ma_clone_gate SET generation=?,approved_digest=NULL,gmt_modified="
                                 + NOW + " WHERE domain_id=1 AND generation=? AND approved_digest=?",
-                        generation, gate.generation(), gate.approved()) != 1) {
+                        generation, gate.generation(), permit) != 1) {
                     throw new IllegalStateException("Clone ownership transition failed");
                 }
                 return true;
