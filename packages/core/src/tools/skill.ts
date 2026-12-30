@@ -61,7 +61,10 @@ import {
   type SkillEffects,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
-import { canUsePlanFullAccess } from '../core/plan-execution-policy.js';
+import {
+  canUsePlanDefaultGrant,
+  canUsePlanFullAccess,
+} from '../core/plan-execution-policy.js';
 import { resolveInteractionMode } from '../core/prompts.js';
 
 function skillRestoreEffectsDigest(skill: SkillConfig): string {
@@ -1095,13 +1098,15 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       : `Use skill: "${this.skillName}" with args: "${formatArgsForDescription(this.params.args)}"`;
   }
 
+  private usesAutoPolicy(): boolean {
+    return (
+      this.config.getApprovalMode?.() === ApprovalMode.AUTO ||
+      canUsePlanDefaultGrant(this.config, ToolNames.SKILL, ApprovalMode.AUTO)
+    );
+  }
+
   private canLoadInAuto(skill: SkillConfig): boolean {
-    if (
-      this.config.getApprovalMode?.() !== ApprovalMode.AUTO ||
-      this.params.args ||
-      skill.model
-    )
-      return false;
+    if (!this.usesAutoPolicy() || this.params.args || skill.model) return false;
     if (skill.level === 'bundled')
       return skill.name !== 'review' && !isBundledAutofixPr(skill);
     if (skill.level === 'project' || !this.config.isTrustedFolder())
@@ -1126,7 +1131,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     const headless = resolveInteractionMode(this.config) === 'headless';
     if (
       !headless &&
-      this.config.getApprovalMode?.() !== ApprovalMode.AUTO &&
+      !this.usesAutoPolicy() &&
       !canUsePlanFullAccess(this.config, ToolNames.SKILL)
     ) {
       this.textSkill = undefined;

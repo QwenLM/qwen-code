@@ -15,14 +15,22 @@ export function getPlanExecutionPolicy(config: Config): ApprovalMode {
   );
 }
 
-/** Only for calls eligible for a default grant before explicit rules run. */
 export function canUsePlanFullAccess(
   config: Config,
   toolName: string,
 ): boolean {
+  return canUsePlanDefaultGrant(config, toolName, ApprovalMode.YOLO);
+}
+
+/** Only for calls eligible for a default grant before explicit rules run. */
+export function canUsePlanDefaultGrant(
+  config: Config,
+  toolName: string,
+  policy: ApprovalMode.AUTO | ApprovalMode.YOLO,
+): boolean {
   return (
     config.getApprovalMode?.() === ApprovalMode.PLAN &&
-    getPlanExecutionPolicy(config) === ApprovalMode.YOLO &&
+    getPlanExecutionPolicy(config) === policy &&
     !config.permissionsAllowOnly?.includes(toolName) &&
     !config.getFileSystemService?.()?.textFileIo
   );

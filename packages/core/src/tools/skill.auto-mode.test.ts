@@ -8,6 +8,7 @@ import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
 import type { SkillConfig } from '../skills/types.js';
 import { partToString } from '../utils/partUtils.js';
 import { SkillTool } from './skill.js';
@@ -62,25 +63,27 @@ async function setup(
     isInteractive: () => mode !== 'one-shot',
     isSkillEnabled: () => true,
     getApprovalMode: () =>
-      mode === 'Plan'
+      mode.startsWith('Plan')
         ? ApprovalMode.PLAN
         : mode === 'Auto'
           ? ApprovalMode.AUTO
           : ApprovalMode.DEFAULT,
-    getPlanExecutionMode: () => ApprovalMode.YOLO,
+    getPlanExecutionMode: () =>
+      mode === 'Plan + Auto' ? ApprovalMode.AUTO : ApprovalMode.YOLO,
     storage: { getUserSkillsDirs: () => [root] },
   } as unknown as Config;
   const tool = new SkillTool(config);
   await tool.refreshSkills();
   return {
     call: tool.build({ skill: skill.name, args }),
+    config,
     skill,
     addSessionAllowRule,
   };
 }
 
 describe('Auto Skill permission', () => {
-  it.each(['Auto', 'one-shot', 'Plan'])(
+  it.each(['Auto', 'one-shot', 'Plan + YOLO', 'Plan + Auto'])(
     'pins the text checked in %s without later grants',
     async (mode) => {
       const { call, skill, addSessionAllowRule } = await setup({}, mode);
@@ -96,23 +99,84 @@ describe('Auto Skill permission', () => {
     },
   );
 
-  it('only exempts plain installed instructions', async () => {
-    const permission = async (overrides: Partial<SkillConfig>, args?: string) =>
-      (await setup(overrides, 'Auto', args)).call.getDefaultPermission();
-    expect(await permission({ level: 'bundled' })).toBe('allow');
-    expect(await permission({}, 'run')).toBe('ask');
-    const hidden = await setup();
-    hidden.skill.disableModelInvocation = true;
-    expect(await hidden.call.getDefaultPermission()).toBe('ask');
-    for (const skill of [
-      { level: 'project' },
-      { level: 'bundled', name: 'review' },
-      { level: 'bundled', name: 'autofix-pr' },
-      { model: 'fast' },
-      { allowedTools: ['Bash'] },
-      { hooks: { PreToolUse: [] } },
-      { filePath: path.resolve('elsewhere/SKILL.md') },
-    ] satisfies Array<Partial<SkillConfig>>)
-      expect(await permission(skill)).toBe('ask');
+  it.each(['Auto', 'Plan + Auto'])(
+    'only exempts plain installed instructions in %s',
+    async (mode) => {
+      const permission = async (
+        overrides: Partial<SkillConfig>,
+        args?: string,
+      ) => (await setup(overrides, mode, args)).call.getDefaultPermission();
+      expect(await permission({ level: 'bundled' })).toBe('allow');
+      expect(await permission({}, 'run')).toBe('ask');
+      const hidden = await setup({}, mode);
+      hidden.skill.disableModelInvocation = true;
+      expect(await hidden.call.getDefaultPermission()).toBe('ask');
+      for (const skill of [
+        { level: 'project' },
+        { level: 'bundled', name: 'review' },
+        { level: 'bundled', name: 'autofix-pr' },
+        { model: 'fast' },
+        { allowedTools: ['Bash'] },
+        { hooks: { PreToolUse: [] } },
+        { filePath: path.resolve('elsewhere/SKILL.md') },
+      ] satisfies Array<Partial<SkillConfig>>)
+        expect(await permission(skill)).toBe('ask');
+    },
+  );
+
+  it.each(['Auto', 'Plan + Auto'])(
+    'only exempts extension skills under the installation root in %s',
+    async (mode) => {
+      const extensions = path.resolve('extensions');
+      const dir = vi
+        .spyOn(Storage, 'getUserExtensionsDir')
+        .mockReturnValue(extensions);
+      try {
+        const extension = {
+          level: 'extension',
+          name: 'sample:format',
+          filePath: path.join(
+            extensions,
+            'sample',
+            'skills',
+            'format',
+            'SKILL.md',
+          ),
+        } satisfies Partial<SkillConfig>;
+        const { call } = await setup(extension, mode);
+        expect(await call.getDefaultPermission()).toBe('allow');
+        const outside = await setup(
+          { ...extension, filePath: text.filePath },
+          mode,
+        );
+        expect(await outside.call.getDefaultPermission()).toBe('ask');
+      } finally {
+        dir.mockRestore();
+      }
+    },
+  );
+
+  it('rechecks the selected policy after loading in Plan', async () => {
+    const { call, config } = await setup({}, 'Plan + Auto');
+    config.getPlanExecutionMode = () => undefined;
+    config.getPrePlanMode = () => ApprovalMode.AUTO;
+    expect(await call.getDefaultPermission()).toBe('allow');
+    const pending = call.getDefaultPermission();
+    config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+    expect(await pending).toBe('ask');
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO_EDIT;
+    expect(await call.getDefaultPermission()).toBe('ask');
+  });
+
+  it('respects Plan restrictions even with Auto selected', async () => {
+    const { config, call } = await setup({}, 'Plan + Auto');
+    config.isTrustedFolder = () => false;
+    expect(await call.getDefaultPermission()).toBe('ask');
+    config.isTrustedFolder = () => true;
+    config.getFileSystemService = vi.fn().mockReturnValue({ textFileIo: {} });
+    expect(await call.getDefaultPermission()).toBe('ask');
+    const restricted = await setup({}, 'Plan + Auto');
+    Object.assign(restricted.config, { permissionsAllowOnly: ['skill'] });
+    expect(await restricted.call.getDefaultPermission()).toBe('ask');
   });
 });
