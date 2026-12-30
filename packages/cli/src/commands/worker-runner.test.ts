@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import lockfile from 'proper-lockfile';
 import yargs from 'yargs';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
 import { workerCommand } from './worker.js';
@@ -43,6 +44,17 @@ it.each(['src/commands/worker-runner.js', 'cli.js', 'chunks/shared.js'])(
     );
   },
 );
+
+it('refuses non-Linux runtimes before accessing the pairing', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  try {
+    await expect(
+      parse('start', '--manager-config', 'missing.json'),
+    ).rejects.toThrow(/Linux Node.js CLI/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe.runIf(process.platform === 'linux')('worker runner', () => {
   const originalArgv = process.argv;
@@ -119,6 +131,25 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     await writeManager({ storage: { mode: 'soft', bytes: 0 } });
     await expect(parse('enable', ...args)).rejects.toThrow(/storage policy/);
     expect(service).toHaveBeenCalledOnce();
+  });
+  it('rechecks the pairing after acquiring the enable lock', async () => {
+    const lock = lockfile.lock;
+    const spy = vi
+      .spyOn(lockfile, 'lock')
+      .mockImplementationOnce(async (file, options) => {
+        await writeFile(
+          worker,
+          JSON.stringify({ ...pairing, allowShell: true }),
+        );
+        return lock(file, options);
+      });
+    try {
+      await expect(parse('enable', ...args)).rejects.toThrow(/no-shell/);
+      expect(spy).toHaveBeenCalledWith(worker, expect.anything());
+      expect(service).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('does not install after losing the pairing lock', async () => {
     const { getLockedFile, lockSpy } = mockCompromisedLock();
@@ -208,7 +239,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     process.argv[1] = join(dir, 'cli.ts');
     await writeFile(process.argv[1], '');
     await expect(parse('enable', ...args)).rejects.toThrow(
-      /TypeScript.*qwen worker runner enable/,
+      /TypeScript.*qwen worker runner enable.*same options/,
     );
     expect(service).not.toHaveBeenCalled();
   });
@@ -216,6 +247,13 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     args[1] = join(dir, 'missing', 'worker.json');
     await expect(parse('enable', ...args)).rejects.toThrow(
       /qwen worker connect --no-shell/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
+  it('reports an unreadable pairing when the enable path crosses a file', async () => {
+    args[1] = join(worker, 'not-a-directory');
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /^Cannot read the paired worker or runner manager configuration\.$/,
     );
     expect(service).not.toHaveBeenCalled();
   });
@@ -231,8 +269,17 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   );
   it('accepts the full label set supported by the manager and gateway', async () => {
     const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
-    await parse('enable', ...args, '--labels', labels.join(','));
-    expect(service).toHaveBeenCalledOnce();
+    labels[99] = labels[0];
+    const raw = labels.join(',  ');
+    await parse('enable', ...args, '--labels', raw);
+    const launch = service.mock.calls[0][1] as string[];
+    expect(launch.slice(5)).toEqual([...args, '--labels=' + raw]);
+    await parse(...launch.slice(4));
+    expect(runFleet).toHaveBeenCalledWith(
+      expect.objectContaining({ labels }),
+      expect.objectContaining(pairing),
+      expect.any(AbortSignal),
+    );
   });
   it.each(['status', 'resume', 'drain', 'disable'])(
     'routes %s without requiring the paired file',
@@ -304,6 +351,19 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect(service).not.toHaveBeenCalled();
     },
   );
+  it('keeps the actual runner modules outside the paired roots', async () => {
+    await writeFile(
+      worker,
+      JSON.stringify({
+        ...pairing,
+        allowedRoots: [runnerRuntimeDir(import.meta.url)],
+      }),
+    );
+    await expect(parse('start', ...args)).rejects.toThrow(
+      /outside worker roots/,
+    );
+    expect(runFleet).not.toHaveBeenCalled();
+  });
   it('keeps the default Docker socket outside worker roots', async () => {
     await writeFile(
       worker,

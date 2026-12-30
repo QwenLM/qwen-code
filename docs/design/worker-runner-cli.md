@@ -28,7 +28,7 @@ After enabling locally, approve the reported configuration in Local service stat
 
 The CLI checks installed runner paths before pairing and again before saving, when adding workspace roots, and when overriding roots with `worker start --root`. Keep the same `HOME` and `XDG_CONFIG_HOME` for service commands. If systemd loads another unit, the CLI reports its location. Status remains available during a drain.
 
-The CLI requires an explicit absolute pairing path. Dynamic arguments, an implicit pairing, opaque wrappers or systemd overrides can block `worker connect`, `worker disconnect`, `worker roots add` and `worker start --root` even for other pairings. Stop the runner and remove the override or the manually edited unit before retrying. If the user bus is offline, the CLI also checks standard shared user unit directories.
+The CLI requires an explicit absolute pairing path. Dynamic arguments, an implicit pairing, opaque wrappers or systemd overrides can block `worker connect`, `worker disconnect`, `worker roots add` and `worker start --root` even for other pairings. Stop the runner and remove the override or the manually edited unit before retrying. The CLI checks the login and shell homes, shared user units and dash-prefix drop-ins even when the user bus is offline. Disable the service before pairing with shell access or remote plaintext HTTP. Stop foreground workers with temporary `--root` overrides before enabling a runner. The installed service can only check persisted roots.
 
 Run `qwen worker runner disable` before changing the manager configuration, then run `enable` again. This regenerates the systemd stop timeout from the new drain and shutdown windows. A restart alone keeps the previous deadline.
 

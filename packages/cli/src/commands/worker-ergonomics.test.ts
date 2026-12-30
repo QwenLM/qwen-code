@@ -171,16 +171,24 @@ describe('worker roots subcommands', () => {
         await install();
         return Response.json({ nodeId: 'new', deviceToken: 'fixture-device' });
       });
-      const connect = () =>
+      const connect = (
+        allowShell = false,
+        serverUrl = 'https://gateway.example.com',
+      ) =>
         connectPersonalWorker({
           configPath,
-          serverUrl: 'https://gateway.example.com',
+          serverUrl,
           roots: [root],
-          allowShell: false,
+          allowShell,
+          allowInsecureHttp: serverUrl.startsWith('http:'),
           enrollmentToken: 'test-pairing',
           fetchImpl,
         });
       await install();
+      await expect(connect(true)).rejects.toThrow(/runner disable/);
+      await expect(
+        connect(false, 'http://gateway.example.com'),
+      ).rejects.toThrow(/runner disable/);
       await expect(connect()).rejects.toThrow(/outside worker roots/);
       expect(fetchImpl).not.toHaveBeenCalled();
       expect(await fs.readFile(configPath, 'utf8')).toBe(original);

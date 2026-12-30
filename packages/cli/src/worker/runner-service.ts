@@ -126,8 +126,8 @@ async function stopService(file: string, status: Record<string, string>) {
   }
 }
 
-function unitPath(homedir?: string) {
-  const { servicePath } = getPersonalWorkerServiceTarget({ homedir });
+function unitPath() {
+  const { servicePath } = getPersonalWorkerServiceTarget();
   return path.join(path.dirname(servicePath), unit);
 }
 
@@ -140,9 +140,9 @@ function loginHome() {
   }
 }
 
-function refuseAmbiguousConfig(): never {
+function refuseAmbiguousConfig(fragment = unit): never {
   throw new Error(
-    `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before changing the pairing.`,
+    `Cannot determine the pairing used by ${fragment}. Stop and remove the modified service before changing the pairing.`,
   );
 }
 
@@ -199,7 +199,23 @@ function systemdArguments(command: string): string[] {
 
 function runnerArguments(command: string, managed: boolean) {
   const args = systemdArguments(command);
-  if (!managed) {
+  if (managed) {
+    // The checksum detects edits, but does not authenticate the launcher.
+    // Even a marked unit must have the exact command shape we install.
+    const index = args.indexOf('worker');
+    if (
+      (index !== 1 && index !== 2) ||
+      args[index + 1] !== 'runner' ||
+      args[index + 2] !== 'start' ||
+      args[index + 3] !== '--config' ||
+      args[index + 5] !== '--manager-config' ||
+      !args
+        .slice(index + 7)
+        .every((arg) => /^--(?:repo|slots|labels)=/.test(arg))
+    ) {
+      refuseAmbiguousConfig();
+    }
+  } else {
     // Only a direct invocation has runner arguments we can interpret.
     // Arbitrary wrappers can select a pairing without naming it here.
     if (
@@ -263,6 +279,13 @@ export function assertRunnerPaths(
     config?.['logDir'],
     config?.['dockerSocket'] ?? '/var/run/docker.sock',
   ];
+  assertPrivatePaths(privatePaths, roots);
+}
+
+function assertPrivatePaths(
+  privatePaths: readonly unknown[],
+  roots: readonly string[],
+) {
   const canonicalRoots = roots.map(resolvePhysicalConfigPath);
   const lexicalRoots = roots.map((root) => path.resolve(root));
   if (
@@ -275,35 +298,61 @@ export function assertRunnerPaths(
     })
   ) {
     throw new Error(
-      'Keep runner configuration, state, logs and the Docker socket outside worker roots.',
+      'Keep runner code, configuration, state, logs and the Docker socket outside worker roots.',
     );
   }
+}
+
+export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
+  assertPrivatePaths(
+    [
+      runtime,
+      path.join(runtime, 'fleet.mjs'),
+      path.join(runtime, 'manager.mjs'),
+    ],
+    roots,
+  );
 }
 
 export function assertRunnerDisconnected(configPath: string) {
   return checkRunnerPairing(configPath);
 }
 
-// A user service can also be installed for all users. When the bus is
-// unavailable we cannot ask systemd which fragment it loaded.
-function offlineUserUnitPaths() {
+// The user manager may have a different HOME and XDG environment from the
+// calling shell. Inspect both sets of paths, including shared installations.
+function userUnitPaths() {
   const roots = [
-    ...(process.env['XDG_CONFIG_DIRS'] || '/etc/xdg').split(path.delimiter),
+    ...(process.env['XDG_CONFIG_DIRS'] ?? '').split(path.delimiter),
+    '/etc/xdg',
     '/etc',
     process.env['XDG_RUNTIME_DIR'],
     '/run',
-    process.env['XDG_DATA_HOME'] || path.join(os.homedir(), '.local/share'),
-    ...(process.env['XDG_DATA_DIRS'] || '/usr/local/share:/usr/share').split(
-      path.delimiter,
-    ),
+    process.env['XDG_DATA_HOME'],
+    ...(process.env['XDG_DATA_DIRS'] ?? '').split(path.delimiter),
+    '/usr/local/share',
+    '/usr/share',
     '/usr/local/lib',
     '/usr/lib',
   ];
-  return new Set(
-    roots
-      .filter((root): root is string => !!root && path.isAbsolute(root))
-      .map((root) => path.join(root, 'systemd', 'user', unit)),
-  );
+  for (const home of [os.homedir(), loginHome()]) {
+    if (home)
+      roots.push(path.join(home, '.config'), path.join(home, '.local/share'));
+  }
+  const files = new Set([unitPath()]);
+  for (const root of roots) {
+    if (root && path.isAbsolute(root))
+      files.add(path.join(root, 'systemd', 'user', unit));
+  }
+  return files;
+}
+
+// systemd also loads drop-ins for each dash-terminated prefix of the unit.
+function dropInNames() {
+  const names = [unit + '.d'];
+  for (const dash of unit.matchAll(/-/g)) {
+    names.push(unit.slice(0, dash.index + 1) + '.service.d');
+  }
+  return names;
 }
 
 export async function checkRunnerPairing(
@@ -311,50 +360,33 @@ export async function checkRunnerPairing(
   addedRoots?: readonly string[],
 ): Promise<void> {
   if (process.platform !== 'linux') return;
-  const files = new Set([unitPath()]);
-  // A different HOME can hide the unit installed under the login home.
-  if (!path.isAbsolute(process.env['XDG_CONFIG_HOME']?.trim() ?? '')) {
-    const home = loginHome();
-    if (home && home !== os.homedir()) files.add(unitPath(home));
-  }
+  const files = userUnitPaths();
   const inspected = new Set<string>();
-  let present = false;
   for (const file of files) {
-    if (await inspectUnit(file, configPath, addedRoots)) {
-      inspected.add(file);
-      present = true;
-    }
+    if (await inspectUnit(file, configPath, addedRoots)) inspected.add(file);
   }
   const manager = await serviceState().catch(() => undefined);
-  const offlineFiles = offlineUserUnitPaths();
-  if (!manager) {
-    for (const file of offlineFiles) {
-      if (
-        !files.has(file) &&
-        (await inspectUnit(file, configPath, addedRoots))
-      ) {
-        present = true;
-      }
-    }
+  if (manager?.['DropInPaths']) refuseDropIn();
+  if (
+    manager?.['LoadState'] === 'loaded' &&
+    !inspected.has(manager['FragmentPath'])
+  ) {
+    refuseAmbiguousConfig(manager['FragmentPath'] || unit);
   }
-  if (present) {
-    for (const file of new Set([...files, ...offlineFiles])) {
-      const local = await fs
-        .readdir(`${file}.d`)
+
+  // An override can supply the whole command even without a local fragment.
+  const names = dropInNames();
+  for (const file of files) {
+    for (const name of names) {
+      const entries = await fs
+        .readdir(path.join(path.dirname(file), name))
         .catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
           return [];
         });
-      if (local.some((name) => name.endsWith('.conf'))) refuseDropIn();
+      if (entries.some((entry) => entry.endsWith('.conf'))) refuseDropIn();
     }
   }
-  if (!manager) return;
-  if (
-    manager['LoadState'] === 'loaded' &&
-    !inspected.has(manager['FragmentPath'])
-  )
-    refuseAmbiguousConfig();
-  if (manager['DropInPaths']) refuseDropIn();
 }
 
 function refuseDropIn(): never {
@@ -391,14 +423,21 @@ async function inspectUnit(
     const args = runnerArguments(command, managed);
     if (!args) continue;
     const absolute = absoluteOption(args, '--config');
-    if (
-      absolute !== configPath &&
-      resolvePhysicalConfigPath(absolute) !== configPath
-    )
-      continue;
+    if (absolute !== configPath) {
+      try {
+        if (resolvePhysicalConfigPath(absolute) !== configPath) continue;
+      } catch (error) {
+        // A shared unit may reference another user's private directory.
+        // This user cannot start it with that path. Direct matches above
+        // remain protected even when the file is no longer accessible.
+        const { code } = error as NodeJS.ErrnoException;
+        if (code === 'EACCES' || code === 'EPERM') continue;
+        throw error;
+      }
+    }
     if (!addedRoots) {
       throw new Error(
-        'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
+        'Run "qwen worker runner disable" before disconnecting or changing this worker to an incompatible pairing. For a modified or linked unit, stop and remove it manually.',
       );
     }
     const managerPath = absoluteOption(args, '--manager-config');
@@ -411,6 +450,12 @@ async function inspectUnit(
       );
     }
     assertRunnerPaths(configPath, managerPath, config, addedRoots);
+    const entry = args[args.indexOf('worker') - 1];
+    if (entry && path.isAbsolute(entry)) {
+      assertPrivatePaths([entry], addedRoots);
+      const dir = path.dirname(resolvePhysicalConfigPath(entry));
+      assertRunnerRuntime(path.join(dir, 'ephemeral-runner'), addedRoots);
+    }
   }
 
   return true;

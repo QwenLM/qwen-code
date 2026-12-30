@@ -28,7 +28,7 @@ qwen worker runner disable
 
 CLI 在配对前、保存配对前、添加工作区根目录及通过 `worker start --root` 临时覆盖根目录时，都会检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。排空期间仍可查询状态。
 
-CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start --root` 也被禁止操作其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。用户总线离线时，CLI 也会检查标准的共享用户服务目录。
+CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start --root` 也被禁止操作其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务以及按短横线前缀匹配的覆盖目录。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 之前，先停止通过 `--root` 临时覆盖根目录的前台 Worker，已安装的服务只能检查持久化的根目录。
 
 修改管理器配置前先执行 `qwen worker runner disable`，改完后重新执行 `enable`，让 systemd 根据新的排空和关停时长生成停止超时设置。单独重启会沿用原有的超时时间。
 

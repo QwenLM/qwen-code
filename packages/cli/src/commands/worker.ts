@@ -20,6 +20,7 @@ import {
   assertPersonalWorkerShellTransportSecure,
   canonicalizeAllowedRoots,
   deletePersonalWorkerConfig,
+  isLoopbackHost,
   loadPersonalWorkerConfig,
   normalizeServerUrl,
   removePersonalWorkerRoots,
@@ -117,7 +118,14 @@ export async function connectPersonalWorker(
       'At least one allowed workspace root directory is required.',
     );
   }
-  await checkRunnerPairing(configPath, allowedRoots);
+  // A runner cannot restart with a shell-enabled or remote plaintext pairing.
+  const server = new URL(normalizedUrl);
+  const beforePairing =
+    options.allowShell ||
+    (server.protocol === 'http:' && !isLoopbackHost(server.hostname))
+      ? assertRunnerDisconnected
+      : checkRunnerPairing;
+  await beforePairing(configPath, allowedRoots);
   const clientVersion = await getCliVersion();
   const displayName = options.displayName?.trim() || os.hostname();
   assertPairingNotCancelled(options.signal);
@@ -264,7 +272,7 @@ export async function connectPersonalWorker(
     config,
     configPath,
     options.signal,
-    checkRunnerPairing,
+    beforePairing,
   );
   onLog(
     `Paired personal worker "${config.displayName}" (${config.nodeId}). Config saved to ${configPath}.`,

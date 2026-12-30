@@ -14,12 +14,14 @@ import {
   loadPersonalWorkerConfig,
   isLoopbackHost,
   resolvePersonalWorkerConfigPath,
+  resolveRawConfigPath,
   withPersonalWorkerLock,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
 import { resolveWorkerLauncher } from '../worker/personal-worker-service.js';
 import {
   assertRunnerPaths,
+  assertRunnerRuntime,
   manageRunnerService,
 } from '../worker/runner-service.js';
 
@@ -86,11 +88,12 @@ async function prepare(options: Options) {
   if (process.platform !== 'linux' || isCompiledBun()) {
     throw new Error('Runner management requires the Linux Node.js CLI.');
   }
-  const configPath = resolvePersonalWorkerConfigPath(options.config);
+  let configPath: string;
   let managerPath: string;
   let worker: PersonalWorkerConfig | null;
   let config: Record<string, unknown>;
   try {
+    configPath = resolvePersonalWorkerConfigPath(options.config);
     worker = await loadPersonalWorkerConfig(configPath);
     managerPath = await realpath(options.managerConfig);
     config = JSON.parse(await readFile(managerPath, 'utf8'));
@@ -125,6 +128,7 @@ async function prepare(options: Options) {
   }
 
   const runtime = runnerRuntimeDir(import.meta.url);
+  assertRunnerRuntime(runtime, worker.allowedRoots);
   const {
     validateManagerConfig,
   }: { validateManagerConfig: (config: Record<string, unknown>) => void } =
@@ -166,7 +170,7 @@ export function runnerCommand(
           runnerOptions,
           async (argv) => {
             const config = await realpath(
-              resolvePersonalWorkerConfigPath(argv.config),
+              resolveRawConfigPath(argv.config),
             ).catch((error: NodeJS.ErrnoException) => {
               throw new Error(
                 error.code === 'ENOENT' ? pairingRequired : unreadableConfig,

@@ -320,7 +320,7 @@ export function resolveWorkerLauncher(
     }
     if (TS_ENTRY_RE.test(rawCliEntry) || TS_ENTRY_RE.test(resolvedCli)) {
       throw new Error(
-        `Refusing to install background service from TypeScript dev entry "${resolvedCli}". Build and run the compiled "qwen" CLI before running "${installCommand}".`,
+        `Refusing to install background service from TypeScript dev entry "${resolvedCli}". Build and run the compiled "qwen" CLI before retrying "${installCommand}" with the same options.`,
       );
     }
   }
@@ -341,7 +341,7 @@ export function resolveWorkerLauncher(
       DEV_LAUNCHER_RE.test(canonicalLauncher)
     ) {
       throw new Error(
-        `Refusing to install background service using dev launcher "${canonicalLauncher}". Build and run an installed "qwen" CLI before running "${installCommand}".`,
+        `Refusing to install background service using dev launcher "${canonicalLauncher}". Build and run an installed "qwen" CLI before retrying "${installCommand}" with the same options.`,
       );
     }
     if (
@@ -360,7 +360,7 @@ export function resolveWorkerLauncher(
   }
   if (!rawCliEntry || BUNFS_RE.test(rawCliEntry)) {
     throw new Error(
-      `Cannot determine a runnable Qwen Code CLI entry point for background service installation. Run "${installCommand}" using an installed "qwen" CLI binary or set QWEN_CODE_CLI.`,
+      `Cannot determine a runnable Qwen Code CLI entry point for background service installation. Retry "${installCommand}" with the same options using an installed "qwen" CLI binary or set QWEN_CODE_CLI.`,
     );
   }
   const resolvedEntry = resolveCanonicalMaybe(rawCliEntry);
