@@ -1,0 +1,166 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
+import { createTerminalJump, TerminalResources } from './TerminalResources';
+
+vi.mock('../../session-catalog/session-catalog-store', () => ({
+  loadSessionCatalogOnce: vi.fn(),
+}));
+const cwd = '/project';
+const tab = {
+  kind: 'terminal' as const,
+  id: 'terminal:one',
+  title: 'Build',
+  workspaceCwd: cwd,
+};
+const catalog = {
+  client: {} as DaemonClient,
+  saved: vi.fn(() => [
+    { ...tab, id: 'terminal:two', title: 'Tests' },
+    { ...tab, workspaceCwd: '/other', title: 'Hidden' },
+    { ...tab, kind: 'files', title: 'Files' },
+  ]),
+  locate: vi.fn(),
+};
+const onClose = vi.fn();
+const onSelect = vi.fn();
+let root: Root;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  root = createRoot(document.createElement('div'));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+async function render(allowCatalog = true) {
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={{
+            cwd,
+            sessionId: 'current',
+            catalog: allowCatalog ? catalog : undefined,
+          }}
+          tabs={[
+            tab,
+            { ...tab, id: 'other', workspaceCwd: '/other', title: 'Foreign' },
+          ]}
+          onClose={onClose}
+          onSelect={onSelect}
+          dismiss={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  return document.querySelector('[role="dialog"]')!;
+}
+it('intersects active session visibility with exact workspace and only locates remote tabs', async () => {
+  const session = { workspaceCwd: cwd, sessionId: 'current' };
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [
+      session,
+      { ...session, sessionId: 'away', workspaceCwd: '/other' },
+      { ...session, sessionId: 'archive', isArchived: true },
+      { ...session, sessionId: 'channel', sourceType: 'channel' },
+      { ...session, sessionId: 'pending', scheduledTaskPending: true },
+      { ...session, sessionId: 'visible', displayName: 'Project B' },
+    ],
+  });
+  const dialog = await render();
+  expect(loadSessionCatalogOnce).toHaveBeenCalledWith(
+    catalog.client,
+    expect.objectContaining({
+      workspaceCwd: cwd,
+      routeKind: 'qualified',
+      options: expect.objectContaining({ archiveState: 'active' }),
+    }),
+    { fresh: true },
+  );
+  expect(catalog.saved.mock.calls).toEqual([['visible']]);
+  expect(dialog.textContent).toContain('Saved tabs shown: 2');
+  expect(dialog.textContent).toContain('Running count unknown');
+  expect(dialog.textContent).not.toMatch(/Foreign|Hidden|Files/);
+  expect(dialog.querySelectorAll('li button')).toHaveLength(3);
+  act(() =>
+    dialog
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+});
+it('keeps current tab actions available when the catalog fails', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockRejectedValueOnce(new Error('offline'));
+  const dialog = await render();
+  expect(dialog.textContent).toContain('Failed to load');
+  expect(catalog.saved).not.toHaveBeenCalled();
+  act(() =>
+    dialog
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Terminate and close: Build"]',
+      )!
+      .click(),
+  );
+  expect(onClose).toHaveBeenCalledWith(tab.id);
+});
+it('restores only the requested owner and tab once, ignoring superseded navigation', () => {
+  const jump = createTerminalJump();
+  const invocation = { current: 0 };
+  const load = vi.fn(async () => {
+    invocation.current++;
+  });
+  const key = `${cwd}\0other`;
+  const options = {
+    cwd,
+    sessionId: 'current',
+    client: catalog.client,
+    panels: { current: { [key]: { tabs: [tab] } } },
+    keyFor: (id: string, dir: string) => `${dir}\0${id}`,
+    load,
+    invocation,
+    report: vi.fn(),
+  };
+  expect(jump.scope({ ...options, enabled: false })).toBeUndefined();
+  const remote = jump.scope({ ...options, enabled: true })!.catalog!;
+  expect(remote.saved('other')).toEqual([tab]);
+  remote.locate('other', tab.id);
+  expect(load).toHaveBeenCalledWith('other', cwd);
+  expect(jump.take('wrong', [tab])).toBeUndefined();
+  expect(jump.take(key, [tab])).toBe(tab.id);
+  expect(jump.take(key, [tab])).toBeUndefined();
+  remote.locate('other', tab.id);
+  invocation.current++;
+  expect(jump.take(key, [tab])).toBeUndefined();
+  remote.locate('other', tab.id);
+  expect(jump.take(key, [{ ...tab, workspaceCwd: '/other' }])).toBeUndefined();
+  remote.locate('other', tab.id);
+  expect(jump.take(key, [{ ...tab, id: 'replacement' }])).toBeUndefined();
+});
+
+it('never queries sessions in current-only mode', async () => {
+  const dialog = await render(false);
+  expect(loadSessionCatalogOnce).not.toHaveBeenCalled();
+  act(() =>
+    dialog
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Current session · Build"]',
+      )!
+      .click(),
+  );
+  expect(onSelect).toHaveBeenCalledWith(tab.id);
+});

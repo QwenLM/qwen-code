@@ -120,7 +120,9 @@ vi.mock('../../i18n', () => {
       };
       return (locale === 'zh-CN' ? zh : en)[key] ?? en[key] ?? key;
     };
-  return { useI18n: () => ({ t: makeT(uiMock.locale) }) };
+  return {
+    useI18n: () => ({ t: makeT(uiMock.locale), language: uiMock.locale }),
+  };
 });
 
 import { Terminal } from '@xterm/xterm';
@@ -211,6 +213,41 @@ describe('TerminalPanel', () => {
   });
 
   const onUnavailable = vi.fn();
+  it.each([
+    [1013, '', 'may be starting'],
+    [
+      4001,
+      'PTY capacity limit reached (QWEN_PTY_ACTIVE_LIMIT, limit 3): full',
+      'Concurrent terminal limit reached',
+    ],
+    [4001, 'Failed to spawn shell', ''],
+  ] as const)(
+    'distinguishes capacity signals %s %s',
+    async (code, message, notice) => {
+      const manage = vi.fn();
+      act(() =>
+        root.render(
+          <TerminalPanel terminalId="terminal:one" onManage={manage} />,
+        ),
+      );
+      await act(async () => vi.dynamicImportSettled());
+      const ws = FakeWebSocket.instances[0]!;
+      act(() => {
+        ws.open();
+        if (message)
+          ws.message('\x00' + JSON.stringify({ type: 'error', message }));
+        ws.closeWith(code);
+      });
+      const alert = container.querySelector('[role="alert"]');
+      if (!notice) return expect(alert).toBeNull();
+      expect(alert?.textContent).toContain(notice);
+      act(() => alert?.querySelector('button')?.click());
+      expect(manage).toHaveBeenCalledOnce();
+      expect(ws.send).not.toHaveBeenCalledWith(
+        expect.stringContaining('release'),
+      );
+    },
+  );
 
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {

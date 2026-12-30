@@ -1,0 +1,245 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { useEffect, useState } from 'react';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  isWebShellSessionSource,
+  SESSION_LIST_PAGE_SIZE,
+} from '../../constants/sessions';
+import { useI18n } from '../../i18n';
+import { terminalResources } from '../../i18n/terminal-resources';
+import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
+import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../ui/dialog';
+import type { ArtifactPanelTab } from './ArtifactPanel';
+
+type Tab = { kind: string; id: string; title: string; workspaceCwd?: string };
+export interface TerminalScope {
+  cwd: string;
+  sessionId?: string;
+  catalog?: {
+    client: DaemonClient;
+    saved: (sessionId: string) => readonly Tab[];
+    locate: (sessionId: string, tabId: string) => void;
+  };
+}
+
+export function useTerminalManager(scope?: TerminalScope) {
+  const { language } = useI18n();
+  const [open, setOpen] = useState(false);
+  useEffect(
+    () => setOpen(false),
+    [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
+  );
+  const item = scope
+    ? {
+        key: 'manage-terminals',
+        label: terminalResources[language].manage,
+        onSelect: () => setOpen(true),
+      }
+    : undefined;
+  return { item, open, dismiss: () => setOpen(false) };
+}
+
+export function createTerminalJump() {
+  let pending:
+    | { key: string; id: string; cwd: string; current: () => boolean }
+    | undefined;
+  return {
+    scope({
+      enabled,
+      cwd,
+      sessionId,
+      client,
+      panels,
+      keyFor,
+      load,
+      invocation,
+      report,
+    }: {
+      enabled: boolean;
+      cwd?: string;
+      sessionId?: string;
+      client?: DaemonClient;
+      panels: { current: Record<string, { tabs: readonly Tab[] }> };
+      keyFor: (id: string, cwd: string) => string | undefined;
+      load: (id: string, cwd: string) => Promise<void>;
+      invocation: { current: number };
+      report: (error: unknown, message: string) => void;
+    }): TerminalScope | undefined {
+      if (!enabled || !cwd) return;
+      if (!client) return { cwd, sessionId };
+      return {
+        cwd,
+        sessionId,
+        catalog: {
+          client,
+          saved: (id) => panels.current[keyFor(id, cwd)!]?.tabs ?? [],
+          locate: (owner, id) => {
+            const request = load(owner, cwd);
+            const generation = invocation.current;
+            const jump = {
+              key: keyFor(owner, cwd)!,
+              id,
+              cwd,
+              current: () => generation === invocation.current,
+            };
+            pending = jump;
+            void request.catch((error: unknown) => {
+              if (pending !== jump) return;
+              pending = undefined;
+              if (jump.current())
+                report(error, 'Failed to open terminal session');
+            });
+          },
+        },
+      };
+    },
+    take(key: string, tabs: ArtifactPanelTab[]) {
+      const jump = pending;
+      if (!jump || jump.key !== key) return;
+      pending = undefined;
+      if (!jump.current()) return;
+      return tabs.find(
+        (tab) =>
+          tab.kind === 'terminal' &&
+          tab.workspaceCwd === jump.cwd &&
+          tab.id === jump.id,
+      )?.id;
+    },
+  };
+}
+
+export function TerminalResources({
+  scope,
+  tabs,
+  onSelect,
+  onClose,
+  dismiss,
+}: {
+  scope: TerminalScope;
+  tabs: readonly ArtifactPanelTab[];
+  onSelect: (id: string) => void;
+  onClose: (id: string) => void;
+  dismiss: () => void;
+}) {
+  const { t, language } = useI18n();
+  const m = terminalResources[language];
+  const { cwd, sessionId, catalog } = scope;
+  const client = catalog?.client;
+  const [sessions, setSessions] = useState<DaemonSessionSummary[] | 'failed'>();
+  useEffect(() => {
+    if (!client) return;
+    let cancelled = false;
+    void loadSessionCatalogOnce(
+      client,
+      {
+        routeKind: 'qualified',
+        workspaceCwd: cwd,
+        options: { archiveState: 'active', pageSize: SESSION_LIST_PAGE_SIZE },
+      },
+      { fresh: true },
+    ).then(
+      (page) => {
+        if (!cancelled) setSessions(page.sessions);
+      },
+      () => {
+        if (!cancelled) setSessions('failed');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, cwd]);
+
+  const matches = (tab: Tab) =>
+    tab.kind === 'terminal' && tab.workspaceCwd === cwd;
+  const rows: { tab: Tab; owner: string; target?: string }[] = [];
+  for (const tab of tabs) {
+    if (tab.kind === 'terminal' && matches(tab))
+      rows.push({ tab, owner: m.current });
+  }
+  if (catalog && Array.isArray(sessions)) {
+    for (const session of sessions) {
+      if (
+        !session.sessionId ||
+        session.sessionId === sessionId ||
+        session.workspaceCwd !== cwd ||
+        session.isArchived ||
+        session.scheduledTaskPending ||
+        !isWebShellSessionSource(session.sourceType)
+      )
+        continue;
+      for (const tab of catalog.saved(session.sessionId)) {
+        if (matches(tab))
+          rows.push({
+            tab,
+            owner: session.displayName || session.sessionId,
+            target: session.sessionId,
+          });
+      }
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) dismiss();
+      }}
+    >
+      <DialogContent className="grid-cols-1 sm:max-w-lg">
+        <DialogTitle className="pe-8">{m.manage}</DialogTitle>
+        <DialogDescription>{m.note}</DialogDescription>
+        <div role="status" className="tabular-nums">
+          {m.saved}: {rows.length} {client && !sessions && t('common.loading')}
+          {sessions === 'failed' && t('common.failedToLoad')}
+        </div>
+        <ul className="divide-y">
+          {rows.map(({ tab, owner, target }) => (
+            <li
+              key={`${target}:${tab.id}`}
+              className="flex flex-wrap items-center gap-2 py-2"
+            >
+              <div className="min-w-0 flex-[1_1_9rem] [overflow-wrap:anywhere]">
+                <div className="text-xs text-muted-foreground">{owner}</div>
+                <bdi>{tab.title}</bdi>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
+                  onClick={() => {
+                    dismiss();
+                    if (target) catalog?.locate(target, tab.id);
+                    else onSelect(tab.id);
+                  }}
+                >
+                  {t('common.open')}
+                </Button>
+                {!target && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
+                    onClick={() => onClose(tab.id)}
+                  >
+                    {t('terminal.tabs.close')}
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
+}

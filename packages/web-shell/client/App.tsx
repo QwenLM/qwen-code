@@ -621,6 +621,7 @@ import {
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
 import { useTerminalTabs } from './components/artifacts/terminal-tabs';
+import { createTerminalJump } from './components/artifacts/TerminalResources';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -6182,6 +6183,7 @@ export function App({
     new Map<string, ArtifactPanelSessionState>(),
   );
   const artifactPanelSessionIdRef = useRef(panelStateKey);
+  const [terminalJump] = useState(createTerminalJump);
   // Set when a session materialized out of the empty new-task state and
   // adopted the panel as-is; cleared on the next real session switch.
   const artifactPanelAdoptedSessionRef = useRef<string | undefined>(undefined);
@@ -6256,6 +6258,10 @@ export function App({
     workspaceContextActive &&
     rightPanelItems.includes('terminal') &&
     connection.capabilities?.features.includes('web_terminal') === true;
+  const terminalWorkspace =
+    webTerminalAvailable &&
+    !managedMode &&
+    visibleWorkspaces.some((w) => w.trusted && w.cwd === panelWorkspaceCwd);
   useEffect(() => {
     if (workspaceContextActive) return;
     const terminalIds = artifactPanelTabs
@@ -8929,10 +8935,11 @@ export function App({
       });
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
-      const activeTabId = mergedTabs.some(
-        (tab) => tab.id === activeArtifactPanelTabIdRef.current,
-      )
-        ? activeArtifactPanelTabIdRef.current
+      const requested =
+        terminalWorkspace && terminalJump.take(nextSessionId, mergedTabs);
+      const preferred = requested || activeArtifactPanelTabIdRef.current;
+      const activeTabId = mergedTabs.some((tab) => tab.id === preferred)
+        ? preferred
         : mergedTabs.some((tab) => tab.id === desiredActiveTabId)
           ? desiredActiveTabId
           : (mergedTabs[0]?.id ?? null);
@@ -8951,7 +8958,7 @@ export function App({
         resetEmptyArtifactPanel();
       } else {
         setSuppressArtifactDockOpenAnimation(restoredOpen);
-        setArtifactPanelOpen(artifactPanelOpenRef.current);
+        setArtifactPanelOpen(!!requested || artifactPanelOpenRef.current);
         setActiveArtifactPanelTabId(activeTabId);
       }
       if (previousSessionId !== nextSessionId) {
@@ -9000,6 +9007,8 @@ export function App({
     rightPanelItems,
     sessionAgentTraceSupported,
     sessionActions,
+    terminalJump,
+    terminalWorkspace,
     trajectoryAvailable,
     webTerminalAvailable,
     filesAvailable,
@@ -28433,6 +28442,24 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    terminalScope: terminalJump.scope({
+      enabled:
+        terminalWorkspace &&
+        connected &&
+        !sidebarSwitchingSessionId &&
+        !showMissingSessionState &&
+        !artifactPanelRestoring &&
+        artifactPanelRestoredSessionKeyRef.current === panelStateKey,
+      cwd: panelWorkspaceCwd,
+      sessionId: connection.sessionId,
+      client:
+        sidebarOptions.enabled && chatActive ? workspace.client : undefined,
+      panels: artifactPanelPersistedStatesRef,
+      keyFor: getLogicalSessionKey,
+      load: loadSidebarSession,
+      invocation: sessionOpenInvocationRef,
+      report: reportError,
+    }),
     terminalBridge: terminalAi.panel,
     terminalLinks:
       webTerminalAvailable &&
