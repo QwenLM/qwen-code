@@ -1280,6 +1280,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。`,
   'approval.option.allowOnce': '是，允許一次',
   'approval.option.allowOnceAndSwitchToDefault': '允許一次並切換到預設模式',
   'approval.option.restorePrevious': '是，恢復之前的模式',

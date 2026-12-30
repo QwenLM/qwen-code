@@ -36,6 +36,8 @@ export default {
     'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную.',
   'Media upload failed. No video generation request was sent.':
     'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
   'Video submission timed out.':

@@ -599,17 +599,32 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
       command: 'catalog --poll 12',
       cwd: PROJECT,
     };
-    const needsReview = () =>
+    const needsReview = (command = poll.command, explicitAllow = true) =>
       shouldRequireAutoModeReviewForAllow(
         noOptIn,
-        poll,
+        { ...poll, command },
         ToolNames.SHELL,
         config,
-        true,
+        explicitAllow,
       );
     config.isTrustedFolder = () => false;
     expect(await needsReview()).toBe(true);
     config.isTrustedFolder = () => true;
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    expect(await needsReview()).toBe(true);
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO;
+    expect(await needsReview()).toBe(false);
+    expect(await needsReview('catalog table get orders')).toBe(false);
+    expect(await needsReview(poll.command, false)).toBe(true);
+    pm.addSessionAllowRule('Bash(touch list)');
+    for (const command of [
+      'touch list',
+      'catalog --poll 12 > out',
+      'catalog delete orders',
+    ]) {
+      expect(await needsReview(command)).toBe(true);
+    }
+    config.getApprovalMode = () => ApprovalMode.AUTO;
     pm.clearSessionAllowRules();
     expect(await needsReview()).toBe(true);
   });
@@ -958,9 +973,11 @@ describe('evaluateAutoMode', () => {
     expect(await run('npm test')).toBe('classifier');
   });
 
-  it('keeps the previous limits when Plan delegates a shell decision to Auto', async () => {
+  it('keeps external access gated when Plan overrides a previous Auto mode', async () => {
     const config = makeConfig([PROJECT]);
     config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPrePlanMode = () => ApprovalMode.AUTO;
+    config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
     expect(
       await evaluate(
         { toolName: ToolNames.SHELL, command: 'cat report.csv', cwd: '/other' },
@@ -977,6 +994,60 @@ describe('evaluateAutoMode', () => {
         config,
       }),
     ).toMatchObject({ reason: 'external_write' });
+  });
+
+  it('uses Auto for ordinary external reads in Plan without granting writes', async () => {
+    const config = makeConfig([PROJECT]);
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO;
+    const read = onFile(ToolNames.READ_FILE, '/other/report.csv');
+    expect((await evaluate(read, { config })).via).toBe('fast-path:non-shell');
+    expect(await evaluate(read, { config, pmForcedAsk: true })).toMatchObject({
+      reason: 'ask_rule',
+    });
+    expect(
+      await evaluate(onFile(ToolNames.GREP, '/other/.ssh'), { config }),
+    ).toMatchObject({ reason: 'external_read' });
+    expect(
+      await evaluate(onFile(ToolNames.WRITE_FILE, '/tmp/report.csv'), {
+        config,
+      }),
+    ).toMatchObject({ reason: 'external_write' });
+    config.getFileSystemService = vi.fn().mockReturnValue({ textFileIo: {} });
+    expect(await evaluate(read, { config })).toMatchObject({
+      reason: 'external_read',
+    });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('inherits Auto shell reads in Plan but not sandboxed tasks or Monitor grants', async () => {
+    const config = makeConfig([PROJECT]);
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPrePlanMode = () => ApprovalMode.AUTO;
+    const ctx = {
+      toolName: ToolNames.SHELL,
+      command: 'cat report.csv',
+      cwd: '/other',
+    };
+    expect((await evaluate(ctx, { config })).via).toBe('fast-path:shell');
+    expect(await evaluate(ctx, { config, pmForcedAsk: true })).toMatchObject({
+      reason: 'ask_rule',
+    });
+    expect(
+      await evaluate({ ...ctx, toolName: ToolNames.MONITOR }, { config }),
+    ).toMatchObject({ reason: 'external_directory' });
+    expect(
+      await evaluate({ ...ctx, command: 'cat report.csv > out' }, { config }),
+    ).toMatchObject({ reason: 'external_directory' });
+    Object.assign(config, {
+      getShellExecutionSandbox: () => ({
+        network: 'closed',
+        workspace: PROJECT,
+        enforcement: 'full',
+      }),
+    });
+    const script = { ...ctx, command: 'python3 report.py', cwd: PROJECT };
+    expect((await evaluate(script, { config })).via).toBe('classifier');
   });
 
   it('reviews an unresolved Monitor call', async () => {
