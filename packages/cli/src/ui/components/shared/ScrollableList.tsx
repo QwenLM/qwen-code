@@ -226,6 +226,19 @@ function ScrollableList<T>(
         cancelPendingScroll();
       }
       if (event.name === 'scroll-up' || event.name === 'scroll-down') {
+        const rect = virtualizedListRef.current.getViewportRect();
+        if (rect && rect.height > 0 && rect.width > 0) {
+          const row0 = event.row - 1;
+          const col0 = event.col - 1;
+          if (
+            row0 < rect.y ||
+            row0 >= rect.y + rect.height ||
+            col0 < rect.x ||
+            col0 >= rect.x + rect.width
+          ) {
+            return;
+          }
+        }
         const delta = event.name === 'scroll-up' ? -1 : 1;
         if (pendingWheelDelta.current * delta < 0) {
           cancelPendingScroll();

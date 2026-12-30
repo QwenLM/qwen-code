@@ -2274,6 +2274,27 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       completion,
     ],
   );
+  const handleSuggestionWheel = useCallback(
+    (direction: 'up' | 'down') => {
+      const target = commandSearchActive
+        ? commandSearchCompletion
+        : reverseSearchActive
+          ? reverseSearchCompletion
+          : completion;
+      if (direction === 'up') {
+        target.navigateUp();
+      } else {
+        target.navigateDown();
+      }
+    },
+    [
+      commandSearchActive,
+      reverseSearchActive,
+      commandSearchCompletion,
+      reverseSearchCompletion,
+      completion,
+    ],
+  );
   const handleSuggestionSelect = useCallback(
     (index: number) => {
       if (commandSearchActive || reverseSearchActive) {
@@ -2540,6 +2561,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             onSelectIndex={
               suggestionsFromExport ? undefined : handleSuggestionSelect
             }
+            onWheel={suggestionsFromExport ? undefined : handleSuggestionWheel}
             onSelectCategory={
               suggestionsFromExport ||
               commandSearchActive ||

@@ -35,6 +35,8 @@ interface SuggestionsDisplayProps {
   onHoverIndex?: (index: number) => void;
   /** Accept a suggestion on click (mouse). */
   onSelectIndex?: (index: number) => void;
+  /** Scroll suggestions on mouse wheel inside the dropdown. */
+  onWheel?: (direction: 'up' | 'down') => void;
   /** Whether mouse interactions are enabled (alternate-screen mode + setting). */
   mouseEnabled?: boolean;
   /**
@@ -89,6 +91,7 @@ export function SuggestionsDisplay({
   expandedIndex,
   onHoverIndex,
   onSelectIndex,
+  onWheel,
   mouseEnabled,
   activeCategory = 'all',
   availableCategories,
@@ -169,6 +172,7 @@ export function SuggestionsDisplay({
           scrollOffset={startIndex}
           onHoverIndex={onHoverIndex}
           onSelectIndex={onSelectIndex}
+          onWheel={onWheel}
         />
       )}
       {mouseEnabled &&

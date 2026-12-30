@@ -2350,7 +2350,34 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       </box>
       {!props.screenReader && <text fg={borderColor}>{bottomBorderLine}</text>}
       {showDropdown && (
-        <box flexDirection="column" marginLeft={2} marginRight={2}>
+        <box
+          flexDirection="column"
+          marginLeft={2}
+          marginRight={2}
+          onMouseScroll={(event) => {
+            const direction = event.scroll?.direction;
+            if (direction !== 'up' && direction !== 'down') return;
+            event.stopPropagation?.();
+            if (searchActiveRef.current) {
+              if (direction === 'up') search.navigateUp();
+              else search.navigateDown();
+              return;
+            }
+            if (suggestions.length <= 1) return;
+            suggestionNavigatedRef.current = true;
+            const prev = activeIndexRef.current;
+            const last = suggestions.length - 1;
+            const next =
+              direction === 'up'
+                ? prev <= 0
+                  ? last
+                  : prev - 1
+                : prev >= last
+                  ? 0
+                  : prev + 1;
+            setActiveIndex(next);
+          }}
+        >
           {loadingSuggestions && <text fg={C.dim}>Loading suggestions...</text>}
           {categoryTabs.length > 2 && (
             <box flexDirection="row" marginBottom={1}>
