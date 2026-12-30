@@ -287,7 +287,8 @@ actually consumed.
 Every new UserQuery resets turn-local duplicate claims and exhausted refs. A
 ToolResult continuation does not. If a file disappears after the snapshot,
 fetch returns it in `missingRefs` with a warning rather than silently omitting
-it.
+it, and search names the hit it could not read in a warning and returns the
+rest.
 
 ## Body Residency And Compression
 
