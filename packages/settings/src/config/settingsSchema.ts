@@ -56,6 +56,7 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
+  SERVE_GITHUB_PR_TASKS_SETTINGS,
   SERVE_RESTART_RECOVERY_SETTING,
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
@@ -486,6 +487,18 @@ const SETTINGS_SCHEMA = {
       },
       sessionPrWatch: SERVE_SESSION_PR_WATCH_SETTINGS,
       cleanup: SERVE_CLEANUP_SETTINGS,
+      eventInbox: {
+        type: 'object',
+        label: 'Event Inbox',
+        category: 'Advanced',
+        requiresRestart: true,
+        default: {},
+        description: 'Persistent Event Inbox automation settings.',
+        showInDialog: false,
+        properties: {
+          githubPrTasks: SERVE_GITHUB_PR_TASKS_SETTINGS,
+        },
+      },
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
@@ -5864,6 +5877,10 @@ const SETTINGS_SCHEMA = {
 } as const satisfies SettingsSchema;
 
 export type SettingsSchemaType = typeof SETTINGS_SCHEMA;
+export type {
+  GitHubPrTaskAction,
+  GitHubPrTasksSettings,
+} from './serve-settings.js';
 
 export function getSettingsSchema(): SettingsSchemaType {
   // Inject dynamic language options

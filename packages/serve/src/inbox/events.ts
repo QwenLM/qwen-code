@@ -13,6 +13,72 @@ import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-i
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
+export const GITHUB_PR_EVENT_KINDS = [
+  'pr_push',
+  'pr_closed',
+  'pr_reopened',
+] as const;
+export type GitHubPrEventKind = (typeof GITHUB_PR_EVENT_KINDS)[number];
+export const GITHUB_PR_TASK_ACTIONS = ['review', 'verify-pr'] as const;
+export type GitHubPrTaskAction = (typeof GITHUB_PR_TASK_ACTIONS)[number];
+
+const identifier = z.string().regex(/^[\w.-]{1,160}$/);
+const repositoryName = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .transform((name) => name.replace(/^https?:\/\//, '').replace(/\/+$/, ''))
+  .pipe(
+    z
+      .string()
+      .regex(
+        /^[^/\s#?:]+\/[^/\s#?:]+\/[^/\s#?:]+$/,
+        'GitHub PR repository must be host/owner/repo',
+      ),
+  );
+const githubPrPayload = z.object({
+  deliveryId: z.string().trim().min(1),
+  repository: repositoryName,
+  prNumber: z.int().positive(),
+  headSha: z.string().trim().min(1).toLowerCase(),
+  workspaceId: z.string().trim().pipe(identifier),
+  action: z.enum(GITHUB_PR_TASK_ACTIONS, {
+    error: 'Unsupported GitHub PR task action',
+  }),
+});
+export type GitHubPrEventPayload = z.infer<typeof githubPrPayload>;
+export interface GitHubPrTask {
+  kind: GitHubPrEventKind;
+  payload: GitHubPrEventPayload;
+  taskKey: string;
+}
+
+export function githubPrTaskKey(
+  repository: string,
+  prNumber: number,
+  action: GitHubPrTaskAction,
+): string {
+  return `${repositoryName.parse(repository)}#${prNumber}:${action}`;
+}
+
+export function normalizeGitHubPrTask(
+  input: GitHubPrEventPayload & { kind: GitHubPrEventKind },
+): GitHubPrTask {
+  const kind = z
+    .enum(GITHUB_PR_EVENT_KINDS, { error: 'Unsupported GitHub PR event kind' })
+    .parse(input.kind);
+  const payload = githubPrPayload.parse(input);
+  return {
+    kind,
+    payload,
+    taskKey: githubPrTaskKey(
+      payload.repository,
+      payload.prNumber,
+      payload.action,
+    ),
+  };
+}
+
 export interface InboxEvent {
   eventNumber?: number;
   id: string;
@@ -22,9 +88,14 @@ export interface InboxEvent {
   sessionId?: string;
   summary: string;
   occurredAt: number;
+  payload?: GitHubPrEventPayload;
+  taskKey?: string;
 }
 
 const labels = {
+  pr_push: 'Pull request updated',
+  pr_closed: 'Pull request closed',
+  pr_reopened: 'Pull request reopened',
   permission_requested: 'Permission required',
   question_asked: 'User answer required',
   turn_errored: 'Turn failed',
@@ -35,10 +106,12 @@ const labels = {
   pr_ready_to_merge: 'Pull request ready to merge',
   pr_merged_cleanup: 'Pull request merged',
   daemon_issue: 'Daemon health issue',
-} satisfies Record<(typeof INBOX_AGENT_EVENT_KINDS)[number], string>;
+} satisfies Record<
+  (typeof INBOX_AGENT_EVENT_KINDS)[number] | GitHubPrEventKind,
+  string
+>;
 
 type Kind = keyof typeof labels;
-const identifier = z.string().regex(/^[\w.-]{1,160}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const record = z
   .object({
@@ -56,12 +129,17 @@ const record = z
     pr: z.int().positive().optional(),
     repository: z.string().optional(),
     headSha: z.string().optional(),
+    payload: githubPrPayload.optional(),
   })
-  .refine((r) =>
-    r.kind === 'daemon_issue'
+  .refine((r) => {
+    if (GITHUB_PR_EVENT_KINDS.some((kind) => kind === r.kind)) {
+      return !!r.payload && r.payload.workspaceId === r.workspaceId && !r.issue;
+    }
+    if (r.payload) return false;
+    return r.kind === 'daemon_issue'
       ? !!r.issue && !r.workspaceId && !r.sessionId
-      : !!r.workspaceId && !!r.sessionId && !r.issue,
-  );
+      : !!r.workspaceId && !!r.sessionId && !r.issue;
+  });
 const numbered = record.safeExtend({ eventNumber: z.int().positive() });
 type Row = z.infer<typeof numbered>;
 const limit = 1000;
@@ -92,6 +170,14 @@ function project(row: Row, published: number): InboxEvent {
     sessionId,
     occurredAt,
     ...(eventNumber <= published ? { eventNumber } : {}),
+    ...(row.payload && {
+      payload: { ...row.payload },
+      taskKey: githubPrTaskKey(
+        row.payload.repository,
+        row.payload.prNumber,
+        row.payload.action,
+      ),
+    }),
     summary: labels[kind] + (issue ? `: ${issue}` : pr ? ` #${pr}` : ''),
   };
 }
