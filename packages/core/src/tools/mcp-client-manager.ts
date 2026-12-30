@@ -5,7 +5,7 @@
  */
 
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { isSdkMcpServerConfig } from '../config/config.js';
+import { isSdkMcpServerConfig } from '../config/mcp-server-config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,
@@ -40,16 +40,12 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import type { EventEmitter } from 'node:events';
 import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
-// `connectionIdOf` for
-// the discoverAllMcpToolsViaPool diff. Static import from a leaf module
-// is safe even though mcp-pool-key.ts imports `mcpTransportOf` from
-// here — that import is a value-level back-edge that ES module hoisting
-// resolves before either side's top-level code runs. The other pool
-// modules (mcp-transport-pool.ts, mcp-pool-entry.ts) intentionally use
-// `import('...')` types to avoid pulling in their RUNTIME code, but
-// mcp-pool-key.ts is pure utility (hash + string concat) with no
-// runtime side effects, so a static value import is fine.
-import { connectionIdOf } from './mcp-pool-key.js';
+import {
+  connectionIdOf,
+  mcpTransportOf,
+  type McpTransportKind,
+} from './mcp-pool-key.js';
+export { mcpTransportOf, type McpTransportKind };
 import type { ConnectionId } from './mcp-pool-events.js';
 import { McpPoolBindings, type McpBindOutcome } from './mcp-pool-bindings.js';
 import {
@@ -211,15 +207,6 @@ export type McpBudgetEvent =
       mode: 'enforce';
     };
 
-/** Transport family per `MCPServerConfig`. `unknown` covers misconfigured entries. */
-export type McpTransportKind =
-  | 'stdio'
-  | 'sse'
-  | 'http'
-  | 'websocket'
-  | 'sdk'
-  | 'unknown';
-
 /**
  * Snapshot of the manager's live + reserved MCP state. The daemon's
  * read-only `GET /workspace/mcp` route fans this out via the ACP
@@ -271,35 +258,6 @@ export class BudgetExhaustedError extends Error {
     this.budget = budget;
     this.reservedCount = reservedCount;
   }
-}
-
-/**
- * Map an `MCPServerConfig` to its transport family. Aligned with the
- * detection order in `mcp-client.ts:createTransport` (sdk → httpUrl
- * → url → command) with ONE forward-looking exception: `tcp` is
- * mapped here to `websocket` matching the field's declared intent on
- * `MCPServerConfig`, but `createTransport` does NOT yet construct a
- * websocket transport. A config carrying both `tcp` and `command`
- * is labeled `websocket` in the accounting snapshot while the real
- * connection fires through the `command` path as `stdio`. The
- * `subprocessCount = stdio + websocket` arithmetic is therefore
- * accurate-by-vacancy today (no real websocket subprocesses exist
- * yet) and will need revisiting if a websocket transport ships.
- * This is a future core decision: (a) implement WS in
- * createTransport vs (b) drop `tcp` from `MCPServerConfig` + both
- * mappers.
- *
- * `sdk` is checked first because `SDK_MCP_SERVER_FIELDS` may coexist
- * with a placeholder `command` — without the sdk-first order, an
- * in-process SDK server would mis-report as `stdio`.
- */
-export function mcpTransportOf(config: MCPServerConfig): McpTransportKind {
-  if (isSdkMcpServerConfig(config)) return 'sdk';
-  if (typeof config.httpUrl === 'string') return 'http';
-  if (typeof config.url === 'string') return 'sse';
-  if (typeof config.tcp === 'string') return 'websocket';
-  if (typeof config.command === 'string') return 'stdio';
-  return 'unknown';
 }
 
 /**

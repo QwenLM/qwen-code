@@ -353,6 +353,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  'managed.result.catalog.itemId': 'معرّف العنصر',
+  'managed.result.catalog.turnId': 'معرّف الدور',
+  'managed.result.catalog.reasonCode': 'رمز السبب',
+  'managed.result.catalog.stdoutArtifact': 'أثر stdout موجود',
+  'managed.result.catalog.noStdoutArtifact': 'لا يوجد أثر stdout',
   // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
   // the `workflow.deliverables.title` term to keep the two headings apart.
   'managed.deliverables.groupDeliverables': (v) =>
@@ -707,7 +712,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitWorktrees.unavailable': 'Git غير متوفر لمساحة العمل هذه',
   'gitWorktrees.empty': 'لا توجد أشجار عمل',
   'gitWorktrees.noMatches': 'لا توجد أشجار عمل مطابقة',
-  'gitWorktrees.filter': 'تصفية حسب المسار أو الفرع',
   'gitWorktrees.newSession': 'جلسة شجرة عمل جديدة…',
   'gitWorktrees.main': 'رئيسي',
   'gitWorktrees.current': 'مساحة العمل هذه',
@@ -3161,6 +3165,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.insertTip': 'إدراج في الدور الحالي',
   'queue.insertCommandDisabled': 'لا يمكن إدراج الأوامر في منتصف الدور',
   'queue.sendNow': 'إرسال الآن',
+  'queue.sendingNow': 'جارٍ الإرسال...',
+  'queue.sendNowPending':
+    'تم طلب الإرسال الآن — بانتظار أن تصبح الخطوة الحالية جاهزة للاستلام.',
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
@@ -3284,11 +3291,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -4005,14 +4012,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
-  'reasoning.effort': 'الجهد',
-  'reasoning.effort.none': 'إيقاف',
-  'reasoning.effort.default': 'تشغيل',
-  'reasoning.effort.low': 'منخفض',
-  'reasoning.effort.medium': 'متوسط',
-  'reasoning.effort.high': 'مرتفع',
-  'reasoning.effort.xhigh': 'فائق الارتفاع',
-  'reasoning.effort.max': 'الأقصى',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -4838,6 +4837,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.section.access': 'التحكم في الوصول',
   'channels.editor.section.access.description':
     'هيّئ وصول الرسائل المباشرة والمجموعات على حدة.',
+  'channels.editor.draftPreview': 'معاينة المسودة',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'يتعارض مع المهام المسماة',
   'channels.editor.section.advanced': 'إعدادات متقدمة',
   'channels.editor.section.advanced.description':
     'ضبط نادر التغيير لسلوك الاتصال والتوجيه والجلسات.',
@@ -5296,6 +5298,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تخزّن هذه القناة مدخل مجموعة ليس كائنًا: ${v?.['repositories'] ?? ''}. ترفض الخدمة الخلفية كل حفظ أثناء وجوده، ولا يحتوي النموذج على صف له. أصلح ذلك المدخل أو أزله في settings.json، ثم أعد تحميل القناة.`,
   'channels.editor.validation.invalidOption':
     'أزل القيم غير الموجودة في القائمة المسموح بها.',
+  'channels.editor.validation.requiresUserScope':
+    'اختر «حسب المستخدم» لعزل المحادثات أو عطّل «المهام المسماة».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'فعّل «التسليم إلى الجلسات المرتبطة بـ PR» أو أزل قوالب الإجراءات.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'فعّل "التسليم إلى الجلسات المرتبطة بـ PR" لتطلّب مراقبة نشطة.',
   'channels.editor.validation.repoFilterRequired':
@@ -5477,6 +5483,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.emptyDescription':
     'تظهر الأحداث فور استطلاع القناة أو تلقيها رسالة أو نشرها ردًا.',
   'channelEvents.errorTitle': 'تعذر تحميل أحداث القنوات',
+  'channelEvents.channelsErrorTitle': 'تعذر تحميل قائمة القنوات',
   'channelEvents.unavailable':
     'تتطلب أحداث القنوات إدارة القنوات في مساحة العمل هذه.',
   'channelEvents.truncated': 'الأحداث الأقدم غير معروضة.',
@@ -5631,6 +5638,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.interrupted': 'تمت المقاطعة',
   'restartRecovery.dismiss': 'تجاهل',
   'restartRecovery.circuitBroken':
     'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',

@@ -219,7 +219,12 @@ final class RuntimeExecutionCancellation {
                                     return latest == null ? requested : latest;
                                 });
                     }),
-                    harnessSessionId, runtimeSessionId, executionId);
+                    harnessSessionId, runtimeSessionId, executionId)
+                    .whenComplete((record, error) -> {
+                        if (error != null || record.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            bindingRegistry.workerFailed(stored.getBindingId());
+                        }
+                    });
         }));
     }
 
@@ -351,7 +356,7 @@ final class RuntimeExecutionCancellation {
             result = durable;
         }
         try {
-            executionState.settleExecution(requested, result);
+            RuntimeBrokerSupport.settleDispatch(executionState, requested, result);
         } catch (IllegalArgumentException exception) {
             throw unavailable("runtime_execution_cancel_failed",
                     "Runtime cancellation returned an invalid result",

@@ -162,9 +162,10 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
-  >,
+  > & { truncatedIds?: readonly string[] },
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
@@ -181,8 +182,12 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
-    ...optionalField('toolUseId', entry.toolUseId),
+    ...optionalField(
+      'toolUseId',
+      entry.truncatedIds?.includes('toolUseId') ? undefined : entry.toolUseId,
+    ),
   };
 }
 

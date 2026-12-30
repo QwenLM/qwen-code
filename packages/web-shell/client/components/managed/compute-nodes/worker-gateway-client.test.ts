@@ -370,6 +370,38 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
+  it('rejects malformed runner toggle responses', async () => {
+    const request = vi.fn(async () => jsonResponse({ enabled: 'true' }));
+    const client = createWorkerGatewayClient({ request });
+    await expect(
+      client.setRunnerEnabled('node-1', { enabled: true, revision: 'r1' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+    expect(request).toHaveBeenCalledWith(
+      '/v1/personal-workers/nodes/node-1/runner',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true, revision: 'r1' }),
+      }),
+    );
+  });
+
+  it('treats a node list containing malformed entries as unsupported', async () => {
+    const fetchMalformed = vi.fn(async () =>
+      jsonResponse({ nodes: [makeNode(), { nodeId: 123 }, null] }),
+    );
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMalformed,
+    });
+    await expect(client.listNodes()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),
@@ -432,9 +464,28 @@ describe('worker-gateway-client', () => {
     );
   });
 
+  it.each([
+    ['runner_changed', 'Refresh nodes', '刷新节点'],
+    ['runner_pool_unavailable', 'new pool ID', '新池 ID'],
+    ['worker_revoked', 'revoked', '已被撤销'],
+    ['worker_gateway_timeout', 'timed out', '超时'],
+    ['worker_gateway_request_failed', 'complete the request', '未能完成请求'],
+  ])('explains %s even when Serve replaces the message', (code, en, zh) => {
+    const error = new WorkerGatewayClientError(409, code, 'Request failed');
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_EN),
+    ).toContain(en);
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_ZH),
+    ).toContain(zh);
+  });
+
   it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(COMPUTE_NODES_MESSAGES_ZH.slotCounts(1, 2, 3, 4, 5)).toContain(
+      '排空中（含前述槽位）：5',
     );
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');

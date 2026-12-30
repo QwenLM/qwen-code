@@ -114,6 +114,36 @@ export const MOD_HOST_EVENTS: readonly ModEvent[] = [
   ...MOD_STORE_EVENTS,
   ...MOD_HOST_READ_EVENTS,
 ];
+/** What a host raises and answers beyond the events every host has. */
+export interface ModHostEvents {
+  sites: readonly ModRenderSite[];
+  prompts: boolean;
+  tools: boolean;
+  stores: boolean;
+  reads: boolean;
+}
+export const supportedModEvents = (host: ModHostEvents): ModEvent[] =>
+  MOD_EVENTS.filter(
+    (event) =>
+      !MOD_HOST_EVENTS.includes(event) ||
+      (event === 'prompt.submit'
+        ? host.prompts
+        : MOD_TOOL_EVENTS.includes(event)
+          ? host.tools
+          : MOD_STORE_EVENTS.includes(event)
+            ? host.stores
+            : MOD_HOST_READ_EVENTS.includes(event)
+              ? host.reads
+              : host.sites.length > 0),
+  );
+export function patternMatches(pattern: string, event: string): boolean {
+  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
+  return (
+    pattern === '*' ||
+    pattern === event ||
+    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
+  );
+}
 // `$` methods that read rather than dispatch, so no hook hears them.
 export const MOD_READS = ['ui.resolve'] as const;
 export type ModEvent = (typeof MOD_EVENTS)[number];

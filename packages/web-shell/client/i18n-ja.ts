@@ -41,6 +41,7 @@ import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_JA } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_JA } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_JA } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_JA } from './care-mode/care-mode-messages.js';
@@ -66,6 +67,7 @@ import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-m
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_JA } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -464,6 +466,11 @@ ${v.url}`
   'managed.result.emptyStream': '空の出力（0 バイト）',
   'managed.result.close': '出力を閉じる',
   'managed.result.refresh': '出力を更新',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': 'ターン ID',
+  'managed.result.catalog.reasonCode': '理由コード',
+  'managed.result.catalog.stdoutArtifact': 'stdout アーティファクトあり',
+  'managed.result.catalog.noStdoutArtifact': 'stdout アーティファクトなし',
   'managed.phase.created': '作成済み',
   'managed.creationSkillsFromSettings':
     'スキルページで有効にしたスキルは、新しいマネージドセッションに追加されます。既存のセッションは元のスキルを維持します。',
@@ -803,7 +810,6 @@ ${v.url}`
   'gitWorktrees.unavailable': 'このワークスペースではGitを利用できません',
   'gitWorktrees.empty': 'ワークツリーなし',
   'gitWorktrees.noMatches': '一致するワークツリーがありません',
-  'gitWorktrees.filter': 'パスまたはブランチでフィルター',
   'gitWorktrees.newSession': '新しいワークツリーセッション…',
   'gitWorktrees.main': 'メイン',
   'gitWorktrees.current': 'このワークスペース',
@@ -3600,6 +3606,9 @@ ${v.url}`
   'queue.insertCommandDisabled':
     'ターンの途中にコマンドを挿入することはできません',
   'queue.sendNow': '今すぐ送信',
+  'queue.sendingNow': '送信中...',
+  'queue.sendNowPending':
+    '今すぐ送信をリクエストしました — 現在のステップが受け取れる状態になるのを待っています。',
   'queue.sendAll': '今すぐすべて送信',
   'queue.thisTurn': 'このターン',
   'queue.midTurnCount': (v) => `${v?.count} 件がこのターンで待機中`,
@@ -3834,11 +3843,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -4948,10 +4957,23 @@ ${v.url}`
   'contextUsage.compressUnavailable':
     'コンテキスト圧縮の権限を持つ、接続済みでアイドル状態のセッションが必要です。',
   'contextCompression.result': (v) =>
-    `コンテキストを圧縮しました ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
   'contextCompression.instructionsTruncated': (v) =>
     `圧縮の指示が次の長さに切り詰められました ${v?.max ?? ''} 文字。`,
   'contextCompression.noop': '圧縮は不要です。',
+  'timelineDivider.model': (v) => `モデル · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `モデル · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `モデルを切り替え中 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `モデルを切り替え中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `思考強度を変更中 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `思考強度を変更中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '再試行',
   'contextUsage.loadError': 'コンテキスト使用量の読み込みに失敗しました。',
   'contextUsage.previousReading':
@@ -5909,6 +5931,9 @@ ${v?.facts ?? ''}`,
   'channels.editor.section.access': 'アクセス制御',
   'channels.editor.section.access.description':
     'ダイレクトメッセージとグループのアクセスを個別に設定します。',
+  'channels.editor.draftPreview': '下書きのプレビュー',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    '名前付きタスクと競合',
   'channels.editor.section.advanced': '詳細設定',
   'channels.editor.section.advanced.description':
     '接続、ルーティング、セッション動作に関する、変更頻度の低い調整設定です。',
@@ -6391,6 +6416,10 @@ ${v?.facts ?? ''}`,
     `このチャンネルには、オブジェクトではないグループエントリが保存されています: ${v?.repositories ?? ''}. そのエントリがある間、デーモンはすべての保存を拒否し、フォームには対応する行がありません。settings.json のそのエントリを修正または削除してから、チャンネルを再読み込みしてください。`,
   'channels.editor.validation.invalidOption':
     '許可リストにない値を削除します。',
+  'channels.editor.validation.requiresUserScope':
+    '会話の分離で「ユーザー別」を選ぶか、「名前付きタスク」を無効にしてください。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '「PR に紐づくセッションへ配信」を有効にするか、アクションテンプレートを削除してください。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'アクティブなウォッチを必須にするには、"PR に紐づくセッションに配信" を有効にしてください。',
   'channels.editor.validation.repoFilterRequired':
@@ -6488,6 +6517,7 @@ ${v?.facts ?? ''}`,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
   ...DAEMON_CLEANUP_MESSAGES_JA,
+  ...DAEMON_LOGS_MESSAGES_JA,
   ...FONT_SCALE_MESSAGES_JA,
   ...WORKSPACE_HOOKS_MESSAGES_JA,
   ...CARE_MODE_MESSAGES_JA,
@@ -6512,6 +6542,7 @@ ${v?.facts ?? ''}`,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
   ...TEAM_PANEL_MESSAGES_JA,
+  ...SWARM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

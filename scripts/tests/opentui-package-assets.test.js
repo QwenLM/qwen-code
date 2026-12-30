@@ -16,7 +16,7 @@ import {
   prepareNpmOpenTuiAssets,
   stageOpenTuiPackages,
 } from '../opentui-package-assets.js';
-import { requiredOpenTuiAssetKeys } from '../../packages/cli/src/ui/opentui/opentui-assets.js';
+import { requiredOpenTuiAssetKeys } from '../../packages/cli/src/utils/opentui-assets.js';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 const roots = [];

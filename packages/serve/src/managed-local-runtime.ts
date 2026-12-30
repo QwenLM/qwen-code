@@ -135,7 +135,6 @@ export function parseBundledManagedRuntimeManifest(
 
 function isDevCheckoutMode(cliEntry: string): boolean {
   if (process.env['DEV'] === 'true') return true;
-  if (cliEntry.endsWith('.ts')) return true;
   const normalized = cliEntry.replace(/\\/g, '/');
   const marker = '/packages/cli/';
   const index = normalized.lastIndexOf(marker);
@@ -713,6 +712,12 @@ export async function resolveManagedLocalRuntime(
   }
   if (!cliEntry) throw new Error('Cannot determine the installed CLI entry.');
   const entry = await realpath(cliEntry);
+  if (/\.[cm]?tsx?$/iu.test(entry)) {
+    throw new Error(
+      `Managed local serve requires a built JavaScript CLI entry, not TypeScript source (${entry}). ` +
+        'Run "npm run dev:managed-local" (or "npm run dev:managed-agent" for source-mode harness with external Spring).',
+    );
+  }
   const cliVersion = await getServeHost().getVersion();
   const runtimeTarget = parseBundledManagedRuntimeManifest(
     options?.bundledManifest ?? bundledRuntimeManifest,

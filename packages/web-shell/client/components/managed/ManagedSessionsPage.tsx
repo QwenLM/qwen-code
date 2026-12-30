@@ -107,7 +107,6 @@ import {
   buildManagedSessionHeaderLocation,
   ExternalWorkspaceExecutionBadge,
 } from './ExternalWorkspaceExecutionBadge';
-import { ManagedPendingInbox } from './ManagedPendingInbox';
 import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
@@ -115,6 +114,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedGatewayNavigation } from './ManagedGatewayNavigation';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
@@ -134,10 +134,7 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
-import {
-  resolveManagedGitSession,
-  useManagedGitCatalog,
-} from './managed-git-session';
+import { useManagedGitCatalog } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -539,6 +536,8 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -799,7 +798,6 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
-  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
   const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
@@ -975,6 +973,8 @@ function ManagedSessionsContent({
   outputTargetRef.current = outputTarget;
   useEffect(() => {
     outputTriggerRef.current = null;
+  }, [provider, sessionId, hasAnyRightPanelSurface]);
+  useEffect(() => {
     if (!sessionId || !hasAnyRightPanelSurface) {
       restoredPanelRef.current = null;
       setOutputTarget(undefined);
@@ -1118,18 +1118,11 @@ function ManagedSessionsContent({
       t('managed.truncated'),
     );
   }, [provider, sessionId, clientId, t]);
-  const openResult = useCallback(
+  const openTranscriptResult = useCallback(
     (itemId: string) => {
-      if (!sessionId) return;
-      captureOutputTrigger();
-      setDeliverablePanelState(undefined);
-      setOutputTarget({
-        sessionId,
-        itemId,
-        requestId: ++outputRequestSeq.current,
-      });
+      if (sessionId) openRightPanel({ sessionId, itemId });
     },
-    [captureOutputTrigger, sessionId],
+    [openRightPanel, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
@@ -1242,17 +1235,20 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
-  const { openGit, gitDialog } = useManagedGitDialog({
+  const [gitWorkspaces, setGitWorkspaces] = useState<ManagedAgentWorkspace[]>(
+    [],
+  );
+  const git = useManagedGitDialog({
+    workspaces: gitWorkspaces,
     provider,
     workspaceId,
     sessionId,
     interactive,
-    findSession: (id) => {
-      const target =
-        lifecycleSummaries.find((s) => s.sessionId === id) ??
-        unfilteredSessions.find((s) => s.sessionId === id);
-      return resolveManagedGitSession(target, gitCatalog.get(id));
-    },
+    summary: filesSummary,
+    findSession: (id) =>
+      lifecycleSummaries.find((s) => s.sessionId === id) ??
+      unfilteredSessions.find((s) => s.sessionId === id),
+    catalog: { rows: gitCatalog, clientId },
   });
   const lifecycle = useManagedSessionLifecycle(
     provider,
@@ -1342,11 +1338,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
-      onGit={
-        openGit && session.workspace
-          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
-          : undefined
-      }
+      onGit={git.sessionAction(session)}
       {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
@@ -3054,16 +3046,20 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
-  function newSession() {
+  function goHome() {
     approvals.cancelInboxFocus();
     onSelectSession(undefined);
-    setText('');
     setError(undefined);
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
       setArchiveState('unarchived');
     }
+  }
+
+  function newSession() {
+    goHome();
+    setText('');
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
@@ -3107,6 +3103,13 @@ function ManagedSessionsContent({
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
   });
+  const recordWorkspaces = useCallback(
+    (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
+      setGitWorkspaces(items);
+      handleKnownWorkspacesChange(items, canCreateWorkspace);
+    },
+    [handleKnownWorkspacesChange],
+  );
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
     workspaceLabelMap,
@@ -3288,14 +3291,16 @@ function ManagedSessionsContent({
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
-          onWorkspacesChange={handleKnownWorkspacesChange}
+          onWorkspacesChange={recordWorkspaces}
+          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) =>
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
-          onOpenGit={openGit}
+          onOpenGit={git.openGit}
+          gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={githubPrs.openWorkspace}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
@@ -3602,7 +3607,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
-      {gitDialog}
+      {git.gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
@@ -3994,6 +3999,7 @@ function ManagedSessionsContent({
                 daemonWorkspaces={daemonWorkspaces}
                 onSelectDaemonWorkspace={onSelectDaemonWorkspace}
                 creationOnly={Boolean(sessionId)}
+                onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
                 onSelectWorkspace={
@@ -4093,7 +4099,7 @@ function ManagedSessionsContent({
                   tailKey: 'managed-pending-discard',
                   onToolResultOpen:
                     summary?.capabilities.artifacts && provider.toolResults
-                      ? openResult
+                      ? openTranscriptResult
                       : undefined,
                   turnArtifacts:
                     deliverablesByTurn.size > 0
@@ -4201,7 +4207,8 @@ function ManagedSessionsContent({
                   approvals.action && managedActionKey(approvals.action)
                 }
                 questionKey={
-                  approvals.action && managedActionKey(approvals.action)
+                  approvals.action &&
+                  `${managedActionKey(approvals.action)}:${approvals.questionRetry}`
                 }
                 planExecutionMode={
                   approvals.action?.sessionId === sessionId &&
@@ -4646,6 +4653,7 @@ function ManagedSessionsContent({
                         key={sessionId}
                         snapshot={userMessages.snapshot}
                         command={userMessages.command}
+                        active={active}
                       />
                     )}
                     {interactive && compression.blocked && (
@@ -4922,6 +4930,9 @@ function ManagedSessionsContent({
             )}
           <ManagedGitHubPrsDialogs
             controller={githubPrs}
+            restoreFocusRef={
+              gateway && !sidebarOpen ? sidebarTrigger : undefined
+            }
             sessions={lifecycleSummaries}
             onOpenSession={openSession}
           />
@@ -5024,6 +5035,8 @@ function ManagedSessionsContent({
               provider={provider}
               files={panelFiles}
               capabilities={panelCapabilities}
+              messages={messages}
+              transcriptState={chatController.transcriptState}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
@@ -5034,6 +5047,13 @@ function ManagedSessionsContent({
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
+              onOpenResult={(itemId) =>
+                setOutputTarget({
+                  sessionId,
+                  itemId,
+                  requestId: ++outputRequestSeq.current,
+                })
+              }
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               interactive={interactive}
@@ -5112,20 +5132,30 @@ function ManagedSessionsContent({
   );
   return gateway ? (
     <ManagedStandaloneSidebar
+      mobileTriggerRef={sidebarTrigger}
       navigation={navigation}
-      pendingInbox={
-        provider.actions && (
-          <ManagedPendingInbox
-            provider={provider}
-            clientId={clientId}
-            onOpenSession={(item) => {
-              if (item.ownerSessionId !== sessionId)
-                openSession(item.ownerSessionId);
-              else setSidebarOpen(false);
-              approvals.focusInboxAction(item);
-            }}
-          />
-        )
+      primaryNavigation={
+        <ManagedGatewayNavigation
+          provider={provider}
+          clientId={clientId}
+          sessionId={sessionId}
+          workspace={summary?.workspace}
+          workspaceLabels={workspaceLabelMap}
+          openPullRequests={githubPrs.openWorkspace}
+          onHome={goHome}
+          onSessions={() => {
+            setTitleQuery(undefined);
+            setArchiveState('unarchived');
+            sessionsNavRef.current?.focus({ preventScroll: true });
+            sessionsNavRef.current?.scrollIntoView?.({ block: 'start' });
+          }}
+          onCloseSidebar={() => setSidebarOpen(false)}
+          onOpenSession={openSession}
+          onFocusInboxItem={approvals.focusInboxAction}
+          onOpenArtifactLibrary={
+            canOpenLibrary ? setArtifactLibraryWorkspace : undefined
+          }
+        />
       }
       busy={busy}
       onNew={newSession}

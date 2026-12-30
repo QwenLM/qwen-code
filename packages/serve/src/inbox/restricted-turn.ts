@@ -14,11 +14,16 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
-import type { RestrictedTurnParams } from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type {
+  RestrictedTurnFailureCode,
+  RestrictedTurnParams,
+  TurnModelOverride,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { z } from 'zod';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -30,6 +35,7 @@ import type {
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import type { RestrictedInheritedModel } from './restricted-thread.js';
 
 const uuid = z.uuidv4().lowercase();
 const ceilingSchema = z.enum(['deny-all-tools', 'read-only-workspace']);
@@ -44,12 +50,34 @@ const intent = z.strictObject({
   action: z.enum(['dispatch_playbook', 'resume_session']),
   ceiling: ceilingSchema.optional(),
 });
+const failureCodeSchema = z.enum([
+  'config_invalid',
+  'quota',
+  'rate_limit',
+  'service_unavailable',
+  'context_incompatible',
+]);
 const reply = z.strictObject({
   sessionId: uuid,
   promptId: uuid,
   turnId: z.string().min(1).max(512).optional(),
   terminal: z.enum(['completed', 'cancelled', 'error']),
+  failureCode: failureCodeSchema.optional(),
+  sideEffectFree: z.boolean().optional(),
 });
+
+export class RestrictedTurnSideEffectFreeFailureError extends Error {
+  constructor(readonly failureCode: RestrictedTurnFailureCode) {
+    super(`Restricted turn failed before delivery (${failureCode})`);
+    this.name = 'RestrictedTurnSideEffectFreeFailureError';
+  }
+}
+
+export function isRestrictedTurnSideEffectFreeFailureError(
+  error: unknown,
+): error is RestrictedTurnSideEffectFreeFailureError {
+  return error instanceof RestrictedTurnSideEffectFreeFailureError;
+}
 const record = intent.extend({
   receiptId: uuid,
   storage: z.hash('sha256'),
@@ -138,6 +166,7 @@ export function createInboxRestrictedTurns(
     assertLedgerTurnIds(
       sessionId: string,
       completedTurns: ReadonlyMap<string, string>,
+      notDeliveredPrompts?: ReadonlyMap<string, 'error' | 'cancelled'>,
     ) {
       let names: string[];
       try {
@@ -159,6 +188,12 @@ export function createInboxRestrictedTurns(
         }
         if (row.sessionId !== sessionId) continue;
         if (row.terminal === undefined && row.turnId === undefined) continue;
+        if (
+          (row.terminal === 'error' || row.terminal === 'cancelled') &&
+          row.turnId === undefined &&
+          notDeliveredPrompts?.get(row.promptId) === row.terminal
+        )
+          continue;
         check(
           row.terminal === 'completed' &&
             typeof row.turnId === 'string' &&
@@ -173,6 +208,11 @@ export function createInboxRestrictedTurns(
       runtime: WorkspaceRuntime,
       connection: Pick<ClientSideConnection, 'extMethod'>,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        modelRoute?: RestrictedInheritedModel;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
       const parsed = intent.parse(input);
       const resolvedCeiling: RestrictedTurnCeiling =
@@ -226,6 +266,17 @@ export function createInboxRestrictedTurns(
           runtimeBaseDir,
           text,
           ceiling: resolvedCeiling,
+          ...(turnOptions?.modelRoute && turnOptions.modelOverride
+            ? {
+                modelRoute: {
+                  ...turnOptions.modelRoute,
+                  modelServiceId: turnOptions.modelOverride.modelServiceId,
+                },
+              }
+            : {}),
+          ...(turnOptions?.modelOverride !== undefined
+            ? { modelOverride: turnOptions.modelOverride }
+            : {}),
         } satisfies RestrictedTurnParams),
       );
       guard();
@@ -235,6 +286,12 @@ export function createInboxRestrictedTurns(
           result.promptId === promptId &&
           (terminal !== 'completed' || turnId?.trim()),
       );
+      // Non-delivery determines transcript membership. Only a classified
+      // failure with explicit retry permission can also release the claim.
+      const notDelivered =
+        terminal !== 'completed' &&
+        turnId === undefined &&
+        result.sideEffectFree === true;
       if (terminal === 'completed') {
         const reader = new SessionTranscriptReader(
           cwd,
@@ -264,10 +321,21 @@ export function createInboxRestrictedTurns(
         promptId,
         turnId,
         terminal,
+        ...(notDelivered ? { code: 'inbox_not_delivered' } : {}),
         at: Date.now(),
       });
       sync(ledger);
       sync(dirname(ledger));
+      if (
+        notDelivered &&
+        terminal === 'error' &&
+        result.failureCode !== undefined &&
+        turnOptions?.allowSideEffectFreeRetry === true
+      ) {
+        unlinkSync(path);
+        sync(dir);
+        throw new RestrictedTurnSideEffectFreeFailureError(result.failureCode);
+      }
       const row = { ...claim, terminal, turnId };
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, JSON.stringify(row), options);
