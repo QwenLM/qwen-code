@@ -1111,6 +1111,15 @@ Legacy registrations contain only the numeric device. Ordinary startup preserves
 
 ## Embedded Runtime Broker
 
+### Optional LOCAL Clone authorization
+
+**Keep disabled.** No trusted launcher, durable restart coordinator, authenticated management feed or qualified relay is bundled. Do not import `CloneAuthorizationConfiguration` in a standard deployment. The explicit switch is a trusted server-side `@Import(CloneAuthorizationConfiguration.class)` with same-package adapters, not an environment flag. Standalone `CloneEgress` and `CloneCapacity` beans no longer enable the production grant. See [D48](../../docs/design/managed-git-d48-wiring.md).
+
+1. Reserve one Linux host, owner and tenant. Enable `qwen.managed-agent.runtime-broker` with `local-process`, dedicated `workspace-creation-root`, and the [isolation and provider options](../../docs/design/managed-git-d30b-clone.md#admission-and-execution) frozen before startup. Keep other creation paths out. Verify the [D47 partition](../../docs/design/managed-git-d47-capacity.md) offline; keep state, logs and DB elsewhere. Alert before block or inode exhaustion: even status/cancel may fail. Failed and published directories still count.
+2. `ProtectedLauncher` must verify protected inventory independently of settings, requests and the relay: [D45 binding](../../docs/design/managed-git-d45-egress.md) plus fresh D47 `Expected` in the service namespace. `RestartFence` must atomically consume a fresh instance and higher generation under exclusive durable ownership after reconciling queued and running jobs, including after crashes. Never infer clearance from handle release or restart. Refuse on uncertainty.
+3. `AuthenticatedManager` must use a separate mutually OS-authenticated local channel inaccessible to Workers. Verify fresh challenges and actual listener, binary and exclusive default-deny GitHub policy. Deliver the initial proof synchronously; renew even when idle from local challenge-send ticks within remaining authority and 30 seconds. Bound startup and cleanup. If `subscribe` throws after partial registration, the adapter must tear down its partial registration before throwing. Both adapters must immediately invoke revocation on loss, suspend, drift or uncertainty. No request-time management I/O, raw proof binding from configuration or data-socket fallback.
+4. Freeze issuance and admission, revoke locally, independently cut new and existing streams, confirm shutdown and drain publication transactions. Revocation does not prove exit or undo commits. Keep sealed-domain and HEAD checks. Require proven writer stop and reference checks before offline changes or manual reclamation. On any missing acknowledgment stay fenced; never hot-enable or resume old jobs. Re-attest before restart.
+
 ### Retry the first lease of a shared external Workspace Worker
 
 An authenticated Workspace operator can send
