@@ -125,6 +125,8 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   private lastRefreshedTo?: string;
   /** Whether a 401 arrived after that refreshed token became current. */
   private sawUnauthorizedSinceRefresh = false;
+  /** A token we could not renew before trying the configured headers alone. */
+  private refreshFailedForToken?: string;
   /**
    * Last resolved generation, so a steady-state request does not re-read (and
    * on encrypted storage re-decrypt) the whole token file. Only cached when no
@@ -143,6 +145,10 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       options.oauthProvider ?? new MCPOAuthProvider(this.tokenStorage);
     this.onAuthRequired = options.onAuthRequired;
     this.onAuthRecovered = options.onAuthRecovered;
+  }
+
+  get tryingConfiguredHeaders(): boolean {
+    return this.refreshFailedForToken !== undefined;
   }
 
   private resolveOAuthConfig(
@@ -183,6 +189,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       credentials &&
       !credentialsBindToConfiguredUrl(credentials, this.mcpServerConfig)
     ) {
+      this.refreshFailedForToken = undefined;
       debugLogger.warn(
         `Stored OAuth credentials for MCP server '${this.serverName}' were issued for ${
           credentials.mcpServerUrl ?? 'an unknown URL'
@@ -193,6 +200,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     const effectiveOAuthConfig = this.resolveOAuthConfig(credentials);
     if (!effectiveOAuthConfig) {
+      this.refreshFailedForToken = undefined;
       return undefined;
     }
 
@@ -209,10 +217,17 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
         },
       },
     );
+    this.refreshFailedForToken = undefined;
     if (!accessToken) {
       this.cachedCredentials = undefined;
       if (failureKind === 'transient') {
-        throw new McpOAuthRefreshUnavailableError(this.serverName);
+        const hasCustomHeaders = Object.keys(
+          this.mcpServerConfig.headers ?? {},
+        ).some((header) => header.toLowerCase() !== 'authorization');
+        if (this.mcpServerConfig.oauth?.enabled || !hasCustomHeaders) {
+          throw new McpOAuthRefreshUnavailableError(this.serverName);
+        }
+        this.refreshFailedForToken = credentials?.token.accessToken;
       }
       return undefined;
     }
@@ -273,6 +288,12 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     }
 
     const storedAccessToken = credentials?.token?.accessToken;
+    if (
+      this.refreshFailedForToken !== undefined &&
+      this.refreshFailedForToken === storedAccessToken
+    ) {
+      throw new McpOAuthRefreshUnavailableError(this.serverName);
+    }
 
     // A refresh already produced the token that is current now. The SDK retries
     // once per request, so a sibling request that was still in flight with the

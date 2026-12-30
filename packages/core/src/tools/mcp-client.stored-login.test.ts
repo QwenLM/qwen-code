@@ -14,6 +14,7 @@ import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
   attemptAutomaticMcpOAuth,
+  createTransport,
   McpClient,
   mcpServerRequiresOAuth,
   probeMcpServerForOAuth,
@@ -24,6 +25,7 @@ const login = vi.hoisted(() => ({
   mcpServerUrl: '',
   saved: true,
   token: null as string | null,
+  expired: false,
   failure: undefined as 'transient' | 'revoked' | undefined,
   beforeRefresh: undefined as (() => Promise<void>) | undefined,
   forcedRefresh: undefined as (() => Promise<string | null>) | undefined,
@@ -38,7 +40,7 @@ vi.mock('../mcp/oauth-token-storage.js', () => ({
             token: { accessToken: 'stored' },
           }
         : null,
-    isTokenExpired: () => false,
+    isTokenExpired: () => login.expired,
   })),
 }));
 vi.mock('../mcp/oauth-provider.js', async (importOriginal) => ({
@@ -71,11 +73,13 @@ vi.mock('../mcp/oauth-provider.js', async (importOriginal) => ({
 
 /** Answers `status` to a request with the stored login, 401 to all others. */
 let status: number;
+let unauthenticatedStatus: number;
 let server: Server;
 const requests = vi.fn();
 
 beforeEach(async () => {
   requests.mockClear();
+  unauthenticatedStatus = 401;
   server = createServer((request, response) => {
     const authorization =
       request.headers.authorization ?? request.headers['x-api-key'];
@@ -84,7 +88,15 @@ beforeEach(async () => {
       authorization === 'Bearer stored' ||
       authorization === 'Bearer configured' ||
       authorization === 'configured-key';
-    response.writeHead(signedIn ? status : 401).end();
+    response
+      .writeHead(
+        signedIn
+          ? status
+          : request.method === 'HEAD'
+            ? 401
+            : unauthenticatedStatus,
+      )
+      .end();
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -93,6 +105,7 @@ beforeEach(async () => {
     mcpServerUrl: `http://127.0.0.1:${port}/mcp`,
     saved: true,
     token: null,
+    expired: false,
     failure: undefined,
     beforeRefresh: undefined,
     forcedRefresh: undefined,
@@ -264,19 +277,61 @@ it.each([
   expect(requests).toHaveBeenCalledWith('POST', value);
 });
 
-it('does not question a stored login when configured metadata is rejected during a renewal outage', async () => {
-  login.failure = 'transient';
-  const name = 'configured metadata';
-  const config = {
-    httpUrl: login.mcpServerUrl,
-    headers: { 'X-Trace-Id': 'mcp-discovery' },
-  } as MCPServerConfig;
-  await expect(makeClient(name, config).connect()).rejects.toMatchObject({
-    name: 'McpOAuthRefreshUnavailableError',
-  });
-  expect(requests.mock.calls).toEqual([['POST', undefined]]);
-  await expect(probeMcpServerForOAuth(name, config)).resolves.toBe(false);
-  expect(mcpServerRequiresOAuth.has(name)).toBe(false);
+it.each([
+  ['httpUrl', 401, 'POST'],
+  ['httpUrl', 403, 'POST'],
+  ['url', 403, 'GET'],
+] as const)(
+  'keeps a stored login retryable when configured metadata on %s gets %s',
+  async (transport, refusal, method) => {
+    login.failure = 'transient';
+    unauthenticatedStatus = refusal;
+    const name = `configured metadata ${transport} ${refusal}`;
+    const config = {
+      [transport]: login.mcpServerUrl,
+      headers: { 'X-Trace-Id': 'mcp-discovery' },
+    } as MCPServerConfig;
+    await expect(makeClient(name, config).connect()).rejects.toMatchObject({
+      name: 'McpOAuthRefreshUnavailableError',
+    });
+    expect(requests.mock.calls).toEqual([[method, undefined]]);
+    await expect(probeMcpServerForOAuth(name, config)).resolves.toBe(false);
+    expect(mcpServerRequiresOAuth.has(name)).toBe(false);
+  },
+);
+
+it('sends the configured API key on an existing transport when renewal fails', async () => {
+  login.token = 'stored';
+  status = 202;
+  const transport = await createTransport(
+    'runtime configured header',
+    {
+      httpUrl: login.mcpServerUrl,
+      headers: { 'X-Api-Key': 'configured-key' },
+    },
+    false,
+  );
+  await transport.start();
+  const send = (id: number) =>
+    transport.send({ jsonrpc: '2.0', id, method: 'tools/list' });
+  try {
+    await send(1);
+    login.expired = true;
+    login.token = null;
+    login.failure = 'transient';
+    await send(2);
+    expect(requests.mock.calls).toEqual([
+      ['POST', 'Bearer stored'],
+      ['POST', 'configured-key'],
+    ]);
+
+    status = 403;
+    await expect(send(3)).rejects.toMatchObject({
+      name: 'McpOAuthRefreshUnavailableError',
+    });
+  } finally {
+    await transport.close();
+  }
 });
 
 it('preserves the login requirement set by another session during a failed refresh', async () => {

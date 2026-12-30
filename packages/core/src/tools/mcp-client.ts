@@ -1889,20 +1889,52 @@ function trackSilentOAuthTransport<T extends Transport>(
   return transport;
 }
 
+function fetchWithOAuthHeaderFallback(
+  fetchFn: typeof fetch,
+  authProvider: StreamableHTTPClientTransportOptions['authProvider'],
+  configuredHeaderFallback = false,
+): typeof fetch {
+  if (
+    !configuredHeaderFallback &&
+    !(authProvider instanceof SilentMcpOAuthClientProvider)
+  ) {
+    return fetchFn;
+  }
+  return async (input, init) => {
+    const usingConfiguredHeaders =
+      configuredHeaderFallback ||
+      (authProvider instanceof SilentMcpOAuthClientProvider &&
+        authProvider.tryingConfiguredHeaders &&
+        !new Headers(init?.headers).has('authorization'));
+    const response = await fetchFn(input, init);
+    if (!usingConfiguredHeaders || response.status !== 403) return response;
+    // Only 401 reaches the SDK's onUnauthorized callback, including for
+    // EventSource. A 403 refusing just the configured headers has the same
+    // meaning here: the saved token was unavailable and can still be retried.
+    await response.body?.cancel().catch(() => {});
+    return new Response(null, { status: 401, headers: response.headers });
+  };
+}
+
 function createMcpHttpTransport(
   serverName: string,
   config: MCPServerConfig,
   options: StreamableHTTPClientTransportOptions,
+  configuredHeaderFallback = false,
 ): StreamableHTTPClientTransport {
   let challenge = '';
   const transport = new StreamableHTTPClientTransport(
     new URL(config.httpUrl!),
     {
       ...options,
-      fetch: createMcpStreamableHttpFetch(
-        serverName,
-        config,
-        options.authProvider ? (header) => (challenge = header) : undefined,
+      fetch: fetchWithOAuthHeaderFallback(
+        createMcpStreamableHttpFetch(
+          serverName,
+          config,
+          options.authProvider ? (header) => (challenge = header) : undefined,
+        ),
+        options.authProvider,
+        configuredHeaderFallback,
       ),
     },
   );
@@ -1954,6 +1986,7 @@ async function createTransportWithOAuth(
     if (mcpServerConfig.url) {
       const sseOptions: SSEClientTransportOptions = {
         authProvider: silentAuthProvider,
+        fetch: fetchWithOAuthHeaderFallback(fetch, silentAuthProvider),
       };
       if (customHeaders) {
         sseOptions.requestInit = { headers: customHeaders };
@@ -3592,6 +3625,7 @@ export async function createTransport(
     : [];
   // Check if we have OAuth configuration or stored tokens
   let transportAuthProvider: AuthProvider | undefined;
+  let configuredHeaderFallback = false;
   const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
   const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
@@ -3680,15 +3714,11 @@ export async function createTransport(
         debugLogger.debug(
           `Found stored OAuth token for server '${mcpServerName}'`,
         );
-      } else if (
-        refreshUnavailable &&
-        !new Headers(mcpServerConfig.headers).has('authorization')
-      ) {
+      } else if (refreshUnavailable) {
         if (!Object.keys(mcpServerConfig.headers ?? {}).length) {
           throw new McpOAuthRefreshUnavailableError(mcpServerName);
         }
-        // A custom header can authenticate on its own. A 401 from those
-        // headers says nothing about the stored login we could not renew.
+        configuredHeaderFallback = true;
         transportAuthProvider = {
           token: async () => undefined,
           onUnauthorized: async () => {
@@ -3704,20 +3734,17 @@ export async function createTransport(
     }
   }
 
-  if (mcpServerConfig.httpUrl) {
-    const transportOptions: StreamableHTTPClientTransportOptions = {};
+  const headers =
+    transportAuthProvider && !configuredHeaderFallback
+      ? stripAuthorizationHeader(mcpServerConfig.headers)
+      : mcpServerConfig.headers;
+  const requestInit = headers ? { headers } : undefined;
 
-    if (transportAuthProvider) {
-      transportOptions.authProvider = transportAuthProvider;
-      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
-      if (customHeaders) {
-        transportOptions.requestInit = { headers: customHeaders };
-      }
-    } else if (mcpServerConfig.headers) {
-      transportOptions.requestInit = {
-        headers: mcpServerConfig.headers,
-      };
-    }
+  if (mcpServerConfig.httpUrl) {
+    const transportOptions: StreamableHTTPClientTransportOptions = {
+      authProvider: transportAuthProvider,
+      requestInit,
+    };
 
     // The compatibility fetch answers the request it issues, but the SDK
     // resolves a redirect before that, against this field.
@@ -3740,28 +3767,20 @@ export async function createTransport(
       mcpServerName,
       mcpServerConfig,
       transportOptions,
+      configuredHeaderFallback,
     );
   }
 
   if (mcpServerConfig.url) {
-    const transportOptions: SSEClientTransportOptions = {};
-
-    if (transportAuthProvider) {
-      transportOptions.authProvider = transportAuthProvider;
-      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
-      if (customHeaders) {
-        transportOptions.requestInit = { headers: customHeaders };
-      }
-    } else if (mcpServerConfig.headers) {
-      transportOptions.requestInit = {
-        headers: mcpServerConfig.headers,
-      };
-    }
-
-    const transport = new SSEClientTransport(
-      new URL(mcpServerConfig.url),
-      transportOptions,
-    );
+    const transport = new SSEClientTransport(new URL(mcpServerConfig.url), {
+      authProvider: transportAuthProvider,
+      requestInit,
+      fetch: fetchWithOAuthHeaderFallback(
+        fetch,
+        transportAuthProvider,
+        configuredHeaderFallback,
+      ),
+    });
     return transportAuthProvider
       ? trackSilentOAuthTransport(transport, mcpServerName, mcpServerConfig)
       : transport;

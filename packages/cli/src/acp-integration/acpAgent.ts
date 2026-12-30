@@ -204,6 +204,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
   isSessionPromptReconciliationTarget,
@@ -9080,6 +9081,15 @@ class QwenAgent implements Agent {
       const configuredServers = await Promise.all(
         Object.entries(servers).map(async ([name, server]) => {
           const disabled = config.isMcpServerDisabled(name);
+          const approvalState = isGatedMcpScope(server.scope)
+            ? approvals.getState(
+                scope === 'session'
+                  ? sessionWorkspaceRoot(config)
+                  : config.getWorkingDir(),
+                name,
+                server,
+              )
+            : undefined;
           let hasStoredCredentials = false;
           let hasOAuthTokens: boolean | undefined;
           if (sharedTokenStorage) {
@@ -9089,7 +9099,15 @@ class QwenAgent implements Agent {
               hasStoredCredentials = credentials !== null;
               hasOAuthTokens =
                 credentials !== null &&
-                credentialsBindToConfiguredUrl(credentials, server);
+                credentialsBindToConfiguredUrl(
+                  credentials,
+                  server.scope === 'project' &&
+                    approvalState === 'approved' &&
+                    !disabled &&
+                    config.isTrustedFolder()
+                    ? resolveProjectMcpServerEnvVars(server)
+                    : server,
+                );
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9129,21 +9147,12 @@ class QwenAgent implements Agent {
             ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
           };
-          if (isGatedMcpScope(server.scope)) {
-            const approvalState = approvals.getState(
-              scope === 'session'
-                ? sessionWorkspaceRoot(config)
-                : config.getWorkingDir(),
-              name,
-              server,
-            );
-            if (approvalState !== 'approved') {
-              out.approvalState = approvalState;
-              if (!disabled) {
-                out.status = 'warning';
-                out.mcpStatus = 'disconnected';
-                delete out.transportState;
-              }
+          if (approvalState !== undefined && approvalState !== 'approved') {
+            out.approvalState = approvalState;
+            if (!disabled) {
+              out.status = 'warning';
+              out.mcpStatus = 'disconnected';
+              delete out.transportState;
             }
           }
           if (scope === 'workspace') {

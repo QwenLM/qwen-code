@@ -1365,6 +1365,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       getWorkingDir: vi.fn().mockReturnValue('/work/status'),
       storage: { getProjectRoot: vi.fn().mockReturnValue('/work/status') },
       isSafeMode: vi.fn().mockReturnValue(false),
+      isTrustedFolder: vi.fn().mockReturnValue(true),
       getBareMode: vi.fn().mockReturnValue(false),
       getExtensionManager: vi.fn().mockReturnValue({
         refreshCache: extensionRefreshCache,
@@ -1615,20 +1616,19 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       error: 'other session authentication failed',
     });
     mockMcpServerRequiresOAuth.set('session-mcp', true);
-    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(
-      () =>
-        ({
-          getCredentials: vi.fn(async (name: string) =>
-            name === 'remote'
-              ? {
-                  serverName: name,
-                  mcpServerUrl: 'https://another.example.com/mcp',
-                  token: { accessToken: 'another-server-token' },
-                }
-              : null,
-          ),
-        }) as unknown as MCPOAuthTokenStorage,
-    );
+    const tokenStorage = () =>
+      ({
+        getCredentials: vi.fn(async (name: string) =>
+          name === 'remote'
+            ? {
+                serverName: name,
+                mcpServerUrl: 'https://another.example.com/mcp',
+                token: { accessToken: 'another-server-token' },
+              }
+            : null,
+        ),
+      }) as unknown as MCPOAuthTokenStorage;
+    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(tokenStorage);
 
     const mcp = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
@@ -2023,7 +2023,33 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ],
     });
     expect(JSON.stringify(providers)).not.toContain('sk-secret');
+
+    const projectMcpAddress =
+      '${PR_23182_MCP_URL:-https://another.example.com/mcp}';
+    vi.mocked(mockConfig.getMcpServers).mockReturnValue({
+      ...mockConfig.getMcpServers(),
+      remote: {
+        scope: 'project',
+        httpUrl: projectMcpAddress,
+      },
+    });
+    mockMcpApprovals.getState.mockReturnValue('approved');
+    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(tokenStorage);
+    const projectMcp = await agent.extMethod(
+      SERVE_STATUS_EXT_METHODS.workspaceMcp,
+      {},
+    );
     mockConnectionState.resolve();
     await agentPromise;
+    expect(projectMcp).toMatchObject({
+      servers: expect.arrayContaining([
+        expect.objectContaining({
+          name: 'remote',
+          mcpStatus: 'connected',
+          hasOAuthTokens: true,
+          config: { httpUrl: projectMcpAddress },
+        }),
+      ]),
+    });
   });
 });

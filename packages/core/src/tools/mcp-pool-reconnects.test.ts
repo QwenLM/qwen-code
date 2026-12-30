@@ -273,6 +273,28 @@ describe('McpPoolReconnects', () => {
       expect(late.waiting).toBe(false);
     });
 
+    it('lets a late success bring along a follower that has failed again', async () => {
+      let available = false;
+      const retrying = session((owner) => (available ? up(owner) : down()));
+      wait(up);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        await up(owner);
+      });
+      const pending = wait(retrying.connect);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 18_000));
+        available = true;
+        await up(owner);
+      });
+      await vi.advanceTimersByTimeAsync(19_000);
+
+      expect(retrying.at).toEqual([1, 5, 9, 17, 21]);
+      expect(pending.waiting).toBe(false);
+    });
+
     it('brings along a late session again after the next loss', async () => {
       const owners = [{}, {}, {}];
       for (const from of [0, 10]) {
