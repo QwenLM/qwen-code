@@ -1601,12 +1601,12 @@ export function WebShellSidebar({
   // The disabled hook can still receive late results. Quarantine its snapshot
   // when loading resumes, even if trust returned while viewing Tasks.
   const snapshot = channelCatalogData?.snapshot;
-  const [revokedSnapshot, setRevokedSnapshot] = useState<
-    typeof snapshot | null
-  >();
-  if (!channelCatalogTrusted && revokedSnapshot !== null) {
-    setRevokedSnapshot(null);
-  } else if (channelCatalogEnabled && revokedSnapshot === null) {
+  const [catalogCwd, setCatalogCwd] = useState(workspace.workspaceCwd);
+  const [revokedSnapshot, setRevokedSnapshot] = useState<typeof snapshot>();
+  if (!channelCatalogTrusted && catalogCwd !== undefined) {
+    setCatalogCwd(undefined);
+  } else if (channelCatalogEnabled && catalogCwd !== workspace.workspaceCwd) {
+    setCatalogCwd(workspace.workspaceCwd);
     setRevokedSnapshot(snapshot);
   }
   const sessionArchiveEnabled = Boolean(
@@ -6274,7 +6274,7 @@ export function WebShellSidebar({
   });
   const channelCatalogLoaded =
     channelCatalogEnabled &&
-    revokedSnapshot !== null &&
+    catalogCwd === workspace.workspaceCwd &&
     snapshot !== undefined &&
     snapshot !== revokedSnapshot;
   const channelSessionSections = useMemo(

@@ -118,6 +118,11 @@ describe('WebShellSidebar session source switch', () => {
       workspace.capabilities = { ...original, workspaceCwd: sibling.cwd };
       channelState.data = undefined;
       renderSidebar({ workspaces: [] });
+      renderSidebar({ workspaces: [sibling] });
+      expect(useChannels).toHaveBeenLastCalledWith({
+        autoLoad: true,
+        enabled: true,
+      });
       workspace.capabilities = original;
       channelState.data = retained;
       renderSidebar({ workspaces: [primary] });
