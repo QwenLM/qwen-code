@@ -1293,9 +1293,10 @@ export async function resolveSessionManagedGitCwd(
     }
     const shouldMaterialize =
       runtime.trusted &&
-      materialize !== false &&
-      req.method &&
-      !['GET', 'HEAD'].includes(req.method);
+      (materialize === true ||
+        (materialize !== false &&
+          req.method !== undefined &&
+          !['GET', 'HEAD'].includes(req.method)));
     if (missing) {
       // Only inspect the index after checking the live session and ownership.
       const deferred =

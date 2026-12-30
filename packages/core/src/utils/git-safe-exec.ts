@@ -116,6 +116,12 @@ export async function hasFilterAttributes(
     child.on('close', (code) => {
       if (failure) return finish(failure);
       if (filterValue === 'unsafe') return finish(undefined, true);
+      if (code !== 0) {
+        finish(
+          new Error(`git check-attr failed with exit code ${String(code)}`),
+        );
+        return;
+      }
       if (filterValue === 'unset') {
         getConfiguredFilterNames(cwd, env).then(
           (names) => finish(undefined, names.includes('unset')),
@@ -124,8 +130,7 @@ export async function hasFilterAttributes(
         );
         return;
       }
-      if (code === 0) return finish(undefined, false);
-      finish(new Error(`git check-attr failed with exit code ${String(code)}`));
+      finish(undefined, false);
     });
     child.stdin.end(paths.join('\0') + '\0');
   });

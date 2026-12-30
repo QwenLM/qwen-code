@@ -3720,7 +3720,10 @@ export async function createTransport(
       const canonicalCwd =
         (await canonicalizeLazyWorktreePath(effectiveCwd)) ?? effectiveCwd;
       if (isLazyWorktreeSync(canonicalCwd)) {
-        if (!canMaterializeLazyCwd?.(canonicalCwd)) {
+        if (
+          canMaterializeLazyCwd !== undefined &&
+          !canMaterializeLazyCwd(canonicalCwd)
+        ) {
           throw new Error(
             'Refusing to start MCP server in an untrusted lazy worktree checkout',
           );

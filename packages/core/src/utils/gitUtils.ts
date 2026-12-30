@@ -159,6 +159,9 @@ export async function getFilterDisabledConfigSettings(
   const names = await getConfiguredFilterNames(cwd, env);
   const settings: string[] = [];
   for (const name of names) {
+    if (!SAFE_FILTER_NAME.test(name)) {
+      throw new Error(`Unsafe filter name: ${name}`);
+    }
     for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
       settings.push(`filter.${name}.${field}=${value}`);
     }

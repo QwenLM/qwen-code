@@ -134,7 +134,7 @@ describe('MCP stdio transport lazy worktree materialization', () => {
       stdioSpy.mockRestore();
     }
   });
-  it('refuses to materialize or spawn when the cwd trust guard rejects', async () => {
+  it('allows an omitted cwd trust guard and refuses when it rejects', async () => {
     const { root, worktree } = await createLazyCwd();
     const stdioSpy = vi
       .spyOn(SdkClientStdioLib, 'StdioClientTransport')
@@ -144,14 +144,17 @@ describe('MCP stdio transport lazy worktree materialization', () => {
         command: process.execPath,
         cwd: worktree,
       } as MCPServerConfig;
-      await expect(createTransport('local', config, false)).rejects.toThrow(
-        'untrusted lazy worktree',
+      await createTransport('local', config, false);
+      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
+        await fsp.realpath(worktree),
       );
+      expect(stdioSpy).toHaveBeenCalledTimes(1);
+      materializeLazyWorktreeMock.mockClear();
       await expect(
         createTransport('local', config, false, undefined, () => false),
       ).rejects.toThrow('untrusted lazy worktree');
       expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
-      expect(stdioSpy).not.toHaveBeenCalled();
+      expect(stdioSpy).toHaveBeenCalledTimes(1);
     } finally {
       stdioSpy.mockRestore();
       await fsp.rm(root, { recursive: true, force: true });

@@ -38,7 +38,11 @@ import {
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
-import { lazyWorktreePendingPath } from '../services/lazy-worktree-paths.js';
+import {
+  canonicalizeLazyWorktreePath,
+  lazyWorktreePendingPath,
+} from '../services/lazy-worktree-paths.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
@@ -785,6 +789,7 @@ export class HookRunner {
   private readonly asyncRegistry: AsyncHookRegistry;
   private readonly circuitBreaker = new HookCircuitBreaker();
   private readonly reportedMissingCommands = new Set<string>();
+  private readonly config?: Config;
   private missingCommandWarningEpoch = 0;
 
   constructor(
@@ -792,6 +797,7 @@ export class HookRunner {
     config?: Config,
     allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
   ) {
+    this.config = config;
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
       allowPrivateNetworkHooks,
@@ -919,13 +925,20 @@ export class HookRunner {
         hookConfig.type !== HookType.Command ||
         hookConfig.requiresCheckout === false;
       if (!checkoutExempt) {
-        const pending = lazyWorktreePendingPath(input.cwd);
-        if (pending && existsSync(pending)) {
+        const canonicalCwd = await canonicalizeLazyWorktreePath(input.cwd);
+        const pending = canonicalCwd
+          ? lazyWorktreePendingPath(canonicalCwd)
+          : undefined;
+        const trustedCwd =
+          canonicalCwd !== undefined &&
+          (this.config === undefined ||
+            isLazyMaterializationPathTrusted(this.config, canonicalCwd));
+        if (canonicalCwd && pending && existsSync(pending) && trustedCwd) {
           const { materializeLazyWorktree } = await import(
             '../services/lazy-worktree.js'
           );
           try {
-            await materializeLazyWorktree(input.cwd, signal);
+            await materializeLazyWorktree(canonicalCwd, signal);
           } catch (error) {
             if (signal?.aborted) {
               return this.cancelledResult(hookConfig, eventName);

@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -118,7 +119,7 @@ export function registerWorkspaceQualifiedGitRoutes(
       res.status(400).json({ error: 'invalid_paths', code: 'invalid_paths' });
       return;
     }
-    let prefix = '';
+    let deferredRelative = '';
     const cwd = await resolveSessionManagedGitCwdForRoute(
       req,
       res,
@@ -128,11 +129,12 @@ export function registerWorkspaceQualifiedGitRoutes(
       {
         materialize: false,
         onDeferredSubdirectory: (relative) => {
-          prefix = `${relative}/`;
+          deferredRelative = relative.replace(/\\/g, '/');
         },
       },
     );
     if (cwd === undefined || res.destroyed) return;
+    const prefix = deferredRelative ? `${deferredRelative}/` : '';
     const abort = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) abort.abort();
@@ -142,7 +144,11 @@ export function registerWorkspaceQualifiedGitRoutes(
       runtime.generationGuard?.assertOpen();
       const ignoredPaths = await getGitIgnoredPaths(
         cwd,
-        prefix ? paths.map((entry) => prefix + entry) : paths,
+        deferredRelative
+          ? paths.map((entry) =>
+              path.posix.normalize(path.posix.join(deferredRelative, entry)),
+            )
+          : paths,
         runtime.env.effectiveEnv ??
           (runtime.env.mode === 'parent-process' ? deps.daemonEnv : {}),
         abort.signal,
@@ -152,7 +158,11 @@ export function registerWorkspaceQualifiedGitRoutes(
         res.json({
           v: 1,
           ignoredPaths: prefix
-            ? ignoredPaths.map((entry) => entry.slice(prefix.length))
+            ? ignoredPaths.map((entry) =>
+                entry.startsWith(prefix)
+                  ? path.posix.relative(deferredRelative, entry)
+                  : entry,
+              )
             : ignoredPaths,
         });
       }
