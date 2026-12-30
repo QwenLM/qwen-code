@@ -45,6 +45,7 @@ const URL_AUTHORITY =
   // eslint-disable-next-line no-control-regex
   /^([\x00-\x20]*(?:(?:[a-z][a-z\d+.\x00\t\r\n-]*|\$(?:\{\w+\}|\w+)):|\$(?:\{\w+\}|\w+))?[\\/\x00\t\r\n]*)([^\\/?#]*)/i;
 const PLACEHOLDERS = /^\$\{\w+\}(?::\$\{\w+\})?$/;
+const HOST_PLACEHOLDERS = /^\$(?:\{\w+\}|\w+)(?::(?:\d+|\$(?:\{\w+\}|\w+)))?$/;
 
 function parsedUrlHasCredentials(url: string): boolean | undefined {
   try {
@@ -69,14 +70,23 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
         )
       : config.url;
   const configuredCredentials = parsedUrlHasCredentials(config.url);
+  // Interpolation can move an apparent userinfo separator into the path.
   const hasCredentials =
-    configuredCredentials === true || runtimeUrl === config.url
+    runtimeUrl === config.url ||
+    (configuredCredentials === true &&
+      URL_AUTHORITY.exec(runtimeUrl)?.[2]?.includes('@'))
       ? configuredCredentials
       : (parsedUrlHasCredentials(runtimeUrl) ?? configuredCredentials);
   if (hasCredentials === false) return url;
 
   const [, prefix = '', authority = ''] = URL_AUTHORITY.exec(url) ?? [];
   const at = authority.lastIndexOf('@');
+  const userinfo = at < 0 ? authority : authority.slice(0, at);
+  const host = authority.slice(at + 1);
+  // A fully templated authority has no literal credentials to conceal.
+  if (at >= 0 && PLACEHOLDERS.test(userinfo) && HOST_PLACEHOLDERS.test(host)) {
+    return url;
+  }
   if (at < 0) {
     if (!hasCredentials) return url;
     const suffix = url.slice(prefix.length + authority.length);
@@ -84,7 +94,7 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
     if (suffix.includes('@') || hasEnvVarReferences(suffix)) {
       return REDACTED_URL_CREDENTIAL;
     }
-  } else if (hasCredentials && hasEnvVarReferences(authority.slice(at + 1))) {
+  } else if (hasCredentials && hasEnvVarReferences(host)) {
     // Expansion after the last literal @ can extend the userinfo past it.
     const parts = authority.split('@').length;
     if (
@@ -96,7 +106,6 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
       return REDACTED_URL_CREDENTIAL;
     }
   }
-  const userinfo = at < 0 ? authority : authority.slice(0, at);
   return !userinfo || PLACEHOLDERS.test(userinfo)
     ? url
     : `${prefix}${REDACTED_URL_CREDENTIAL}${url.slice(prefix.length + userinfo.length)}`;

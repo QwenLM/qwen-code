@@ -235,6 +235,11 @@ describe('serializeHookConfig wire boundary', () => {
       '@h.invalid',
       '***REDACTED***',
     ],
+    [
+      'https://${USER}:${TOKEN}@label-${PREFIX}/hook',
+      '@h.invalid',
+      '***REDACTED***',
+    ],
     ['${PREFIX}team@org', 'https://h.invalid/hooks/', '${PREFIX}team@org'],
   ])('uses the resolved URL to interpret %s', (url, prefix, shown) => {
     const hook: HookConfig = { type: HookType.Http, url };
@@ -249,11 +254,29 @@ describe('serializeHookConfig wire boundary', () => {
     });
   });
 
-  it('keeps @ in the path when the base URL expands at runtime', () => {
-    const url = '${HOOK_BASE_URL}team@org';
-    const allowedEnvVars = ['HOOK_BASE_URL'];
-    vi.stubEnv('HOOK_BASE_URL', 'https://h.invalid/hooks/');
+  it.each([
+    {
+      url: '${HOOK_BASE_URL}team@org',
+      env: { HOOK_BASE_URL: 'https://h.invalid/hooks/' },
+    },
+    {
+      url: 'https://${HOOK_HOST_PATH}team@org',
+      env: { HOOK_HOST_PATH: 'h.invalid/hooks/' },
+    },
+    {
+      url: 'https://${HOOK_USER}:${HOOK_TOKEN}@${HOOK_HOST}/hook',
+      env: {
+        HOOK_USER: 'fixture@example.invalid',
+        HOOK_TOKEN: 'fixture-value',
+        HOOK_HOST: 'h.invalid',
+      },
+    },
+  ])('preserves $url after runtime URL expansion', ({ url, env }) => {
+    const allowedEnvVars = Object.keys(env);
     try {
+      for (const [name, value] of Object.entries(env)) {
+        vi.stubEnv(name, value);
+      }
       expect(
         serializeHookConfig({ type: HookType.Http, url, allowedEnvVars }),
       ).toEqual({ type: 'http', url, allowedEnvVars });
