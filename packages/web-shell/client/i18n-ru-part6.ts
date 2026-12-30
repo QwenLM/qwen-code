@@ -208,6 +208,7 @@ export const RU_PART6: Record<
   'tool.viewCurrentFile': 'Открыть текущий файл',
   'tool.collapseHint': 'Свернуть',
   'tool.status.failed': 'Ошибка',
+  'toolName.skill': 'Навык',
   'tool.skill.query': 'Поиск навыков',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) =>

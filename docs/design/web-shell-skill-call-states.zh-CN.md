@@ -12,4 +12,4 @@ ToolGroup 行和单项摘要共用本地化标签。取消和失败优先，其�
 
 ## 验收与后续
 
-测试异常输入、失败、取消和误导性展示字符串。桌面和移动回放与父分支对比。等 skillActivation.kind（query、loaded、reused、command）抵达消息层后，D 可扩展标签选择。新激活应标为已加载而非任务完成，再验证四类历史和导出。
+测试异常输入、失败、取消和误导性展示字符串。桌面和移动回放与父分支 `stack/skills/card` 对比。对 `skill`，实时 ACP 的两条结果路径和记录回放均在取消时为失败帧设置已有的 `_meta.wasCancelled` 标记。仅在标记为 true 时将失败识别为取消，不从输出推断。其他工具行为不变。等 skillActivation.kind（query、loaded、reused、command）抵达消息层后，可在后续改动中扩展标签选择。新激活应标为已加载而非任务完成，再验证四类历史和导出。

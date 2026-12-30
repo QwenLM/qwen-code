@@ -12,4 +12,4 @@ Use the same localized label in ToolGroup rows and single summaries. Prefer canc
 
 ## Acceptance and follow-up
 
-Test malformed inputs, failure, cancellation and misleading display strings. Compare desktop and mobile replay with the parent. D can extend the label selection after skillActivation.kind (query, loaded, reused, command) reaches messages. Verify new activation as loaded, never task done, then test all four kinds through history and export.
+Test malformed inputs, failure, cancellation and misleading display strings. Compare desktop and mobile replay with the `stack/skills/card` parent branch. For `skill`, both live ACP result paths and record replay mark cancellation with the existing `_meta.wasCancelled` flag on the failed frame. Only a true flag distinguishes cancellation from failure; never infer it from output. Other tools keep their existing behavior. A follow-up can extend the label selection after skillActivation.kind (query, loaded, reused, command) reaches messages. Verify new activation as loaded, never task done, then test all four kinds through history and export.

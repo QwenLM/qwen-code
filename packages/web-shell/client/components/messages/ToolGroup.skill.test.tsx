@@ -9,7 +9,13 @@ import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
-import { getTranslator, I18nProvider } from '../../i18n';
+import { normalizeDaemonEvent } from '@qwen-code/sdk-protocol/ui/normalizer';
+import {
+  createDaemonTranscriptState,
+  reduceDaemonTranscriptEvents,
+} from '@qwen-code/sdk-protocol/ui/transcript';
+import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
+import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 
 vi.mock('../../WebShellContexts', async () => {
@@ -62,7 +68,60 @@ it.each([
   );
 });
 
+it.each([
+  ['ja', 'スキル検索', 'スキル'],
+  ['ru', 'Поиск навыков', 'Навык'],
+  ['ar', 'استعلام عن المهارات', 'مهارة'],
+  ['zh-TW', '查詢技能', '檢視技能'],
+] as const)('localizes Skill labels in %s', async (language, label, name) => {
+  await loadLanguage(language);
+  const translate = getTranslator(language);
+  expect(formatSingleToolSummary(query, translate)).toBe(label);
+  expect(
+    formatSingleToolSummary({ ...query, status: 'failed' }, translate),
+  ).toBe(`${name} · ${translate('tool.status.failed')}`);
+});
+
+it.each([true, false])(
+  'projects ACP cancellation without a failure icon (safe=%s)',
+  (safe) => {
+    const events = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call',
+          status: 'failed',
+          _meta: { toolName: 'skill', wasCancelled: true },
+          rawOutput: 'private error',
+        },
+      },
+    });
+    const [block] = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      events,
+    ).blocks;
+    if (block?.kind !== 'tool') throw new Error('Expected a tool block');
+    const tool = daemonToolBlockToToolCall(block, safe);
+    expect(formatSingleToolSummary(tool, t)).toBe('Skill · Cancelled');
+    const row = renderMarkup(
+      <I18nProvider language="en">
+        <ToolLine tool={tool} forceExpanded />
+      </I18nProvider>,
+    );
+    expect(row).toContain('Skill · Cancelled');
+    expect(row).not.toMatch(/iconError|Failed|private/);
+  },
+);
+
 it('labels explicit queries in summaries, rows and documents', () => {
+  expect(
+    formatSingleToolSummary(
+      { ...query, args: { query: 'review', args: '' } },
+      t,
+    ),
+  ).toBe('Skill query');
   expect(formatSingleToolSummary(query, t)).toBe('Skill query');
   expect(
     renderMarkup(

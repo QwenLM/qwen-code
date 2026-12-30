@@ -1098,6 +1098,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tool.viewCurrentFile': 'عرض الملف الحالي',
   'tool.collapseHint': 'طي',
   'tool.status.failed': 'فشل',
+  'toolName.skill': 'مهارة',
   'tool.skill.query': 'استعلام عن المهارات',
   'toolGroup.summary': (v) => {
     const c = v?.count ?? 0;

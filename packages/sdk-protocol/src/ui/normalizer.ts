@@ -1550,7 +1550,7 @@ function normalizeToolUpdate(
   // ACP has no cancelled tool status. Only trust the producer's metadata.
   const status =
     wireStatus === 'failed' &&
-    toolName?.startsWith('mcp__') &&
+    (toolName === 'skill' || toolName?.startsWith('mcp__')) &&
     metadata?.['wasCancelled'] === true
       ? 'cancelled'
       : wireStatus;

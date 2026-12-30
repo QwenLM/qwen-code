@@ -14,35 +14,65 @@ import {
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 
-describe('MCP cancellation', () => {
+describe('ACP tool cancellation', () => {
   setupSessionTests();
 
-  it('marks an interrupted MCP result as cancelled on the ACP failed frame', async () => {
+  it('marks Skill cancellation before execution', async () => {
     mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-    const controller = new AbortController();
-    const name = 'mcp__inventory__lookup';
-    const execute = vi.fn(async () => {
-      controller.abort();
-      return { llmContent: 'partial', returnDisplay: 'partial' };
-    });
-    mockToolRegistry.getTool.mockReturnValue(mockConfirmingTool(name, execute));
+    const execute = vi.fn();
+    mockToolRegistry.getTool.mockReturnValue(
+      mockConfirmingTool('skill', execute),
+    );
     vi.mocked(mockClient.requestPermission).mockResolvedValue({
-      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      outcome: { outcome: 'cancelled' },
     });
     const updates = vi.spyOn(session, 'sendUpdate');
-    await session['runToolCalls'](controller.signal, 'interrupted', [
-      { id: 'lookup', name, args: {} },
+    await session['runToolCalls'](new AbortController().signal, 'stopped', [
+      { id: 'lookup', name: 'skill', args: {} },
     ]);
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
     expect(updates).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionUpdate: 'tool_call_update',
         status: 'failed',
         _meta: expect.objectContaining({
-          toolName: name,
+          toolName: 'skill',
           wasCancelled: true,
         }),
       }),
     );
   });
+
+  it.each(['mcp__inventory__lookup', 'skill'])(
+    'marks an interrupted %s result as cancelled on the ACP failed frame',
+    async (name) => {
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      const controller = new AbortController();
+      const execute = vi.fn(async () => {
+        controller.abort();
+        return { llmContent: 'partial', returnDisplay: 'partial' };
+      });
+      mockToolRegistry.getTool.mockReturnValue(
+        mockConfirmingTool(name, execute),
+      );
+      vi.mocked(mockClient.requestPermission).mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      const updates = vi.spyOn(session, 'sendUpdate');
+      await session['runToolCalls'](controller.signal, 'interrupted', [
+        { id: 'lookup', name, args: {} },
+      ]);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(updates).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionUpdate: 'tool_call_update',
+          status: 'failed',
+          _meta: expect.objectContaining({
+            toolName: name,
+            wasCancelled: true,
+          }),
+        }),
+      );
+    },
+  );
 });
