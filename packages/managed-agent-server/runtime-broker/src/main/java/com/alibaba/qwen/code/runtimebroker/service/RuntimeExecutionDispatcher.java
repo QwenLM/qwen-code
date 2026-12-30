@@ -457,8 +457,9 @@ final class RuntimeExecutionDispatcher {
                 }).thenCompose(ignored -> {
                     if (activationSkipped.get() || refused.get()) {
                         return externalShellLane.discardSkippedAfterSettle(context,
-                                executing, grant,
-                                activationSkipped.get() && settledSuccessfully.get());
+                                executing, grant, activationSkipped.get(),
+                                settledSuccessfully.get(),
+                                channelRef.get().toCompletableFuture().getNow(null) != null);
                     }
                     if (!RuntimeProviderKinds.SSH_PROCESS.equals(context.binding().getRequest().getProvisionerKind())
                             && !RuntimeProviderKinds.LOCAL_PROCESS.equals(

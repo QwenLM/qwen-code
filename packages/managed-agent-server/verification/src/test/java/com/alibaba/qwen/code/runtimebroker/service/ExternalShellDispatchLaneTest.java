@@ -37,7 +37,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -473,6 +472,31 @@ class ExternalShellDispatchLaneTest {
         assertNotNull(fixture.settled.get());
         assertEquals("not_started", fixture.settled.get().get("executionStatus"));
         verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.registry, never()).workerFailed(any());
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void skippedChannelWithConcurrentlySettledRecordStillDiscards() {
+        var fixture = new Fixture();
+        var terminal = mock(ToolExecutionRecord.class);
+        when(terminal.isTerminal()).thenReturn(true);
+        when(terminal.getDispatchOwner()).thenReturn("broker");
+        when(terminal.getDispatchGeneration()).thenReturn(7L);
+        when(terminal.sameIdentity(any())).thenReturn(true);
+        when(terminal.sameAuthorization(any())).thenReturn(true);
+        when(fixture.executions.findByExecutionCallId("execution"))
+                .thenReturn(fixture.executing, terminal);
+        when(fixture.state.settleExecution(any(), any())).thenReturn(false);
+        fixture.closed.set(true);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,
+                fixture.grant, null, "channel");
+
+        verify(fixture.state, org.mockito.Mockito.timeout(2_000))
+                .settleExecution(eq(fixture.executing), any());
+        assertEquals(List.of("discard"), fixture.events);
+        assertNull(fixture.unknown.get());
         verify(fixture.registry, never()).workerFailed(any());
         verifyNoInteractions(fixture.transport);
     }
@@ -932,7 +956,9 @@ class ExternalShellDispatchLaneTest {
 
                 public CompletableFuture<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
                         ToolExecutionRecord execution, RuntimePublicationGrant grant) {
-                    events.add("discard");
+                    events.add(failDiscard && settled.get() == null
+                            ? "discard-before-settle"
+                            : "discard");
                     return failDiscard
                             ? CompletableFuture.failedFuture(new RuntimeBrokerException(
                                     503, "external_shell_publication_unavailable",

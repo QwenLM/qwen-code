@@ -158,10 +158,24 @@ final class RuntimeExecutionExternalShell {
     }
 
     CompletionStage<Void> discardSkippedAfterSettle(SessionContext context,
-            ToolExecutionRecord executing, RuntimePublicationGrant grant, boolean discard) {
-        return discard
-                ? discard(context, executing, grant)
-                : CompletableFuture.completedFuture(null);
+            ToolExecutionRecord executing, RuntimePublicationGrant grant,
+            boolean skipped, boolean settled, boolean channelOpened) {
+        if (!skipped || !channelOpened) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!settled && !terminalOwnedBy(executing)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discard(context, executing, grant);
+    }
+
+    private boolean terminalOwnedBy(ToolExecutionRecord executing) {
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
+                executing.getExecutionCallId());
+        return current != null && current.isTerminal()
+                && ownsDispatch(current, executing)
+                && current.sameIdentity(executing)
+                && current.sameAuthorization(executing);
     }
 
     CompletionStage<Void> discardUnstartedAfterCancel(SessionContext context,
