@@ -21,6 +21,11 @@ import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import { CHARS_PER_TOKEN } from './tokenEstimation.js';
 import { getFunctionResponseParts } from '../utils/transcript-records.js';
+import {
+  collectInlineImageIds,
+  imageForRestoration,
+  type ImagePayloadLookup,
+} from './image-payload-references.js';
 import { escapeXml } from '../utils/xml.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -177,41 +182,21 @@ export interface ExtractedImage {
   sourceToolArgs?: Record<string, unknown>;
 }
 
-/**
- * Walk a single content's parts in REVERSE and return every image part
- * it carries — both top-level `inlineData` (user-pasted images) and
- * images nested inside `functionResponse.parts` (qwen-code's tool-media
- * carrier; see coreToolScheduler.convertToFunctionResponse). Reverse
- * order means the last-emitted image is treated as the most recent.
- *
- * Walking only the top-level shape — as this module originally did —
- * silently drops every tool-returned screenshot, because
- * `convertToFunctionResponse` ALWAYS nests tool media under
- * `functionResponse.parts` and never at the top level. That made the
- * whole screenshot-restoration feature a no-op for real computer-use
- * sessions while the unit tests (which fabricated a top-level shape)
- * stayed green.
- */
-function imagePartsInContentReverse(content: Content): Part[] {
-  const result: Part[] = [];
+// Visit pasted images and nested tool results in their original relative order,
+// newest first. Stop resolving references once the attachment budget is full.
+function* imagePartsInContentReverse(
+  content: Content,
+  lookup?: ImagePayloadLookup,
+) {
   const parts = content.parts ?? [];
   for (let j = parts.length - 1; j >= 0; j--) {
     const part = parts[j];
-    if (part.inlineData?.mimeType?.startsWith('image/')) {
-      result.push(part);
-      continue;
-    }
-    const nested = getFunctionResponseParts(part);
-    if (nested) {
-      for (let k = nested.length - 1; k >= 0; k--) {
-        const inner = nested[k];
-        if (inner.inlineData?.mimeType?.startsWith('image/')) {
-          result.push(inner);
-        }
-      }
+    const candidates = getFunctionResponseParts(part) ?? [part];
+    for (let k = candidates.length - 1; k >= 0; k--) {
+      const image = imageForRestoration(candidates[k], lookup);
+      if (image) yield image;
     }
   }
-  return result;
 }
 
 /**
@@ -226,15 +211,17 @@ function imagePartsInContentReverse(content: Content): Part[] {
 export function extractRecentImages(
   history: Content[],
   maxImages: number,
+  lookupImage?: ImagePayloadLookup,
+  replayedContents: Content[] = [],
 ): ExtractedImage[] {
   if (maxImages <= 0) return [];
 
   const collected: ExtractedImage[] = [];
+  // The retained operation and pending input follow these attachments.
+  const seen = collectInlineImageIds(replayedContents);
 
   outer: for (let i = history.length - 1; i >= 0; i--) {
     const content = history[i];
-    const imageParts = imagePartsInContentReverse(content);
-    if (imageParts.length === 0) continue;
 
     // Attribute via the most recent model+functionCall sitting at i-1
     // (the typical (model+fc, user+fr) pair shape). Shared across every
@@ -252,7 +239,12 @@ export function extractRecentImages(
       }
     }
 
-    for (const part of imageParts) {
+    for (const { id, part } of imagePartsInContentReverse(
+      content,
+      lookupImage,
+    )) {
+      if (seen.has(id)) continue;
+      seen.add(id);
       collected.unshift({ part, turnIndex: i, sourceToolName, sourceToolArgs });
       if (collected.length >= maxImages) break outer;
     }
@@ -612,6 +604,8 @@ export interface ComposePostCompactOptions {
    * `QWEN_COMPACT_MAX_RECENT_IMAGES`).
    */
   maxImages?: number;
+  lookupImage?: ImagePayloadLookup;
+  replayedContents?: Content[];
   /**
    * When `true`, prepend a `<plan-mode-active>` reminder block before the
    * file/image attachments so the post-compact agent does not forget that
@@ -814,7 +808,12 @@ export async function composePostCompactHistory(
   );
   const fileBlocks = await buildFileRestorationBlocks(filePaths, signal);
 
-  const images = extractRecentImages(history, maxImages);
+  const images = extractRecentImages(
+    history,
+    maxImages,
+    options.lookupImage,
+    options.replayedContents,
+  );
   const imageBlock = buildImageRestorationBlock(images);
 
   // Merge every file restoration block AND the image block into a

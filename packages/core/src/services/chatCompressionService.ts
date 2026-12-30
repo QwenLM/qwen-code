@@ -323,6 +323,8 @@ export interface CompressOptions {
   force: boolean;
   config: Config;
   onPreparedCompaction?: (candidate: ChatCompressionCandidate) => Promise<void>;
+  /** User content that the provider-rejection retry will append after the summary. */
+  retryUserMessage?: Content;
   /** Include the caller's recovery turn in admission, before any completion effects. */
   prepareRetry?: (summary: Content[]) => {
     history: Content[];
@@ -1982,6 +1984,11 @@ export class ChatCompressionService {
             ? curatedHistory.slice(0, -1)
             : curatedHistory;
 
+      // A normal send appends the pending input. Repetitive-call recovery
+      // folds tool results and may replay only the preserved user input.
+      const replayedInput = opts.repetitiveToolCalls
+        ? opts.retryUserMessage
+        : opts.pendingUserMessage;
       // Restore older context; the retained operation is appended below.
       try {
         extraHistory = await composePostCompactHistory(
@@ -1989,6 +1996,10 @@ export class ChatCompressionService {
           summary,
           {
             workspaceRoot: config.getTargetDir(),
+            lookupImage: (id) => chat.getImagePayload(id),
+            replayedContents: replayedInput
+              ? [...retainedTail, replayedInput]
+              : retainedTail,
             transcriptHint,
             signal,
             // A payload-overflow compaction (#10380) exists because the

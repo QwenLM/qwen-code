@@ -1,6 +1,10 @@
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Content } from '@google/genai';
+import {
+  InMemoryImagePayloadStore,
+  replaceImagePayloadsInPlace,
+} from './image-payload-references.js';
 import { extractRecentFilePaths } from './postCompactAttachments.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { detectTurnInterruption } from '../core/turn-interruption.js';
@@ -325,6 +329,54 @@ function userToolResultWithImage(mimeType: string, data: string): Content {
 }
 
 describe('extractRecentImages', () => {
+  it('orders mixed inline and referenced images by last occurrence and skips missing references', () => {
+    const store = new InMemoryImagePayloadStore();
+    const paste = (data: string): Content => ({
+      role: 'user',
+      parts: [{ inlineData: { mimeType: 'image/png', data } }],
+    });
+    const history = [
+      paste('A'),
+      userToolResultWithImage('image/png', 'B'),
+      paste('C'),
+    ];
+    const [, , missing] = replaceImagePayloadsInPlace(history, store);
+    history.unshift(paste('D'));
+    history.push(paste('A'));
+    const before = structuredClone(history);
+    const images = extractRecentImages(history, 3, (id) =>
+      id === missing.id ? undefined : store.get(id),
+    );
+    expect(
+      images.map(({ part, turnIndex }) => [part.inlineData?.data, turnIndex]),
+    ).toEqual([
+      ['D', 0],
+      ['B', 2],
+      ['A', 4],
+    ]);
+    expect(history).toEqual(before);
+  });
+
+  it('ignores quoted markers and skips images already retained in a tool result', () => {
+    const store = new InMemoryImagePayloadStore();
+    const history = ['A', 'B', 'C'].map((data) =>
+      userToolResultWithImage('image/png', data),
+    );
+    const quoted: Content = {
+      role: 'user',
+      parts: [{ inlineData: { mimeType: 'image/png', data: 'D' } }],
+    };
+    replaceImagePayloadsInPlace([...history, quoted], store);
+    history.push({
+      role: 'model',
+      parts: [{ text: 'Quoted: ' + quoted.parts![0].text }],
+    });
+    const images = extractRecentImages(history, 2, (id) => store.get(id), [
+      userToolResultWithImage('image/png', 'C'),
+    ]);
+    expect(images.map(({ part }) => part.inlineData?.data)).toEqual(['A', 'B']);
+  });
+
   it('returns the last N images in chronological order (oldest first)', () => {
     const history: Content[] = [
       modelCallScreenshot('Safari'),

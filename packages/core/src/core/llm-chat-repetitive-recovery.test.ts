@@ -689,6 +689,52 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     return { postCompact, invalidate, generateText };
   }
 
+  it.each([false, true])(
+    'avoids restoring an image already replayed on retry (with tool result: %s)',
+    async (withToolResult) => {
+      mockRecoverySummary('Job finished.');
+      vi.mocked(mockConfig.getEffectiveInputModalities).mockReturnValue({
+        image: true,
+      });
+      const image = (n: number): Part => ({
+        inlineData: {
+          mimeType: 'image/png',
+          data: Buffer.from(String(n)).toString('base64'),
+        },
+      });
+      const history = buildPollingHistory();
+      history[0].parts!.push(...[1, 2, 3, 4].map(image));
+      const message: Part[] = [{ text: 'Compare this image.' }, image(3)];
+      if (withToolResult) {
+        history.pop(); // final model response
+        message.unshift(...history.pop()!.parts!);
+      }
+      chat.setHistory(history);
+      streamMock()
+        .mockRejectedValueOnce(repetitiveError())
+        .mockImplementationOnce(async () =>
+          streamOf(stopResponse([{ text: 'Done.' }])),
+        );
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message },
+          'retry-image',
+        ),
+      );
+      expect(streamMock()).toHaveBeenCalledTimes(2);
+      const retry = streamMock().mock.calls[1][0].contents as Content[];
+      const images = retry.flatMap((c) =>
+        (c.parts ?? []).flatMap((p) =>
+          p.inlineData ? [p.inlineData.data] : [],
+        ),
+      );
+      expect(images).toEqual(
+        [1, 2, 4, 3].map((n) => image(n).inlineData!.data),
+      );
+    },
+  );
+
   it.each([
     {
       source: 'the provider-reported prompt remainder',
