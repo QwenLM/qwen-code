@@ -5,8 +5,10 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
@@ -886,6 +888,36 @@ public class ManagedAgentService implements UserMessagePolicy {
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
             Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                askUserQuestionEnabled, environment, additionalInstructions, null);
+    }
+
+    /**
+     * Creates the target Session of a delegation (#22906): an ordinary Session
+     * of the destination Workspace, created by the person who delegates. It
+     * takes nothing from the delegating Session but the title, the prompt and
+     * the approval mode, and its transaction records the delegation's answer.
+     */
+    public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
+            String workspaceId, String title, String prompt, String approvalMode) {
+        return createWorkspaceSession(tenantId, actorId,
+                ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
+                "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
+                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, origin);
+    }
+
+    private CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions,
+            DelegationOrigin delegation) {
         validateIdempotencyKey(idempotencyKey);
         Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, false);
         String hostInstructions = SessionHostInstructionsService.initial(additionalInstructions);
@@ -1130,6 +1162,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
                     .shellEnvironment(shellEnvironment)
                     .hostInstructions(hostInstructions)
+                    .delegation(delegation)
                     .build();
             admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {

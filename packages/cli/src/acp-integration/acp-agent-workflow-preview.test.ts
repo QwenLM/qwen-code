@@ -1,0 +1,84 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  mockConnectionState,
+  mockResolveSavedWorkflowScript,
+} from './__tests__/acp-agent-mocks.js';
+import {
+  bootAcpAgent,
+  setupSessionMocks,
+} from './__tests__/acp-agent-fixture.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import * as shape from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
+
+const meta = `export const meta = {
+  name: 'audit',
+  description: 'Review',
+  inputs: [{ name: 'topic', type: 'string' }],
+}
+`;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function readWorkflow(script: string) {
+  const sessionId = '11111111-1111-1111-1111-111111111111';
+  const config = await setupSessionMocks(sessionId);
+  config.isWorkflowsEnabled.mockReturnValue(true);
+  mockResolveSavedWorkflowScript.mockResolvedValueOnce({
+    name: 'audit',
+    source: 'project',
+    scriptPath: '/tmp/.qwen/workflows/audit.js',
+    script,
+  });
+  const { agent, agentPromise } = await bootAcpAgent();
+  try {
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const result = await agent.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
+      {
+        sessionId,
+        name: 'audit',
+      },
+    );
+    return result['workflow'];
+  } finally {
+    mockConnectionState.resolve();
+    await agentPromise;
+  }
+}
+
+it.each(['oversize', 'scan error'])(
+  'keeps valid inputs and metadata without a preview on %s',
+  async (reason) => {
+    const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+    const large = reason === 'oversize';
+    const script = meta + (large ? '// ' + '字'.repeat(3000) : 'return 1');
+    if (!large)
+      scan.mockImplementationOnce(() => {
+        throw new Error('preview unavailable');
+      });
+    const workflow = await readWorkflow(script);
+    expect(scan).toHaveBeenCalledTimes(large ? 0 : 1);
+    expect(workflow).toMatchObject({
+      script,
+      meta: { name: 'audit', description: 'Review' },
+      inputs: [{ name: 'topic', type: 'string' }],
+    });
+    expect(workflow).not.toHaveProperty('metaError');
+    expect(workflow).not.toHaveProperty('preview');
+  },
+);
+
+it('reports invalid metadata without attempting a shape scan', async () => {
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const workflow = await readWorkflow('export const meta = {name: "audit"}');
+  expect(workflow).toMatchObject({ meta: null, metaError: expect.any(String) });
+  expect(scan).not.toHaveBeenCalled();
+});
