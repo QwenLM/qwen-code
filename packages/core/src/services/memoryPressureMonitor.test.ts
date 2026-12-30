@@ -149,6 +149,7 @@ function createMockConfig(
       clearContextMinutes: number;
       toolResultsNumToKeep: number;
       toolResultsThresholdMinutes?: number;
+      toolResultsTotalCharsThreshold?: number;
     };
   } = {},
 ): Config {
@@ -1147,6 +1148,23 @@ describe('MemoryPressureMonitor', () => {
       expect(setHistory).not.toHaveBeenCalled();
     });
 
+    it('skips the history rewrite when over budget but every result is protected', async () => {
+      const setHistory = vi.fn();
+      const monitor = createMonitor({
+        llmClient: chatClient(setHistory, readFileHistory()),
+        clearContextOnIdle: {
+          clearContextMinutes: 60,
+          toolResultsThresholdMinutes: -1,
+          toolResultsTotalCharsThreshold: 1,
+          toolResultsNumToKeep: 7,
+        },
+      });
+
+      await checkAt(monitor, 11 * GB);
+
+      expect(setHistory).not.toHaveBeenCalled();
+    });
+
     it('compacts history and clears fileReadCache when meta is non-null', async () => {
       const setHistory = vi.fn();
       const clearCache = vi.fn();
@@ -1189,6 +1207,9 @@ describe('MemoryPressureMonitor', () => {
       expect(clearCache).toHaveBeenCalled();
       const compacted = setHistory.mock.calls[0][0] as Content[];
       expect(setHistory.mock.calls[0][1]).toEqual(['call_1', 'goal-end']);
+      expect(setHistory.mock.calls[0][2]).toEqual({
+        microcompactionBefore: toolHistory,
+      });
       expect(compacted.at(-1)?.parts?.[0]?.functionResponse?.id).toBe(
         'goal-end',
       );

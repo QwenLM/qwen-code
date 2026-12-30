@@ -3491,19 +3491,67 @@ export class LlmChat {
     );
     this.setHistory(newHistory, this.completedToolCallIds);
     usageHistory(this.config)?.mark('compression');
-    this.lastPromptTokenCount = adjustedTokenCount;
-    this.lastPromptTokenCountIsEstimated = true;
-    this.lastCachedContentTokenCount = 0;
     this.tokenCountsRouteKey = this.currentRouteKey();
-    // Fast compression rewrote the shared history every retained entry
+    this.setCompactedPromptCount(adjustedTokenCount);
+    this.consecutiveFailures = 0;
+
+    return { info, microcompactMeta: mcMeta };
+  }
+
+  private adjustForMicrocompaction(before: Content[], after: Content[]): void {
+    // A keyless UI read may have moved the request counts into retention.
+    // After an earlier cleanup the snapshot is gone, but only the adjusted
+    // route can remain until another usage report arrives.
+    const retainedRoute =
+      !this.lastPromptTokenCount && this.tokenCountsByRouteKey.size === 1
+        ? this.tokenCountsByRouteKey.keys().next().value
+        : undefined;
+    this.adoptTokenCountsForRoute(
+      this.countedPrompt?.routeKey ?? retainedRoute ?? this.tokenCountsRouteKey,
+    );
+    if (!this.lastPromptTokenCount) {
+      // Keep the full-history fallback when there is no API baseline.
+      this.tokenCountsByRouteKey.clear();
+      return;
+    }
+    // Microcompaction preserves indices and reuses untouched entries.
+    // Include placeholders in the delta, but never the pending tool result.
+    const { authType, baseUrl } =
+      this.config.getContentGeneratorConfig?.() ?? {};
+    const { imageTokenEstimate } = resolveSlimmingConfig(
+      this.config.getChatCompression(),
+    );
+    const estimate = (entries: Content[]) =>
+      estimateContentTokens(
+        entries,
+        imageTokenEstimate,
+        undefined,
+        authType,
+        baseUrl,
+      );
+    const reduction =
+      estimate(before.filter((entry, i) => entry !== after[i])) -
+      estimate(after.filter((entry, i) => entry !== before[i]));
+    this.setCompactedPromptCount(
+      Math.max(0, this.lastPromptTokenCount - reduction),
+      reduction !== 0 || this.lastPromptTokenCountIsEstimated,
+    );
+  }
+
+  private setCompactedPromptCount(
+    adjustedTokenCount: number,
+    isEstimated = true,
+  ): void {
+    // Keep the previous output: the next send adds it separately.
+    this.lastPromptTokenCount = adjustedTokenCount;
+    this.lastPromptTokenCountIsEstimated = isEstimated;
+    this.lastCachedContentTokenCount = 0;
+    // Compression rewrote the shared history every retained entry
     // sizes, so ALL retained counts are stale — the other routes' entries
     // describe the same pre-compression history (#9506).
     this.tokenCountsByRouteKey.clear();
     this.telemetryService?.setLastPromptTokenCount(adjustedTokenCount);
     this.telemetryService?.setLastCachedContentTokenCount(0);
-    this.consecutiveFailures = 0;
-
-    return { info, microcompactMeta: mcMeta };
   }
 
   setSystemInstruction(sysInstr: string) {
@@ -7485,8 +7533,14 @@ export class LlmChat {
   setHistory(
     history: Content[],
     completedToolCallIds?: readonly string[],
-    options?: { preserveCountedPrompt?: boolean },
+    options?: {
+      preserveCountedPrompt?: boolean;
+      microcompactionBefore?: Content[];
+    },
   ): void {
+    if (options?.microcompactionBefore) {
+      this.adjustForMicrocompaction(options.microcompactionBefore, history);
+    }
     if (!options?.preserveCountedPrompt) this.countedPrompt = undefined;
     this.rejectedPromptCuts.clear();
     if (!this.chatRecordingService || this.isForkedChat) {

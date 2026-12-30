@@ -18874,6 +18874,67 @@ describe('LlmChat', async () => {
       expect(cachedMirror()).not.toHaveBeenCalledWith(42);
     });
 
+    it('keeps the override route baseline through microcompaction after a UI read', async () => {
+      routePerModel();
+      chat.setHistory([userText('x'.repeat(4033)), modelText('ok')]);
+      await recordTokenUsage(
+        chat,
+        { ...usage(2000, 42), totalTokenCount: 2050 },
+        'override',
+      );
+      // A keyless read selects the default route between requests.
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+      const before = chat.getHistoryShallow();
+      const after = [
+        userText('[Old tool result content cleared]'),
+        ...before.slice(1),
+      ];
+      chat.setHistory(after, [], { microcompactionBefore: before });
+
+      expect(chat.getLastPromptTokenCount('override@route')).toBe(1000);
+      expect(chat.getLastCachedContentTokenCount('override@route')).toBe(0);
+      expect(chat.getContextUsageSnapshot()).toMatchObject({
+        promptTokensIsEstimated: true,
+        outputTokens: 50,
+        countsMatchRequestRoute: true,
+      });
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
+    it('keeps the override baseline across a UI read between consecutive cleanups', async () => {
+      routePerModel();
+      const cleared = userText('[Old tool result content cleared]');
+      chat.setHistory([
+        userText('x'.repeat(4033)),
+        modelText('ok'),
+        userText('y'.repeat(2033)),
+        modelText('ok'),
+      ]);
+      await recordTokenUsage(
+        chat,
+        { ...usage(3000, 42), totalTokenCount: 3050 },
+        'override',
+      );
+
+      const clearAt = (index: number) => {
+        const before = chat.getHistoryShallow();
+        const after = [...before];
+        after[index] = cleared;
+        chat.setHistory(after, [], { microcompactionBefore: before });
+      };
+      clearAt(0);
+      expect(chat.getLastPromptTokenCount('override@route')).toBe(2000);
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+      clearAt(2);
+      expect(chat.getLastPromptTokenCount('override@route')).toBe(1500);
+      expect(chat.getContextUsageSnapshot()).toMatchObject({
+        outputTokens: 50,
+        promptTokensIsEstimated: true,
+        countsMatchRequestRoute: true,
+      });
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
     it('stores, clears, and retains cached content per route', async () => {
       await recordTokenUsage(chat, usage(100, 42));
 
