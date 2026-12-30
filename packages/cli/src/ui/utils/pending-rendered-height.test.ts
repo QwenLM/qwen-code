@@ -154,6 +154,27 @@ describe('fitPendingSlice', () => {
     expect(TABLE_CHROME_ROWS).toBe(5);
   });
 
+  it('charges unboxed delimiter data rows in a following table', () => {
+    const lines = [
+      'intro',
+      '| A | B |',
+      '| --- | --- |',
+      '--- | ---',
+      '| x | y |',
+    ];
+    // One text row + a two-data-row table (2*2 + 5 = 9): budget 10 admits all,
+    // while budget 9 cuts before the table instead of counting the delimiter
+    // row as text and letting the table extend past the frame.
+    expect(fitPendingSlice(lines, 80, 10, CLAMP)).toEqual({
+      keptLines: lines.length,
+      clipped: false,
+    });
+    expect(fitPendingSlice(lines, 80, 9, CLAMP)).toEqual({
+      keptLines: 1,
+      clipped: true,
+    });
+  });
+
   it('cuts BEFORE a non-first table that would overflow the remaining budget', () => {
     // 3 text lines (3 rows) then a 4-row table (13 rows). Budget 8: text fits,
     // table would overflow → cut before the table.

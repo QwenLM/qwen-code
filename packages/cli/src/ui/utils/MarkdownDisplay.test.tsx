@@ -965,6 +965,27 @@ next paragraph`.replace(/\n/g, eol);
       ).toBe(false);
     });
 
+    it('keeps a one-sided delimiter row as table data', () => {
+      const lines = [
+        '| Item | Status |',
+        '| :--- | ---: |',
+        '| --- | ---',
+        '| build | passed |',
+      ];
+      const blocks = [...parseInkMarkdownBlocks(lines, true, false)];
+      const table = blocks.find((block) => block.kind === 'table');
+      expect(table).toMatchObject({
+        aligns: ['left', 'right'],
+        rows: [
+          ['---', '---'],
+          ['build', 'passed'],
+        ],
+      });
+      expect(
+        blocks.some((block) => block.kind === 'text' && block.tableFallback),
+      ).toBe(false);
+    });
+
     it('resets separator state for a second table', () => {
       const lines = [
         '| a | b |',
