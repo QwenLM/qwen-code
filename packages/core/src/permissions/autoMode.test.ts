@@ -630,9 +630,10 @@ describe('evaluateAutoMode', () => {
         toolParams: { pattern: `${PROJECT}/src/**/*.ts` },
       }),
     ).toEqual({ via: 'fast-path:non-shell' });
-    // A path-less glob searches every configured workspace directory, so an
-    // absolute pattern inside an added workspace directory stays on the fast
-    // path while an explicit `path` or an outside absolute pattern still asks.
+    // A pattern whose target is another configured workspace directory stays
+    // on the fast path whether or not an explicit `path` narrows the search —
+    // that directory is an authorized search root in its own right — while an
+    // absolute pattern no root authorizes still asks.
     const extraWorkspace = '/workspace/extra-lib';
     const multiWorkspaceConfig = {
       ...makeConfig([PROJECT, extraWorkspace]),
@@ -652,7 +653,7 @@ describe('evaluateAutoMode', () => {
       ],
       [
         { path: PROJECT, pattern: `${extraWorkspace}/**/*.ts` },
-        { via: 'fallback', reason: 'external_read' },
+        { via: 'fast-path:non-shell' },
       ],
       [{ pattern: '/etc/host*' }, { via: 'fallback', reason: 'external_read' }],
     ] as const) {
@@ -799,9 +800,10 @@ describe('evaluateAutoMode', () => {
         onFile(ToolNames.LS, runtimeRoot),
         onFile(ToolNames.GREP, `${runtimeRoot}/projects`),
         onFile(ToolNames.GLOB, `${runtimeRoot}/projects/-other-project`),
+        // The transcript name shape is what marks it; `session.jsonl` does not.
         onFile(
           ToolNames.READ_FILE,
-          `${runtimeRoot}/projects/other-project/session.jsonl`,
+          `${runtimeRoot}/projects/other-project/0f4c1a2e-9b7d-4a51-8c3e-6d2f0a9b7c41.jsonl`,
         ),
         onFile(ToolNames.GREP, `${runtimeRoot}/projects/other-project/chats`),
         onFile(ToolNames.READ_FILE, `${runtimeRoot}/oauth_creds.json`),
