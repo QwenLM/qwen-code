@@ -378,7 +378,9 @@ export async function runFleet(
       try {
         await manager.start({ cleanupOnly: true });
       } catch (error) {
-        if (error?.pending)
+        const currentCleanup = manager.cleanupStatus?.() ?? {};
+        if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+        if (error?.pending && !currentCleanup.cleanupIssue)
           console.error(
             'fleet: shutdown cleanup deferred; record retained',
             error?.message,

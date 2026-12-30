@@ -2491,8 +2491,10 @@ export function createManager(config, dependencies = {}) {
           }
         }),
       );
-      const failure = results.find((result) => result.status === 'rejected');
+      const rejected = results.filter((result) => result.status === 'rejected');
+      const failure = rejected.find((result) => !result.reason?.pending);
       if (failure) throw failure.reason;
+      if (rejected[0]) throw rejected[0].reason;
     }
     const lock = await acquireLock();
     lockToken = lock.token;

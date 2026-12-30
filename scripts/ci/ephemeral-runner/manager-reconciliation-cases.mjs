@@ -579,6 +579,78 @@ test('shutdown during a pending settlement resolves without losing the record', 
   );
 });
 
+test('shutdown aggregates a pending slot with a real cleanup failure as nonzero', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  let starts = 0;
+  await assert.rejects(
+    runFleet(
+      f.config,
+      {
+        version: 1,
+        nodeId: 'local',
+        serverUrl: 'https://example.invalid',
+        deviceToken: 'fake',
+      },
+      shutdown.signal,
+      {
+        makeManager: () => ({
+          async start() {
+            starts += 1;
+            throw Object.assign(new Error('Runner settlement pending'), {
+              pending: true,
+              retryAt: Date.now() + 10000,
+            });
+          },
+          stop() {},
+          cleanupStatus: () => ({ pendingCleanup: 2, cleanupIssue: 'local' }),
+        }),
+        async request() {
+          return Response.json({ enabled: false });
+        },
+        async wait() {
+          shutdown.abort();
+        },
+      },
+    ),
+    { pending: true },
+  );
+  assert.equal(starts, 2);
+});
+
+test('cleanupOnly prefers a non-pending slot failure over a pending sibling', async (t) => {
+  const f = await managerFixture(t);
+  const now = Date.now();
+  await writeFile(
+    join(f.config.stateDir, 'slot-1.json'),
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: f.config.poolId,
+      slot: 1,
+      name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      runnerName: 'ecs-qwen-trial-01-deadbeef',
+      runnerId: 1,
+      uncertain: false,
+      deferred: {
+        since: now,
+        attempts: 1,
+        updatedAt: now,
+        retryAt: now + 60000,
+      },
+    }),
+  );
+  await writeFile(join(f.config.stateDir, 'slot-2.json'), '{bad json');
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(
+    manager.start({ cleanupOnly: true }),
+    /Invalid slot state/,
+  );
+  assert.deepEqual(manager.cleanupStatus(), {
+    pendingCleanup: 2,
+    cleanupIssue: 'identity',
+  });
+});
+
 test('cleanup failure logs the concrete error without leaking it into budget', async (t) => {
   const f = await managerFixture(t);
   const shutdown = new AbortController();
