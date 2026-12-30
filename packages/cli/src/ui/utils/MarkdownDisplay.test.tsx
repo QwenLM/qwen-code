@@ -17,6 +17,7 @@ import { RenderModeProvider } from '../contexts/RenderModeContext.js';
 import { getScreenBuffer } from '../selection/screen-buffer.js';
 import { getSelectedText } from '../selection/selection-text.js';
 import { splitFencedMarkdown } from './markdown-utilities.js';
+import { parseInkMarkdownBlocks } from './ink-markdown-blocks.js';
 
 function copiedFrame(stdout: NodeJS.WriteStream): string {
   const frame = getScreenBuffer(stdout)!.frame!;
@@ -909,6 +910,59 @@ next paragraph`.replace(/\n/g, eol);
       const output = lastFrame() ?? '';
       expect(output).toContain('Alpha');
       expect(output).toContain('│'); // drawn as a table box, not raw text
+    });
+
+    it('keeps delimiter-shaped table body rows and header alignment', () => {
+      const lines = [
+        '| Item | Status |',
+        '| :--- | ---: |',
+        '| --- | --- |',
+        '| build | passed |',
+        '| :---: | ---: |',
+      ];
+      const table = [...parseInkMarkdownBlocks(lines, true, false)].find(
+        (block) => block.kind === 'table',
+      );
+      expect(table).toMatchObject({
+        aligns: ['left', 'right'],
+        rows: [
+          ['---', '---'],
+          ['build', 'passed'],
+          [':---:', '---:'],
+        ],
+      });
+
+      const text = lines.join(eol);
+      const { lastFrame } = renderWithProviders(
+        <MarkdownDisplay {...baseProps} text={text} />,
+      );
+      const output = stripAnsi(lastFrame() ?? '');
+      expect(output).toContain('---');
+      expect(output).toContain('build');
+      expect(output).toContain('passed');
+      expect(output).toContain(':---:');
+    });
+
+    it('keeps delimiter-shaped table body rows while streaming', () => {
+      const lines = ['| Item | Status |', '| :--- | ---: |', '| --- | --- |'];
+      const table = [...parseInkMarkdownBlocks(lines, true, true)].find(
+        (block) => block.kind === 'table',
+      );
+      expect(table).toMatchObject({
+        aligns: ['left', 'right'],
+        rows: [['---', '---']],
+      });
+
+      const text = lines.join(eol);
+      const { lastFrame } = renderWithProviders(
+        <MarkdownDisplay
+          {...baseProps}
+          text={text}
+          isPending={true}
+          availableTerminalHeight={20}
+        />,
+      );
+      expect(stripAnsi(lastFrame() ?? '')).toContain('---');
     });
 
     it('defers the table while it has no complete data row (no empty header box)', () => {
