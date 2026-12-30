@@ -34,7 +34,7 @@ function canDownloadWorkspaceArtifact(
   );
 }
 
-function isSafeRelativeWorkspacePath(value: string): boolean {
+export function isSafeRelativeWorkspacePath(value: string): boolean {
   if (
     !value ||
     value.startsWith('/') ||
@@ -49,7 +49,7 @@ function isSafeRelativeWorkspacePath(value: string): boolean {
     .some((segment) => segment === '' || segment === '.' || segment === '..');
 }
 
-function canDownloadLinkedWorkspaceSource(
+export function canDownloadLinkedWorkspaceSource(
   linkedSource: NonNullable<WebShellSessionArtifact['linkedSource']>,
   sourceArtifact: WebShellSessionArtifact | undefined,
   workspaceActions: ArtifactWorkspaceActions | undefined,
@@ -94,29 +94,33 @@ export async function readVerifiedLinkedWorkspaceSource({
   mimeType?: string;
   verifyHash: boolean;
   isCancelled?: () => boolean;
-}): Promise<{ blob: Blob; state: 'current' | 'changed' }> {
+}): Promise<{ blob: Blob; changed: boolean }> {
+  if (!isSafeRelativeWorkspacePath(workspacePath)) {
+    throw new Error('Invalid workspace source path');
+  }
   const blob = await readWorkspaceFileAsBlob(
     (file, opts) => workspaceActions.readFileBytes(file, opts),
     workspacePath,
     mimeType ?? 'text/html',
     { statFile: (file) => workspaceActions.stat(file), isCancelled },
   );
-  if (isCancelled?.()) return { blob, state: 'current' };
+  if (isCancelled?.()) return { blob, changed: false };
   if (verifyHash) {
     const bytes = await readBlobBytes(blob);
+    if (isCancelled?.()) return { blob, changed: false };
     if (bytesToHex(sha256(bytes)) !== linkedSource.sourceSha256) {
-      return { blob, state: 'changed' };
+      return { blob, changed: true };
     }
   }
-  return { blob, state: 'current' };
+  return { blob, changed: false };
 }
 
 export async function downloadVerifiedLinkedWorkspaceSource(
   options: Parameters<typeof readVerifiedLinkedWorkspaceSource>[0],
-): Promise<'downloaded' | 'changed'> {
+): Promise<'downloaded' | 'changed' | 'cancelled'> {
   const result = await readVerifiedLinkedWorkspaceSource(options);
-  if (result.state === 'changed') return result.state;
-  if (options.isCancelled?.()) return 'downloaded';
+  if (options.isCancelled?.()) return 'cancelled';
+  if (result.changed) return 'changed';
   triggerBlobDownload(
     result.blob,
     workspaceFileName(options.workspacePath) ?? options.workspacePath,
@@ -182,7 +186,13 @@ export function useArtifactCardDownload({
     downloadTarget?.id,
     hasLinkedSource,
     linkedSource?.artifact?.updatedAt,
+    linkedSource?.sourceArtifactId,
+    linkedSource?.sourceRevision,
+    linkedSource?.sourceSha256,
+    linkedSource?.state,
+    linkedSource?.workspacePath,
     sourceSessionId,
+    workspaceActions,
   ]);
 
   const workspaceClient = workspace?.client;
@@ -248,7 +258,9 @@ export function useArtifactCardDownload({
             verifyHash: sourceState === 'current',
             isCancelled,
           });
-          if (result === 'changed') setObservedState('changed');
+          if (!isCancelled() && result === 'changed') {
+            setObservedState('changed');
+          }
         } else if (canCustomDownload && onDownloadArtifact && downloadTarget) {
           await onDownloadArtifact(downloadTarget);
         } else if (canWorkspaceDownload && workspaceActions && downloadTarget) {

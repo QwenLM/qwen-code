@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { createContext, useContext, type ReactNode } from 'react';
 import type { WebShellLinkedSourceArtifact } from './session-artifact-contract';
 

@@ -442,6 +442,240 @@ describe('SavedWebPreview', () => {
     }
   });
 
+  it('keeps changed state when viewing a modified source and across fresh linkedSource references', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Modified</h1>'),
+        offset: 0,
+        returnedBytes: 17,
+        sizeBytes: 17,
+      }),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: 17,
+        modifiedMs: 2,
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('changed', workspaceActions)));
+    expect(
+      container.querySelector('[data-source-state="changed"]'),
+    ).not.toBeNull();
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      container.querySelector('[data-source-state="changed"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Source modified since published');
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Modified');
+
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const currentPreview = Array.from(
+      container.querySelectorAll('button'),
+    ).find((button) => button.textContent?.includes('View current source'));
+    await act(async () => {
+      currentPreview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      container.querySelector('[data-source-state="changed"]'),
+    ).not.toBeNull();
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    expect(
+      container.querySelector('[data-source-state="changed"]'),
+    ).not.toBeNull();
+  });
+
+  it('returns to the saved snapshot when a source operation fails while viewing source', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    let deleted = false;
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Current</h1>'),
+        offset: 0,
+        returnedBytes: 16,
+        sizeBytes: 16,
+      }),
+      stat: vi.fn(async () => {
+        if (deleted) throw new Error('source deleted');
+        return { type: 'file' as const, sizeBytes: 16, modifiedMs: 1 };
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current');
+
+    deleted = true;
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('Download current source'),
+    );
+    await act(async () => {
+      download?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      container.querySelector('[data-source-state="unavailable"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain('View saved preview');
+    expect(container.textContent).toContain('source deleted');
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved');
+  });
+
+  it('fails closed to unavailable for unsafe linked workspace paths', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn(),
+      stat: vi.fn(),
+    };
+    for (const badPath of ['../secret.html', '/etc/passwd', 'a\\b.html']) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <SavedWebPreview
+              artifact={artifact('unsafe-path')}
+              sourceSessionId="original-session"
+              linkedSource={{
+                ...linkedSource('current'),
+                workspacePath: badPath,
+              }}
+              workspaceActions={workspaceActions}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        container.querySelector('[data-source-state="unavailable"]'),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain('View current source');
+      expect(container.textContent).not.toContain('Download current source');
+      act(() => root.unmount());
+      container.remove();
+    }
+    expect(workspaceActions.stat).not.toHaveBeenCalled();
+    expect(workspaceActions.readFileBytes).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale async source reads after switching snapshots', async () => {
+    readContent.mockResolvedValue('<h1>Saved one</h1>');
+    let resolveStat!: (value: {
+      type: 'file';
+      sizeBytes: number;
+      modifiedMs: number;
+    }) => void;
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Stale one</h1>'),
+        offset: 0,
+        returnedBytes: 18,
+        sizeBytes: 18,
+      }),
+      stat: vi.fn(
+        () =>
+          new Promise<{
+            type: 'file';
+            sizeBytes: number;
+            modifiedMs: number;
+          }>((resolve) => {
+            resolveStat = resolve;
+          }),
+      ),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    act(() => preview?.click());
+
+    readContent.mockResolvedValue('<h1>Saved two</h1>');
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <SavedWebPreview
+            artifact={artifact('source-two')}
+            sourceSessionId="original-session"
+            linkedSource={{
+              ...linkedSource('current'),
+              workspacePath: 'reports/two.html',
+            }}
+            workspaceActions={workspaceActions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      resolveStat({ type: 'file', sizeBytes: 18, modifiedMs: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved two');
+    expect(container.querySelector('iframe')?.srcdoc).not.toContain(
+      'Stale one',
+    );
+  });
+
+  it('localizes linked source strip copy across all six supported languages', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn(),
+      stat: vi.fn(),
+    };
+    const expected: Record<string, [string, string]> = {
+      en: ['Current workspace file', 'View current source'],
+      'zh-CN': ['当前工作区文件', '查看当前源文件'],
+      'zh-TW': ['目前工作區檔案', '檢視目前原始檔案'],
+      ja: ['現在のワークスペースファイル', '現在のソースを表示'],
+      ru: ['Текущий файл рабочей области', 'Просмотреть текущий исходный файл'],
+      ar: ['ملف مساحة العمل الحالي', 'عرض الملف المصدر الحالي'],
+    };
+    for (const [language, [label, action]] of Object.entries(expected)) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () =>
+        root.render(
+          <I18nProvider
+            language={language as 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ru' | 'ar'}
+          >
+            <SavedWebPreview
+              artifact={artifact(`lang-${language}`)}
+              sourceSessionId="original-session"
+              linkedSource={linkedSource('current')}
+              workspaceActions={workspaceActions}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.textContent).toContain(label);
+      expect(container.textContent).toContain(action);
+      expect(container.textContent).not.toContain('turnOutputs.');
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('does not render Download when loading or when the request fails', async () => {
     readContent.mockRejectedValue(new Error('network down'));
     container = document.createElement('div');

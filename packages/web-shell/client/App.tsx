@@ -9437,9 +9437,7 @@ export function App({
         ...(request.previewContent !== undefined
           ? { previewContent: request.previewContent }
           : {}),
-        ...(request.kind === 'artifact' && request.artifact.linkedSource
-          ? { linkedSource: request.artifact.linkedSource }
-          : {}),
+        linkedSource: request.linkedSource ?? request.artifact.linkedSource,
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id)

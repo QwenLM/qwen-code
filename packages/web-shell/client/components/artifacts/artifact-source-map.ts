@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type {
   WebShellSessionArtifact,
   WebShellLinkedSourceArtifact,
@@ -12,7 +18,9 @@ export function buildLinkedSourcesByArtifactId(
   );
   for (const turnArtifacts of artifactsByTurn.values()) {
     for (const artifact of turnArtifacts) {
-      next.set(artifact.id, artifact.linkedSource);
+      if (artifact.linkedSource || !next.has(artifact.id)) {
+        next.set(artifact.id, artifact.linkedSource);
+      }
     }
   }
   return next;

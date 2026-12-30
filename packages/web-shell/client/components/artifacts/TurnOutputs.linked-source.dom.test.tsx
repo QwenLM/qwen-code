@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
+import { buildLinkedSourcesByArtifactId } from './artifact-source-map';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 
 const { readFileBytes, stat, workspaceByCwd, readSessionArtifactContent } =
@@ -552,5 +553,45 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
     });
     expect(onlySnapshot.textContent).toContain('Quarterly Report');
     expect(onlySnapshot.textContent).toContain('Saved version');
+  });
+
+  it('fails closed to unavailable when a linked source has an unsafe relative path', () => {
+    const base = makeLinkedCard('current', sourceHtmlArtifact);
+    const unsafe: WebShellSessionArtifact = {
+      ...base,
+      linkedSource: {
+        ...base.linkedSource!,
+        workspacePath: '../secret.html',
+      },
+    };
+    const container = renderOutputs([unsafe]);
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const download = buttons.find((b) => b.textContent?.trim() === 'Download');
+    expect(download?.disabled).toBe(true);
+    expect(container.textContent).toContain('Source file unavailable');
+    expect(
+      buttons.find((b) => b.textContent?.trim() === 'Preview')?.disabled,
+    ).toBe(false);
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+  });
+
+  it('preserves verified linked sources across multi-turn maps and clears unlinked live artifacts', () => {
+    const linked = makeLinkedCard('current', sourceHtmlArtifact);
+    const unlinked: WebShellSessionArtifact = {
+      ...linked,
+      id: 'snap-unlinked',
+      linkedSource: undefined,
+    };
+    const map = buildLinkedSourcesByArtifactId(
+      [linked, unlinked],
+      new Map([
+        ['turn-1', [linked]],
+        ['turn-2', [{ ...linked, linkedSource: undefined }, unlinked]],
+      ]),
+    );
+    expect(map.get('snap-report')).toEqual(linked.linkedSource);
+    expect(map.has('snap-unlinked')).toBe(true);
+    expect(map.get('snap-unlinked')).toBeUndefined();
   });
 });
