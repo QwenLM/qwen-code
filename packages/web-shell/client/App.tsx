@@ -25,11 +25,10 @@ import {
   clearPendingLocalCommands,
 } from './utils/message-deletion';
 import {
-  createComposerTagForItem,
-  fileReferenceInsertText,
-  FILE_PROVIDER_ID,
-  sanitizeAtMentionItem,
-} from './hooks/useAtMentionSources';
+  resolveArtifactEditHandler,
+  useArtifactComposerReveal,
+  useArtifactFileReference,
+} from './components/artifacts/artifact-composer';
 import {
   isModelSetupCommand,
   resolveModelManagement,
@@ -28336,22 +28335,15 @@ export function App({
           reveal: expandMobileComposerIfCollapsed,
         }
       : undefined;
-  const revealPanelComposer = useCallback(
-    (focus = () => editorRef.current?.focus()) => {
-      if (useFloatingArtifactPanel && artifactPanelOpenRef.current) {
-        panelComposerFocusRef.current = focus;
-        closeArtifactPanel();
-      } else {
-        setArtifactPanelFullscreen(false);
-      }
-      expandMobileComposerIfCollapsed();
-    },
-    [
-      closeArtifactPanel,
-      expandMobileComposerIfCollapsed,
-      useFloatingArtifactPanel,
-    ],
-  );
+  const revealPanelComposer = useArtifactComposerReveal({
+    artifactPanelOpenRef,
+    closeArtifactPanel,
+    editorRef,
+    expandMobileComposerIfCollapsed,
+    panelComposerFocusRef,
+    setArtifactPanelFullscreen,
+    useFloatingArtifactPanel,
+  });
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
     grantRef: localFilesGrantRef,
@@ -28378,58 +28370,27 @@ export function App({
         : undefined,
     () => undefined,
   );
-  const referenceFile = useCallback(
-    (path: string, placement: 'inline' | 'top') => {
-      const editor = editorRef.current;
-      const tag = createComposerTagForItem(
-        FILE_PROVIDER_ID,
-        sanitizeAtMentionItem({
-          id: `file:${path}`,
-          label: path.split('/').at(-1) ?? path,
-          description: path,
-          kind: 'insert',
-          fileKind: 'file',
-        }),
-        fileReferenceInsertText(path),
-      );
-      if (!tag || !editor) return;
-      revealPanelComposer();
-      if (
-        placement === 'inline' ||
-        !editor.getInlineTags?.().some((item) => item.id === tag.id)
-      ) {
-        editor.addTags([tag], { placement, position: 'end' });
-      }
-      requestAnimationFrame(() => {
-        if (editorRef.current === editor) editor.focus();
-      });
-    },
-    [revealPanelComposer],
-  );
-  const editArtifact = useCallback(
-    (path: string) => {
-      if (sessionAttachmentsOwner.isCurrent()) referenceFile(path, 'top');
-    },
-    [referenceFile, sessionAttachmentsOwner],
-  );
-  const onEditArtifact =
-    tableComposer?.enabled &&
-    !dialogOpen &&
-    !artifactsProvider &&
-    !artifact &&
-    !filterArtifact &&
-    !hostOwnsArtifactPreview &&
-    artifactsHydrated &&
-    !artifactsLoading &&
-    !artifactsError &&
-    connection.sessionId &&
-    fileScope &&
-    artifactWorkspaceTarget &&
-    fileScope.cwd === artifactWorkspaceTarget.workspaceCwd &&
-    fileScope.workspaceId === artifactWorkspaceTarget.workspaceId &&
-    composerWorkspaceCwd === fileScope.cwd
-      ? editArtifact
-      : undefined;
+  const { editArtifact, referenceFile } = useArtifactFileReference({
+    editorRef,
+    revealPanelComposer,
+    sessionAttachmentsOwner,
+  });
+  const onEditArtifact = resolveArtifactEditHandler({
+    artifactsError,
+    artifactsHydrated,
+    artifactsLoading,
+    artifactsProvider,
+    artifact,
+    composerWorkspaceCwd,
+    dialogOpen,
+    editArtifact,
+    fileScope,
+    filterArtifact,
+    hostOwnsArtifactPreview,
+    sessionId: connection.sessionId,
+    tableComposerEnabled: tableComposer?.enabled,
+    artifactWorkspaceTarget,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {

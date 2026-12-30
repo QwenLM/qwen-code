@@ -45,7 +45,6 @@ import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
   ChevronRightIcon,
-  CircleHelpIcon,
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
@@ -98,7 +97,7 @@ import {
   PreviewInsertScope,
 } from './MarkdownSelectionPrompt';
 import { BtwMessage } from '../messages/BtwMessage';
-import { explainDisplayLabel } from '../../utils/composerTasks';
+import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -151,7 +150,6 @@ import {
   displayPath,
   isDownloadableReviewFilePath,
   isRenderedFilePath,
-  ArtifactEditButton,
   type TurnOutputFileChange,
   type TurnOutputFileDiff,
   type TurnOutputOpenRequest,
@@ -1540,26 +1538,13 @@ export function ArtifactPanel({
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       headerLeading={
-        editTarget && artifactEdit ? (
-          <ArtifactEditButton
-            artifact={editTarget}
-            sessionId={currentSessionId}
-            onEdit={artifactEdit.onEdit}
-          />
-        ) : explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
-        ) : undefined
+        <ArtifactPanelHeaderLeading
+          artifactEdit={artifactEdit}
+          currentSessionId={currentSessionId}
+          editTarget={editTarget}
+          explainTask={explainTask}
+          onExplainTask={onExplainTask}
+        />
       }
       banner={<DaemonConnectionBanner />}
       explain={
