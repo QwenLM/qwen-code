@@ -698,10 +698,20 @@ export class SessionCatalogStore {
     return this.deletedStandaloneSessionIds.has(sessionId);
   }
 
+  private notifySessionVisibilityChanged(workspaceCwd?: string): void {
+    if (workspaceCwd) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
+      return;
+    }
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
+  }
+
   markSessionsArchived(
     sessionIds: readonly string[],
     workspaceCwd?: string,
   ): void {
+    let changed = false;
     for (const rawId of sessionIds) {
       const sessionId = rawId.trim();
       if (!sessionId) continue;
@@ -709,28 +719,32 @@ export class SessionCatalogStore {
         const key = `${workspaceCwd}\0${sessionId}`;
         if (!this.archivedSessionIdsByWorkspace.has(key)) {
           this.rememberBounded(this.archivedSessionIdsByWorkspace, key, true);
+          changed = true;
         }
       } else if (!this.archivedSessionIds.has(sessionId)) {
         this.rememberBounded(this.archivedSessionIds, sessionId, true);
+        changed = true;
       }
     }
+    if (changed) this.notifySessionVisibilityChanged(workspaceCwd);
   }
 
   unmarkSessionsArchived(
     sessionIds: readonly string[],
     workspaceCwd?: string,
   ): void {
+    let changed = false;
     for (const rawId of sessionIds) {
       const sessionId = rawId.trim();
       if (!sessionId) continue;
-      if (workspaceCwd) {
-        this.archivedSessionIdsByWorkspace.delete(
-          `${workspaceCwd}\0${sessionId}`,
-        );
-      } else {
-        this.archivedSessionIds.delete(sessionId);
-      }
+      const removed = workspaceCwd
+        ? this.archivedSessionIdsByWorkspace.delete(
+            `${workspaceCwd}\0${sessionId}`,
+          )
+        : this.archivedSessionIds.delete(sessionId);
+      changed = removed || changed;
     }
+    if (changed) this.notifySessionVisibilityChanged(workspaceCwd);
   }
 
   isSessionArchived(sessionId: string, workspaceCwd?: string): boolean {

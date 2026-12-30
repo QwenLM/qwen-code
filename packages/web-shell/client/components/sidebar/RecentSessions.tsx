@@ -23,6 +23,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { useDaemonAvailability } from '../../daemon/availability-context';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -632,6 +633,13 @@ export function RecentSessions({
 }: RecentSessionsProps) {
   const { t } = useI18n();
   const listId = useId();
+  const [, setCatalogVersion] = useState(0);
+  useEffect(() => {
+    const store = getSessionCatalogStore(client);
+    return store.subscribeCatalog(() =>
+      setCatalogVersion((version) => version + 1),
+    );
+  }, [client]);
   const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
     readWorkspaceExpanded('recent-sessions'),
@@ -1210,9 +1218,13 @@ export function RecentSessions({
     )
       return false;
     const store = getSessionCatalogStore(client);
-    if (store.isSessionDeleted(session.sessionId, workspaceCwd)) return false;
+    if (
+      store.isSessionDeleted(session.sessionId, workspaceCwd) ||
+      store.isSessionArchived(session.sessionId, workspaceCwd)
+    ) {
+      return false;
+    }
     if (!stale) return true;
-    if (store.isSessionArchived(session.sessionId, workspaceCwd)) return false;
     const latest = workspaceCwd
       ? store
           .peekWorkspaceSessions(workspaceCwd, session.sessionId)
@@ -1329,6 +1341,7 @@ export function RecentSessions({
   const focusedControlRef = useRef<{
     kind: 'key' | 'title';
     value: string;
+    element: HTMLElement;
   } | null>(null);
   const previousHasVisitsRef = useRef(hasRenderableVisits);
   useLayoutEffect(() => {
@@ -1338,12 +1351,15 @@ export function RecentSessions({
     const focused = focusedControlRef.current;
     if (!focused) return;
     const section = sectionRef.current;
-    const active = document.activeElement;
+    const active = section
+      ? getShadowAwareActiveElement(section)
+      : document.activeElement;
     const root = section?.getRootNode();
     if (
-      active &&
-      active !== document.body &&
-      !(root instanceof ShadowRoot && active === root.host)
+      focused.element.isConnected ||
+      (active &&
+        active !== document.body &&
+        !(root instanceof ShadowRoot && active === root.host))
     ) {
       focusedControlRef.current = null;
       return;
@@ -1381,7 +1397,11 @@ export function RecentSessions({
         if (!(target instanceof HTMLElement)) return;
         const key = target.dataset.focusKey;
         if (key) {
-          focusedControlRef.current = { kind: 'key', value: key };
+          focusedControlRef.current = {
+            kind: 'key',
+            value: key,
+            element: target,
+          };
           return;
         }
         const title = target
@@ -1389,7 +1409,7 @@ export function RecentSessions({
           ?.querySelector('[data-web-shell-session-title]')
           ?.textContent?.trim();
         focusedControlRef.current = title
-          ? { kind: 'title', value: title }
+          ? { kind: 'title', value: title, element: target }
           : null;
       }}
     >

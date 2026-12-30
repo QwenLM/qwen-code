@@ -192,7 +192,7 @@ it('isolates standalone, trusted workspaces and daemon clients sharing an id', a
 it('does not expose deleted or unavailable visits via either view', async () => {
   await render(one);
   await render(two);
-  markSessionCatalogDeleted(client, ['0'], '/one');
+  act(() => markSessionCatalogDeleted(client, ['0'], '/one'));
   expect(await render()).toEqual(['/two:0']);
   list.mockRejectedValue(new Error('unavailable'));
   refreshKey++;
@@ -246,7 +246,7 @@ it('falls back to the header toggle when a focused switch disappears', async () 
   )!;
   switcher.focus();
   expect(document.activeElement).toBe(switcher);
-  markSessionCatalogArchived(client, ['0'], '/one');
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
   list.mockResolvedValue({
     sessions: Array.from({ length: 3 }, (_, i) => session(`bg-${i}`)),
     nextCursor: 'more',
@@ -388,15 +388,15 @@ it('drops archived visits retained from a partial page', async () => {
   list.mockResolvedValue({ sessions: background, nextCursor: 'more' });
   refreshKey++;
   expect(await render(one)).toEqual(['/one:0']);
-  markSessionCatalogArchived(client, ['0'], '/one');
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
   refreshKey++;
   const rows = await render(one);
   expect(rows).not.toContain('/one:0');
   expect(container.textContent).not.toContain('sidebar.continueWork');
-  unmarkSessionCatalogArchived(client, ['0'], '/one');
+  act(() => unmarkSessionCatalogArchived(client, ['0'], '/one'));
   refreshKey++;
   expect(await render(one)).toContain('/one:0');
-  markSessionCatalogArchived(client, ['0'], '/one');
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
   list.mockResolvedValue({
     sessions: [session('0')],
     nextCursor: 'more',
