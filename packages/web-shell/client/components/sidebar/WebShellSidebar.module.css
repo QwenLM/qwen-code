@@ -1119,6 +1119,14 @@ button.livePendingSession:hover {
   transform: translateY(-50%);
 }
 
+@media not (pointer: coarse) {
+  .sidebar:not(.mobileOpen) .inlineWorkspaceActions {
+    position: static;
+    margin-inline-end: 6px;
+    transform: none;
+  }
+}
+
 .workspaceHeaderAction {
   appearance: none;
   width: 22px;

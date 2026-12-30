@@ -421,9 +421,9 @@ and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
 reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
-schedule the next check within 6.5 seconds of a grant. The 15-second lease
-allows 3 seconds for the host check, 5 seconds for the report and half a
-second for scheduling delays. Busy hosts may
+schedule the next check within 6.5 seconds of a grant. The 15-second lease is
+re-armed after the host storage check and allows 8 seconds for the local probe,
+5 seconds for the report and scheduling slack. Busy hosts may
 report sooner to refresh runner identities, start a due job scan or
 publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
@@ -468,15 +468,20 @@ the pool draining until clean. After a sampling, budget or hard quota
 trip, inspect the host and cleanup alerts before restarting
 fleet to clear the latch. A saved grant alone cannot clear it.
 
-Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
-also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+Disable the node to drain. Local resource probes have a separate 8-second bound;
+the 15-second lease is re-armed when each report attempt begins, the 5-second
+report timeout starts after probes complete, and a probe timeout reports its own
+reason. A rejected, invalid or
+timed-out report also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
 SIGTERM or
-SIGINT drains and exits without changing the saved enablement. If cleanup
-verification fails during shutdown, fleet retries once and exits nonzero if
-resources still cannot be verified clean. Restart after changing either
+SIGINT drains and exits without changing the saved enablement. If a runner
+settlement is still pending during shutdown, fleet logs that cleanup is
+deferred, retains the slot record, sends one bounded final `draining` report
+with the pending cleanup count, and exits zero; non-deferred cleanup failures
+are retried once and exit nonzero if resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
 the host again. Label order and repository or pool ID casing do not affect approval.
@@ -493,6 +498,9 @@ shows the configured ID. In fleet mode the manager uses a stable
 and pool ID for GitHub registrations, Docker labels and logs. This keeps
 orphan cleanup scoped to the pairing. Stop the old manager before re-pairing.
 Fleet records the repository and derived name in `stateDir/fleet-pool.json`.
+It keeps retired pool IDs there while their diagnostics remain in `logDir`.
+Current and retired pools from that state directory share the seven-day,
+100 MiB retention limit. Other pools sharing `logDir` are excluded.
 On the same host, keep that directory, Docker daemon and access to the old
 repository so a replacement can retire crash leftovers before taking over.
 If upgrading from a version without this file, finish cleanup under the old
@@ -535,15 +543,21 @@ remove unrelated runners or run a global Docker prune.
 
 A container or network whose slot state was lost is reconciled from its
 `qwen.instance` label, so an interrupted `docker create` no longer wedges the
-slot permanently. With no slot state, every leftover in the slot's namespace
-is an orphan: when the labels disagree about the identity, the whole pile is
-swept without a GitHub identity and the slot replenishes. Registrations are
-then swept by the slot's naming scheme, but only when every leftover carried
-this slot's identity prefix and GitHub reports the registration offline —
-this relies on each host having a unique `poolId`, so the prefix cannot name
-another host's runners. A foreign or missing identity label still blocks
-registration sweeping for manual reconciliation (the foreign resource itself
-is removed from the slot namespace). The label carries the instance name, not
+slot permanently. If a Docker inspection fails, the manager retries before
+removing any orphan containers or networks. A single surviving network
+may carry only one of several identities needed to finish cleanup.
+With no slot state, every leftover in the slot's namespace
+is an orphan. Registrations are swept by the slot's naming scheme only when
+every leftover `qwen.instance` label is this slot's full 36-character UUID
+identity and GitHub reports each match offline; this relies on each host
+having a unique `poolId`, so the prefix cannot name another host's runners.
+When labels disagree but are all identifiable, the whole pile is removed;
+online or unknown-status matches keep one labelled network anchor per
+identity until the registrations settle offline, without deleting them early.
+A foreign, missing, or legacy eight-character identity label is not accepted
+for identity-less sweeping. The manager skips registration cleanup, reports
+that manual reconciliation is required, removes the orphan containers and
+keeps any existing networks. The label carries the instance name, not
 the registration's display name, so
 recovery matches registrations under both the bare display name written by
 older versions and the current suffixed one; an ambiguous match still blocks

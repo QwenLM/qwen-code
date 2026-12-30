@@ -86,6 +86,8 @@ export interface ServeSelfUpdateHost {
 }
 
 export interface ServeHost {
+  /** The host's ACP child can materialize deferred files before using them. */
+  readonly supportsLazyWorktree?: boolean;
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
   /**

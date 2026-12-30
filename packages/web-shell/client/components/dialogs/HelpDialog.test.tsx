@@ -43,6 +43,39 @@ describe('HelpDialog built-in command classification', () => {
     });
   }
 
+  it('uses command metadata when a project command shares a built-in name', async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <HelpDialog
+            commands={[
+              { name: 'diff', description: 'Compare', source: 'skill' },
+              {
+                name: 'release',
+                description: 'Publish',
+                source: 'custom-command',
+              },
+              { name: 'theme', description: 'Pick', displayCategory: 'skill' },
+              { name: 'log', description: 'Logs', source: 'builtin-command' },
+            ]}
+          />
+        </I18nProvider>,
+      );
+    });
+    const projectCommands = ['diff', 'release', 'theme'];
+    clickTab('Built-in commands');
+    for (const name of projectCommands) {
+      expect(commandRow(name)).toBeUndefined();
+    }
+    expect(commandRow('log')?.textContent).toContain('built-in');
+
+    clickTab('custom-commands');
+    for (const name of projectCommands) {
+      expect(commandRow(name)?.textContent).toContain('custom');
+    }
+    expect(commandRow('log')).toBeUndefined();
+  });
+
   it('classifies /pr as built-in and an unknown command as custom', async () => {
     // BUILT_IN_COMMANDS is a hand-maintained set; without this coupling a
     // dropped 'pr' entry would silently relabel /pr as a custom command and

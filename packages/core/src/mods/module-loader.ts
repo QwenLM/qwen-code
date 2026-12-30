@@ -192,3 +192,21 @@ export async function compileModModules(input: ModSource) {
   await visit(input.entry, input.source);
   return { modules, imports };
 }
+
+/** The `$.noun.method` calls and reads written in compiled Mod modules. */
+export function modCalls(sources: readonly string[]): string[] {
+  const calls = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === '$'
+    )
+      calls.add(`${node.expression.name.text}.${node.name.text}`);
+    ts.forEachChild(node, visit);
+  };
+  for (const source of sources)
+    visit(ts.createSourceFile('mod.js', source, ts.ScriptTarget.ES2022));
+  return [...calls].sort();
+}

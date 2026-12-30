@@ -94,10 +94,11 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
   expect(times()).toEqual(['9s', '4s']);
   expect(button.querySelectorAll('[data-waiting]')).toHaveLength(1);
-  expect(button.querySelectorAll('[data-has-command]')).toHaveLength(2);
+  expect(button.querySelectorAll('[data-has-command]')).toHaveLength(1);
+  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('Allow sync');
-  expect(button.textContent).toContain('sleep 6');
+  expect(button.textContent).not.toContain('sleep 6');
   expect(button.textContent).not.toContain('secret');
   expect(button.textContent).toContain('0:02 left');
   expect(vi.getTimerCount()).toBe(1);
@@ -261,16 +262,41 @@ it.each([
   expect(button.outerHTML).not.toContain('private');
 });
 
-it('keeps the literal sleep unit suffix in the command label', () => {
-  for (const [command, label] of [
-    ['sleep 6', 'sleep 6'],
-    ['sleep 2m', 'sleep 2m'],
-    ['sleep 2h', 'sleep 2h'],
-  ] as const) {
-    expect(
-      render({ ...wait, args: { command } }).querySelector('code')?.textContent,
-    ).toBe(label);
-  }
+it.each(['sleep 6', 'sleep 2m', 'sleep 2h'])(
+  'keeps %s in expanded details only',
+  (command) => {
+    const button = render({ ...wait, args: { command } });
+    expect(button.textContent).not.toContain(command);
+    expect(button.querySelector('.lucide-clock')).not.toBeNull();
+    expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+    act(() => button.click());
+    expect(container.textContent).toContain(command);
+  },
+);
+
+it('fills only the wait interval and caps progress at expiry', () => {
+  const button = render({ ...wait, args: { command: 'sleep 8' } });
+  const fill = button.querySelector<HTMLElement>('[class*="track"] > span')!;
+  expect(fill.style.width).toBe('50%');
+  act(() => {
+    vi.advanceTimersByTime(2000);
+  });
+  expect(fill.style.width).toBe('75%');
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(fill.style.width).toBe('100%');
+});
+
+it('shows a full bar immediately for a zero-duration wait', () => {
+  const button = render({
+    ...wait,
+    startTime: Date.now(),
+    args: { command: 'sleep 0' },
+  });
+  const fill = button.querySelector<HTMLElement>('[class*="track"] > span');
+  expect(fill?.style.width).toBe('100%');
+  expect(button.textContent).toContain('0:00 left');
 });
 
 it('rounds remaining fractions up, but does not invent a start time', () => {

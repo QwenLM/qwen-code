@@ -13,7 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
-import type { SessionStackInfo } from '../sidebar/session-stack';
+import { isDelivery, type SessionStackInfo } from '../sidebar/session-stack';
 import { deriveSidebarStacks } from '../sidebar/session-stack-map';
 
 export type SessionCardStatus =
@@ -178,10 +178,6 @@ export function findSessionCardForMonitorCard(
     ?.find((card) => sessionCardMatchesMonitorCard(card, monitorCard));
 }
 
-export function isStackDeliveryPr(pr: DaemonSessionPrInfo): boolean {
-  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
-}
-
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,
@@ -190,7 +186,7 @@ export function getStackMemberLabel(
   if (prs) {
     for (let i = prs.length - 1; i >= 0; i -= 1) {
       const pr = prs[i]!;
-      if (!isStackDeliveryPr(pr)) continue;
+      if (!isDelivery(pr)) continue;
       return `#${pr.number}`;
     }
   }
@@ -585,11 +581,7 @@ export function deriveSessionCards(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
   const { stacksByIdentity } = deriveSidebarStacks(
-    sessions.map((session) =>
-      session.prs?.some((pr) => !isStackDeliveryPr(pr))
-        ? { ...session, prs: session.prs.filter(isStackDeliveryPr) }
-        : session,
-    ),
+    sessions,
     [],
     getSessionIdentity,
   );

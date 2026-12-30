@@ -393,63 +393,84 @@ it('rejects dispatch after the child moves out of its worktree', async () => {
   }
 }, 30000);
 
-it('returns the workspace and clean checkout on a successful sent launch', async () => {
-  const root = await realpath(
-    await mkdtemp(path.join(tmpdir(), 'sub-wt-sent-')),
-  );
-  const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-  const execution = { workspaceCwd: root, effectiveCwd: root };
-  const fake = makeFakeBridge();
-  fake.bridge.getSessionExecutionSnapshot = vi.fn(() => execution);
-  fake.bridge.setSessionWorktree = vi.fn((_id, worktree) => {
-    Object.assign(execution, {
-      effectiveCwd: realpathSync.native(worktree.path),
-      worktree,
+it.each([
+  ['', {}, []],
+  [
+    ' and tells the caller when asked',
+    { notifyOnCompletion: true } as const,
+    ['completed'],
+  ],
+])(
+  'returns the workspace and clean checkout on a successful sent launch%s',
+  async (_label, notify, statuses) => {
+    const root = await realpath(
+      await mkdtemp(path.join(tmpdir(), 'sub-wt-sent-')),
+    );
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    const execution = { workspaceCwd: root, effectiveCwd: root };
+    const fake = makeFakeBridge({ events: (id) => [turnComplete(id)] });
+    fake.bridge.getSessionExecutionSnapshot = vi.fn(() => execution);
+    fake.bridge.setSessionWorktree = vi.fn((_id, worktree) => {
+      Object.assign(execution, {
+        effectiveCwd: realpathSync.native(worktree.path),
+        worktree,
+      });
     });
-  });
-  const launcher = createSubSessionLauncher({
-    boundWorkspace: root,
-    getBridge: () => fake.bridge,
-    isTrusted: () => true,
-  });
-  try {
-    git('init', '-q');
-    await writeFile(path.join(root, 'tracked'), 'base');
-    git('add', 'tracked');
-    git(
-      '-c',
-      'user.name=Test',
-      '-c',
-      'user.email=test@example.org',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '-qm',
-      'base',
-    );
-    await writeFile(path.join(root, 'tracked'), 'dirty');
-    const result = await launcher.launch({
-      prompt: 'edit',
-      isolation: 'worktree',
-      completion: 'sent',
-      callerSessionId: 'parent',
+    const launcher = createSubSessionLauncher({
+      boundWorkspace: root,
+      getBridge: () => fake.bridge,
+      isTrusted: () => true,
     });
-    expect(result).toMatchObject({ workspaceCwd: root });
-    expect(result.worktreePath).toBe(fake.relocations[0]?.path);
-    expect(path.dirname(result.worktreePath!)).toBe(
-      path.join(root, '.qwen/worktrees'),
-    );
-    expect(result.result).toBeUndefined();
-    expect(result.stopReason).toBeUndefined();
-    expect(fake.prompts[0]?.text).toBe('edit');
-    expect(git('rev-parse', 'HEAD')).toBe(
-      git('-C', result.worktreePath!, 'rev-parse', 'HEAD'),
-    );
-    expect(git('-C', result.worktreePath!, 'status', '--short')).toBe('');
-    expect(git('status', '--short')).toBe('M tracked');
-  } finally {
-    await launcher.stop();
-    await rm(root, { recursive: true, force: true });
-  }
-}, 30000);
+    try {
+      git('init', '-q');
+      await writeFile(path.join(root, 'tracked'), 'base');
+      git('add', 'tracked');
+      git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-qm',
+        'base',
+      );
+      await writeFile(path.join(root, 'tracked'), 'dirty');
+      const result = await launcher.launch({
+        prompt: 'edit',
+        isolation: 'worktree',
+        completion: 'sent',
+        callerSessionId: 'parent',
+        ...notify,
+      });
+      expect(result).toMatchObject({ workspaceCwd: root });
+      expect(result.worktreePath).toBe(fake.relocations[0]?.path);
+      expect(path.dirname(result.worktreePath!)).toBe(
+        path.join(root, '.qwen/worktrees'),
+      );
+      expect(result.result).toBeUndefined();
+      expect(result.stopReason).toBeUndefined();
+      expect(fake.prompts[0]?.text).toBe('edit');
+      expect(git('rev-parse', 'HEAD')).toBe(
+        git('-C', result.worktreePath!, 'rev-parse', 'HEAD'),
+      );
+      expect(git('-C', result.worktreePath!, 'status', '--short')).toBe('');
+      expect(git('status', '--short')).toBe('M tracked');
+      await vi.waitFor(() =>
+        expect(launcher.listOutgoing('parent')).toMatchObject([
+          { status: 'completed' },
+        ]),
+      );
+      await launcher.stop();
+      expect(fake.notifications.map((n) => n.notification.status)).toEqual(
+        statuses,
+      );
+    } finally {
+      await launcher.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
