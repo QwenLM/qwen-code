@@ -134,5 +134,6 @@ describe('prBodyDependencyCandidate', () => {
       candidate(`Depends on ${'.'.repeat(2_000) + '*'.repeat(20_000)}x`),
     ).toBeUndefined();
     expect(candidate(`Depends on #12. ${'*'.repeat(60_000)}`)).toBe(12);
+    expect(candidate('*a*\n'.repeat(10_000))).toBeUndefined();
   });
 });

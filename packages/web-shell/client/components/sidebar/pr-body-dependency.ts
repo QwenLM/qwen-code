@@ -89,8 +89,11 @@ const excludedInlineTypes = new Set([
   'html',
 ]);
 
-function spansExcludedInline(node: unknown, row: number): boolean {
-  if (!node || typeof node !== 'object') return false;
+function collectExcludedInlineRanges(
+  node: unknown,
+  ranges: Array<[number, number]>,
+): void {
+  if (!node || typeof node !== 'object') return;
   const value = node as {
     type?: unknown;
     position?: { start?: { line?: unknown }; end?: { line?: unknown } };
@@ -101,14 +104,13 @@ function spansExcludedInline(node: unknown, row: number): boolean {
     excludedInlineTypes.has(value.type) &&
     typeof value.position?.start?.line === 'number' &&
     typeof value.position?.end?.line === 'number' &&
-    value.position.start.line < row &&
-    row <= value.position.end.line
+    value.position.start.line < value.position.end.line
   )
-    return true;
-  return (
-    Array.isArray(value.children) &&
-    value.children.some((child) => spansExcludedInline(child, row))
-  );
+    ranges.push([value.position.start.line, value.position.end.line]);
+  if (Array.isArray(value.children)) {
+    for (const child of value.children)
+      collectExcludedInlineRanges(child, ranges);
+  }
 }
 
 export function prBodyDependencyCandidate(
@@ -126,12 +128,27 @@ export function prBodyDependencyCandidate(
   let orderConstraint: number | undefined;
   for (const block of blocks) {
     if (block.type !== 'paragraph' || !block.position) continue;
+    const excludedRanges: Array<[number, number]> = [];
+    for (const child of block.children)
+      collectExcludedInlineRanges(child, excludedRanges);
+    excludedRanges.sort((left, right) => left[0] - right[0]);
+    let rangeIndex = 0;
+    let excludedThrough = -Infinity;
     const { start, end } = block.position;
     const lines = body.slice(start.offset, end.offset).split(/\r\n?|\n/);
     for (const [index, raw] of lines.entries()) {
       const row = start.line + index;
-      if (block.children.some((child) => spansExcludedInline(child, row)))
-        continue;
+      while (
+        rangeIndex < excludedRanges.length &&
+        (excludedRanges[rangeIndex]?.[0] ?? Infinity) < row
+      ) {
+        excludedThrough = Math.max(
+          excludedThrough,
+          excludedRanges[rangeIndex]?.[1] ?? -Infinity,
+        );
+        rangeIndex += 1;
+      }
+      if (row <= excludedThrough) continue;
       let line = raw.trim();
       if (index < lines.length - 1 && line.endsWith('\\'))
         line = line.slice(0, -1).trim();
