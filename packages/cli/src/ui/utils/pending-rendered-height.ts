@@ -116,6 +116,16 @@ export function splitMarkdownTableRow(row: string): string[] {
   return cells;
 }
 
+export function parseTableRow(line: string): string[] | undefined {
+  const row = TABLE_ROW_RE.exec(line);
+  if (row) return splitMarkdownTableRow(row[1]!);
+  if (!TABLE_SEPARATOR_RE.test(line)) return undefined;
+  let content = line.trim();
+  if (content.startsWith('|')) content = content.slice(1);
+  if (content.endsWith('|')) content = content.slice(0, -1);
+  return splitMarkdownTableRow(content);
+}
+
 /** Estimated terminal rows a non-table line occupies once wrapped to `width`. */
 export function estimateWrappedRows(line: string, width: number): number {
   if (width <= 0) return 1;
@@ -209,7 +219,8 @@ export function fitPendingSlice(
     }
     if (isTableStart(allLines, i)) {
       let j = i + 2;
-      while (j < allLines.length && TABLE_ROW_RE.test(allLines[j]!)) j++;
+      while (j < allLines.length && parseTableRow(allLines[j]!) !== undefined)
+        j++;
       const dataRows = j - (i + 2);
       // TableRenderer renders EITHER the horizontal format (each row as tall as
       // its tallest wrapped cell, + chrome) OR the vertical key-value format
@@ -265,9 +276,7 @@ export function fitPendingSlice(
       // trigger to the header + FIRST data row only (r === i + 2) so appending
       // rows never flips the format mid-stream.
       for (let r = i + 2; r < j; r++) {
-        const cells = splitMarkdownTableRow(
-          TABLE_ROW_RE.exec(allLines[r]!)![1]!,
-        );
+        const cells = parseTableRow(allLines[r]!) ?? [];
         let rowMax = 1;
         for (let colIdx = 0; colIdx < cells.length; colIdx++) {
           const value = cells[colIdx]!;

@@ -8,6 +8,7 @@ import type { ColumnAlign } from './TableRenderer.js';
 import {
   CODE_FENCE_RE,
   isClosingCodeFence,
+  parseTableRow,
   splitMarkdownTableRow,
   TABLE_ROW_RE,
   TABLE_SEPARATOR_RE,
@@ -120,7 +121,7 @@ export function* parseInkMarkdownBlocks(
           tableSeparatorSeen = true;
           continue;
         }
-        const cells = row ? splitMarkdownTableRow(row[1]) : undefined;
+        const cells = parseTableRow(line);
         if (
           isPending &&
           index === lines.length - 1 &&
