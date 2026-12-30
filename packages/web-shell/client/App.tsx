@@ -658,6 +658,7 @@ import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceAr
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
+import { useSessionReport } from './components/table-analysis/useSessionReport';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -28311,11 +28312,37 @@ export function App({
     drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
     fullscreen: artifactPanelFullscreen,
   });
+  const sessionReport = useSessionReport(
+    !managedMode &&
+      chatActive &&
+      !sessionWriteBlocked &&
+      !pendingSessionContext &&
+      !sidebarSwitchingSessionId &&
+      !connection.runtimeStopped &&
+      !showMissingSessionState &&
+      !projectHooksApprovalActive &&
+      connection.sessionContext?.kind !== 'standalone' &&
+      connection.sessionId &&
+      panelWorkspaceCwd &&
+      panelWorkspaceCwd === activeWorkspaceCwd &&
+      activeWorkspaceTrusted &&
+      workspace.client?.sessionReport
+      ? {
+          api: workspace.client.sessionReport,
+          sessionId: connection.sessionId,
+          cwd: panelWorkspaceCwd,
+          isCurrent: sessionOwnerGuard.capture().isCurrent,
+        }
+      : undefined,
+    !connected || !!connection.catchingUp,
+    () => analysis.chat?.dismiss.current?.(),
+  );
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
           scope: panelStateKey,
           analysis: analysis.chat,
+          openReport: sessionReport.open,
           editor: editorRef,
           enabled:
             connected &&
@@ -29175,6 +29202,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          {sessionReport.editor}
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
@@ -30485,6 +30513,7 @@ export function App({
                               )
                           : undefined
                       }
+                      onOpenReport={sessionReport.openFromHeader}
                       onOpenTokenUsage={
                         tokenUsageHeaderItemVisible && connection.sessionId
                           ? () =>

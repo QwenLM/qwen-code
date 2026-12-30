@@ -264,7 +264,12 @@ export function TableChartAction({
         closeRef={panelClose}
         sample={panel}
         source={selection.source}
-        canReport={canExport}
+        canReport={(recheck) =>
+          canExport() &&
+          (!recheck ||
+            (!!button &&
+              sameSample(panel, chartSample(resolveSelection(button)))))
+        }
         snapshot={snapshot}
         valid={sameSample(panel, sample)}
         onInvalidate={() => setChart(null)}

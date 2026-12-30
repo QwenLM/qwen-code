@@ -7,6 +7,9 @@ import {
 } from 'react';
 import { CopyIcon, FileCodeIcon, QuoteIcon } from 'lucide-react';
 import { Button } from '../ui/button';
+import { useTableComposer } from '../table-selection/TableSelectionAction';
+import { reportLabels } from '../table-analysis/session-report';
+import { randomUUID } from '../../utils/random-uuid';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { useI18n } from '../../i18n';
 import {
@@ -18,6 +21,7 @@ import {
   extractSelectionQuoteContext,
   getReplySelectionRange,
   getSelectedReplyContent,
+  getSelectedReplyText,
 } from '../../utils/selectionClipboard';
 
 export interface SelectionCopyValue {
@@ -67,7 +71,8 @@ export function SelectionCopyMenu({
   recordId,
   onQuote,
 }: SelectionCopyMenuProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const target = useTableComposer();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const setBodyRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -379,6 +384,35 @@ export function SelectionCopyMenu({
               >
                 <QuoteIcon strokeWidth={1.5} />
                 {t('replyQuote.action')}
+              </Button>
+            )}
+            {messageId && target?.openReport && selected.text.trim() && (
+              <Button
+                variant="ghost"
+                className="justify-start font-normal"
+                onClick={() => {
+                  const body = bodyRef.current;
+                  const range = enabled && body && getReplySelectionRange(body);
+                  dismiss();
+                  if (
+                    !body ||
+                    !range ||
+                    !target.isCurrent() ||
+                    getSelectedReplyText(body, range) !== selected.text
+                  )
+                    return;
+                  target.openReport?.([
+                    {
+                      id: randomUUID(),
+                      type: 'text',
+                      title: reportLabels[language][2],
+                      text: selected.text,
+                    },
+                  ]);
+                  clearNativeSelection();
+                }}
+              >
+                {reportLabels[language][1]}
               </Button>
             )}
             {!isTouchQuoteOnly && (

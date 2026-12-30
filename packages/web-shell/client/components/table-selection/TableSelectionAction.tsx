@@ -35,6 +35,9 @@ import {
 
 export interface TableComposer {
   scope: string;
+  openReport?: (
+    blocks: import('../table-analysis/session-report').Block[],
+  ) => void;
   editor: RefObject<
     | (Pick<EditorHandle, 'getText' | 'isShellMode' | 'addTags' | 'focus'> &
         Partial<Pick<EditorHandle, 'insertText'>>)

@@ -5,6 +5,7 @@ import {
   EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
+  FileChartColumnIcon,
   Globe2Icon,
   LayoutListIcon,
   LayersIcon,
@@ -13,6 +14,7 @@ import {
   QrCodeIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { reportLabels } from './table-analysis/session-report';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
@@ -121,6 +123,7 @@ interface ChatContextHeaderProps {
   onOpenFiles?: () => void;
   /** Opens the session token-usage panel; hidden when omitted. */
   onOpenTokenUsage?: () => void;
+  onOpenReport?: () => void;
   /** Opens the session context panel; hidden when omitted. */
   onOpenContextUsage?: () => void;
   /** Session artifact count; the artifact entry shows when greater than 0. */
@@ -169,6 +172,7 @@ export function ChatContextHeader({
   onToggleRightPanel,
   onOpenFiles,
   onOpenTokenUsage,
+  onOpenReport,
   onOpenContextUsage,
   artifactCount,
   onOpenArtifacts,
@@ -181,7 +185,7 @@ export function ChatContextHeader({
   renderMobileAccess,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const header = useRef<HTMLElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
@@ -207,6 +211,11 @@ export function ChatContextHeader({
       open: onOpenContextUsage,
     },
     { icon: GaugeIcon, label: t('tokenUsage.open'), open: onOpenTokenUsage },
+    {
+      icon: FileChartColumnIcon,
+      label: reportLabels[language][0],
+      open: onOpenReport,
+    },
     {
       icon: PanelRightIcon,
       label: t('chatHeader.toggleRightPanel'),
