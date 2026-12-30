@@ -246,22 +246,60 @@ for (const managedOnly of [false, true]) {
     );
     await page.screenshot({ path: testInfo.outputPath('workers.png') });
     if (managedOnly) {
-      await page.locator('button[aria-controls][aria-label="Expand"]').click();
-      await page
-        .locator('aside')
-        .getByRole('button', { name: 'Home', exact: true })
-        .click();
+      const openWorkers = async () => {
+        const entry = page
+          .locator('aside')
+          .getByRole('button', { name: 'Worker management', exact: true });
+        if (!(await entry.isVisible())) {
+          await page
+            .locator('button[aria-controls][aria-label="Expand"]')
+            .click();
+        }
+        await entry.click();
+        await expect(view.getByText('binding-8')).toBeVisible();
+      };
+      const clickSidebar = async (name: string) => {
+        const btn = page
+          .locator('aside')
+          .getByRole('button', { name, exact: true });
+        if (!(await btn.isVisible())) {
+          await page
+            .locator('button[aria-controls][aria-label="Expand"]')
+            .click();
+        }
+        await btn.click();
+      };
+      const popTo = async (session?: string) => {
+        await page.evaluate((id) => {
+          const u = new URL(window.location.href);
+          if (id) u.searchParams.set('managedSession', id);
+          else u.searchParams.delete('managedSession');
+          window.history.pushState(null, '', u);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, session);
+      };
+
+      await popTo('two');
       await expect(view).toHaveCount(0);
-      const entry = page
-        .locator('aside')
-        .getByRole('button', { name: 'Worker management', exact: true });
-      if (!(await entry.isVisible())) {
-        await page
-          .locator('button[aria-controls][aria-label="Expand"]')
-          .click();
-      }
-      await entry.click();
-      await expect(view.getByText('binding-8')).toBeVisible();
+
+      await openWorkers();
+      await clickSidebar('Home');
+      await expect(view).toHaveCount(0);
+
+      await popTo(undefined);
+      await expect(view).toHaveCount(0);
+      await openWorkers();
+      await clickSidebar('Home');
+      await expect(view).toHaveCount(0);
+
+      await openWorkers();
+      await view.getByRole('button', { name: /close/i }).first().click();
+      await expect(view).toHaveCount(0);
+      expect(
+        await page.evaluate(() => document.activeElement !== document.body),
+      ).toBe(true);
+
+      await openWorkers();
     }
     const refresh = view.getByRole('button', { name: 'Refresh', exact: true });
     fail = true;
