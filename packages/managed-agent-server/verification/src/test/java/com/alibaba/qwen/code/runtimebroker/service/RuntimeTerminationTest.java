@@ -396,7 +396,8 @@ class RuntimeTerminationTest {
                 mock(RuntimeBindingProvisioning.class), provisioner, scheduler);
         var refusal = RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
                 "Current Runtime deployment evidence is required", new DeploymentEvidence.AdmissionDenied());
-        var failure = refusal(termination.orLost(CompletableFuture.failedFuture(refusal),
+        var failure = refusal(termination.orLost(
+                CompletableFuture.failedFuture(new CompletionException(refusal)),
                 () -> CompletableFuture.completedFuture(binding)));
         assertEquals("runtime_deployment_evidence_required", failure.getCode());
         verify(bindings, never()).findById(any());
