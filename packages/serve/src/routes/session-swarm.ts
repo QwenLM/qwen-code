@@ -37,6 +37,7 @@ import {
   getSwarmOrchestrator,
   isValidSwarmId,
   isValidSwarmSessionId,
+  type SwarmActivateBudgetInput,
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
 
@@ -153,6 +154,65 @@ function readJsonBody(req: Request): Record<string, unknown> {
     !Array.isArray(req.body)
     ? (req.body as Record<string, unknown>)
     : {};
+}
+
+const ALLOWED_ACTIVATE_BUDGET_KEYS = new Set(['maxTokens', 'maxCostUsd']);
+
+function parseActivateBudget(
+  raw: unknown,
+):
+  | { ok: true; budget?: SwarmActivateBudgetInput }
+  | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        '`budget` must be an object with optional positive `maxTokens` / `maxCostUsd`.',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_ACTIVATE_BUDGET_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`budget\` field "${key}". Allowed fields: maxTokens, maxCostUsd.`,
+      };
+    }
+  }
+  const budget: SwarmActivateBudgetInput = {};
+  if (obj['maxTokens'] !== undefined) {
+    if (
+      typeof obj['maxTokens'] !== 'number' ||
+      !Number.isFinite(obj['maxTokens']) ||
+      obj['maxTokens'] <= 0
+    ) {
+      return {
+        ok: false,
+        error: '`budget.maxTokens` must be a positive number.',
+      };
+    }
+    budget.maxTokens = obj['maxTokens'];
+  }
+  if (obj['maxCostUsd'] !== undefined) {
+    if (
+      typeof obj['maxCostUsd'] !== 'number' ||
+      !Number.isFinite(obj['maxCostUsd']) ||
+      obj['maxCostUsd'] <= 0
+    ) {
+      return {
+        ok: false,
+        error: '`budget.maxCostUsd` must be a positive number.',
+      };
+    }
+    budget.maxCostUsd = obj['maxCostUsd'];
+  }
+  return {
+    ok: true,
+    ...(budget.maxTokens !== undefined || budget.maxCostUsd !== undefined
+      ? { budget }
+      : {}),
+  };
 }
 
 export function registerSessionSwarmRoutes(
@@ -340,6 +400,14 @@ export function registerSessionSwarmRoutes(
         });
         return;
       }
+      const parsedBudget = parseActivateBudget(body['budget']);
+      if (!parsedBudget.ok) {
+        res.status(400).json({
+          error: parsedBudget.error,
+          code: 'invalid_swarm_budget',
+        });
+        return;
+      }
 
       try {
         const orchestrator = getSwarmOrchestrator(resolved.runtime);
@@ -347,6 +415,7 @@ export function registerSessionSwarmRoutes(
           ...(title ? { title } : {}),
           ...(goal ? { goal } : {}),
           ...(swarmId ? { swarmId } : {}),
+          ...(parsedBudget.budget ? { budget: parsedBudget.budget } : {}),
         });
         res.status(200).json(snapshot);
       } catch (error) {

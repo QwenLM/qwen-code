@@ -22,6 +22,20 @@ export type SwarmReasoningEffort = (typeof SWARM_REASONING_EFFORTS)[number];
 export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor';
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 export type SwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
+export type SwarmBoardMessageType = 'post' | 'fact' | 'fail' | 'patch_summary';
+
+export interface SwarmOpenFailEntry {
+  seq: number;
+  agent: string;
+  scope?: string;
+  basis?: string;
+  text: string;
+}
+
+export interface SwarmActivateBudgetInput {
+  maxTokens?: number;
+  maxCostUsd?: number;
+}
 
 export interface SwarmMetadata {
   swarmId: string;
@@ -98,6 +112,10 @@ export interface SwarmBoardMessage {
   all: boolean;
   refs: number[];
   kind?: 'brief' | 'post' | 'system';
+  messageType?: SwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
   requestId?: string;
   waitingOn?: string[];
   attachmentPath?: string;
@@ -109,6 +127,7 @@ export interface SwarmDirectMessageRecord {
   from: string;
   to: string;
   text: string;
+  urgent?: boolean;
   requestId?: string;
 }
 
@@ -226,12 +245,34 @@ export interface SwarmPostMessageParams {
   requestId?: string;
   waitingOn?: string[];
   kind?: 'brief' | 'post' | 'system';
+  messageType?: SwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
 }
 
 export interface SwarmSendDirectMessageParams {
   to: string;
   text: string;
   requestId?: string;
+  urgent?: boolean;
+}
+
+export interface SwarmSearchBoardParams {
+  query: string;
+  topK?: number;
+  messageTypes?: SwarmBoardMessageType[];
+}
+
+export interface SwarmInspectWorkerDiffParams {
+  member: string;
+  paths?: string[];
+  maxChars?: number;
+}
+
+export interface SwarmApplyWorkerPatchParams {
+  member: string;
+  paths: string[];
 }
 
 export interface SwarmReadBoardParams {
@@ -267,6 +308,7 @@ export interface SwarmActivateParams {
   title?: string;
   goal?: string;
   swarmId?: string;
+  budget?: SwarmActivateBudgetInput;
 }
 
 export interface SwarmDirectMessageParams {

@@ -15,6 +15,7 @@ import {
   SWARM_COORDINATOR_NAME,
   SWARM_MEMBER_NAME_REGEX,
   type SwarmBoardMessage,
+  type SwarmBoardMessageType,
   type SwarmDirectMessageRecord,
   type SwarmMemberRecord,
   type SwarmMetadata,
@@ -22,7 +23,9 @@ import {
   type SwarmPlanPatch,
   type SwarmSnapshotResponse,
   type SwarmWorkItem,
+  type SwarmWorkItemStatus,
 } from './types.js';
+import { validatePostGrounding } from './swarm-evidence.js';
 
 export const SWARM_POST_WARN_CHARS = 1500;
 export const SWARM_POST_EXTERNALIZE_CHARS = 8000;
@@ -461,6 +464,10 @@ export class SwarmStore {
     requestId?: string;
     waitingOn?: string[];
     kind?: 'brief' | 'post' | 'system';
+    messageType?: SwarmBoardMessageType;
+    scope?: string;
+    basis?: string;
+    resolvesFailSeqs?: number[];
   }): Promise<{
     post: SwarmBoardMessage;
     head: number;
@@ -483,7 +490,15 @@ export class SwarmStore {
       const nextSeq =
         existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 1;
       const { mentions, all, refs } = parseBoardMentions(input.text);
-      const warnings: string[] = [];
+      const grounding = validatePostGrounding({
+        messageType: input.messageType,
+        scope: input.scope,
+        basis: input.basis,
+        resolvesFailSeqs: input.resolvesFailSeqs,
+        parsedRefs: refs,
+        existingPosts: existing,
+      });
+      const warnings: string[] = [...grounding.warnings];
       let storedText = input.text;
       let attachmentPath: string | undefined;
       if (input.text.length > SWARM_POST_EXTERNALIZE_CHARS) {
@@ -509,8 +524,16 @@ export class SwarmStore {
         text: storedText,
         mentions,
         all,
-        refs,
+        refs: grounding.groundedRefs,
         kind: input.kind ?? 'post',
+        ...(grounding.messageType
+          ? { messageType: grounding.messageType }
+          : {}),
+        ...(grounding.scope ? { scope: grounding.scope } : {}),
+        ...(grounding.basis ? { basis: grounding.basis } : {}),
+        ...(grounding.resolvesFailSeqs
+          ? { resolvesFailSeqs: grounding.resolvesFailSeqs }
+          : {}),
         ...(input.requestId ? { requestId: input.requestId } : {}),
         ...(input.waitingOn && input.waitingOn.length > 0
           ? { waitingOn: [...input.waitingOn] }
@@ -590,6 +613,7 @@ export class SwarmStore {
     to: string;
     text: string;
     requestId?: string;
+    urgent?: boolean;
   }): Promise<{
     message: SwarmDirectMessageRecord;
     head: number;
@@ -619,6 +643,7 @@ export class SwarmStore {
         from: input.from,
         to: input.to,
         text: input.text,
+        ...(input.urgent ? { urgent: true } : {}),
         ...(input.requestId ? { requestId: input.requestId } : {}),
       };
       await fs.mkdir(this.dir, { recursive: true });
@@ -636,6 +661,14 @@ export class SwarmStore {
   }
 
   async updatePlan(patch: SwarmPlanPatch): Promise<SwarmPlanDocument> {
+    const { plan } = await this.updatePlanWithTransitions(patch);
+    return plan;
+  }
+
+  async updatePlanWithTransitions(patch: SwarmPlanPatch): Promise<{
+    plan: SwarmPlanDocument;
+    completedOrSubmittedIds: string[];
+  }> {
     return this.runSerialized(async () => {
       const now = Date.now();
       const existing = (await this.readPlan()) ?? {
@@ -663,9 +696,10 @@ export class SwarmStore {
       for (const id of patch.removeWorkItemIds ?? []) {
         delete nextItems[id];
       }
+      const completedOrSubmittedIds: string[] = [];
       for (const input of patch.upsertWorkItems ?? []) {
         const prev = nextItems[input.id];
-        nextItems[input.id] = {
+        const nextItem: SwarmWorkItem = {
           ...prev,
           ...input,
           submissionState:
@@ -674,6 +708,15 @@ export class SwarmStore {
             input.verificationState ?? prev?.verificationState ?? 'unverified',
           updatedAt: now,
         };
+        nextItems[input.id] = nextItem;
+        const becameDone =
+          nextItem.status === 'done' && prev?.status !== 'done';
+        const becameSubmitted =
+          nextItem.submissionState === 'submitted' &&
+          prev?.submissionState !== 'submitted';
+        if (becameDone || becameSubmitted) {
+          completedOrSubmittedIds.push(input.id);
+        }
       }
 
       const next: SwarmPlanDocument = {
@@ -689,7 +732,109 @@ export class SwarmStore {
         updatedAt: now,
       };
       await atomicWriteJson(this.planPath, next);
-      return next;
+      return { plan: next, completedOrSubmittedIds };
+    });
+  }
+
+  async claimWorkItem(
+    workItemId: string,
+    callerName: string,
+  ): Promise<
+    | {
+        claimed: true;
+        revision: number;
+        workItem: SwarmWorkItem;
+      }
+    | {
+        claimed: false;
+        reason: 'not_found' | 'not_queued' | 'already_owned' | 'caller_busy';
+        message: string;
+        currentStatus?: SwarmWorkItemStatus;
+        currentOwners?: string[];
+        runningWorkItemIds?: string[];
+      }
+  > {
+    const trimmedId = workItemId.trim();
+    if (!trimmedId || isPrototypeKey(trimmedId)) {
+      throw new Error(`Invalid work item id "${workItemId}".`);
+    }
+    return this.runSerialized(async () => {
+      const [plan, roster] = await Promise.all([
+        this.readPlan(),
+        this.readRoster(),
+      ]);
+      if (
+        !plan ||
+        !Object.prototype.hasOwnProperty.call(plan.workItems, trimmedId)
+      ) {
+        return {
+          claimed: false,
+          reason: 'not_found',
+          message: `Work item "${trimmedId}" does not exist in the current plan.`,
+        };
+      }
+      const target = plan.workItems[trimmedId]!;
+      const killedNames = new Set(
+        roster.filter((m) => m.state === 'killed').map((m) => m.name),
+      );
+      if (target.status !== 'queued') {
+        return {
+          claimed: false,
+          reason: 'not_queued',
+          message: `Work item "${trimmedId}" has status "${target.status}" (must be "queued" to claim).`,
+          currentStatus: target.status,
+          currentOwners: [...target.owners],
+        };
+      }
+      const activeOwners = target.owners.filter(
+        (owner) => !killedNames.has(owner),
+      );
+      if (activeOwners.length > 0) {
+        return {
+          claimed: false,
+          reason: 'already_owned',
+          message: `Work item "${trimmedId}" is already assigned to ${activeOwners.map((o) => `@${o}`).join(', ')}.`,
+          currentStatus: target.status,
+          currentOwners: activeOwners,
+        };
+      }
+      const runningWorkItemIds = Object.values(plan.workItems)
+        .filter(
+          (item) =>
+            item.status === 'running' && item.owners.includes(callerName),
+        )
+        .map((item) => item.id);
+      if (runningWorkItemIds.length > 0) {
+        return {
+          claimed: false,
+          reason: 'caller_busy',
+          message: `Member @${callerName} already owns running work item(s): ${runningWorkItemIds.join(', ')}. Finish or hand off existing work before claiming another.`,
+          runningWorkItemIds,
+        };
+      }
+
+      const now = Date.now();
+      const updatedItem: SwarmWorkItem = {
+        ...target,
+        status: 'running',
+        owners: [callerName],
+        updatedAt: now,
+      };
+      const next: SwarmPlanDocument = {
+        ...plan,
+        revision: plan.revision + 1,
+        workItems: {
+          ...plan.workItems,
+          [trimmedId]: updatedItem,
+        },
+        updatedAt: now,
+      };
+      await atomicWriteJson(this.planPath, next);
+      return {
+        claimed: true,
+        revision: next.revision,
+        workItem: updatedItem,
+      };
     });
   }
 
