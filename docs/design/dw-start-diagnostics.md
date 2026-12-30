@@ -8,12 +8,14 @@
 
 ## Design
 
-Store a diagnostic category instead of an exception. In `WorkflowStartAlert.tsx`, select localized cause and next step from known contract signals only. Never echo response text, paths or inputs. For a timeout or uncertain outcome, direct users to refresh and check Running and History before another start. Use the existing alert styling and controls; never resubmit automatically.
+Match the HTTP status with REST `body.code` or ACP HTTP and WebSocket `body.data.errorKind`. Never echo response text, paths or inputs. For a timeout or uncertain outcome, direct users to refresh and check Running and History before another start. Show one localized alert across all three tabs. If the user leaves the page before the response arrives, show the same guidance in a toast. Never resubmit automatically.
 
-`workflow_invalid_params` (400) points to validation, `session_busy` (409) and `system_overloaded` (503) to waiting, 401/403 to access checks and a missing or disconnected session to reconnection. `started: false` does not distinguish trust, discovery or lock contention, so suggest checks rather than claiming a cause. Only for `run-saved`, the shared action emits a fixed notice without server text or debug details and rethrows the original error for page classification.
+`workflow_invalid_params` (400) points to validation, `session_busy` (409) and `system_overloaded` (503) to waiting, 401/403 to access checks and a missing or disconnected session to reconnection. Trust, discovery and lock contention can all return `started: false`, so suggest checks for each. The shared start action sends the category and a safe fallback message without debug details, then rethrows the original error.
+
+After confirmation, focus Saved while Run is disabled. On success, move focus to Running only if focus is still on Saved. Cancelling the preview restores focus to Run. On narrow screens, allow the action buttons to wrap so the focused tab stays visible.
 
 Clear on session change or a new attempt. Invalidate pending callbacks on session change, even when returning to the original session, so stale results cannot change the alert or pending state.
 
 ## Acceptance and verification
 
-Page and alert tests cover rejection, negative results, unsafe text, recovery and delayed replies. Compare global and local Web Shell in isolated Chromium sessions, including narrow layouts. Unknown errors must remain safe even when a host omits structured data. No open questions.
+Compare REST and ACP diagnostics, including mismatched codes and missing data. Test delayed success and failure with the keyboard, switch tabs while waiting and check that timeout guidance stays consistent. Compare global and local Web Shell in isolated Chromium sessions, including narrow layouts.

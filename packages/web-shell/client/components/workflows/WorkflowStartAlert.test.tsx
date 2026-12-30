@@ -73,11 +73,84 @@ async function show(sessionId = 'a') {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
+});
+
+async function confirmRun() {
+  const confirm = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ).find((button) => button.textContent === 'Confirm run')!;
+  await act(async () => {
+    confirm.focus();
+    confirm.click();
+  });
+}
+
+it.each([true, false])(
+  'keeps focus on the selected tab through a delayed launch (success: %s)',
+  async (success) => {
+    connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
+    const request = Promise.withResolvers<{ started: boolean }>();
+    actions.runSavedWorkflow.mockReturnValueOnce(request.promise);
+    await show();
+    await act(async () => run().click());
+    vi.useFakeTimers();
+    await confirmRun();
+    const selected = () =>
+      container.querySelector('[role="tab"][aria-selected="true"]');
+    expect(document.activeElement).toBe(selected());
+    expect(selected()?.textContent).toContain('Saved');
+    await act(async () => {
+      if (success) request.resolve({ started: true });
+      else request.reject(new DaemonHttpError(504, {}, 'timeout'));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(selected()?.textContent).toContain(success ? 'Running' : 'Saved');
+    expect(document.activeElement).toBe(selected());
+  },
+);
+
+it('keeps timeout guidance visible when the user changes tabs before the response', async () => {
+  const request = Promise.withResolvers<never>();
+  actions.runSavedWorkflow.mockReturnValueOnce(request.promise);
+  await show();
+  await act(async () => run().click());
+  const [, running, history] =
+    container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  await act(async () => running.focus());
+  expect(running.getAttribute('aria-selected')).toBe('true');
+  await act(async () =>
+    request.reject(new DaemonHttpError(504, {}, 'private')),
+  );
+  expect(document.activeElement).toBe(running);
+  expect(alert()?.getAttribute('data-workflow-start-error')).toBe(
+    'startTimeout',
+  );
+  expect(alert()?.textContent).toMatch(/timed out.*Running.*History/);
+  await act(async () => history.focus());
+  expect(history.getAttribute('aria-selected')).toBe('true');
+  expect(alert()?.textContent).toMatch(/timed out.*Running.*History/);
+  expect(actions.runSavedWorkflow).toHaveBeenCalledOnce();
+});
+
+it('leaves focus on another control when the launch finishes', async () => {
+  const request = Promise.withResolvers<{ started: boolean }>();
+  actions.runSavedWorkflow.mockReturnValueOnce(request.promise);
+  await show();
+  await act(async () => run().click());
+  const create = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'New',
+  )!;
+  create.focus();
+  await act(async () => request.resolve({ started: true }));
+  expect(document.activeElement).toBe(create);
 });
 
 it('requires confirmation for each parameterized attempt and classifies the rejection', async () => {
@@ -92,10 +165,7 @@ it('requires confirmation for each parameterized attempt and classifies the reje
   for (const attempt of [1, 2]) {
     await act(async () => run().click());
     expect(actions.runSavedWorkflow).toHaveBeenCalledTimes(attempt - 1);
-    const confirm = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ).find((button) => button.textContent === 'Confirm run');
-    await act(async () => confirm!.click());
+    await confirmRun();
     expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(attempt, 'audit', {
       dry: false,
     });
@@ -123,17 +193,22 @@ it.each([
   'explains %i %s without echoing daemon text',
   async (status, code, hint) => {
     await show();
-    actions.runSavedWorkflow.mockRejectedValueOnce(
-      new DaemonHttpError(
-        status,
-        { code, error: '/private/path' },
-        'secret-input',
-      ),
-    );
-    await act(async () => run().click());
-    expect(alert()?.textContent).toContain(hint);
-    expect(container.textContent).not.toMatch(/private|secret-input/);
-    expect(started).not.toHaveBeenCalled();
+    for (const body of [
+      { code },
+      { data: { errorKind: code, httpStatus: status } },
+    ]) {
+      actions.runSavedWorkflow.mockRejectedValueOnce(
+        new DaemonHttpError(
+          status,
+          { ...body, error: '/private/path' },
+          'secret-input',
+        ),
+      );
+      await act(async () => run().click());
+      expect(alert()?.textContent).toContain(hint);
+      expect(container.textContent).not.toMatch(/private|secret-input/);
+      expect(started).not.toHaveBeenCalled();
+    }
   },
 );
 

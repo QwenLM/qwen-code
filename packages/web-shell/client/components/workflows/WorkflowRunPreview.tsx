@@ -60,7 +60,14 @@ export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{button}</DialogTrigger>
       {open && (
-        <DialogContent className="grid-cols-1 wrap-anywhere sm:max-w-lg">
+        <DialogContent
+          className="grid-cols-1 wrap-anywhere sm:max-w-lg"
+          onCloseAutoFocus={(event) => {
+            // Radix restores focus asynchronously, after a fast reply can re-enable Run.
+            if (document.activeElement !== document.body)
+              event.preventDefault();
+          }}
+        >
           <DialogTitle className="pe-8">
             {t('workflowRuns.runNamed', { name: workflow.name })}
           </DialogTitle>

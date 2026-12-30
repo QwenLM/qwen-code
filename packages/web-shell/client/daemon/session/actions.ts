@@ -75,6 +75,10 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import {
+  classifyWorkflowStartError,
+  type WorkflowStartError,
+} from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
@@ -997,6 +1001,7 @@ export function createDaemonSessionActions({
   function savedWorkflowNotice(
     session: DaemonSessionClient,
     message: string,
+    workflowStartError?: WorkflowStartError,
   ): AddDaemonSessionNotice {
     return ({ severity, category, operation, code, recoverable }) =>
       noticeForSession(session)({
@@ -1006,6 +1011,7 @@ export function createDaemonSessionActions({
         code,
         recoverable,
         message,
+        ...(workflowStartError && { workflowStartError }),
       });
   }
 
@@ -4704,9 +4710,14 @@ export function createDaemonSessionActions({
         );
         return { started: changed, ...result };
       } catch (error) {
+        const kind = classifyWorkflowStartError(error);
+        const message =
+          kind === 'startTimeout' || kind === 'startUnknown'
+            ? 'Could not confirm the start. Refresh and check Running and History before starting again.'
+            : 'Run saved workflow failed';
         throw dispatchActionError(
-          savedWorkflowNotice(session, 'Run saved workflow failed'),
-          'Run saved workflow failed',
+          savedWorkflowNotice(session, message, kind),
+          message,
           error,
           'run_saved_workflow',
         );

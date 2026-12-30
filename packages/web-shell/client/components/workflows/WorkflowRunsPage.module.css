@@ -364,14 +364,26 @@
   }
 
   .toolbar {
-    align-items: flex-end;
-    overflow: hidden;
+    flex-wrap: wrap;
+  }
+
+  .toolbarActions {
+    margin-inline-start: auto;
   }
 
   .toolbar > [role='tablist'] {
     min-width: 0;
+    justify-content: flex-start;
     overflow-x: auto;
     overflow-y: hidden;
+  }
+
+  .toolbar [role='tab'] > svg {
+    display: none;
+  }
+
+  .toolbar [role='tab'] {
+    padding-inline: 4px;
   }
 
   .savedCard {

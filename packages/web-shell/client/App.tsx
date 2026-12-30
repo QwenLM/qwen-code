@@ -16475,6 +16475,22 @@ export function App({
           ? 'auth.required'
           : 'settings.models.addDisabled';
         pushToast('info', t(key));
+      } else if (
+        notice.workflowStartError &&
+        notice.code !== 'acp_child_capacity_exhausted'
+      ) {
+        // Leaving and reopening Workflows discards the original page's alert.
+        const alert = appRootRef.current?.querySelector<HTMLElement>(
+          '[data-workflow-start-error]',
+        );
+        if (
+          alert?.dataset['workflowStartError'] !== notice.workflowStartError
+        ) {
+          pushToast(
+            toastToneFromNotice(notice),
+            t(`workflowRuns.${notice.workflowStartError}`),
+          );
+        }
       } else if (shouldToastNotice(notice)) {
         pushToast(
           toastToneFromNotice(notice),

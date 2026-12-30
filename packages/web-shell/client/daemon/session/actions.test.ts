@@ -5312,6 +5312,9 @@ describe('createDaemonSessionActions', () => {
             operation,
             code: `daemon.${operation}.failed`,
             message,
+            ...(method === 'runSavedWorkflow' && {
+              workflowStartError: 'startInvalid',
+            }),
             recoverable: true,
           });
         }

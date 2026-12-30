@@ -116,7 +116,7 @@ describe('saved workflow preview', () => {
     await act(async () => confirm().click());
     expect(run).toHaveBeenCalledExactlyOnceWith(null);
   });
-  it('discards canceled drafts', async () => {
+  it('discards canceled drafts and restores focus to Run', async () => {
     const dialog = await open(detail);
     await fill(dialog.querySelector('textarea')!, '[1]');
     await act(async () => {
@@ -125,6 +125,9 @@ describe('saved workflow preview', () => {
       );
     });
     expect(document.querySelector('[role=dialog]')).toBeNull();
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(host.querySelector('button')),
+    );
     expect(run).not.toHaveBeenCalled();
   });
   it.each([
