@@ -602,6 +602,8 @@ export function transcriptBlocksToDaemonMessages(
   // Subagent-owned assistant/thought/tool blocks are expected to carry
   // parentToolCallId; unparented blocks are rendered as top-level transcript.
   const toolsByCallId = new Map<string, DaemonMessageToolCall>();
+  const turnSkills =
+    import.meta.env.MODE !== 'transcript' ? new Set<string>() : undefined;
   const serverStartTimes = new Map<string, number>();
   const permissionToolInfoByCallId = new Map<string, PermissionToolInfo>();
   const {
@@ -886,6 +888,10 @@ export function transcriptBlocksToDaemonMessages(
         currentAssistantIdx = null;
         currentThinkingIdx = null;
         needsNewContentMessage = false;
+        if (turnSkills) {
+          for (const id of turnSkills) toolsByCallId.delete(id);
+          turnSkills.clear();
+        }
         const meta = getRecord(
           (textBlock as ExtendedDaemonTextTranscriptBlock).meta,
         );
@@ -1340,6 +1346,12 @@ export function transcriptBlocksToDaemonMessages(
         const parentSubAgent = toolCall.parentToolCallId
           ? toolsByCallId.get(toolCall.parentToolCallId)
           : undefined;
+        if (
+          turnSkills &&
+          toolCall.toolName.toLowerCase() === 'skill' &&
+          !toolCall.parentToolCallId
+        )
+          turnSkills.add(toolCall.callId);
         const existingTool = toolsByCallId.get(toolCall.callId);
 
         if (existingTool) {

@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   normalizeDaemonEvent,
+  createDaemonTranscriptStore,
   type DaemonEvent,
   type DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
@@ -125,6 +126,129 @@ describe('skill replay timing', () => {
     ).toEqual([undefined]);
   });
 
+  it.each(['turn_complete', 'turn_error', 'history_truncated'])(
+    'expires leftovers before %s',
+    (type) => {
+      const boundary = { v: 1, type, data: {} };
+      const { carry } = page([timing(), boundary]);
+      expect(page([result], carry).durations).toEqual([undefined]);
+      expect(page([timing(), result, boundary]).durations).toEqual([37]);
+      expect(page([turn, timing(), boundary]).carry).toBeUndefined();
+    },
+  );
+
+  it('pairs measured cancellation with the ACP failed result only', () => {
+    const cancelled = timing({ toolStatus: 'cancelled' });
+    const failed = frame({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call',
+      status: 'failed',
+      _meta: { toolName: 'skill' },
+    });
+    expect(page([cancelled, failed]).durations).toEqual([37]);
+    expect(page([cancelled, result]).durations).toEqual([undefined]);
+  });
+
+  it('resolves a deferred Skill from its start, not a generic wrapper result', () => {
+    const start = frame({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call',
+      status: 'in_progress',
+      rawInput: { name: 'skill', arguments: { skill: 'probe' } },
+      _meta: { toolName: 'tool_call' },
+    });
+    const wrapped = frame({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call',
+      status: 'completed',
+      _meta: { toolName: 'tool_call' },
+    });
+    expect(page([start, timing(), wrapped]).durations).toEqual([undefined, 37]);
+    expect(page([start, turn, timing(), wrapped]).durations).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(page([timing(), wrapped]).durations).toEqual([undefined]);
+  });
+
+  it('keeps reused call IDs in distinct SDK blocks within a single replay page', () => {
+    const tool = (record: string, start = false) =>
+      frame({
+        sessionUpdate: start ? 'tool_call' : 'tool_call_update',
+        toolCallId: 'call',
+        status: start ? 'in_progress' : 'completed',
+        _meta: {
+          toolName: 'skill',
+          qwenTranscript: { sourceRecordIds: [record] },
+        },
+      });
+    const replay = skillReplayTiming('s');
+    const events = [
+      turn,
+      tool('a', true),
+      timing(),
+      tool('b'),
+      turn,
+      tool('c', true),
+      tool('d'),
+    ].flatMap((e) => {
+      const items = normalizeDaemonEvent(e);
+      replay.observe(e, items);
+      return items;
+    });
+    replay.finish();
+    const store = createDaemonTranscriptStore();
+    store.dispatch(events);
+    expect(
+      store
+        .getSnapshot()
+        .blocks.flatMap((b) => (b.kind === 'tool' ? [b.durationMs] : [])),
+    ).toEqual([37, undefined]);
+  });
+
+  it('keeps the newer orphan result identity for a measurement on an older page', () => {
+    const persisted = frame({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call',
+      status: 'completed',
+      _meta: {
+        toolName: 'skill',
+        qwenTranscript: { sourceRecordIds: ['result'] },
+      },
+    });
+    const { carry } = page([persisted]);
+    expect(carry).toBeDefined();
+    const older = skillReplayTiming('s');
+    older.observe(timing(), []);
+    const patches = new Map();
+    expect(older.finish(carry, patches)).toBeUndefined();
+    expect(patches.get('result')).toEqual({
+      callId: 'call',
+      durationMs: 37,
+      status: 'completed',
+    });
+    for (const session of ['s', 'foreign']) {
+      const segment = skillReplayTiming(session);
+      segment.observe(timing(), []);
+      if (session === 's') segment.observe(turn, []);
+      const rejected = new Map();
+      segment.finish(carry, rejected);
+      expect(rejected.size).toBe(0);
+    }
+  });
+
+  it('ignores boundaries from other sessions', () => {
+    for (const foreign of [
+      frame({ sessionId: 'other', sessionUpdate: 'user_message_chunk' }),
+      frame({
+        update: { sessionId: 'other', sessionUpdate: 'user_message_chunk' },
+      }),
+      { v: 1, type: 'turn_complete', data: { sessionId: 'other' } },
+    ]) {
+      expect(page([timing(), foreign, result]).durations).toEqual([37]);
+    }
+  });
+
   it('does not reuse consumed evidence or keep it after a restart', () => {
     const { carry } = page([timing(), result]);
     expect(carry).toBeUndefined();
@@ -146,6 +270,54 @@ describe('skill replay timing', () => {
     { subagentId: 'child' },
   ])('rejects unrelated or invalid evidence %j', (fields) => {
     expect(page([timing(fields), result]).durations).toEqual([undefined]);
+  });
+
+  it.each([
+    { startedAt: 101 },
+    { toolStatus: 'error' },
+    { promptId: 's########1' },
+  ])(
+    'rejects a conflicting sample %j even if success arrives last',
+    (fields) => {
+      expect(page([timing(fields), timing(), result]).durations).toEqual([
+        undefined,
+      ]);
+    },
+  );
+
+  it.each([
+    { toolName: 'read_file' },
+    { parentToolCallId: 'parent' },
+    { subagentId: 'child' },
+    { nameOnly: true },
+    { status: 'in_progress' as const },
+    { durationMs: 0 },
+  ])('does not stamp an ineligible result %j', (fields) => {
+    const skills = skillReplayTiming('s');
+    const [item] = normalizeDaemonEvent(result);
+    if (item.type !== 'tool.update') throw new Error('missing tool result');
+    const projected = { ...item, ...fields };
+    skills.observe(timing(), []);
+    skills.observe(result, [projected]);
+    skills.finish();
+    expect(projected.durationMs).toBe('durationMs' in fields ? 0 : undefined);
+  });
+
+  it('caps evidence and rejects foreign inner or blank identities', () => {
+    expect(
+      page(Array.from({ length: 101 }, (_, i) => timing({ callId: String(i) })))
+        .carry,
+    ).toBeUndefined();
+    expect(page([timing({ callId: ' ' })]).carry).toBeUndefined();
+    expect(
+      page([
+        frame({
+          sessionId: 's',
+          update: { ...(timing().data as object), sessionId: 'other' },
+        }),
+        result,
+      ]).durations,
+    ).toEqual([undefined]);
   });
 
   it('rejects foreign envelopes, including nested updates', () => {

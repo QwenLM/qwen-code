@@ -66,7 +66,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
-import { skillReplayTiming } from './skill-replay-timing.js';
+import {
+  skillReplayTiming,
+  type SkillTimingPatches,
+} from './skill-replay-timing.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -322,6 +325,7 @@ interface LiveJournalRepairEpisode {
 
 interface TranscriptHistoryMaterialization {
   blocks: readonly DaemonTranscriptBlock[];
+  skillPatches: SkillTimingPatches;
   droppedModLogIds: ReadonlySet<string>;
   nextOrdinal: number;
   toolBlockByCallId: Record<string, string>;
@@ -474,6 +478,7 @@ function materializeTranscriptHistory(
   current: DaemonTranscriptState,
   events: DaemonUiEvent[],
   maxBlocks: number,
+  skillPatches: SkillTimingPatches,
 ): TranscriptHistoryAdmission {
   // Drop fetched events whose source records are already displayed.
   // `beforeRecordId` pagination is exclusive of the anchor but the anchor
@@ -561,6 +566,7 @@ function materializeTranscriptHistory(
   const mergedBlocks = mergeTranscriptHistoryBlocks(
     current.blocks,
     pageBlockList,
+    skillPatches,
   );
   const mergedBytes = mergedBlocks.reduce(
     (total, block) => total + estimateDaemonTranscriptBlockBytes(block),
@@ -607,6 +613,7 @@ function materializeTranscriptHistory(
     admitted: true,
     materialization: {
       blocks: pageBlockList,
+      skillPatches,
       droppedModLogIds,
       nextOrdinal: history.nextOrdinal,
       toolBlockByCallId: history.toolBlockByCallId,
@@ -622,6 +629,7 @@ function materializeTranscriptHistory(
 function mergeTranscriptHistoryBlocks(
   current: readonly DaemonTranscriptBlock[],
   history: readonly DaemonTranscriptBlock[],
+  skillPatches: SkillTimingPatches,
 ): DaemonTranscriptBlock[] {
   const cancellations = new Map(
     history
@@ -630,6 +638,20 @@ function mergeTranscriptHistoryBlocks(
   );
   const displayedCancelledPromptIds = new Set<string>();
   const updated = current.map((block) => {
+    if (
+      skillPatches.size &&
+      block.kind === 'tool' &&
+      block.durationMs === undefined &&
+      block.toolName === 'skill' &&
+      !block.parentToolCallId &&
+      !block.subagentId
+    ) {
+      for (const record of block.sourceRecordIds ?? []) {
+        const patch = skillPatches.get(record);
+        if (patch?.callId === block.toolCallId && patch.status === block.status)
+          return { ...block, durationMs: patch.durationMs };
+      }
+    }
     if (block.kind !== 'prompt_cancelled' || !block.promptId) return block;
     displayedCancelledPromptIds.add(block.promptId);
     const persisted = cancellations.get(block.promptId);
@@ -722,7 +744,11 @@ function applyTranscriptHistory(
           (block) => !history.droppedModLogIds.has(block.id),
         )
       : current.blocks;
-  const blocks = mergeTranscriptHistoryBlocks(retainedBlocks, history.blocks);
+  const blocks = mergeTranscriptHistoryBlocks(
+    retainedBlocks,
+    history.blocks,
+    history.skillPatches,
+  );
   return {
     ...current,
     blocks,
@@ -1277,7 +1303,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (!activeSession || history.sessionId !== activeSession.sessionId) {
             return;
           }
-          history.skillTimings = undefined;
           // Trimming evicts oldest-first, so it can remove the very record
           // the exclusive `beforeRecordId` anchor points at; the daemon
           // never returns the anchor itself, so the evicted stretch would
@@ -1382,6 +1407,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (detail.evictedOldest !== false) {
             paginationGenerationRef.current += 1;
             history.prefetched = undefined;
+            history.skillTimings = undefined;
           }
           if (history.capacityReached) {
             // Eviction freed retention capacity, so the page rejected at the
@@ -6551,7 +6577,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           });
           return;
         }
-        if (page.partial || page.replayError) {
+        if (
+          page.sessionId !== activeSession.sessionId ||
+          page.partial ||
+          page.replayError
+        ) {
           terminalFailure = true;
           throw new Error(
             page.replayError ??
@@ -6606,13 +6636,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             );
           }
         }
-        const skillTimings = skills.finish(history.skillTimings);
+        const skillPatches: SkillTimingPatches = new Map();
+        const skillTimings = skills.finish(history.skillTimings, skillPatches);
         const admission =
-          uiEvents.length > 0
+          uiEvents.length > 0 || skillPatches.size > 0
             ? materializeTranscriptHistory(
                 store.getSnapshot(),
                 uiEvents,
                 maxBlocks,
+                skillPatches,
               )
             : undefined;
         if (admission && !admission.admitted) {

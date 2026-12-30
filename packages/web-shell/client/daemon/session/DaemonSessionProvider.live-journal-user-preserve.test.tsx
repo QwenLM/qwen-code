@@ -13,6 +13,7 @@ import type { DaemonEvent, DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import {
   DaemonSessionProvider,
   useDaemonTranscriptBlocks,
+  useDaemonTranscriptHistory,
   type DaemonSessionProviderProps,
 } from './DaemonSessionProvider.js';
 
@@ -42,6 +43,7 @@ interface MinimalMockSession {
   session: Record<string, unknown>;
   hasActivePrompt: boolean;
   historyHasMore: boolean;
+  getTranscriptPage?: typeof sdkMocks.getSessionTranscriptPage;
   lastEventId: number;
   replaySnapshotComplete: boolean;
   replayDegraded: boolean;
@@ -298,6 +300,128 @@ describe('DaemonSessionProvider preserved opening user message across liveJourna
       await flushPromises();
     });
   }
+
+  it.each([true, false])(
+    'pairs split Skill results only across a retained rewind anchor (%s)',
+    async (sameAnchor) => {
+      const rewind = createDeferred<void>();
+      const sessionId = 'sess-live-preserve';
+      const result = (record: string): DaemonEvent => ({
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c',
+          status: 'completed',
+          _meta: {
+            toolName: 'skill',
+            'qwen.session.recordId': record,
+            qwenTranscript: { sourceRecordIds: [record] },
+          },
+        },
+      });
+      const newer: DaemonEvent = {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'remove' },
+          _meta: {
+            'qwen.session.recordId': 'new',
+            qwenTranscript: { sourceRecordIds: ['new'] },
+          },
+        },
+      };
+      const timing: DaemonEvent = {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            timing: {
+              kind: 'tool',
+              toolName: 'skill',
+              callId: 'c',
+              toolStatus: 'success',
+              durationMs: 0,
+            },
+          },
+        },
+      };
+      sdkMocks.sessions.push(
+        makeMockSession({
+          getTranscriptPage: sdkMocks.getSessionTranscriptPage,
+          hasActivePrompt: false,
+          replaySnapshot: {
+            compactedReplay: [result('r'), newer],
+            liveJournal: [],
+          },
+          async *events(options) {
+            await rewind.promise;
+            yield {
+              v: 1,
+              id: 51,
+              type: 'session_rewound',
+              data: {
+                sessionId,
+                promptId: 'target',
+                targetTurnIndex: 1,
+                filesChanged: [],
+                filesFailed: [],
+                replay: sameAnchor ? [result('r')] : [newer, result('r')],
+              },
+            };
+            await new Promise<void>((resolve) =>
+              options?.signal?.addEventListener('abort', () => resolve(), {
+                once: true,
+              }),
+            );
+          },
+        }),
+      );
+      sdkMocks.getSessionTranscriptPage
+        .mockResolvedValueOnce({
+          v: 1,
+          sessionId,
+          events: [],
+          hasMore: true,
+          nextCursor: 'older',
+        })
+        .mockResolvedValueOnce({
+          v: 1,
+          sessionId,
+          events: [timing],
+          hasMore: false,
+        });
+      let blocks: readonly DaemonTranscriptBlock[] = [];
+      let history: ReturnType<typeof useDaemonTranscriptHistory>;
+      function Harness() {
+        blocks = useDaemonTranscriptBlocks();
+        history = useDaemonTranscriptHistory();
+        return null;
+      }
+      await renderWithProvider(<Harness />, { historyPageSize: 2 });
+      expect(blocks).toHaveLength(2);
+      expect(sdkMocks.getSessionTranscriptPage).not.toHaveBeenCalled();
+      await act(async () => {
+        rewind.resolve();
+        await flushPromises();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(blocks[0]?.sourceRecordIds).toEqual([sameAnchor ? 'r' : 'new']);
+      for (let page = 0; page < 2; page++) {
+        await act(async () => {
+          await history.loadMore();
+          await flushPromises();
+        });
+      }
+      expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(2);
+      const tool = blocks.find((block) => block.kind === 'tool');
+      expect(tool?.sourceRecordIds).toEqual(['r']);
+      expect(tool?.durationMs).toBe(sameAnchor ? 0 : undefined);
+    },
+  );
 
   it('displays the preserved opening user prompt while the truncated turn runs and does not duplicate it after live-journal repair', async () => {
     const terminalGate = createDeferred<void>();

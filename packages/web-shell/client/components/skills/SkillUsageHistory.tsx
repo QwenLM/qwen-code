@@ -19,16 +19,18 @@ interface SkillCall {
 
 export function skillCalls(activity: readonly Message[]) {
   const calls = new Map<string, SkillCall | null>();
+  let turn = 0;
   for (const message of activity) {
+    if (message.role === 'user') turn++;
     if (message.role !== 'tool_group') continue;
     for (const tool of message.tools) {
-      const id = tool.callId;
+      const id = `${turn}:${tool.callId}`;
       const name = tool.args?.['skill'];
       const kind = tool.skillActivation?.kind;
       if (
         !isSkillToolName(tool.toolName) ||
         tool.parentToolCallId ||
-        !id.trim()
+        !tool.callId.trim()
       )
         continue;
       const previous = calls.get(id);
