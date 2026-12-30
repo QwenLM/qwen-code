@@ -205,7 +205,6 @@ import {
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceMcpToolsStatus,
-  type ServeWorkspaceSkillsRefreshResult,
 } from '../status.js';
 import {
   GENERATED_UI_STATE_GET_METHOD,
@@ -235,6 +234,7 @@ import type {
   UserLanguageParams,
   UserLanguageResult,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type { SkillsRefreshParams } from '@qwen-code/acp-protocol/child/families/skills.js';
 import type {
   SessionTurnStatusResult,
   TurnResultRecordPayload,
@@ -15274,8 +15274,8 @@ export function createSessionControlPlane(
               harness.withWorkspaceControl(info.harness, async () =>
                 withTimeout(
                   raceLongLived(
-                    info.connection.extMethod(method, {
-                      ...params,
+                    requestChild(info.connection, method, {
+                      ...(params as SkillsRefreshParams),
                       sessionIds,
                     }),
                     getChannelClosedReject(info),
@@ -15292,8 +15292,7 @@ export function createSessionControlPlane(
             result.sessionsFailed += targets[index]![1].length;
             return;
           }
-          const counts =
-            settled.value as unknown as ServeWorkspaceSkillsRefreshResult;
+          const counts = settled.value;
           result.sessionsRefreshed += counts.sessionsRefreshed;
           result.sessionsFailed += counts.sessionsFailed;
           result.configsRefreshed += counts.configsRefreshed ?? 0;
@@ -15456,7 +15455,8 @@ export function createSessionControlPlane(
       return await withEnsuredWorkspaceControl(async (info) => {
         const response = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability,
               { cwd: boundWorkspace },
             ),
@@ -15465,11 +15465,7 @@ export function createSessionControlPlane(
           initTimeoutMs,
           SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability,
         );
-        return (
-          response !== null &&
-          typeof response === 'object' &&
-          (response as Record<string, unknown>)['available'] === true
-        );
+        return response?.available === true;
       });
     },
 
@@ -15479,7 +15475,8 @@ export function createSessionControlPlane(
       return await withEnsuredWorkspaceControl(async (info) => {
         const response = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember,
               { ...request, cwd: boundWorkspace },
             ),
@@ -15498,7 +15495,8 @@ export function createSessionControlPlane(
       return await withEnsuredWorkspaceControl(async (info) => {
         const response = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget,
               { ...request, cwd: boundWorkspace },
             ),
@@ -15515,7 +15513,8 @@ export function createSessionControlPlane(
       return await withEnsuredWorkspaceControl(async (info) => {
         const response = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_CONTROL_EXT_METHODS.workspaceMemoryDream,
               { cwd: boundWorkspace },
             ),
@@ -16097,7 +16096,7 @@ export function createSessionControlPlane(
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionHooks,
-        options,
+        { ...options },
       );
     },
 
@@ -16141,7 +16140,8 @@ export function createSessionControlPlane(
             entry.events,
             'context',
             async () => {
-              await entry.connection.extMethod(
+              await requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh,
                 {
                   sessionId: entry.sessionId,

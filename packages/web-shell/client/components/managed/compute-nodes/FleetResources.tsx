@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
   formatCountdownMmSs,
   formatCapacityBytes,
   isSafeJobText,
+  isSafeRunnerRepo,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -22,17 +23,27 @@ function storageBytes(value?: number) {
 export function FleetActivity({
   fleet,
   deadline,
+  clock,
 }: {
   fleet: NonNullable<WorkerGatewayNode['fleet']>;
   deadline: number;
+  clock?: () => number;
 }) {
   const copy = useComputeNodesMessages();
   const [, tick] = useState(0);
-  const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
+  const report = fleet.report!;
+  const { budget, busyRunners, slotUsage, slots } = report.resources;
+  const now = clock ? clock() : Date.now();
+  const received = useRef({ report, at: now });
+  if (received.current.report !== report)
+    received.current = { report, at: now };
   const age = Math.max(
     30_000 - (fleet.remainingMs ?? 30_000),
-    30_000 + Date.now() - deadline,
+    30_000 + now - deadline,
   );
+  const elapsedAge =
+    Math.max(0, 30_000 - (fleet.remainingMs ?? 30_000)) +
+    Math.max(0, now - received.current.at);
   const active = (ms?: number): ms is number =>
     typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;
   const validRunners =
@@ -69,15 +80,29 @@ export function FleetActivity({
     left === 0 ? windowMs! : 0,
   );
   const retry = left !== undefined && left <= 2 * slots ? windowMs! : 0;
+  const { repo } = report.runner;
+  const positive = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  const validJob = (job: (typeof runners)[number]['job']) =>
+    !!job &&
+    active(job.validMs) &&
+    job.validMs <= 30000 &&
+    positive(job.runId) &&
+    positive(job.id) &&
+    isSafeJobText(job.name) &&
+    isSafeRunnerRepo(repo);
   const next = Math.min(
     ...runners.map(({ validMs, job }) =>
       Math.min(
         validMs - age,
-        active(job?.validMs) ? Math.min(1000, job.validMs - age) : Infinity,
+        job && validJob(job) ? Math.min(1000, job.validMs - age) : Infinity,
       ),
     ),
-    active(windowMs) ? Math.min(1000, windowMs - age) : Infinity,
-    active(cooldownMs) ? Math.min(1000, cooldownMs - age) : Infinity,
+    left !== undefined && budget?.reset === true
+      ? Math.min(1000, windowMs! - age)
+      : Infinity,
+    blocked > 0 ? Math.min(1000, blocked - age) : Infinity,
+    retry > blocked ? Math.min(1000, retry - age) : Infinity,
   );
   useEffect(() => {
     if (!Number.isFinite(next)) return;
@@ -88,17 +113,7 @@ export function FleetActivity({
   return (
     <div className="space-y-1 tabular-nums">
       {runners.map(({ slot, runnerId, job }) => {
-        const { repo } = fleet.report!.runner;
-        const positive = (value: unknown) =>
-          typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-        const valid =
-          job &&
-          active(job.validMs) &&
-          job.validMs <= 30000 &&
-          positive(job.runId) &&
-          positive(job.id) &&
-          isSafeJobText(job.name) &&
-          /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
+        const valid = validJob(job);
         return (
           <div key={slot}>
             <p>{copy.busyRunner(slot, runnerId)}</p>
@@ -111,7 +126,7 @@ export function FleetActivity({
                     Number.isSafeInteger(job.elapsedMs) &&
                     job.elapsedMs >= 0
                     ? formatCountdownMmSs(
-                        Math.floor((job.elapsedMs + age) / 1000) * 1000,
+                        Math.floor((job.elapsedMs + elapsedAge) / 1000) * 1000,
                         0,
                       )
                     : '—',
@@ -121,6 +136,7 @@ export function FleetActivity({
                   className="text-primary underline"
                   target="_blank"
                   rel="noopener noreferrer"
+                  aria-label={`${copy.busyRunner(slot, runnerId)}: ${job.name} · ${copy.jobLogs}`}
                   href={`https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`}
                 >
                   {copy.jobLogs}
