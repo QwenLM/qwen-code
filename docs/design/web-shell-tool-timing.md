@@ -12,7 +12,7 @@ On load, navigation and history pages, match the separate `agent_message_chunk._
 
 Expose optional terminal `durationMs`: take finite nonnegative server duration (including zero), otherwise subtract ordered server `startedAt` from `completedAt`. Anchor the interval at the start when possible, otherwise work back from completion. Keep unanchored duration without inventing a date. Without a duration keep only known completion: an isolated start would make elapsed formatting count until now. Active calls retain live start fallback and no end.
 
-Merge ordinary terminal timing together by call ID, never pairing a permission placeholder with a server end. Preserve message order and timestamps, agent and background lifecycles, and answer timestamps. Todo and workflow consumers can use server endpoints or fall back to message time. Legacy terminal calls without reliable timing lose the misleading elapsed estimate.
+Merge ordinary terminal timing together by call ID, never pairing a permission placeholder with a server end. Preserve message order and timestamps, agent and background lifecycles, and answer timestamps. Keep each todo snapshot boundary before grouping: prefer recorded completion, then server event time, then the block update time. Never turn that fallback into an execution span. Adjacent untimed snapshots at 1000 and 5000 ms must show 4.0s, with API time independently measured at 1.0s. Legacy terminal calls without reliable timing lose the misleading elapsed estimate.
 
 ## Acceptance and open questions
 

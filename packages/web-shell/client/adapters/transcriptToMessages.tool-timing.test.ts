@@ -28,6 +28,31 @@ const block: DaemonToolTranscriptBlock = {
   updatedAt: 99_000,
 };
 
+it('keeps grouped snapshot boundaries independent of tool execution', () => {
+  const todo = { ...block, toolName: 'todo_write' };
+  const messages = transcriptBlocksToDaemonMessages([
+    { ...todo, status: 'in_progress', updatedAt: 900 },
+    { ...todo, id: 'first', updatedAt: 1000 },
+    {
+      ...todo,
+      id: 'second',
+      toolCallId: 'second',
+      serverTimestamp: 4900,
+      completedAt: 5000,
+      startedAt: 4800,
+      durationMs: 50,
+    },
+  ]);
+  expect(messages).toMatchObject([
+    {
+      tools: [
+        { snapshotTime: 1000, startTime: undefined, endTime: undefined },
+        { snapshotTime: 5000, startTime: 4800, endTime: 4850, durationMs: 50 },
+      ],
+    },
+  ]);
+});
+
 it.each([
   ['live', 1010, 6020],
   ['replay', 90_000, 90_000],

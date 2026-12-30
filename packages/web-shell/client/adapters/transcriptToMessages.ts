@@ -46,7 +46,10 @@ import {
   projectTerminalBackgroundAgentTool,
   resolveToolCallName,
 } from './toolClassification.js';
-import { parseTodoItemsFromEntries } from '../utils/todos.js';
+import {
+  isTodoWriteToolName,
+  parseTodoItemsFromEntries,
+} from '../utils/todos.js';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   parseContextCompressionMeta,
@@ -2005,6 +2008,7 @@ function mergeToolCall(
   } else {
     target.endTime = source.endTime ?? target.endTime;
   }
+  target.snapshotTime = source.snapshotTime ?? target.snapshotTime;
   target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
@@ -2172,6 +2176,12 @@ export function daemonToolBlockToToolCall(
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],
   };
+  if (isTodoWriteToolName(toolName)) {
+    tool.snapshotTime =
+      validTime(block.completedAt) ??
+      validTime(block.serverTimestamp) ??
+      block.updatedAt;
+  }
   if (usesSeparateClock(tool, block)) {
     tool.startTime = block.createdAt;
     tool.endTime =

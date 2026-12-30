@@ -84,6 +84,7 @@ export interface DaemonMessageToolCall {
   endTime?: number;
   /** Server execution time in milliseconds; zero is measured, absent is unknown. */
   durationMs?: number;
+  snapshotTime?: number;
   /** 回答气泡的显示时间，独立于工具耗时。 */
   answerTimestamp?: number;
   wasCancelled?: boolean;
