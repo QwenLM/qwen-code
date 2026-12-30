@@ -146,7 +146,8 @@ import type {
   GenerateContentResponseUsageMetadata,
   Part,
 } from '@google/genai';
-import {
+import type {
+  applyAutoModeDecision,
   createToolLifecycle,
   type Config,
   type ContentGeneratorConfig,
@@ -259,10 +260,7 @@ import {
   evaluatePlanModeShellPolicy,
   validatePlanModeShellApproval,
   validatePlanModeShellContext,
-  applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
-  evaluateAutoMode,
-  prepareAutoModeEvaluation,
   recordAutoModeAllow,
   isApproveOutcome,
   isDenialFallbackReason,
@@ -605,6 +603,7 @@ import {
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
 import { applyPostToolUseResult } from './post-tool-use-result.js';
+import { classifySessionAutoMode } from './session-auto-approval.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -15653,99 +15652,49 @@ export class Session implements SessionContext {
           // coreToolScheduler.ts; ACP routes through this Session path).
           // Returns 'approved' / 'blocked' / 'fallback', or the cancellation
           // result when the call was cancelled meanwhile.
-          const classifyForAutoMode = async (
+          const classifyForAutoMode = (
             params: Record<string, unknown>,
             flow: PermissionFlowResult,
             forceReview?: boolean,
-          ): Promise<
-            | {
-                response: Awaited<
-                  NonNullable<ReturnType<typeof cancelBeforeExecutionIfAborted>>
-                >;
-              }
-            | {
-                outcome: ReturnType<typeof applyAutoModeDecision>;
-                denialState: Parameters<typeof applyAutoModeDecision>[2];
-              }
-          > => {
-            const { actionFingerprint, fallback, ...classifierCtx } =
-              prepareAutoModeEvaluation(this.config, policyToolName, params);
-            const review = newAutoReview();
-            try {
-              const decision = await tt.wrapAutoReview(() =>
-                evaluateAutoMode({
-                  review,
-                  ctx: flow.pmCtx,
-                  pmForcedAsk: flow.pmForcedAsk,
-                  forceReview,
-                  toolParams: params,
-                  ...classifierCtx,
-                  config: this.config,
-                  signal: abortSignal,
-                  skipClassifierReason: fallback.fallback
-                    ? fallback.reason
-                    : undefined,
-                }),
-              );
-              const autoModeCancellation =
-                cancelBeforeExecutionIfAborted(toolName);
-              if (autoModeCancellation)
-                return { response: await autoModeCancellation };
-
-              if (isStalePlanRead(this.config, flow)) {
-                return {
-                  response: await earlyErrorResponse(
-                    new Error(
-                      'Approval mode changed before confirmation. Please retry.',
-                    ),
-                    toolName,
-                    {
-                      status: 'error',
-                      errorType: ToolErrorType.EXECUTION_DENIED,
-                      executionStatus: 'not_started',
-                    },
-                  ),
-                };
-              }
-              if (isPlanShellCall) {
-                const invalid = await validatePlanShellContext();
-                if (invalid) return { response: invalid };
-              }
-
-              // Concurrent calls may update denial state during classification.
-              const denialState = this.config.getAutoModeDenialState();
-              const outcome = await fireSessionPermissionDeniedForAutoMode(
-                this.config,
-                decision,
-                applyAutoModeDecision(
-                  decision,
+          ) =>
+            classifySessionAutoMode({
+              config: this.config,
+              policyToolName,
+              params,
+              flow,
+              forceReview,
+              abortSignal,
+              toolName,
+              callId,
+              hookOwner,
+              isPlanShellCall,
+              createReview: newAutoReview,
+              wrapAutoReview: (fn) => tt.wrapAutoReview(fn),
+              cancelBeforeExecution: () =>
+                cancelBeforeExecutionIfAborted(toolName),
+              validatePlanShellContext,
+              earlyErrorResponse,
+              firePermissionDenied: (decision, outcome) => {
+                if (outcome.kind === 'blocked') {
+                  debugLogger.warn(
+                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
+                      formatDenialStateLog(
+                        this.config.getAutoModeDenialState(),
+                      ),
+                  );
+                }
+                return fireSessionPermissionDeniedForAutoMode(
                   this.config,
-                  denialState,
-                  actionFingerprint,
-                ),
-                policyToolName,
-                params,
-                callId,
-                abortSignal,
-                hookOwner,
-              );
-              const permissionDeniedHookCancellation =
-                cancelBeforeExecutionIfAborted(toolName);
-              if (permissionDeniedHookCancellation) {
-                return { response: await permissionDeniedHookCancellation };
-              }
-              if (outcome.kind === 'blocked') {
-                debugLogger.warn(
-                  `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
-                    formatDenialStateLog(denialState),
+                  decision,
+                  outcome,
+                  policyToolName,
+                  params,
+                  callId,
+                  abortSignal,
+                  hookOwner,
                 );
-              }
-              review.finish(decision, outcome);
-              return { outcome, denialState };
-            } finally {
-              review.cancel();
-            }
-          };
+              },
+            });
 
           let autoModeAllowed =
             finalPermission === 'allow' &&
