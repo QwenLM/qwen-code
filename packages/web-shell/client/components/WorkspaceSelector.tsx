@@ -52,7 +52,7 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import { HostLabel } from './workspaces/HostLabel';
-import { matchesWorkspaceQuery } from '../utils/workspaceFilter';
+import { matchesWorkspaceQuery } from '../utils/workspace/workspaceFilter';
 import styles from './WorkspaceSelector.module.css';
 
 export interface WorkspaceSelectorOption {

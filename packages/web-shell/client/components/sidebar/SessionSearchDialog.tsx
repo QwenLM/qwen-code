@@ -28,7 +28,7 @@ import { useThemePresets } from '../../themeContext';
 import { isItemVisible } from '../../settings';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { workspaceLabel } from '../../utils/workspace';
-import { matchesWorkspaceQuery } from '../../utils/workspaceFilter';
+import { matchesWorkspaceQuery } from '../../utils/workspace/workspaceFilter';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
 import {
   matchesManagedSearchQuery,
