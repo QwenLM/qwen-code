@@ -66,6 +66,14 @@ vi.mock('../config/config.js');
 vi.mock('../utils/getFolderStructure.js', () => ({
   getFolderStructure: vi.fn(),
 }));
+const mockIsLazyWorktree = vi.hoisted(() =>
+  vi.fn<(cwd: string) => Promise<boolean>>(),
+);
+vi.mock('../services/lazy-worktree-paths.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../services/lazy-worktree-paths.js')>();
+  return { ...actual, isLazyWorktree: mockIsLazyWorktree };
+});
 vi.mock('../tools/read-many-files.js');
 vi.mock('../tools/skill-utils.js', async (importOriginal) => {
   const actual =
@@ -152,6 +160,7 @@ describe('getDirectoryContextString', () => {
 
   beforeEach(() => {
     mockConfig = workspaceConfig();
+    mockIsLazyWorktree.mockResolvedValue(false);
     vi.mocked(getFolderStructure).mockResolvedValue('Mock Folder Structure');
   });
 
@@ -190,6 +199,33 @@ describe('getDirectoryContextString', () => {
       contextString,
       TWO_DIRS,
       folderStructure('Structure 1\nStructure 2'),
+    );
+  });
+
+  it('reports a deferred lazy worktree without inspecting it', async () => {
+    mockIsLazyWorktree.mockResolvedValueOnce(true);
+
+    const contextString = await getDirectoryContextString(mockConfig as Config);
+
+    expect(contextString).toContain(SINGLE_DIR);
+    expect(contextString).toContain('This isolated checkout is deferred');
+    expect(getFolderStructure).not.toHaveBeenCalled();
+  });
+
+  it('keeps the deferred notice for a lazy worktree among multiple directories', async () => {
+    mockConfig = workspaceConfig(['/test/dir1', '/test/dir2']);
+    mockIsLazyWorktree.mockImplementation(async (dir) => dir === '/test/dir1');
+    vi.mocked(getFolderStructure).mockResolvedValue('Structure 2');
+
+    const contextString = await getDirectoryContextString(mockConfig as Config);
+
+    expect(contextString).toContain('/test/dir1');
+    expect(contextString).toContain('This isolated checkout is deferred');
+    expect(contextString).toContain('Structure 2');
+    expect(getFolderStructure).toHaveBeenCalledTimes(1);
+    expect(getFolderStructure).toHaveBeenCalledWith(
+      '/test/dir2',
+      expect.any(Object),
     );
   });
 });

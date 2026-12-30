@@ -34,7 +34,6 @@ import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import {
   createOpenAIReasoningThoughtPart,
-  parseResponsesReasoningSignature,
   type ResponsesReasoningSignaturePayload,
 } from '../../utils/thoughtUtils.js';
 import {
@@ -59,6 +58,7 @@ import {
 } from './responses-reasoning-rejection.js';
 import {
   OPENAI_RESPONSES_DIALECT,
+  resolveResponsesReasoningReplay,
   type ResponsesWireDialect,
 } from './responses-dialect.js';
 
@@ -1080,28 +1080,24 @@ export function convertGeminiContentsToResponsesInput(
         //    synthetic `reasoning` item that OpenAI `/v1/responses` (`store:
         //    false`) would reject with HTTP 400.
         if (role === 'assistant') {
-          const payload = parseResponsesReasoningSignature(
-            part.thoughtSignature,
+          const replay = resolveResponsesReasoningReplay(
+            part,
+            options?.dialect ?? OPENAI_RESPONSES_DIALECT,
           );
-          if (payload && 'encrypted_content' in payload) {
+          if (replay.mode === 'encrypted') {
             items.push({
               type: 'reasoning',
-              id: payload.id,
-              encrypted_content: payload.encrypted_content,
+              id: replay.payload.id,
+              encrypted_content: replay.payload.encrypted_content,
               summary: part.text
                 ? [{ type: 'summary_text', text: part.text }]
                 : [],
             });
-          } else if (
-            payload &&
-            'plaintext' in payload &&
-            (options?.dialect ?? OPENAI_RESPONSES_DIALECT)
-              .supportsPlaintextReasoningReplay
-          ) {
+          } else if (replay.mode === 'plaintext') {
             if (part.text) {
               items.push({
                 type: 'reasoning',
-                id: payload.id,
+                id: replay.payload.id,
                 status: 'completed',
                 summary: [],
                 content: [{ type: 'reasoning_text', text: part.text }],

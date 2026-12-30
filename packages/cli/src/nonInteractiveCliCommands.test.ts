@@ -1490,6 +1490,7 @@ describe('handleSlashCommand', () => {
         expect(texts).toContain('SKILL_BODY:feat-dev:feature workflow');
         expect(texts).toContain('SKILL_BODY:e2e-testing:e2e workflow');
         expect(texts).toContain('implement X');
+        expect(result.skillActivation).toEqual({ trigger: 'manual' });
         expect(result.stackedSkillOverflow).toBeUndefined();
       }
     });

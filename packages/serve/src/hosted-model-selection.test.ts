@@ -192,6 +192,60 @@ describe('Hosted Turn model selection', () => {
     ).toThrow(HostedReasoningEffortUnsupportedError);
   });
 
+  const tiers = { efforts: ['low', 'high'], defaultEffort: 'high' };
+
+  it.each([
+    { profile: 'openai-effort', ...tiers },
+    { profile: 'dashscope-effort', ...tiers },
+    { profile: 'openai-reasoning', ...tiers },
+    { profile: 'deepseek-openai', ...tiers, canDisable: false },
+    { profile: 'dashscope-thinking' },
+    { profile: 'qwen-chat-template', canDisable: false },
+  ])('accepts the selections that %j allows', (reasoning) => {
+    const parse = (reasoningEffort?: string) =>
+      parseHostedModelSelection({
+        modelId: 'model',
+        revision: 1,
+        hostCatalog: true,
+        reasoning,
+        ...(reasoningEffort && { reasoningEffort }),
+      });
+    expect(parse()?.reasoning).toEqual(reasoning);
+    if ('canDisable' in reasoning) expect(() => parse('none')).toThrow();
+    else expect(parse('none')?.reasoningEffort).toBe('none');
+    if ('efforts' in reasoning)
+      expect(parse('low')?.reasoningEffort).toBe('low');
+    else expect(() => parse('low')).toThrow();
+    expect(() => parse('max')).toThrow();
+  });
+
+  it.each([
+    null,
+    {},
+    [],
+    { ...tiers },
+    { profile: 'gemini', ...tiers },
+    { profile: 'anthropic-adaptive', ...tiers },
+    { profile: 'unknown', ...tiers },
+    { profile: 'openai-effort' },
+    { profile: 'openai-effort', efforts: ['low'] },
+    { profile: 'openai-effort', defaultEffort: 'low' },
+    { profile: 'openai-effort', efforts: [], defaultEffort: 'low' },
+    { profile: 'openai-effort', efforts: ['low', 'low'], defaultEffort: 'low' },
+    { profile: 'openai-effort', efforts: ['none'], defaultEffort: 'none' },
+    { profile: 'openai-effort', efforts: ['low'], defaultEffort: 'high' },
+    { profile: 'dashscope-thinking', ...tiers },
+    { profile: 'dashscope-thinking', canDisable: true },
+    { profile: 'dashscope-thinking', thinking: true },
+    { profile: 'dashscope-thinking', toggleOnly: true },
+    { profile: 'dashscope-thinking', disableField: 'enable_thinking' },
+    { thinking: true, toggleOnly: true, disableField: 'enable_thinking' },
+  ])('rejects the reasoning declaration %j', (reasoning) => {
+    expect(() =>
+      parseHostedModelSelection({ modelId: 'model', revision: 1, reasoning }),
+    ).toThrow();
+  });
+
   it('returns 400 invalid_hosted_model_selection for malformed modelSelection on context compression route', async () => {
     const app = express();
     app.use(express.json());

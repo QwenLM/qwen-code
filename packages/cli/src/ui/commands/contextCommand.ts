@@ -40,6 +40,7 @@ import {
   contextTokenCounter,
   type CountText,
 } from './context-token-counter.js';
+import { SKILL_NAME_PATTERN } from '@qwen-code/qwen-code-core/skills/types.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -455,7 +456,12 @@ function confirmedSkillBodies(
   // Refresh retains old bodies for billing. A name alone cannot select a version.
   const bodies = new Map<string, string | undefined>();
   for (const [body, name] of tracked) {
-    if (names.has(name) && /^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*$/u.test(name)) {
+    if (
+      names.has(name) &&
+      name !== '.' &&
+      name !== '..' &&
+      SKILL_NAME_PATTERN.test(name)
+    ) {
       bodies.set(name, bodies.has(name) ? undefined : body);
     }
   }

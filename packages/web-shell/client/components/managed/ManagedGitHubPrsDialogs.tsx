@@ -49,6 +49,7 @@ export function ManagedGitHubPrsDialogs({
         workspaceId={workspaceId}
         cwdRelative={cwdRelative}
         clientId={clientId}
+        summaryCacheEnabled={githubPrsWorkspace.githubPrPreviewCache}
         onClose={closeWorkspace}
         onOpenFull={() =>
           controller.openWorkspace?.(

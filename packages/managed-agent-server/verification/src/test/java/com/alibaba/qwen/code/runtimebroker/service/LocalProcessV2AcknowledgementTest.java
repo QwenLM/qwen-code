@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -23,12 +24,14 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class LocalProcessV2AcknowledgementTest {
@@ -222,7 +226,134 @@ class LocalProcessV2AcknowledgementTest {
         verify(transport, never()).acknowledgeV2(any(), any(), any());
     }
 
-    private static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
+    @Test
+    void localProcessV4SettledNotStartedSkipsWorkerAcknowledgement() {
+        JdbcDataSource source = newH2("local-v4-skip-ack");
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, "local-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-4", "rt-sess-4", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = Map.of(
+                "sessionId", "rt-sess-4", "promptId", "prompt-4", "callId", "call-v4",
+                "argsDigest", "sha256:" + "d".repeat(64), "resultProtocol", 4);
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-v4", "idem-v4", binding.getBindingId(), binding.getGeneration(),
+                "harness-4", "rt-sess-4", "prompt-4", "call-v4",
+                "sha256:" + "d".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "not_started",
+                Map.of("executionStatus", "not_started", "responseParts", List.of()), 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        verify(transport, never()).acknowledgeV4(any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "runtimeProtocol,false",
+            "runtimeProtocol,true",
+            "deferred_v3,false",
+            "deferred_v3,true"
+    })
+    void sshMeasuredV4NotStartedDrainSkipsLegacyWorkerAcknowledgement(
+            String mode, boolean withDiagnostics) {
+        JdbcDataSource source = newH2("ssh-v4-skip-ack-" + mode + "-" + withDiagnostics);
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "session");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, "harness-ssh", "ssh-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-ssh", "rt-sess-ssh", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = new LinkedHashMap<>();
+        reference.put("sessionId", "rt-sess-ssh");
+        reference.put("promptId", "prompt-ssh");
+        reference.put("callId", "call-ssh");
+        reference.put("argsDigest", "sha256:" + "e".repeat(64));
+        reference.put("resultProtocol", 4);
+        if ("runtimeProtocol".equals(mode)) {
+            reference.put("runtimeProtocol", 3);
+            reference.put("inputDigest", "e".repeat(64));
+        } else {
+            reference.put("dispatchMode", "deferred_v3");
+            reference.put("publicationId", "pub-ssh");
+            reference.put("payloadDigest", "sha256:" + "e".repeat(64));
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("executionStatus", "not_started");
+        result.put("responseParts", List.of());
+        result.put("capture", null);
+        if (withDiagnostics) {
+            result.put(RuntimeToolMeasurements.FIELD, Map.of(
+                    "protocolVersion", 4,
+                    "executionProtocol", 3,
+                    "measurements", Map.of(),
+                    "resultDigest", "0".repeat(64)));
+        }
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-ssh", "idem-ssh", binding.getBindingId(), binding.getGeneration(),
+                "harness-ssh", "rt-sess-ssh", "prompt-ssh", "call-ssh",
+                "sha256:" + "e".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "not_started", result, 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        if (withDiagnostics) {
+            Map<String, Object> expectedReceipt = new LinkedHashMap<>();
+            expectedReceipt.put("executionCallId", "exec-ssh");
+            expectedReceipt.put("manifest", null);
+            expectedReceipt.put("deliveryStatus", "committed");
+            expectedReceipt.put("historyRevision", null);
+            verify(transport).acknowledgeV4(
+                    eq(binding.getLease()), any(), eq(reference), eq(result), eq(expectedReceipt));
+            verify(transport, never()).acknowledge(any(), any(), any(), any());
+            verify(transport, never()).acknowledgeV3(any(), any(), any(), any());
+        } else {
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test
+    void localProcessV4SettledCancelledSkipsWorkerAcknowledgement() {
+        JdbcDataSource source = newH2("local-v4-cancel-ack");
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, "local-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-4", "rt-sess-4", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = Map.of(
+                "sessionId", "rt-sess-4", "promptId", "prompt-4", "callId", "call-v4",
+                "argsDigest", "sha256:" + "d".repeat(64), "resultProtocol", 4);
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-v4", "idem-v4", binding.getBindingId(), binding.getGeneration(),
+                "harness-4", "rt-sess-4", "prompt-4", "call-v4",
+                "sha256:" + "d".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "cancelled",
+                Map.of("executionStatus", "cancelled"), 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        verifyNoInteractions(transport);
+    }
+
+    static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
             RuntimeProvisionRequest request) {
         RuntimeBindingRecord created = bindings.findOrCreate(request);
         RuntimeBindingRecord claimed = bindings.claimOperation(
@@ -236,10 +367,10 @@ class LocalProcessV2AcknowledgementTest {
                 seed.getEpoch());
         Instant now = Instant.now();
         return bindings.compareAndSet(claimed, claimed.withAttestation(
-                lease, new RuntimeResourceHandle("local-process", 1, Map.of("pid", 1)), now, now));
+                lease, new RuntimeResourceHandle(request.getProvisionerKind(), 1, Map.of("pid", 1)), now, now));
     }
 
-    private static void admitReadySession(RuntimeBindingRepository bindings,
+    static void admitReadySession(RuntimeBindingRepository bindings,
             RuntimeSessionRepository sessions, RuntimeBindingRecord binding,
             RuntimeSession rtSession) {
         RuntimeSessionRecord acquiring = bindings.admitSession(sessions, new RuntimeSessionRecord(
@@ -249,7 +380,7 @@ class LocalProcessV2AcknowledgementTest {
                 acquiring.withState(RuntimeSessionRecord.State.READY, Instant.now()));
     }
 
-    private static JdbcDataSource newH2(String prefix) {
+    static JdbcDataSource newH2(String prefix) {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:" + prefix + "-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");

@@ -250,6 +250,7 @@ import { PromptLinkStore } from './prompt-link-store.js';
 import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
+import { registerSessionSwarmRoutes } from './routes/session-swarm.js';
 import {
   canRunLocalCodex,
   registerSessionAgentRoutes,
@@ -4953,6 +4954,13 @@ export function createServeApp(
       sseAdmissionCaps,
       daemonLog,
     });
+
+  registerSessionSwarmRoutes(app, {
+    workspaceRegistry,
+    sseAdmissionCaps,
+    mutate,
+    daemonLog,
+  });
 
   // The same CRUD surface, workspace-qualified, so a multi-workspace Web Shell
   // manages every registered project's schedule against that project's own cron

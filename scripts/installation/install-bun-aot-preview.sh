@@ -6,7 +6,7 @@
 # and keep using your existing `qwen` command.
 #
 # Usage:
-#   install-bun-aot-preview.sh --tag bun-aot-preview-v0.30.8 [--target TARGET] [--dir DIR]
+#   install-bun-aot-preview.sh [--tag bun-aot-preview-v0.35.0] [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --archive FILE [--sha256 HEX] [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --rollback [--dir DIR]
 
@@ -15,6 +15,8 @@ set -eu
 REPO="QwenLM/qwen-code"
 OSS_BASE="https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code"
 GITHUB_BASE="https://github.com/${REPO}/releases/download"
+GITHUB_RELEASES_API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100"
+AOT_FEED_MAX_PAGES=3
 
 fail() {
     printf 'error: %s\n' "$1" >&2
@@ -28,8 +30,10 @@ into a separate directory without modifying PATH, shell profiles, or your
 existing Node.js installation.
 
 Options:
-  --tag TAG        Release tag, e.g. bun-aot-preview-v0.30.8 or
-                   v0.30.8-preview.0. Required unless --archive or --rollback.
+  --tag TAG        Release tag, e.g. bun-aot-preview-v0.35.0 or
+                   v0.35.0-preview.0. When omitted (without --archive or
+                   --rollback), resolves the latest published
+                   bun-aot-preview-v* release for this platform.
   --target TARGET  linux-x64 | linux-arm64 | darwin-arm64. Defaults to, and
                    must match, the current platform: the preview is activated
                    and smoke-tested here. Opt-in previews cover Linux x64,
@@ -54,7 +58,9 @@ rollback=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --tag)
-            [ $# -ge 2 ] || fail "--tag requires a value"
+            # An empty value must fail closed rather than falling through to
+            # automatic latest-tag resolution.
+            [ $# -ge 2 ] && [ -n "$2" ] || fail "--tag requires a value"
             tag="$2"
             shift 2
             ;;
@@ -333,7 +339,7 @@ if [ -n "${expected_sha256}" ]; then
     [ "${#expected_sha256}" -eq 64 ] || fail "--sha256 must be a 64-character hex digest"
 fi
 
-tag_shape="--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+tag_shape="--tag must look like bun-aot-preview-v0.35.0 or v0.35.0-preview.0"
 matches() { printf '%s' "$1" | grep -qE -- "$2"; }
 
 # Contract shared with .github/workflows/bun-aot-preview-release.yml: a tag is
@@ -341,13 +347,14 @@ matches() { printf '%s' "$1" | grep -qE -- "$2"; }
 # -r<digits> because that suffix is reserved for the revision. Without the
 # reservation one tag would have two readings.
 expected_version=""
-if [ -n "${tag}" ]; then
-    case "${tag}" in
+validate_tag() {
+    check_tag="$1"
+    case "${check_tag}" in
         *[!0-9A-Za-z.-]* | *..*)
             fail "${tag_shape}"
             ;;
         bun-aot-preview-v*)
-            expected_version="${tag#bun-aot-preview-v}"
+            expected_version="${check_tag#bun-aot-preview-v}"
             if matches "${expected_version}" '-r[1-9][0-9]*$'; then
                 expected_version="${expected_version%-r*}"
             fi
@@ -358,14 +365,16 @@ if [ -n "${tag}" ]; then
             fi
             ;;
         v[0-9]*)
-            expected_version="${tag#v}"
+            expected_version="${check_tag#v}"
             ;;
         *)
             fail "${tag_shape}"
             ;;
     esac
-elif [ -z "${archive}" ]; then
-    fail "${tag_shape}"
+}
+
+if [ -n "${tag}" ]; then
+    validate_tag "${tag}"
 fi
 
 if [ -z "${target}" ]; then
@@ -400,6 +409,396 @@ fetch() {
     fi
 }
 
+fetch_api_page() {
+    api_url="$1"
+    out_body="$2"
+    out_headers="$3"
+    rm -f "${out_body}" "${out_headers}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'User-Agent: qwen-code' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -D "${out_headers}" "${api_url}" -o "${out_body}"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=30 --max-redirect=5 \
+            --header='Accept: application/vnd.github+json' \
+            --header='User-Agent: qwen-code' \
+            --header='X-GitHub-Api-Version: 2022-11-28' \
+            -S "${api_url}" -O "${out_body}" 2>"${out_headers}"
+    else
+        fail "neither curl nor wget is available"
+    fi
+}
+
+extract_next_api_page_url() {
+    hdr_file="$1"
+    [ -f "${hdr_file}" ] || return 0
+    link_line=$(LC_ALL=C awk '
+        {
+            sub(/\r$/, "")
+            line = $0
+            if (line ~ /^[[:space:]]*HTTP\/[0-9]/) {
+                last = ""
+                next
+            }
+            if (tolower(line) ~ /^[[:space:]]*link:[[:space:]]*/) {
+                sub(/^[[:space:]]*[Ll][Ii][Nn][Kk]:[[:space:]]*/, "", line)
+                last = line
+            }
+        }
+        END {
+            if (last != "") print last
+        }
+    ' "${hdr_file}")
+    [ -n "${link_line}" ] || return 0
+    next_url=$(printf '%s\n' "${link_line}" | LC_ALL=C awk '
+        {
+            n = split($0, parts, ",")
+            for (k = 1; k <= n; k++) {
+                p = parts[k]
+                if (match(p, /<[^>]+>[[:space:]]*;/)) {
+                    url = substr(p, RSTART + 1, RLENGTH - 1)
+                    sub(/>[[:space:]]*;$/, "", url)
+                    params = substr(p, RSTART + RLENGTH)
+                    m = split(params, ps, ";")
+                    for (j = 1; j <= m; j++) {
+                        pr = ps[j]
+                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", pr)
+                        if (tolower(pr) ~ /^rel="?next"?$/) {
+                            print url
+                            exit 0
+                        }
+                    }
+                }
+            }
+        }
+    ')
+    case "${next_url}" in
+        "" | *@* | *[[:space:]]* | *\"* | *\<* | *\>*)
+            return 0
+            ;;
+    esac
+    if matches "${next_url}" '^https://api\.github\.com(/repos/'"${REPO}"'/releases|/repositories/[0-9]+/releases)(\?[0-9A-Za-z._~%!$&()*+;=:/-]*)?$'; then
+        printf '%s' "${next_url}"
+    fi
+}
+
+extract_aot_release_candidates() {
+    json_file="$1"
+    req_archive="$2"
+    LC_ALL=C awk -v target_archive="${req_archive}" '
+        function clear_non_scalar_field() {
+            if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0) {
+                if (cur_key[2] == "tag_name") rel_tag = ""
+                else if (cur_key[2] == "draft") rel_draft = ""
+            } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{" && expect_key[4] == 0) {
+                if (cur_key[4] == "name") asset_name = ""
+                else if (cur_key[4] == "state") {
+                    has_asset_state = 1
+                    asset_state = "invalid"
+                }
+            }
+        }
+        function ends_in_escape(text) {
+            if (match(text, /\\+$/) == 0) return 0
+            return RLENGTH % 2
+        }
+        BEGIN {
+            depth = 0
+            root_seen = 0
+            root_is_array = 0
+            in_assets = 0
+            err = 0
+        }
+        {
+            # Split on the quote delimiter so string values are stepped over whole
+            # instead of one character at a time: substr() re-measures its source
+            # string on every call, which makes a per-character scan of a
+            # multi-megabyte release feed quadratic on the awk shipped with macOS.
+            nseg = split($0, seg, "\"")
+            s = 1
+            while (s <= nseg) {
+                line = seg[s]
+                n = length(line)
+                i = 1
+                while (i <= n) {
+                    c = substr(line, i, 1)
+                    if (c == " " || c == "\t" || c == "\r" || c == "\n") {
+                        i++
+                        continue
+                    }
+                    if (depth == 0 && root_seen) {
+                        err = 1
+                        exit 2
+                    }
+                    if (c == "{") {
+                        if (!root_seen) root_seen = 1
+                        clear_non_scalar_field()
+                        depth++
+                        stack[depth] = "{"
+                        expect_key[depth] = 1
+                        cur_key[depth] = ""
+                        if (depth == 2 && stack[1] == "[") {
+                            rel_tag = ""
+                            rel_draft = ""
+                            has_archive = 0
+                            has_sums = 0
+                        } else if (depth == 4 && in_assets && stack[3] == "[") {
+                            asset_name = ""
+                            asset_state = ""
+                            has_asset_state = 0
+                        }
+                        i++
+                        continue
+                    }
+                    if (c == "}") {
+                        if (depth <= 0 || stack[depth] != "{") {
+                            err = 1
+                            exit 2
+                        }
+                        if (depth == 4 && in_assets && stack[3] == "[") {
+                            if (!has_asset_state || asset_state == "uploaded") {
+                                if (asset_name == target_archive) has_archive = 1
+                                if (asset_name == "SHA256SUMS") has_sums = 1
+                            }
+                        } else if (depth == 2 && stack[1] == "[") {
+                            if (rel_draft != "true" && has_archive && has_sums && rel_tag != "") {
+                                print rel_tag
+                            }
+                        }
+                        depth--
+                        if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == "[") {
+                        if (!root_seen) {
+                            root_seen = 1
+                            root_is_array = 1
+                        }
+                        if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0 && cur_key[2] == "assets") {
+                            in_assets = 1
+                        } else {
+                            clear_non_scalar_field()
+                        }
+                        depth++
+                        stack[depth] = "["
+                        expect_key[depth] = 0
+                        cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == "]") {
+                        if (depth <= 0 || stack[depth] != "[") {
+                            err = 1
+                            exit 2
+                        }
+                        if (depth == 3 && in_assets) in_assets = 0
+                        depth--
+                        if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                        i++
+                        continue
+                    }
+                    if (c == ":") {
+                        if (depth > 0 && stack[depth] == "{") expect_key[depth] = 0
+                        i++
+                        continue
+                    }
+                    if (c == ",") {
+                        if (depth > 0 && stack[depth] == "{") {
+                            expect_key[depth] = 1
+                            cur_key[depth] = ""
+                        }
+                        i++
+                        continue
+                    }
+                    if (!root_seen) {
+                        err = 1
+                        exit 2
+                    }
+                    tok = ""
+                    while (i <= n) {
+                        ch = substr(line, i, 1)
+                        if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "," || ch == "}" || ch == "]" || ch == ":") break
+                        tok = tok ch
+                        i++
+                    }
+                    if (depth == 2 && stack[1] == "[" && stack[2] == "{" && expect_key[2] == 0) {
+                        if (cur_key[2] == "draft") rel_draft = tok
+                        else if (cur_key[2] == "tag_name") rel_tag = ""
+                    } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{" && expect_key[4] == 0) {
+                        if (cur_key[4] == "name") asset_name = ""
+                        else if (cur_key[4] == "state") {
+                            has_asset_state = 1
+                            asset_state = tok
+                        }
+                    }
+                    if (depth > 0 && stack[depth] == "{") cur_key[depth] = ""
+                }
+                s++
+                if (s > nseg) break
+                if (depth == 0) {
+                    err = 1
+                    exit 2
+                }
+                e = s
+                while (e <= nseg && ends_in_escape(seg[e])) e++
+                if (e >= nseg) {
+                    err = 1
+                    exit 2
+                }
+                need = 0
+                if (depth == 2 && stack[1] == "[" && stack[2] == "{") {
+                    if (expect_key[2] == 1 || cur_key[2] == "tag_name") need = 1
+                } else if (depth == 4 && in_assets && stack[3] == "[" && stack[4] == "{") {
+                    if (expect_key[4] == 1 || cur_key[4] == "name" || cur_key[4] == "state") need = 1
+                }
+                val = ""
+                had_esc = 0
+                if (need) {
+                    k = s
+                    while (k <= e) {
+                        if (index(seg[k], "\\") > 0) had_esc = 1
+                        val = val seg[k]
+                        if (k < e) val = val "\""
+                        k++
+                    }
+                }
+                if (depth > 0 && stack[depth] == "{") {
+                    if (expect_key[depth] == 1) {
+                        cur_key[depth] = (need && !had_esc) ? val : ""
+                    } else {
+                        if (depth == 2 && stack[1] == "[") {
+                            if (cur_key[2] == "tag_name") rel_tag = had_esc ? "" : val
+                            else if (cur_key[2] == "draft") rel_draft = ""
+                        } else if (depth == 4 && in_assets && stack[3] == "[") {
+                            if (cur_key[4] == "name") asset_name = had_esc ? "" : val
+                            else if (cur_key[4] == "state") {
+                                has_asset_state = 1
+                                asset_state = had_esc ? "" : val
+                            }
+                        }
+                        cur_key[depth] = ""
+                    }
+                }
+                s = e + 1
+            }
+        }
+        END {
+            if (err || !root_is_array || depth != 0) exit 2
+        }
+    ' "${json_file}"
+}
+
+select_latest_aot_tag() {
+    candidates_file="$1"
+    LC_ALL=C awk '
+        function parse_tag(raw, out,    rest, rev_str, ver, dash, core, pre, cparts, pparts, np, k) {
+            if (raw !~ /^bun-aot-preview-v/) return 0
+            if (raw ~ /[^0-9A-Za-z.-]/ || raw ~ /\.\./) return 0
+            rest = substr(raw, 18)
+            rev_str = "0"
+            ver = rest
+            if (match(rest, /-r[1-9][0-9]*$/)) {
+                rev_str = substr(rest, RSTART + 2)
+                ver = substr(rest, 1, RSTART - 1)
+            }
+            if (ver ~ /-r[0-9]*$/) return 0
+            dash = index(ver, "-")
+            if (dash > 0) {
+                core = substr(ver, 1, dash - 1)
+                pre = substr(ver, dash + 1)
+                if (pre == "") return 0
+                np = split(pre, pparts, ".")
+                for (k = 1; k <= np; k++) {
+                    if (pparts[k] !~ /^[0-9A-Za-z-]+$/) return 0
+                    if (pparts[k] ~ /^[0-9]+$/ && pparts[k] !~ /^(0|[1-9][0-9]*)$/) return 0
+                }
+            } else {
+                core = ver
+                pre = ""
+            }
+            if (core !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) return 0
+            split(core, cparts, ".")
+            out["tag"] = raw
+            out["maj"] = cparts[1] + 0
+            out["min"] = cparts[2] + 0
+            out["pat"] = cparts[3] + 0
+            out["pre"] = pre
+            out["rev"] = rev_str + 0
+            return 1
+        }
+        function cmp_pre(a, b,    pa, pb, na, nb, limit, k, a_num, b_num) {
+            if (a == "" && b == "") return 0
+            if (a == "") return 1
+            if (b == "") return -1
+            na = split(a, pa, ".")
+            nb = split(b, pb, ".")
+            limit = (na < nb) ? na : nb
+            for (k = 1; k <= limit; k++) {
+                if (pa[k] == pb[k]) continue
+                a_num = (pa[k] ~ /^[0-9]+$/)
+                b_num = (pb[k] ~ /^[0-9]+$/)
+                if (a_num && b_num) return (pa[k] + 0 > pb[k] + 0) ? 1 : -1
+                if (a_num && !b_num) return -1
+                if (!a_num && b_num) return 1
+                return (pa[k] > pb[k]) ? 1 : -1
+            }
+            if (na != nb) return (na > nb) ? 1 : -1
+            return 0
+        }
+        function cmp_tags(a, b,    pc) {
+            if (a["maj"] != b["maj"]) return (a["maj"] > b["maj"]) ? 1 : -1
+            if (a["min"] != b["min"]) return (a["min"] > b["min"]) ? 1 : -1
+            if (a["pat"] != b["pat"]) return (a["pat"] > b["pat"]) ? 1 : -1
+            pc = cmp_pre(a["pre"], b["pre"])
+            if (pc != 0) return pc
+            if (a["rev"] != b["rev"]) return (a["rev"] > b["rev"]) ? 1 : -1
+            return 0
+        }
+        {
+            if (!parse_tag($0, cur)) next
+            if (!has_best || cmp_tags(cur, best) > 0) {
+                best["tag"] = cur["tag"]
+                best["maj"] = cur["maj"]
+                best["min"] = cur["min"]
+                best["pat"] = cur["pat"]
+                best["pre"] = cur["pre"]
+                best["rev"] = cur["rev"]
+                has_best = 1
+            }
+        }
+        END {
+            if (has_best) print best["tag"]
+        }
+    ' "${candidates_file}"
+}
+
+resolve_latest_aot_tag() {
+    api_url="${GITHUB_RELEASES_API_URL}"
+    page=0
+    : > "${work}/aot-candidates"
+    while [ "${page}" -lt "${AOT_FEED_MAX_PAGES}" ] && [ -n "${api_url}" ]; do
+        page=$((page + 1))
+        fetch_api_page "${api_url}" "${work}/releases-page.json" "${work}/releases-page.headers" ||
+            fail "failed to query latest Bun AOT preview release from ${api_url}; pass --tag <tag> explicitly (e.g. --tag bun-aot-preview-v0.35.0)"
+        extract_aot_release_candidates "${work}/releases-page.json" "${archive_name}" >> "${work}/aot-candidates" ||
+            fail "invalid GitHub releases response from ${api_url}; pass --tag <tag> explicitly"
+        api_url=$(extract_next_api_page_url "${work}/releases-page.headers")
+    done
+    resolved_tag=$(select_latest_aot_tag "${work}/aot-candidates")
+    [ -n "${resolved_tag}" ] ||
+        fail "no published Bun AOT preview release found for ${target} (checked ${page} GitHub Releases page(s)); pass --tag <tag> explicitly"
+    case "${resolved_tag}" in
+        bun-aot-preview-v*) ;;
+        *) fail "resolved unexpected release tag: ${resolved_tag}" ;;
+    esac
+    tag="${resolved_tag}"
+    validate_tag "${tag}"
+    printf 'resolved: %s\n' "${tag}"
+}
+
 if [ -n "${archive}" ]; then
     [ -f "${archive}" ] || fail "--archive file not found: ${archive}"
     if [ -n "${expected_sha256}" ]; then
@@ -413,6 +812,9 @@ if [ -n "${archive}" ]; then
     fi
     archive_path="${archive}"
 else
+    if [ -z "${tag}" ]; then
+        resolve_latest_aot_tag
+    fi
     download_release_from() {
         src_base="$1/${tag}"
         rm -f "${work}/SHA256SUMS" "${work}/${archive_name}"

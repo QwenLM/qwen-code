@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { markAccessLogError } from './server/access-log.js';
 import { MANAGED_SHELL_ENVIRONMENT_FEATURE } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import { MANAGED_HOST_INSTRUCTIONS_FEATURE } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { HostedHarnessCapabilities } from './types.js';
 import {
   HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
@@ -127,7 +128,9 @@ export function createHostedHarnessContract(
       'session-model-config/1',
       'reasoning-effort/1',
       'host-model-catalog/1',
+      'model-reasoning/1',
       MANAGED_SHELL_ENVIRONMENT_FEATURE,
+      MANAGED_HOST_INSTRUCTIONS_FEATURE,
       'side-query/1',
       'session-memory/1',
       'context-compression/1',

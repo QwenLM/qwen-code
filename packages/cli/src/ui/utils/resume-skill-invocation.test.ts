@@ -16,6 +16,11 @@ it('restores the skill once and keeps identical legacy input untagged', () => {
   const text = '/probe sample';
   const args = { skill: 'probe' };
   const functionCall = { id: 'c1', name: 'skill', args };
+  const deferred = {
+    id: 'c2',
+    name: 'tool_call',
+    args: { name: 'skill', arguments: args },
+  };
   const invocation = {
     type: 'system',
     subtype: 'slash_command',
@@ -37,7 +42,10 @@ it('restores the skill once and keeps identical legacy input untagged', () => {
     },
     {
       type: 'assistant',
-      message: { role: 'model', parts: [{ functionCall }] },
+      message: {
+        role: 'model',
+        parts: [{ functionCall }, { functionCall: deferred }],
+      },
     },
     {
       type: 'user',
@@ -62,7 +70,14 @@ it('restores the skill once and keeps identical legacy input untagged', () => {
     manual,
     {
       type: 'tool_group',
-      tools: [{ callId: 'c1', args, skillActivation: { trigger: 'auto' } }],
+      tools: [
+        { callId: 'c1', args, skillActivation: { trigger: 'auto' } },
+        {
+          callId: 'c2',
+          args: deferred.args,
+          skillActivation: { trigger: 'auto' },
+        },
+      ],
     },
     { type: 'user', text, promptId: 'p2' },
   ]);
@@ -82,5 +97,6 @@ it('restores the skill once and keeps identical legacy input untagged', () => {
   ).toMatchObject([manual]);
   expect(events.filter((e) => e.type === 'tool-start')).toMatchObject([
     { id: 'c1', skillActivation: { trigger: 'auto' } },
+    { id: 'c2', tool: 'tool_call', skillActivation: { trigger: 'auto' } },
   ]);
 });

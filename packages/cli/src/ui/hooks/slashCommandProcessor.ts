@@ -48,6 +48,7 @@ import type { LoadedSettings } from '../../config/settings.js';
 import {
   CommandKind,
   skillInvocation,
+  slashInvocationSentToModel,
   type CommandContext,
   type SlashCommand,
 } from '../commands/types.js';
@@ -1768,7 +1769,11 @@ export const useSlashCommandProcessor = (
                 {
                   phase: 'invocation',
                   rawCommand: trimmed,
-                  sentToModel: invocationSentToModel && !invocation,
+                  sentToModel: slashInvocationSentToModel(
+                    invocationSentToModel,
+                    invocation,
+                    invocationPromptId,
+                  ),
                   hiddenInvocation: hideInvocation,
                 },
                 ...(invocation && invocationPromptId

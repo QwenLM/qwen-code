@@ -18,6 +18,8 @@
 
 以下 Bash 示例使用 POSIX 路径，请替换为实际值。使用不含符号链接或 `..` 的规范绝对路径，先创建私有父目录。密钥、调度配置和 STS 凭据必须**分开**保存在工作区、数据根目录、日志目录和备份仓库之外的普通文件中。文件归运行账户所有，权限设为 `0600`，链接数为一，每个文件不超过 64 KiB。不要把秘密值写入命令参数、日志或 Git。
 
+使用 OSS 或定时备份时，请检查恢复密钥、STS 凭据和调度配置文件的路径。从文件的父目录到文件系统根目录，每一级目录都必须归运行账户或 root 所有。组或其他用户可写的目录必须设置 sticky 位。初始化 OSS 仓库时，`init --generate-key` 会在创建文件或访问 OSS 前检查密钥路径。
+
 `init --generate-key` 在 POSIX 上创建新的私有 **32 字节二进制密钥**，不会覆盖已有文件。若已有 32 字节二进制密钥，省略 `--generate-key`；不要使用口令、十六进制或 Base64 文本。初始化时省略 `--repository-id` 可随机生成 ID，也可像示例一样指定唯一的 32 位小写十六进制 ID。后续命令均使用返回的 `repositoryId`。
 
 **创建快照前**，记下位置、地域（如适用）和 ID，并在本机和仓库之外安全保管密钥的离线副本。即使初始化失败，也要保留已生成的密钥。新密钥无法恢复旧快照。保留包含 `repository.json` 在内的整个 `qwen-code/<repositoryId>/` 目录树，不能只保存快照清单。
@@ -123,9 +125,13 @@ qwen backup doctor --from "$target" "${opts[@]}"
 
 计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的、混合的或含硬链接的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
 
-## 定时备份普通数据到目录
+<a id="定时备份普通数据到目录"></a>
 
-默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`，与已初始化的目录示例保持一致。仅支持目录目标，不支持 OSS 或 Managed 数据库导出。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
+## 定时备份普通数据
+
+定时备份默认关闭。下例每天备份到[指定目录](#指定目录)，每小时备份到 [OSS](#通过-cli-使用阿里云-oss)。如果只需一个目标，请从 `targets` 中删除不用的条目。每个目标都必须指向已初始化的仓库。请填写对应仓库的存储位置、`repositoryId` 和 `keyFile`。
+
+在可信的单用户 POSIX 主机上，将调度配置保存为私有文件 `/srv/private/schedule.json`。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。Managed 数据库需手动备份。
 
 ```json
 {
@@ -139,10 +145,27 @@ qwen backup doctor --from "$target" "${opts[@]}"
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- 对于 `oss://example-backup/archive`，`prefix` 只填 `archive`。前缀须为 1–906 个 ASCII 字节，以 `/` 分隔，每段非空且匹配 `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`。守护进程仅在启动时读取调度配置。前缀无效、内联凭据或指定 `endpoint` 字段都会导致整份调度配置无法启用。仅支持默认公网 HTTPS 端点，不跟随重定向。
+- 在 STS 凭据到期前通过外部流程续期，替换 `credentialsFile` 指向的私有 JSON 文件并保持原权限。每次 OSS 任务都会重读该文件，无需重启。保留各仓库原有的恢复密钥，不要随 STS 凭据一起轮换。
+- 启动后，各目标失败时会在各自的下一个周期独立重试。STS 过期导致的 `Backup target cloud: Backup failed` 不会阻止 `disk` 运行。请检查凭据有效期、前缀权限和 `GetBucketVersioning` 权限。桶必须从未启用过版本控制。
 
 从独立工作区以默认 profile 和回环地址绑定启动非沙箱的本地[守护进程](./qwen-serve.zh-CN.md)，在启动时显式传入[配置参数](./qwen-serve-config.zh-CN.md)：
 
@@ -152,10 +175,12 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 调度要求 `--profile default`（默认值），不能与 `--join`、`--local-control`、`--managed-only`、`--managed-web-config`、`--agent-host-server`、`--experimental-managed-runtime-worker`、`--experimental-managed-runtime-url` 或非回环 `--hostname` 同时使用，也不支持任何环境变量回退。该参数在**任何重启后都不会保留**：`qwen daemon restart` 会将其恢复为默认值，更新触发的自重启也会通过 `stripBackupConfigArgs` 有意从新进程参数中剔除 `--backup-config`。每次重启或升级后都要带 `--backup-config` 重新启动 `qwen serve`，并用 `qwen backup list` 确认出现新时间戳；缺少该参数时调度会静默停止。
 
-使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。就绪后等待一个完整周期才首次运行。同一目标繁忙时跳过当次触发。如需立即备份，请先手动创建快照，周期过后再用 `list` 确认出现新时间戳。
+使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。守护进程就绪后，每个目标都要等满一个调度周期才首次备份。若上一次备份仍在运行，守护进程会跳过该目标本次调度。如需立即备份，请先手动创建快照。
+
+各目标首次运行后，参照上文为对应仓库设置 `target` 和 `opts`，其中 `repositoryId` 使用 `init` 返回的值。执行 `qwen backup list --from "$target" "${opts[@]}"`，检查是否出现带有新时间戳的快照。
 
 ### 处理告警
 
-- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
+- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 并附固定类别（如 `Unsafe private directory` 或 `Invalid configuration format`） 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
 - `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
 - 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。`publicationResidue.orphanCandidates` 计数的是快照 ID 从未出现在列举中、且只含单链接块的 `objects/<snapshotId>` 目录——它只是中断任务可能留下的东西的子集，是下限而非空间可回收的证明——见[只校验仓库而不恢复](#只校验仓库而不恢复)。

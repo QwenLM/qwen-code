@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -34,7 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStoreTest.git;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     private WorkspaceGitAccess access;
@@ -278,6 +281,33 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
                 assertThatThrownBy(() -> access.resolve("tenant", "actor", main, "preview"))
                         .isInstanceOfSatisfying(RuntimeBrokerException.class,
                                 error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable")));
+    }
+
+    @Test
+    void linkedSessionIsUnsupportedBeforeWorkerOrJournalAdmission() throws Exception {
+        readySessionWorktree();
+        var supervisor = mock(LocalGitSupervisor.class);
+        when(supervisor.capabilities()).thenReturn(new ObjectMapper().writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1))));
+        var witness = new WorkspaceGitWitness(supervisor);
+        var service = new WorkspaceGitMutations(access, new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles()),
+                new WorkspaceGitJournal(jdbc, manager, witness::verify), new WorkspaceGitLocalRunner(witness, identities()));
+        var refs = resolve(new Locator("session", null, null), "refs");
+        var branch = Map.<String, Object>of("sessionId", "session", "operation", "createBranch", "target", refs.target(),
+                "requestId", "branch", "name", "topic", "expectedHead", "a".repeat(40), "refsVersion", "b".repeat(64));
+        for (var request : List.<Map<String, Object>>of(Map.of("sessionId", "session", "operation", "preview"),
+                Map.of("sessionId", "session", "operation", "refs"), branch)) {
+            assertThatThrownBy(() -> service.handle("tenant", "actor", request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                    });
+        }
+        jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1");
+        assertThatThrownBy(() -> service.handle("tenant", "actor", branch))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        verifyNoInteractions(supervisor);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
     }
 
     @Test

@@ -187,6 +187,16 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function hasManualSkillActivation(
+  payload: unknown,
+): payload is { skillActivation: { trigger: 'manual'; source?: unknown } } {
+  return (
+    isObjectRecord(payload) &&
+    isObjectRecord(payload['skillActivation']) &&
+    payload['skillActivation']['trigger'] === 'manual'
+  );
+}
+
 export function stripGeneratedAttachmentTokens(
   displayText: string,
   systemPayload: unknown,

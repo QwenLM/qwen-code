@@ -37,6 +37,25 @@ it('projects only recorded manual fields without tagging identical old input', (
   ).not.toHaveProperty('skillActivation');
 });
 
+it('prefers the daemon prompt ID when both prompt IDs are recorded', () => {
+  const [emission] = createTranscriptReplayMachine().project({
+    uuid: 'user-1',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'user',
+    promptId: 'native-prompt',
+    daemonPromptId: 'daemon-prompt',
+    message: { role: 'user', parts: [{ text: '/probe sample' }] },
+    systemPayload: {
+      skillActivation: { trigger: 'manual', source: 'user' },
+    },
+  });
+  expect(emission.update._meta).toMatchObject({
+    promptId: 'daemon-prompt',
+    skillActivation: { trigger: 'manual', source: 'user' },
+  });
+});
+
 it('matches live and replay call identity without labelling skill discovery', () => {
   const args = { skill: 'probe', args: 'sample' };
   const live = createTranscriptToolCallStartUpdate({
@@ -71,4 +90,57 @@ it('matches live and replay call identity without labelling skill discovery', ()
   }
   expect(query.update._meta).not.toHaveProperty('skillActivation');
   expect(mixed.update._meta).not.toHaveProperty('skillActivation');
+});
+
+it('recognizes one deferred skill call without rewriting the recorded input', () => {
+  const args = { name: 'skill', arguments: { skill: 'probe', args: 'sample' } };
+  const inputs = [
+    args,
+    { name: 'skill', arguments: { query: 'probe' } },
+    { name: 'skill', arguments: { skill: 'probe', query: 'probe' } },
+    { name: 'skill', arguments: { skill: ' ' } },
+    { name: 'skill', arguments: null },
+    { name: 'tool_call', arguments: args },
+    { name: 'other', arguments: args.arguments },
+  ];
+  const [invocation, ...others] = createTranscriptReplayMachine().project({
+    uuid: 'assistant',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: inputs.map((input, i) => ({
+        functionCall: { name: 'tool_call', id: `c${i}`, args: input },
+      })),
+    },
+  });
+  expect(invocation.update).toMatchObject({
+    toolCallId: 'c0',
+    rawInput: args,
+    _meta: { toolName: 'tool_call', skillActivation: { trigger: 'auto' } },
+  });
+  expect(others).toHaveLength(inputs.length - 1);
+  for (const { update } of others) {
+    expect(update._meta).not.toHaveProperty('skillActivation');
+  }
+});
+
+it('matches deferred skill target names case-insensitively like the bridge', () => {
+  const args = { name: 'Skill', arguments: { skill: 'probe' } };
+  const [emission] = createTranscriptReplayMachine().project({
+    uuid: 'assistant-case',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: [{ functionCall: { name: 'tool_call', id: 'c-case', args } }],
+    },
+  });
+  expect(emission.update).toMatchObject({
+    toolCallId: 'c-case',
+    rawInput: args,
+    _meta: { skillActivation: { trigger: 'auto' } },
+  });
 });
