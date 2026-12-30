@@ -208,6 +208,7 @@ function makeBackgroundTurnMarker(
   id: string,
   kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' = 'shell',
   taskStatus?: string,
+  sourceTurnId?: string,
 ): Extract<Message, { role: 'system' }> {
   return {
     id,
@@ -219,6 +220,7 @@ function makeBackgroundTurnMarker(
       turnId: 'auto-task',
       taskId: 'task',
       kind,
+      ...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
       startedAt: 100,
     },
     ...(taskStatus !== undefined
@@ -3306,6 +3308,7 @@ it('keeps the reply final when further work follows the shell marker', () => {
         turnId: 'auto-task',
         taskId: 'task',
         kind: 'shell',
+        sourceTurnId: 'u1',
         startedAt: 100,
       },
     },
@@ -3337,6 +3340,7 @@ it('keeps the reply final when the user steers after the shell marker', () => {
         turnId: 'auto-task',
         taskId: 'task',
         kind: 'shell',
+        sourceTurnId: 'u1',
         startedAt: 100,
       },
     },
@@ -3364,7 +3368,7 @@ it('keeps the reply final when the shell task it answers failed', () => {
   const messages: Message[] = [
     makeUserMessage('u1'),
     makeAssistantMessage('started'),
-    makeBackgroundTurnMarker('marker', 'shell', 'failed'),
+    makeBackgroundTurnMarker('marker', 'shell', 'failed', 'u1'),
     makeThinkingMessage('bg-thinking'),
     {
       ...makeAckMessage('analysis'),
@@ -3464,7 +3468,7 @@ it.each(['agent', 'monitor', 'shell', 'workflow', 'peer'] as const)(
     const messages: Message[] = [
       makeUserMessage('u1'),
       makeAssistantMessage('report'),
-      makeBackgroundTurnMarker('marker', kind),
+      makeBackgroundTurnMarker('marker', kind, undefined, 'u1'),
       makeAckMessage('ack'),
     ];
     const rows = collapseItems(groupParallelAgents(messages));
@@ -3762,7 +3766,7 @@ describe('collapsed final replies', () => {
         makeAssistantMessage('progress'),
         makeMultiToolGroup('work'),
         { ...makeAssistantMessage('report'), content: 'r'.repeat(1200) },
-        makeBackgroundTurnMarker('marker'),
+        makeBackgroundTurnMarker('marker', 'shell', undefined, 'u1'),
         { ...makeAckMessage('correction'), content: 'c'.repeat(length) },
       ]);
       const rows = collapseItems(items, {
@@ -3907,7 +3911,7 @@ describe('turn-collapse primary answer', () => {
     const items = groupParallelAgents([
       makeUserMessage('u1'),
       makeAssistantMessage('interim'),
-      makeBackgroundTurnMarker('marker'),
+      makeBackgroundTurnMarker('marker', 'shell', undefined, 'u1'),
       { ...makeAckMessage('long-reply'), content: 'r'.repeat(1200) },
     ]);
     const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
@@ -4092,10 +4096,12 @@ describe('background completion markers', () => {
       );
       expect(collapseOf(collapsed, 'u1')?.collapsed).toBe(true);
       expect(rowIds(collapsed)).not.toContain(markers[0]!.id);
-      // The untagged post-marker reply is the turn's deliverable; the
-      // pre-marker answer must stay hidden behind the fold.
+      // The untagged post-marker reply is the turn's deliverable. The
+      // marker is foreign to the turn holding the pre-marker answer (its
+      // launch tool belongs to the earlier turn), so the marker-ownership
+      // rule keeps that answer visible beside the summary.
       expect(rowIds(collapsed)).toContain('summary');
-      expect(rowIds(collapsed)).not.toContain('other-answer');
+      expect(rowIds(collapsed)).toContain('other-answer');
     },
   );
 
