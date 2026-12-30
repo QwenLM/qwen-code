@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationRoots.Details;
@@ -230,10 +231,15 @@ public class WorkspaceCreationStore {
     public record RemovedWorkspace(String workspaceId, String displayName) {}
 
     static final String TERMINAL_OPERATION_STATES =
-            "'COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED'";
+            "'COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED',"
+                    + "'SEALED','VERIFIED','ABORTED','QUARANTINED','UNSUPPORTED','completed','failed'";
     static final String TERMINAL_OPERATION_KINDS =
             " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND state IN ('done','orphaned','unknown'))"
-                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted')";
+                    + " AND NOT (operation_kind IN ('CHANNEL_INGRESS','PR_WATCH_INJECT') AND state = 'admitted')";
+    static final String LIVE_TURN =
+            "t.status IN ('ACCEPTED','RUNNING','CANCELLING') AND (t.status = 'CANCELLING'"
+                    + " OR t.error_code IS NULL OR t.error_code NOT IN ('"
+                    + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "','" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "'))";
 
     public List<RemovedWorkspace> removed(String tenant, String actor, String localPath) {
         ManagedWorkspaceRegistry.actorKey(tenant, actor);
@@ -300,8 +306,26 @@ public class WorkspaceCreationStore {
                         + " AND (x.workspace_id = w.workspace_id OR x.storage_id = w.storage_id"
                         + " OR x.session_id IN (SELECT session_id FROM ma_session y WHERE y.tenant_id = w.tenant_id"
                         + " AND y.workspace_id = w.workspace_id))"
-                        + " AND x.state NOT IN (" + TERMINAL_OPERATION_STATES + ")" + TERMINAL_OPERATION_KINDS
-                        + ")) AS blocked"
+                        + " AND x.state NOT IN (" + TERMINAL_OPERATION_STATES + ")" + TERMINAL_OPERATION_KINDS + ")"
+                        + " OR EXISTS (SELECT 1 FROM ma_turn t JOIN ma_session y ON y.tenant_id = t.tenant_id"
+                        + " AND y.session_id = t.session_id WHERE y.tenant_id = w.tenant_id"
+                        + " AND y.workspace_id = w.workspace_id AND " + LIVE_TURN + ")"
+                        + " OR EXISTS (SELECT 1 FROM ma_operation_work x WHERE x.physical_id = s.physical_id"
+                        + " AND x.work_kind = 'RUNTIME_BINDING' AND x.state = 'CONTROL_DISPATCH')"
+                        + " OR EXISTS (SELECT 1 FROM ma_runtime_binding x WHERE x.tenant_id = w.tenant_id"
+                        + " AND (x.storage_id = w.storage_id OR x.workspace_id = w.workspace_id)"
+                        + " AND (x.binding_state NOT IN ('RELEASED','FAILED')"
+                        + " OR (x.binding_state = 'FAILED' AND x.is_provision_seeded = TRUE)))"
+                        + " OR EXISTS (SELECT 1 FROM ma_runtime_session x WHERE x.execution_storage_id = s.physical_id"
+                        + " OR (x.tenant_id = w.tenant_id AND x.workspace_id = w.workspace_id"
+                        + " AND (x.session_state NOT IN ('RELEASED','FAILED') OR x.mount_operation_id IS NOT NULL)))"
+                        + " OR EXISTS (SELECT 1 FROM ma_storage_owner x WHERE x.physical_id = s.physical_id"
+                        + " AND x.tenant_id = w.tenant_id AND x.storage_id = w.storage_id"
+                        + " AND (x.mount_state <> 'READY' OR x.mount_operation_id IS NOT NULL OR x.member_count <> 0"
+                        + " OR x.holder_id IS NOT NULL OR x.maintenance_id IS NOT NULL"
+                        + " OR x.maintenance_generation IS NOT NULL OR x.binding_id IS NOT NULL"
+                        + " OR x.runtime_generation IS NOT NULL OR x.runtime_session_id IS NOT NULL))"
+                        + ") AS blocked"
                         + " FROM ma_workspace w"
                         + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
                         + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
@@ -417,7 +441,7 @@ public class WorkspaceCreationStore {
         refuse("SELECT 1 FROM ma_session WHERE tenant_id = ? AND (workspace_id = ? OR workspace_storage_id = ?)"
                 + " AND status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')", tenant, workspace, storage);
         refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
-                + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')", tenant, workspace);
+                + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND " + LIVE_TURN, tenant, workspace);
         refuse("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ? AND state <> 'retired'", tenant, workspace);
         refuse("SELECT 1 FROM ma_session_worktree WHERE tenant_id = ? AND storage_id = ? AND state <> 'REMOVED'", tenant, storage);
         refuse("SELECT 1 FROM ma_operation WHERE tenant_id = ? AND (workspace_id = ? OR storage_id = ? OR session_id IN"

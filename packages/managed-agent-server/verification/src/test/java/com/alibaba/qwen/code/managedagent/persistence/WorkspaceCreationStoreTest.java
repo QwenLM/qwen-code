@@ -266,6 +266,28 @@ class WorkspaceCreationStoreTest {
                 + " definition_revision, definition_digest, goal, cron, timezone, session_mode, overlap, catch_up, is_enabled,"
                 + " state, armed_at, gmt_create, gmt_modified) VALUES ('tenant', 'retired', 'live', ?, 'actor', 1, 1, ?,"
                 + " 'goal', '* * * * *', 'UTC', 'reuse', 'skip', 'skip', 0, 'retired', 1, 1, 1)", id, "a".repeat(64));
+        for (String[] settled : List.of(
+                new String[] {"upload", "WORKSPACE_UPLOAD", "completed"},
+                new String[] {"watch", "PR_WATCH_INJECT", "admitted"},
+                new String[] {"quarantined", "TOOL_RESULT_PROJECTION", "QUARANTINED"},
+                new String[] {"recovery", "WORKSPACE_RECOVERY", "SEALED"})) {
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                    + " tenant_id, workspace_id, session_id, target_kind, target_id, execution_call_id, request_json,"
+                    + " request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', ?, ?,"
+                    + " 'tenant', ?, 'live', 'TOOL_EXECUTION', 'target', 'call', '{}', 'digest', 'DONE', ?, 1, 1)",
+                    ManagedSchemaKeys.key(settled[0]), settled[0], settled[1], id, settled[2]);
+        }
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " error_code, gmt_create, gmt_modified) VALUES ('tenant', 'live', 'frozen', 'prompt', '[]', ?,"
+                + " 'RUNNING', 'hosted_workflow_recovery_blocked', 1, 1)", "d".repeat(71));
+        jdbc.update("UPDATE ma_storage_owner SET member_count = 1");
+        var member = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(member.remove()).isFalse();
+        assertThat(member.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_storage_owner SET member_count = 0");
         var idle = creation.actions("tenant", "actor", List.of(id)).get(id);
         assertThat(idle.remove()).isTrue();
         assertThat(idle.blocked()).isFalse();

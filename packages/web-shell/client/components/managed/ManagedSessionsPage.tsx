@@ -76,6 +76,7 @@ import {
 } from './ManagedSessionActions';
 import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedLifecycleAction } from './managed-agent-provider';
@@ -1257,6 +1258,7 @@ function ManagedSessionsContent({
     lifecycleSummaries,
     (id, action, targetWorkspace) => {
       setListRevision((value) => value + 1);
+      notifyManagedWorkspaceRefresh(provider.storageKey);
       if (selection.current !== id) return;
       if (
         action === 'delete' ||
@@ -4042,6 +4044,7 @@ function ManagedSessionsContent({
                 }}
                 onCreated={(createdId, createdWorkspaceId) => {
                   setListRevision((current) => current + 1);
+                  notifyManagedWorkspaceRefresh(provider.storageKey);
                   onSelectSession(createdId, createdWorkspaceId);
                 }}
                 onAbandoned={() => setListRevision((current) => current + 1)}
