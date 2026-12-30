@@ -10,7 +10,7 @@ After the prompt's bounded warmup, a standalone read, its saved continuation and
 
 ## Persistence and rollout
 
-Keep normal approval and assistant/result records. Without a binding the existing `no_runtime` path cannot save a native plan; `runtime: null` remains memory-only. A completed result stays in history, but an incomplete unbound batch has no native replay guarantee. Never invent an owner. For bound reads keep the original plan identity across approval, reuse committed results and withhold new facts on mismatch.
+Pre-approve the read in default, auto and auto-edit like `read_file`: it only repeats labels the turn already injected. Explicit rules and a required human decision still apply. Keep normal assistant/result records. Without a binding the existing `no_runtime` path cannot save a native plan; `runtime: null` remains memory-only. A completed result stays in history, but an incomplete unbound batch has no native replay guarantee. Never invent an owner. For bound reads keep the original plan identity across approval, reuse committed results and withhold new facts on mismatch.
 
 The v1 format is unchanged. New readers accept old plans. Old Serve readers reject a pending batch containing this new name, including mixed batches, even if the info member already finished. Upgrade all recovery readers before enabling writers, or pin such sessions to upgraded instances until settled. Drain before rollback. No automatic downgrade or retry outside approval.
 

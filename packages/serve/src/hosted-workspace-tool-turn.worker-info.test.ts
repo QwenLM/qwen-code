@@ -8,17 +8,13 @@ import { expect, it, vi } from 'vitest';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { readHostedApprovalContinuation } from './hosted-approval-continuation.js';
-import {
-  readHostedActionOptions,
-  resolveHostedAction,
-} from './hosted-tool-approval.js';
+import { readHostedActionOptions } from './hosted-tool-approval.js';
 import {
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import {
-  answer,
   calls,
   setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
@@ -39,16 +35,15 @@ vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
 );
 
 let state: HostedTurnState;
-const { createTurn, requested, actionIds } =
-  setupHostedWorkspaceToolTurnFixture(
-    broker,
-    { childRun: true, monitorRun: true },
-    () => state,
-    (next) => {
-      state = next;
-    },
-    vi.fn<HostedMessageFitsInline>(() => true),
-  );
+const { createTurn, actionIds } = setupHostedWorkspaceToolTurnFixture(
+  broker,
+  { childRun: true, monitorRun: true },
+  () => state,
+  (next) => {
+    state = next;
+  },
+  vi.fn<HostedMessageFitsInline>(() => true),
+);
 const signal = new AbortController().signal;
 const info = { ...calls[0], name: 'get_worker_info', callId: 'info', args: {} };
 const binding = {
@@ -208,58 +203,43 @@ it.each(['1', '2'])(
   },
 );
 
-it('keeps the saved approval binding without waiting for warm or inventing an owner', async () => {
-  const { session, waiters, harness } = state;
+it('keeps the saved batch binding when an approval is interrupted', async () => {
+  const { session, waiters } = state;
   vi.spyOn(waiters, 'wait').mockRejectedValueOnce(
     new Error('Harness replaced'),
   );
   state.turn = createTurn(false, { mode: 'default' });
   state.turn['broker'].runtime = binding;
-  await expect(execute(info)).rejects.toBeInstanceOf(
-    HostedToolRecoveryRequiredError,
-  );
+  await expect(
+    execute(info, { ...calls[1], callId: 'edit' }),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
   const [id] = actionIds();
   const options = await readHostedActionOptions(
     session,
     session.authority.action(id)!,
   );
   if (options.v !== 3) throw new Error('Missing saved approval');
-  await resolveHostedAction(session, waiters, id, answer('allow'));
-  await harness.resolveDurableWait();
   const saved = await readHostedApprovalContinuation(
     session,
     options.continuationRef!,
     'prompt',
   );
   expect(saved.plan.runtime).toMatchObject(binding);
-  broker.warm.mockImplementationOnce(() => new Promise<void>(() => {}));
-  const turn = createTurn(false, { mode: 'default' });
-  const [result] = await turn.resumeSavedNativeBatch(saved, 1, signal);
-  expect(result.functionResponse?.response?.['workerEnvironment']).toBeNull();
-  expect(actionIds()).toEqual([id]);
-  expect(turn['broker'].runtime).toBeUndefined();
-  const planned = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
-    .findLast((event) => event.kind === 'hosted.batch.planned')!;
-  const final = await readHostedApprovalContinuation(
-    session,
-    planned.payload['planRef'] as unknown as ManagedSessionDurableRef,
-    'prompt',
-  );
-  expect(final.plan.runtime).toEqual(saved.plan.runtime);
-  expect(final.plan.stage).toBe('final');
+  expect(saved.plan.calls.map(({ call }) => call.name)).toEqual([
+    'get_worker_info',
+    'edit',
+  ]);
 });
 
-it('honors the normal approval decision', async () => {
+it('reads pre-approved facts in default mode without asking', async () => {
   state.turn = createTurn(false, { mode: 'default' });
   state.turn['broker'].runtime = binding;
   state.turn['broker'].workerEnvironment = facts;
-  const running = execute(info);
-  const id = await requested();
-  await resolveHostedAction(state.session, state.waiters, id, answer('deny'));
-  const [result] = await running;
-  expect(result.functionResponse?.response?.['error']).toBeTruthy();
-  expect(JSON.stringify(result)).not.toContain('arm64');
+  const [result] = await execute(info);
+  expect(result.functionResponse?.response).toMatchObject({
+    workerEnvironment: facts,
+  });
+  expect(actionIds()).toEqual([]);
 });
 
 it('reuses committed answers and never attaches another binding’s facts to a resumed call', async () => {
