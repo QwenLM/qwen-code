@@ -2487,6 +2487,12 @@ export async function loadCliConfig(
       ? Array.from(excludedMcpServers)
       : undefined,
     approvalMode,
+    sdkMayChooseApprovalDefault:
+      approvalMode === ApprovalMode.AUTO &&
+      !approvalModeRequested &&
+      inputFormat === InputFormat.STREAM_JSON &&
+      !process.stdin.isTTY &&
+      !isAcpMode,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,
