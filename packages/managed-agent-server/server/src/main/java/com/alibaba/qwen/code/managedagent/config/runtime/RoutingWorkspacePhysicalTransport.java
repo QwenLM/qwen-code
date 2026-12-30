@@ -306,6 +306,14 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
+        return delegate(request, lease).externalPublicationDiscard(
+                lease, request, seed, registrationRevision, executionCallId);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> externalPublicationRead(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
             String channelId, String streamId, long sequence, long acknowledgedSequence) {
