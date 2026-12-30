@@ -28,6 +28,9 @@ import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import * as safeGit from './git-worktree-safe-git.js';
 import { GitRepoLayout } from './git-repo-layout.js';
+import { materializeLazyWorktree, matchesLazyIndex } from './lazy-worktree.js';
+import { prepareAndAddWorktree } from './git-worktree-lazy-creation.js';
+import { runWorktreeStatusProbe } from './git-worktree-lazy-status.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -355,8 +358,8 @@ export async function carriedOverlayStillHeldBySource(
  * an assume-unchanged (lowercase tag) or skip-worktree (`S`) bit. Such a bit
  * lets a session edit read clean, so a predicate gating a destructive sink
  * must refuse it — except for paths legitimately omitted by
- * `git sparse-checkout`. Those omissions are verified against Git's own
- * current rules, not inferred from core.sparseCheckout=true alone: an
+ * `git sparse-checkout` or a verified pending lazy index. Those omissions
+ * follow Git's own rules, not core.sparseCheckout=true alone: an
  * unexpected S on an included path can hide a tracked deletion. An exempt
  * path must also be genuinely absent, so a materialized S path is never
  * waived. Refusing every S would instead strand legitimate sparse omissions.
@@ -551,7 +554,8 @@ export async function hasHiddenIndexBit(
       ])
         .then(({ stdout: out }) => out.trim())
         .catch(() => 'false');
-      if (sparse !== 'true') return true;
+      const lazy = await matchesLazyIndex(worktreePath, stdout);
+      if (!lazy && sparse !== 'true') return true;
       // A materialized S path is never a legitimate omission, even when
       // sparse.expectFilesOutsideOfPatterns=true keeps it out of status.
       // Only an ENOENT leaf below a directory ancestor may be waived.
@@ -563,6 +567,7 @@ export async function hasHiddenIndexBit(
         }
         omitted.push(rel);
       }
+      if (lazy) return false;
       // Git's rules, not merely core.sparseCheckout=true, decide whether an
       // omitted path is legitimate. A hand-set S on an included path can
       // hide a tracked deletion from status and both cleanup digests.
@@ -854,7 +859,7 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await safeGit.runWorktreeStatusNoExec(
+    const { stdout, stderr } = await runWorktreeStatusProbe(
       worktreePath,
       [
         '--no-optional-locks',
@@ -864,6 +869,7 @@ export async function worktreeHasWork(
         '--ignored=matching',
         '-z',
       ],
+      64 * 1024 * 1024,
     );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
@@ -1024,7 +1030,7 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
-    const { stdout, stderr } = await safeGit.runWorktreeStatusNoExec(
+    const { stdout, stderr } = await runWorktreeStatusProbe(
       worktreePath,
       [
         '--no-optional-locks',
@@ -1917,6 +1923,7 @@ export interface WorktreeSetupConfig {
 
 export interface CreateWorktreeResult {
   success: boolean;
+  checkoutDecision?: string;
   worktree?: WorktreeInfo;
   error?: string;
   /**
@@ -3999,6 +4006,7 @@ export class GitWorktreeService {
     baseBranch?: string,
     options?: {
       symlinkDirectories?: readonly string[];
+      lazy?: boolean;
       /** Cancel before starting Git creation. Once started, finish setup. */
       signal?: AbortSignal;
       /** The caller owns the pr-<N> shape (PR-backed startup). */
@@ -4143,16 +4151,28 @@ export class GitWorktreeService {
       customExcludeRuleAdded = await this.ensureWorktreesGitignored(slug);
       signal?.throwIfAborted();
 
-      gitAddStarted = true;
-      const addArgs = detached
-        ? ['worktree', 'add', '--detach', worktreePath, base]
-        : ['worktree', 'add', '-b', branchName, worktreePath, base];
-      if (options?.safeGitExecution === true) {
-        await safeGit.addWorktreeNoExec(this.sourceRepoPath, addArgs);
-      } else {
-        await git.raw(addArgs);
-      }
-      checkoutCreatedByThisCall = true;
+      const lazyCheckout = await prepareAndAddWorktree({
+        requested: Boolean(options?.lazy),
+        detached,
+        defaultRoot: this.userWorktreeRoot.isDefault,
+        symlinkDirectoryCount: options?.symlinkDirectories?.length ?? 0,
+        hasDirtyStateSource: Boolean(options?.dirtyStateSource),
+        sourceRepoPath: this.sourceRepoPath,
+        base,
+        worktreePath,
+        branchName,
+        signal,
+        rawAdd: (args) =>
+          options?.safeGitExecution === true
+            ? safeGit.addWorktreeNoExec(this.sourceRepoPath, args)
+            : git.raw(args),
+        onBeforeAdd: () => {
+          gitAddStarted = true;
+        },
+        onAdded: () => {
+          checkoutCreatedByThisCall = true;
+        },
+      });
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks
@@ -4183,7 +4203,7 @@ export class GitWorktreeService {
 
       let carriedPaths: string[] | undefined;
       let carriedEntries: CarriedEntry[] | undefined;
-      if (options?.carryDirtyState === true) {
+      if (!lazyCheckout.lazy && options?.carryDirtyState === true) {
         const carryOutcome = await this.carryDirtyStateToWorktree(
           worktreePath,
           {
@@ -4213,7 +4233,15 @@ export class GitWorktreeService {
         isActive: true,
         createdAt: Date.now(),
       };
-      return { success: true, worktree, carriedPaths, carriedEntries };
+      return {
+        success: true,
+        worktree,
+        carriedPaths,
+        carriedEntries,
+        ...(options?.lazy
+          ? { checkoutDecision: lazyCheckout.decisionCode() }
+          : {}),
+      };
     } catch (error) {
       if (checkoutCreatedByThisCall) {
         await this.removeWorktree(
@@ -4661,6 +4689,7 @@ export class GitWorktreeService {
     if (await this.localBranchExists(branchName)) {
       throw new Error(`Branch ${branchName} already exists`);
     }
+    await materializeLazyWorktree(worktreePath);
     try {
       await wtGit.raw(['switch', '-c', branchName]);
     } catch (error) {

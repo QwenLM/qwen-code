@@ -44,6 +44,21 @@ describe('serializeHookConfig wire boundary', () => {
     expect(JSON.stringify(wire)).not.toContain('resolved-env-secret');
   });
 
+  it('preserves an explicit requiresCheckout declaration', () => {
+    for (const requiresCheckout of [false, true]) {
+      expect(
+        serializeHookConfig({
+          type: HookType.Command,
+          command: 'pwd',
+          requiresCheckout,
+        }),
+      ).toEqual({ type: 'command', command: 'pwd', requiresCheckout });
+    }
+    expect(
+      serializeHookConfig({ type: HookType.Command, command: 'pwd' }),
+    ).not.toHaveProperty('requiresCheckout');
+  });
+
   it('uses the unexpanded executable for both display fields', () => {
     const config = {
       type: HookType.Command as const,
