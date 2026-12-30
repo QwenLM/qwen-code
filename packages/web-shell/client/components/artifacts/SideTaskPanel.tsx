@@ -1,8 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { isAskUserPermissionBlock } from '../../adapters/transcriptAdapter';
+import { useDaemonPromptSettled } from '../../daemon/session/DaemonSessionProvider';
+import {
+  resolveSidebarSessionStatus,
+  type SidebarSessionStatusKind,
+} from '../sidebar/SessionStatusIcon';
 import {
   DaemonSessionProvider,
   useActions,
   useConnection,
+  usePromptStatus,
   useTranscriptBlocks,
   useTranscriptHistory,
   useWorkspace,
@@ -43,6 +56,7 @@ interface SideTaskPanelProps {
     title: string,
   ) => Promise<{ sessionId: string; displayName?: string }>;
   onCreated: (tabId: string, sessionId: string) => void;
+  onStatus?: (kind: SidebarSessionStatusKind | null | undefined) => void;
   onTitleChange: (
     tabId: string,
     title: string,
@@ -98,6 +112,7 @@ export function SideTaskPanel({
   initialPrompt,
   createSession,
   onCreated,
+  onStatus,
   onTitleChange,
   onRightPanelOpen,
   onArtifactsChange,
@@ -134,6 +149,14 @@ export function SideTaskPanel({
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       suppressOwnUserEcho
     >
+      {onStatus && (
+        <SideTaskStatusBridge
+          key={JSON.stringify([workspaceCwd, sessionId])}
+          sessionId={sessionId}
+          workspaceCwd={workspaceCwd}
+          onStatus={onStatus}
+        />
+      )}
       <SideTaskSession
         tabId={tabId}
         title={title}
@@ -240,6 +263,61 @@ function SideTaskCreation({
       <span>{t('sideTask.creating')}</span>
     </div>
   );
+}
+
+function SideTaskStatusBridge({
+  sessionId,
+  workspaceCwd,
+  onStatus,
+}: Required<Pick<SideTaskPanelProps, 'sessionId' | 'onStatus'>> & {
+  workspaceCwd?: string;
+}) {
+  const connection = useConnection();
+  const prompt = usePromptStatus();
+  const blocks = useTranscriptBlocks();
+  const connected =
+    connection.status === 'connected' &&
+    connection.sessionId === sessionId &&
+    connection.workspaceCwd === workspaceCwd &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp;
+  const pending = blocks.filter(
+    (block) =>
+      block.kind === 'permission' &&
+      !block.resolved &&
+      block.sessionId === sessionId,
+  );
+  const kind = resolveSidebarSessionStatus(
+    {
+      isWaitingForPermission: pending.some(
+        (block) => !isAskUserPermissionBlock(block),
+      ),
+      isWaitingForUserQuestion: pending.length > 0,
+      hasActivePrompt: prompt !== 'idle' || Boolean(connection.backgroundTurn),
+      retryStatus: connection.retryStatus ?? undefined,
+    },
+    false,
+  );
+  const [terminal, setTerminal] = useState<SidebarSessionStatusKind | null>();
+  useDaemonPromptSettled((event) => {
+    if (!connected || event.replay || event.sessionId !== sessionId) return;
+    setTerminal(
+      event.outcome === 'failed'
+        ? 'error'
+        : event.outcome === 'completed'
+          ? 'unread'
+          : null,
+    );
+  });
+  useLayoutEffect(() => {
+    if (!connected || kind) setTerminal(undefined);
+  }, [connected, kind, onStatus]);
+  const status = connected ? (kind ?? terminal) : undefined;
+  useLayoutEffect(() => {
+    onStatus(status);
+    return () => onStatus(undefined);
+  }, [onStatus, status]);
+  return null;
 }
 
 function SideTaskSession({
