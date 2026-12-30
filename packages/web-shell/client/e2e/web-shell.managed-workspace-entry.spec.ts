@@ -401,11 +401,9 @@ for (const managedOnly of [false, true]) {
       await expect(view).toHaveCount(0);
 
       await openWorkers();
-      await clickSidebar('Home');
-      await expect(view).toHaveCount(0);
-
       await popTo(undefined);
       await expect(view).toHaveCount(0);
+
       await openWorkers();
       await clickSidebar('Home');
       await expect(view).toHaveCount(0);
