@@ -118,7 +118,6 @@ function ConfirmDependency({
   const confirmRef = useRef<HTMLButtonElement>(null);
   const statusRef = useRef<HTMLSpanElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
-  const focusInside = useRef(false);
   const focusFallback = useRef(onUnmountFocus);
   focusFallback.current = onUnmountFocus;
   useLayoutEffect(
@@ -127,23 +126,8 @@ function ConfirmDependency({
   );
   useLayoutEffect(() => {
     const row = rowRef.current;
-    if (!row) return;
-    const handleFocus = () => {
-      focusInside.current = true;
-    };
-    const handleBlur = (event: FocusEvent) => {
-      if (!row.contains(event.relatedTarget as Node | null))
-        focusInside.current = false;
-    };
-    row.addEventListener('focusin', handleFocus);
-    row.addEventListener('focusout', handleBlur);
     return () => {
-      row.removeEventListener('focusin', handleFocus);
-      row.removeEventListener('focusout', handleBlur);
-      if (focusInside.current || row.contains(document.activeElement)) {
-        focusInside.current = false;
-        focusFallback.current?.();
-      }
+      if (row?.contains(document.activeElement)) focusFallback.current?.();
     };
   }, []);
   useLayoutEffect(() => {
