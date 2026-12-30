@@ -19,7 +19,11 @@ import type {
   ManagedArtifact,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
-import type { ManagedTask } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedTask,
+} from './managed-agent-provider';
+import { ManagedWorkerEnvironment } from './ManagedWorkerEnvironment';
 import type { useManagedTasks } from './use-managed-tasks';
 import type {
   ManagedTaskCancelState,
@@ -64,6 +68,7 @@ const TASK_KINDS = new Set<ManagedTask['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 function taskKindKey(kind: ManagedTask['kind']): string {
@@ -72,6 +77,8 @@ function taskKindKey(kind: ManagedTask['kind']): string {
 
 export function ManagedTaskPanel({
   wide,
+  workerEnvironment,
+  tasksAvailable = true,
   tasks,
   cancel,
   canCancel,
@@ -84,6 +91,8 @@ export function ManagedTaskPanel({
   onOpenChild,
 }: {
   wide: boolean;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'];
+  tasksAvailable?: boolean;
   tasks: ReturnType<typeof useManagedTasks>;
   cancel: ReturnType<typeof useManagedTaskCancel>;
   canCancel: boolean;
@@ -209,7 +218,28 @@ export function ManagedTaskPanel({
     </>
   );
 
-  const body = (
+  const title = t(
+    workerEnvironment || !tasksAvailable
+      ? 'environment.title'
+      : 'managed.tasks.title',
+  );
+  const facts = workerEnvironment && (
+    <ManagedWorkerEnvironment environment={workerEnvironment} />
+  );
+  const body = !tasksAvailable ? (
+    <div
+      ref={bodyRef}
+      tabIndex={-1}
+      className="flex min-h-0 flex-col gap-3 outline-none"
+    >
+      <Button className="self-start" variant="ghost" size="sm" onClick={close}>
+        {t('common.close')}
+      </Button>
+      <div className="min-h-0 overflow-y-auto">
+        {facts ?? <p role="status">{t('environment.unavailable')}</p>}
+      </div>
+    </div>
+  ) : (
     <div
       ref={bodyRef}
       tabIndex={-1}
@@ -260,6 +290,8 @@ export function ManagedTaskPanel({
             scroll.current = event.currentTarget.scrollTop;
           }}
         >
+          {facts}
+          {facts && <h3 className="font-medium">{t('managed.tasks.title')}</h3>}
           {tasks.page.data.map((task) => (
             <div key={task.taskId} className="space-y-2 rounded-md border p-3">
               <Button
@@ -473,7 +505,7 @@ export function ManagedTaskPanel({
         data-managed-task-panel="side"
       >
         <h2 id={heading} className="font-medium">
-          {t('managed.tasks.title')}
+          {title}
         </h2>
         {body}
       </aside>
@@ -488,16 +520,19 @@ export function ManagedTaskPanel({
       <DialogContent
         className="flex h-[90vh] flex-col sm:max-w-lg"
         showCloseButton={false}
+        {...(!tasksAvailable && { 'aria-describedby': undefined })}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           restoreFocus();
         }}
       >
         <DialogHeader>
-          <DialogTitle>{t('managed.tasks.title')}</DialogTitle>
-          <DialogDescription>
-            {t('managed.tasks.description')}
-          </DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          {tasksAvailable && (
+            <DialogDescription>
+              {t('managed.tasks.description')}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <div
           className="flex min-h-0 flex-1 flex-col"

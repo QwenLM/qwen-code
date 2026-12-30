@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -12,6 +15,22 @@ import java.util.Map;
  * runtime-owned background observation.
  */
 public interface RuntimeStageStore {
+    int MAX_ENTRY_JSON_BYTES = 16_777_215;
+
+    static String encodeEntryJson(Map<String, Object> entry) {
+        if (entry == null) {
+            throw new IllegalArgumentException("runtime stage entry is required");
+        }
+        BrokerValues.requireJsonUtf8BytesWithinLimit(
+                entry, MAX_ENTRY_JSON_BYTES, false, "entry_json");
+        String encoded = JSON.toJSONString(entry, JSONWriter.Feature.WriteNulls);
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_ENTRY_JSON_BYTES) {
+            throw new IllegalArgumentException(
+                    "entry_json exceeds " + MAX_ENTRY_JSON_BYTES + " UTF-8 bytes");
+        }
+        return encoded;
+    }
+
     public record PullerClaim(
             String bindingId,
             long runtimeGeneration,

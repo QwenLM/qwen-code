@@ -4011,14 +4011,14 @@ export interface components {
             confirmReattach?: boolean;
         };
         /**
-         * @description Actions the task supports now, the same for every caller. cancel: the cancel route accepts a new command for this task (since 1.40 for child_agent, 1.46 for workflow and 1.54 for background_shell and monitor, tasks of those kinds in pending, running, waiting or degraded, and since 1.57 for channel_delivery, a delivery still pending because no adapter has claimed it, each in an active Session, and since 1.65 for automation_run in pending, running, waiting or degraded in an active Session; only that occurrence is cancelled and its schedule is preserved); whether a caller may use it is an authorization check (403 on the cancel route). send_input: reserved for a later capability route. read_output: the task events route returns output events for this task to any caller that can read it. read_output does not change during the task's life, and a task without it produces no output events: its output goes only to Artifacts, so the events route never filters out events that exist.
+         * @description Actions the task supports now, the same for every caller. cancel: the cancel route accepts a new command for this task (since 1.40 for child_agent, 1.46 for workflow and 1.54 for background_shell and monitor, tasks of those kinds in pending, running, waiting or degraded, and since 1.57 for channel_delivery, a delivery still pending because no adapter has claimed it, each in an active Session, and since 1.65 for automation_run in pending, running, waiting or degraded in an active Session; only that occurrence is cancelled and its schedule is preserved, and since 1.186 for session_delegation in pending, running, waiting or degraded in an active Session); whether a caller may use it is an authorization check (403 on the cancel route). send_input: reserved for a later capability route. read_output: the task events route returns output events for this task to any caller that can read it. read_output does not change during the task's life, and a task without it produces no output events: its output goes only to Artifacts, so the events route never filters out events that exist.
          * @enum {string}
          */
         TaskActionCapability: "cancel" | "send_input" | "read_output";
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
         /** @enum {string} */
-        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery";
+        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery" | "session_delegation";
         /**
          * @description Redacted state of the Runtime that hosts the task, without binding identity or generation.
          * @enum {string}
@@ -4891,6 +4891,13 @@ export interface components {
             remainingMs: number;
             /** Format: int64 */
             observedAt: number;
+            /** @description Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads. */
+            fromCache?: boolean;
+            /**
+             * Format: int64
+             * @description Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache.
+             */
+            cachedAt?: number;
             hasMore: boolean;
             rows: components["schemas"]["WebShellPrPreviewRow"][];
         };
@@ -4940,6 +4947,11 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
             clientId: string;
+            /**
+             * @description Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads.
+             * @enum {string}
+             */
+            summaryCacheMode?: "prefer" | "refresh";
         };
         WebShellPrPreviewRow: {
             number: number;
@@ -5392,6 +5404,7 @@ export interface components {
             /** @enum {string} */
             state: "preparing" | "ready" | "failed" | "blocked" | "removing" | "removed";
             revision: number;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             errorCode?: string | null;
         };
         WebShellSessionWorktreeCleanupRequest: {
@@ -5585,7 +5598,16 @@ export interface components {
              * @enum {string}
              */
             approvalMode?: "default" | "auto-edit" | "yolo";
-        } & (unknown & unknown & unknown & unknown & unknown);
+            /** @description The Workspace that a session_delegation task sends its work to: present for every such task, and absent for every other kind. */
+            targetWorkspaceId?: string;
+            /**
+             * Format: uuid
+             * @description The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace.
+             */
+            targetSessionId?: string;
+            /** @description The Turn in the target Session whose result this task returns: present exactly when the target Session is. */
+            targetTurnId?: string;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         WebShellTaskCancelRequest: {
             /** @description Trace correlation only; excluded from the request digest, so a retry with another requestId still replays. A header-safe value (1 to 128 visible ASCII characters) is echoed as X-Request-Id; any other value is replaced by a server-chosen id. */
             requestId?: string | null;
@@ -5783,6 +5805,8 @@ export interface components {
             sessionId: string;
             command: string;
         };
+        /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. */
+        WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "addRemote" | "setRemote" | "removeRemote")[];
         WebShellWorkspace: {
             workspaceId: string;
             displayName: string;
@@ -5792,6 +5816,7 @@ export interface components {
             state: "active" | "draining" | "removed";
             /** @description Persisted default working directory for new WebShell Sessions; absent means dot. */
             defaultCwdRelative?: string;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;
         };
@@ -6388,6 +6413,11 @@ export interface components {
                  * @enum {integer}
                  */
                 githubPrCiPreview?: 1;
+                /**
+                 * @description Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved.
+                 * @enum {integer}
+                 */
+                githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
             };

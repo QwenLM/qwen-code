@@ -94,6 +94,11 @@ const legacyCli: ChildUnderTest = {
     }),
     giveTitle: (input) => ({ name: 'respond_in_schema', input }),
     giveAgent: (input) => ({ name: 'respond_in_schema', input }),
+    giveImportPlan: ({ items }) => ({
+      name: 'respond_in_schema',
+      input: { items },
+    }),
+    useSkill: ({ name }) => ({ name: 'skill', input: { skill: name } }),
     startAgent: ({ background, ...input }) => ({
       name: 'agent',
       input: { ...input, run_in_background: background },
@@ -121,6 +126,9 @@ const legacyCli: ChildUnderTest = {
       name: 'record_source',
       input: { title, locator: { type: 'url', url } },
     }),
+    captureScreen: () => ({ name: 'capture_screen_context', input: {} }),
+    listThreads: (input) => ({ name: 'list_threads', input }),
+    speak: (input) => ({ name: 'speak_to_user', input }),
   },
   unsupported: {},
 };

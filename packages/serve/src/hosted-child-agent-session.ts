@@ -56,6 +56,7 @@ import {
   type PublicChildLaunchSnapshot,
   type WorkflowLaunchEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import {
   MANAGED_SESSION_MESSAGE_RUNTIME_LIMITS,
   isUndeliveredMessage,
@@ -126,7 +127,7 @@ export interface HostedChildAgentStore {
   };
 }
 
-export interface ChildAgentLaunchParams {
+export interface ChildAgentLaunchParams extends ManagedTurnSettings {
   readonly publicLaunch?: PublicChildLaunchSnapshot;
   readonly childRunId: string;
   readonly ownerScopeId: string;
@@ -145,7 +146,7 @@ export interface ChildAgentLaunchParams {
  * and its arguments ride the envelope; the pin the admission computed from
  * those exact bytes opens the chain (K3).
  */
-export interface WorkflowLaunchParams {
+export interface WorkflowLaunchParams extends ManagedTurnSettings {
   readonly childRunId: string;
   readonly ownerScopeId: string;
   readonly rootSessionId: string;
@@ -755,6 +756,9 @@ export class HostedChildAgentSession {
     /** #13753 I3: the host also serves snapshots, which a continued
      * snapshot run needs likewise. */
     readonly childSnapshots?: boolean;
+    /** What a continuation takes over, as from a first launch. */
+    readonly shellEnvironment?: ManagedTurnSettings['shellEnvironment'];
+    readonly hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
   }): Promise<ChildMessageRoute> {
     return this.inWrites(async () => {
       const content = Buffer.from(params.text, 'utf8');
@@ -903,9 +907,9 @@ export class HostedChildAgentSession {
                 ),
             ) + params.text;
       // The bound is the smaller carrier: the continuation's launch
-      // envelope, built from the chain's own description and definition,
-      // which no later state changes — so a running and a completed task
-      // answer the same text alike.
+      // envelope, built from the chain's own description and definition and
+      // the sending Turn's settings, which no later state changes —
+      // so a running and a completed task answer the same text alike.
       const launch = decodeChildLaunchEnvelope(
         await this.store.resources.read(run.inputRef),
       );
@@ -915,6 +919,8 @@ export class HostedChildAgentSession {
           description: launch.description,
           prompt: instruction,
           definition: launch.definition,
+          shellEnvironment: params.shellEnvironment,
+          hostInstructionsRef: params.hostInstructionsRef,
         });
       } catch (cause) {
         if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -1282,6 +1288,12 @@ export class HostedChildAgentSession {
       prompt: params.prompt,
       definition: params.definition,
       ...(params.publicLaunch ? { publicLaunch: params.publicLaunch } : {}),
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
+      ...(params.hostInstructionsRef
+        ? { hostInstructionsRef: params.hostInstructionsRef }
+        : {}),
     };
     const replay = await this.admitLaunch(params, {
       bytes: () => encodeChildLaunchEnvelope(envelope),
@@ -1330,6 +1342,12 @@ export class HostedChildAgentSession {
       definition: params.definition,
       script: params.script,
       args: params.args ?? null,
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
+      ...(params.hostInstructionsRef
+        ? { hostInstructionsRef: params.hostInstructionsRef }
+        : {}),
     };
     const { inputRef } = await this.admitLaunch(
       { ...params, workspaceMode: 'shared' as const },

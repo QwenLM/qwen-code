@@ -295,6 +295,27 @@ describe('buildConfirmationPrompt', () => {
     ]);
   });
 
+  it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+    'keeps Plan active for %s',
+    (reason) => {
+      const prompt = buildConfirmationPrompt(
+        {
+          ...execDetails(true),
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+        },
+        true,
+      );
+      expect(prompt.options.map((option) => option.value)).toEqual([
+        ToolConfirmationOutcome.ProceedOnce,
+        ToolConfirmationOutcome.Cancel,
+      ]);
+    },
+  );
+
   it('does not offer the AUTO-mode switch for an unrelated fallback reason', () => {
     const values = buildConfirmationPrompt(
       {

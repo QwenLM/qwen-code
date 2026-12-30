@@ -15,6 +15,7 @@ import { isWorkspaceTrusted } from './trustedFolders.js';
 import {
   DEFAULT_EXCLUDED_ENV_VARS,
   HOME_ENV_BOOTSTRAP_KEYS,
+  isExecutionPolicyEnvKey,
   isHardcodedProjectEnvExclusion,
   isLoaderEnvKey,
   isPrivateProvenanceEnvKey,
@@ -502,6 +503,7 @@ export function getHomeEnvFallbackVars(
       const parsed = dotenv.parse(fs.readFileSync(candidate, 'utf-8'));
       for (const key in parsed) {
         if (isExcludedManagedEnvKey(key, isExcluded)) continue;
+        if (isExecutionPolicyEnvKey(key)) continue;
         if (Object.hasOwn(parsed, key) && !Object.hasOwn(process.env, key)) {
           result[key] ??= parsed[key]!;
         }

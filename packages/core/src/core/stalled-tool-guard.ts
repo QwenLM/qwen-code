@@ -9,11 +9,16 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
-import { getToolOutputProvenance } from '../tools/tool-output-size.js';
+import {
+  getToolOutputProvenance,
+  type ShellFailure,
+} from '../tools/tool-output-size.js';
 
 export class StalledToolError extends Error {}
 
 const reasons = {
+  shell:
+    'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
     'This run cannot ask for permission to read the session transcript. Continue from the summary or explain which detail is unavailable. Do not retry the transcript lookup.',
   read: 'Repeated file reads returned only unchanged lines already seen at the same positions. Use the earlier evidence or identify the missing information.',
@@ -172,6 +177,8 @@ export class StalledToolGuard {
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
+  private lastShellFailure?: ShellFailure;
+  private previousShellFailure?: ShellFailure;
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -195,6 +202,8 @@ export class StalledToolGuard {
     this.matchedBatch = 0;
     this.batch = 0;
     this.transcript = undefined;
+    this.lastShellFailure = undefined;
+    this.previousShellFailure = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -254,9 +263,7 @@ export class StalledToolGuard {
       this.transcript = path;
       return this.escalate('transcript', pending);
     }
-    // Narrated launches still identify the job so ordinary polls stay exempt.
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
-    if (hasText) this.resetProgress();
     this.batch++;
     const now = Date.now();
     const results: Array<Pattern | undefined> = [];
@@ -268,7 +275,6 @@ export class StalledToolGuard {
         !result?.id ||
         !call?.name ||
         call.name !== result.name ||
-        result.response?.['error'] !== undefined ||
         result.parts?.length
       ) {
         this.reset();
@@ -276,6 +282,21 @@ export class StalledToolGuard {
       }
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
+      if (result.response?.['error'] !== undefined) {
+        const source = getToolOutputProvenance(part);
+        if (
+          parts.length === 1 &&
+          name === ToolNames.SHELL &&
+          source?.toolType === 'native' &&
+          source.callId === result.id &&
+          source.shellFailure
+        ) {
+          return this.observeShellFailure(source.shellFailure, pending);
+        }
+        this.reset();
+        return;
+      }
+      if (this.lastShellFailure) this.reset();
       const args = call.args ?? {};
       const output = result.response?.['output'];
       if (typeof output !== 'string' || !output || output.length > 256_000) {
@@ -297,7 +318,9 @@ export class StalledToolGuard {
           output.startsWith('Background shell started.')) ||
           /(?:^|__)start_background_wait$/.test(name))
       ) {
+        // Narrated launches still identify the job so ordinary polls stay exempt.
         if (
+          hasText ||
           started !== undefined ||
           (this.lastStatusAt !== undefined &&
             now - this.lastStatusAt >= POLL_INTERVAL_MS)
@@ -327,7 +350,12 @@ export class StalledToolGuard {
             : undefined;
         return;
       }
-      if (hasText) return;
+      // Describing a reread does not make the returned lines new.
+      const ordinaryRead = file && !sleep && !args['pages'];
+      if (hasText && !ordinaryRead) {
+        this.resetProgress();
+        return;
+      }
       // A shell command prints the same thing while its side effects advance,
       // so only a tool that reports status gives evidence here.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
@@ -376,7 +404,7 @@ export class StalledToolGuard {
         );
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
-      } else if (file && !args['pages']) {
+      } else if (ordinaryRead) {
         const source = getToolOutputProvenance(part);
         results.push(
           (!source?.truncated && isUnchangedReadPlaceholder(output)) ||
@@ -415,6 +443,23 @@ export class StalledToolGuard {
       return this.escalate('lookup', pending);
     this.rounds = 0;
     this.pattern = undefined;
+    return;
+  }
+
+  private observeShellFailure(failure: ShellFailure, pending: Content) {
+    const last = this.lastShellFailure;
+    const previous = this.previousShellFailure;
+    const sameCommand = last?.commandKey === failure.commandKey;
+    // A single repeated command has no second slot. Switching between a
+    // one-command retry and an alternating pair starts a new streak.
+    const repeats = sameCommand
+      ? !previous && last.exitCode === failure.exitCode
+      : previous?.commandKey === failure.commandKey &&
+        previous.exitCode === failure.exitCode;
+    if (!repeats) this.reset();
+    this.previousShellFailure = sameCommand ? undefined : last;
+    this.lastShellFailure = failure;
+    if (repeats) return this.escalate('shell', pending);
     return;
   }
 

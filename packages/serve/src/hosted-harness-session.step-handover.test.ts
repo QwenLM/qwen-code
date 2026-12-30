@@ -30,6 +30,9 @@ import {
   type MockInstance,
 } from 'vitest';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
+import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 const FILE_PROFILE = 'hosted-workspace-files/1';
@@ -70,7 +73,13 @@ describe('step hand-over of a running Turn', () => {
         } as never;
       },
     );
+    settings.length = 0;
     state.model.mockImplementation(async ({ toolTurn, signal, ...input }) => {
+      settings.push({
+        text: input.hostInstructions,
+        ...(toolTurn as unknown as { turnSettings: ManagedTurnSettings })
+          .turnSettings,
+      });
       if (input.resumeFromToolResults) await toolTurn!.consumeResults();
       const callId = randomUUID();
       const args = { file_path: 'notes.txt', content: 'hello' };
@@ -100,6 +109,9 @@ describe('step hand-over of a running Turn', () => {
     };
   });
 
+  const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+  let hostInstructionsRef: ManagedSessionDurableRef;
+  const settings: unknown[] = [];
   const placed = (placementEpoch: number) => ({
     managedSessionStore: { ...store(), writerToken: 'a'.repeat(32) },
     harnessPlacement: { instanceId: 'pod-a', bootId: BOOT_ID, placementEpoch },
@@ -116,12 +128,22 @@ describe('step hand-over of a running Turn', () => {
       })
       .expect(200);
     const clientId = created.body.clientId as string;
+    hostInstructionsRef = await LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: state.root,
+      sessionKey: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        sessionId: SESSION_ID,
+      },
+    }).publish('managed-host-instructions', Buffer.from('ALPHA_RULES'));
     const prompt = [{ type: 'text', text: 'write notes' }];
     await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
       .set('X-Qwen-Client-Id', clientId)
       .send({
         prompt,
         promptId: PROMPT_ID,
+        shellEnvironment,
+        hostInstructionsRef,
         payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
         ...(ingest
           ? { eventDelivery: { mode: 'ingest', turnId: TURN_ID } }
@@ -208,6 +230,8 @@ describe('step hand-over of a running Turn', () => {
     await expectReleased(second, nextClientId);
     expect(continued).not.toHaveBeenCalled();
     expect(state.ownershipTransitions).toEqual(handedOver);
+    const own = { text: 'ALPHA_RULES', shellEnvironment, hostInstructionsRef };
+    expect(settings).toEqual([own, own]);
   });
 
   it.each([
