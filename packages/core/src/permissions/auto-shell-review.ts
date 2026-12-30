@@ -1664,6 +1664,14 @@ const PROTECTED_QWEN_ROOT_FILES: ReadonlySet<string> = new Set([
   '.mcp.json',
 ]);
 
+/**
+ * Harness transcripts are `<projectDir>/<sessionId>.jsonl` with a UUID-like
+ * session id, the shape `HARNESS_SESSION_FILE_PATTERN` accepts in
+ * `@qwen-code/acp-protocol`. An ordinary business `events.jsonl` sitting in a
+ * user's own project folder is not a Qwen marker.
+ */
+const HARNESS_TRANSCRIPT_FILE_RE = /^[0-9a-f-]{32,36}\.jsonl$/i;
+
 function hasQwenProjectDirMarker(projectDir: string): boolean {
   if (
     fs.existsSync(path.join(projectDir, 'chats')) ||
@@ -1678,7 +1686,7 @@ function hasQwenProjectDirMarker(projectDir: string): boolean {
     for (let i = 0; i < 256; i += 1) {
       const entry = dir.readSync();
       if (!entry) break;
-      if (entry.name.toLowerCase().endsWith('.jsonl')) {
+      if (HARNESS_TRANSCRIPT_FILE_RE.test(entry.name)) {
         return true;
       }
     }
@@ -1708,7 +1716,7 @@ function isProtectedExternalRuntimeProjectEntry(
     entry.startsWith('-') ||
     /^[a-z]--/.test(entry) ||
     /^root(?:-[0-9a-f]{8,})?$/.test(entry) ||
-    entry.endsWith('.jsonl')
+    HARNESS_TRANSCRIPT_FILE_RE.test(entry)
   ) {
     return true;
   }
@@ -1717,7 +1725,9 @@ function isProtectedExternalRuntimeProjectEntry(
     subpath.startsWith('chats/') ||
     subpath === 'subagents' ||
     subpath.startsWith('subagents/') ||
-    (subpath !== '' && !subpath.includes('/') && subpath.endsWith('.jsonl'))
+    (subpath !== '' &&
+      !subpath.includes('/') &&
+      HARNESS_TRANSCRIPT_FILE_RE.test(subpath))
   ) {
     return true;
   }
@@ -1734,14 +1744,21 @@ function isProtectedQwenRootTarget(
   root: string,
   recursive: boolean,
   isGlobalQwenRoot: boolean,
+  matchesFilteredPerEntry: boolean,
 ): boolean {
   const lowerTarget = target.toLowerCase();
   const lowerRoot = root.toLowerCase();
-  if (lowerTarget === lowerRoot) {
-    return true;
-  }
-  if (recursive && isSameOrAncestor(lowerTarget, lowerRoot)) {
-    return true;
+  // An operator-set runtime root is often a shared volume that also holds
+  // ordinary user files, so a glob that merely *contains* it discloses nothing
+  // by itself: GlobTool.execute filters every match through this same checker,
+  // and the Qwen-owned subtrees below stay protected. `~/.qwen` is dedicated to
+  // Qwen and keeps whole-root protection.
+  const sharedSearchRoot = matchesFilteredPerEntry && !isGlobalQwenRoot;
+  if (
+    lowerTarget === lowerRoot ||
+    (recursive && isSameOrAncestor(lowerTarget, lowerRoot))
+  ) {
+    return !sharedSearchRoot;
   }
   const prefix = `${lowerRoot}/`;
   if (!lowerTarget.startsWith(prefix)) {
@@ -1779,6 +1796,7 @@ export function createProtectedExternalReadChecker(
   toolName: string,
 ): (filePath: string, preResolvedCanonical?: string) => boolean {
   const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
+  const matchesFilteredPerEntry = toolName === ToolNames.GLOB;
   const homes = getCanonicalHomes();
   const globalQwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
   const globalQwenRootSet = new Set(
@@ -1817,6 +1835,7 @@ export function createProtectedExternalReadChecker(
             root,
             recursive,
             globalQwenRootSet.has(root.toLowerCase()),
+            matchesFilteredPerEntry,
           ),
         )
       ) {

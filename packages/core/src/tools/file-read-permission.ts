@@ -366,9 +366,12 @@ export function resolveAuthorizedGlobSearchDir(
 }
 
 /**
- * True when an explicit `path` glob climbs or jumps outside its allowed root:
- * outside the enclosing workspace directory when `explicitPath` is inside the
- * workspace, or outside `explicitPath` itself when `explicitPath` is external.
+ * True when an explicit `path` glob climbs or jumps outside every root that
+ * authorizes it: outside the enclosing workspace directory when `explicitPath`
+ * is inside the workspace, or outside `explicitPath` itself when `explicitPath`
+ * is external. A target that is already an allowed search root — a sibling
+ * workspace directory or a managed read root — is not an escape, because
+ * globbing it directly through `path` needs no confirmation either.
  */
 export function globPatternEscapesExplicitPath(
   config: Config,
@@ -388,7 +391,9 @@ export function globPatternEscapesExplicitPath(
     wsDirs.find((dir) => isPathWithinRoot(canonicalSearch, dir)) ??
     canonicalSearch;
   return getGlobPatternConcreteTargets(pattern, searchDir).some(
-    (target) => !isPathWithinRoot(realpathNearestExisting(target), scopeRoot),
+    (target) =>
+      !isPathWithinRoot(realpathNearestExisting(target), scopeRoot) &&
+      getSearchDefaultPermission(config, target) !== 'allow',
   );
 }
 

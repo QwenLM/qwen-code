@@ -34,6 +34,7 @@ import { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
+  globPatternEscapesExplicitPath,
 } from './file-read-permission.js';
 import { GlobTool } from './glob.js';
 import { GrepTool } from './grep.js';
@@ -284,17 +285,18 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     const extRuntime = path.join(layout.base, 'external-runtime');
     const transcriptDir = path.join(extRuntime, 'projects', 'other-project');
     const userProjectDir = path.join(extRuntime, 'projects', 'c25');
+    const transcript = path.join(
+      transcriptDir,
+      '0f4c1a2e-9b7d-4a51-8c3e-6d2f0a9b7c41.jsonl',
+    );
     fs.mkdirSync(transcriptDir, { recursive: true });
     fs.mkdirSync(userProjectDir, { recursive: true });
-    fs.writeFileSync(path.join(transcriptDir, 'session.jsonl'), '{}');
+    fs.writeFileSync(transcript, '{}');
     fs.writeFileSync(path.join(userProjectDir, 'query.sql'), 'SELECT 1;');
+    // Ordinary business data beside a user's own documents.
+    fs.writeFileSync(path.join(userProjectDir, 'events.jsonl'), '{"e":1}');
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(extRuntime);
-    expect(
-      isProtectedExternalRead(
-        path.join(transcriptDir, 'session.jsonl'),
-        ToolNames.READ_FILE,
-      ),
-    ).toBe(true);
+    expect(isProtectedExternalRead(transcript, ToolNames.READ_FILE)).toBe(true);
     expect(isProtectedExternalRead(transcriptDir, ToolNames.GREP)).toBe(true);
     expect(
       isProtectedExternalRead(
@@ -315,6 +317,12 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       ),
     ).toBe(false);
     expect(isProtectedExternalRead(userProjectDir, ToolNames.GREP)).toBe(false);
+    expect(
+      isProtectedExternalRead(
+        path.join(userProjectDir, 'events.jsonl'),
+        ToolNames.READ_FILE,
+      ),
+    ).toBe(false);
     expect(getSearchDefaultPermission(makeConfig(), transcriptDir)).toBe('ask');
     expect(isProtectedExternalRead(layout.globalTempDir, ToolNames.GREP)).toBe(
       false,
@@ -332,6 +340,98 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       isProtectedExternalRead(
         path.join(os.homedir(), '.envrc'),
         ToolNames.READ_FILE,
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps AUTO globs under a shared runtime root prompt-free from either working directory', async () => {
+    const sharedRoot = path.join(layout.base, 'shared-runtime');
+    const agentDir = path.join(sharedRoot, 'w', 'agent');
+    const reportsDir = path.join(sharedRoot, 'projects', 'reports');
+    const chatsDir = path.join(sharedRoot, 'projects', '-mnt-w-agent', 'chats');
+    for (const dir of [agentDir, reportsDir, chatsDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(reportsDir, 'guide.md'), '# guide\n');
+    fs.writeFileSync(path.join(reportsDir, 'events.jsonl'), '{"e":1}');
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(sharedRoot);
+    const posix = (p: string) => p.replaceAll(path.sep, '/');
+    const autoConfig = (cwd: string) =>
+      Object.assign(makeConfig(), {
+        getWorkspaceContext: () => new WorkspaceContext(cwd),
+        getTargetDir: () => cwd,
+        getApprovalMode: () => ApprovalMode.AUTO,
+      }) as Config;
+
+    for (const cwd of [agentDir, sharedRoot]) {
+      const config = autoConfig(cwd);
+      const glob = new GlobTool(config);
+      for (const pattern of [
+        `${posix(sharedRoot)}/**/sample.py`,
+        `${posix(reportsDir)}/**/*.md`,
+      ]) {
+        expect({
+          cwd,
+          pattern,
+          review: glob.build({ pattern }).requiresAutoReviewOnAllow?.(),
+          auto: await evaluateAutoMode({
+            ctx: {
+              toolName: ToolNames.GLOB,
+              filePath: cwd,
+              toolParams: { pattern },
+            },
+            pmForcedAsk: false,
+            toolParams: { pattern },
+            messages: [],
+            config,
+            signal: new AbortController().signal,
+          }),
+        }).toEqual({
+          cwd,
+          pattern,
+          review: false,
+          auto: { via: 'fast-path:non-shell' },
+        });
+      }
+    }
+
+    // The Qwen-owned subtree of the same shared root stays gated.
+    expect(isProtectedExternalRead(chatsDir, ToolNames.GLOB)).toBe(true);
+    expect(
+      new GlobTool(autoConfig(agentDir))
+        .build({ pattern: `${posix(chatsDir)}/*` })
+        .requiresAutoReviewOnAllow?.(),
+    ).toBe(true);
+  });
+
+  it('keeps an authorized absolute target prompt-free when the glob path is explicit', async () => {
+    const addedWorkspace = path.join(layout.base, 'added-workspace');
+    fs.mkdirSync(addedWorkspace, { recursive: true });
+    const posix = (p: string) => p.replaceAll(path.sep, '/');
+    const config = Object.assign(makeConfig(), {
+      getWorkspaceContext: () =>
+        new WorkspaceContext(layout.workspace, [addedWorkspace]),
+      getApprovalMode: () => ApprovalMode.AUTO,
+    }) as Config;
+    const glob = new GlobTool(config);
+    for (const pattern of [
+      `${posix(addedWorkspace)}/*.txt`,
+      `${posix(layout.userSkillsDir)}/*/*.md`,
+      `${posix(layout.userExtensionsDir)}/*/*.md`,
+    ]) {
+      expect({
+        pattern,
+        escapes: globPatternEscapesExplicitPath(config, pattern, '.'),
+        permission: await glob
+          .build({ pattern, path: '.' })
+          .getDefaultPermission(),
+      }).toEqual({ pattern, escapes: false, permission: 'allow' });
+    }
+    expect(
+      globPatternEscapesExplicitPath(
+        config,
+        `${posix(layout.secretsDir)}/*`,
+        '.',
       ),
     ).toBe(true);
   });
@@ -569,6 +669,10 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       'projects',
       'other-project',
     );
+    const otherTranscript = path.join(
+      otherTranscriptDir,
+      '3b9f0d51-7c2a-4e68-9f41-2a5c8e70b1d6.jsonl',
+    );
     for (const dir of [
       agentSrc,
       addedWs,
@@ -592,7 +696,7 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       fs.writeFileSync(path.join(dir, 'guide.md'), 'QWEN_GUIDE', 'utf8');
     }
     fs.writeFileSync(path.join(qwenHome, 'settings.json'), '{}', 'utf8');
-    fs.writeFileSync(path.join(otherTranscriptDir, 'session.jsonl'), '{}');
+    fs.writeFileSync(otherTranscript, '{}');
 
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(qwenHome);
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(runtimeRoot);
@@ -785,7 +889,7 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     // Safeguards preserved: sensitive Qwen settings and other-project transcripts still prompt.
     for (const target of [
       path.join(qwenHome, 'settings.json'),
-      path.join(otherTranscriptDir, 'session.jsonl'),
+      otherTranscript,
     ]) {
       expect(
         await evaluateAutoMode({
