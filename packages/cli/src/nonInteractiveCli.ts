@@ -747,7 +747,7 @@ export async function runNonInteractive(
         oneShotMemoryWindow.signal,
       ).finally(() => clearTimeout(oneShotMemoryWindowTimer));
     };
-    let resultEmitted = false;
+    let resultEmitted: 'handoff' | 'terminal' | undefined;
     let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
@@ -756,7 +756,8 @@ export async function runNonInteractive(
       try {
         await settleBeforeTerminalOutput();
         if (handingOff) {
-          // If the memory wait is aborted, this turn still owns its shell events.
+          // A stop during either wait must report the shell events on this turn.
+          await modSession?.flushOutput();
           await drainPendingMemoryTasks(true);
           abortController.signal.throwIfAborted();
         }
@@ -766,9 +767,9 @@ export async function runNonInteractive(
         // later error; if emitResult itself throws, the flag must stay unset so
         // the error still surfaces instead of losing both result and error.
         adapter.emitResult(result);
-        resultEmitted = true;
+        resultEmitted = handingOff ? 'handoff' : 'terminal';
         options.onResultEmitted?.();
-        await modSession?.flushOutput();
+        if (!handingOff) await modSession?.flushOutput();
       } finally {
         // Final results stay visible while memory writes drain, with a
         // bounded wait on error.
@@ -1089,7 +1090,7 @@ export async function runNonInteractive(
       if (!isOneShot || resultEmitted || outputFormat === OutputFormat.TEXT) {
         return;
       }
-      resultEmitted = true;
+      resultEmitted = 'terminal';
       try {
         adapter.finalizeAssistantMessage();
       } catch {
@@ -3858,7 +3859,7 @@ export async function runNonInteractive(
       // for the next one, which a stream-json session runs on the same Mods.
       modSession?.discardSubmittedPrompts();
       if (ownsModSession) await modSession?.close();
-      await modSession?.flushOutput();
+      if (resultEmitted !== 'handoff') await modSession?.flushOutput();
       await failClosedActiveGoalTurn(
         'Headless Goal host stopped before its permit was released',
       );

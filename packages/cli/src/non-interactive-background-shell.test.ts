@@ -348,7 +348,10 @@ describe('background shells of a one-shot run', () => {
     vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
       OutputFormat.JSON,
     );
+    const flushOutput = vi.fn().mockResolvedValue(undefined);
+    useSharedLoopWithModToolHooks(flushOutput);
     const atPrompt: unknown[] = [];
+    let flushesAtPrompt: number | undefined;
     mockLlmClient.sendMessageStream.mockImplementation(() => {
       const request = mockLlmClient.sendMessageStream.mock.calls.length;
       if (request === 1) {
@@ -360,6 +363,7 @@ describe('background shells of a one-shot run', () => {
       if (request === 2) {
         expect(shells.waitsForExit).toBe(true);
         atPrompt.push(...shells.getAll().map(({ status }) => status));
+        flushesAtPrompt = flushOutput.mock.calls.length;
       }
       return createStreamFromEvents([
         {
@@ -382,6 +386,7 @@ describe('background shells of a one-shot run', () => {
     await until(() => exitCode !== undefined, 100);
     expect(exitCode).toBe(0);
     expect(atPrompt).toEqual(['failed', 'running']);
+    expect(flushesAtPrompt).toBe(1);
     expect(notices()).toEqual([
       expect.stringContaining('Use the server'),
       expect.stringMatching(/<task-id>bg_1<.*exited with code 7/),
@@ -433,40 +438,60 @@ describe('background shells of a one-shot run', () => {
     expect(frames.at(-1)).toBe('result');
   });
 
-  it('reports the hook shell if the run budget ends the memory wait', async () => {
-    const { mockConfig, mockLlmClient } = fixture;
-    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
-    mockLlmClient.getPendingMemoryTaskPromises.mockReturnValueOnce([
-      new Promise<never>(() => {}),
-    ]);
-    onAnswer = () => startShell('bg_hook');
+  it.each(['memory', 'Mod output'] as const)(
+    'reports the hook shell if the budget expires while waiting for %s',
+    async (waitingFor) => {
+      const { mockConfig, mockLlmClient } = fixture;
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
+      const waitForMemory = waitingFor === 'memory';
+      mockLlmClient.getPendingMemoryTaskPromises.mockReturnValueOnce([
+        waitForMemory ? new Promise<never>(() => {}) : Promise.resolve(0),
+      ]);
+      if (!waitForMemory) {
+        useSharedLoopWithModToolHooks(
+          vi
+            .fn()
+            .mockImplementationOnce(() => pass(1_000))
+            .mockResolvedValue(undefined),
+        );
+      }
+      onAnswer = () => startShell('bg_hook');
 
-    const run = runWithSessionStartMessage(
-      runNonInteractive,
-      mockConfig,
-      fixture.mockSettings,
-      'Hook message',
-      'Prompt',
-      'startup#0',
-    ).catch(() => undefined);
-    await until(
-      () => mockLlmClient.getPendingMemoryTaskPromises.mock.calls.length > 0,
-    );
-    await pass(1_000);
-    await run;
+      const run = vi.fn<typeof runNonInteractive>((...args) =>
+        args[4]?.promptFollows
+          ? runNonInteractive(...args)
+          : Promise.resolve(0),
+      );
+      const ended = runWithSessionStartMessage(
+        run,
+        mockConfig,
+        fixture.mockSettings,
+        'Hook message',
+        'Prompt',
+        'startup#0',
+      ).catch(() => undefined);
+      if (waitForMemory) {
+        await until(
+          () =>
+            mockLlmClient.getPendingMemoryTaskPromises.mock.calls.length > 0,
+        );
+        await pass(1_000);
+      }
+      await ended;
 
-    expect(process.exit).toHaveBeenCalledWith(55);
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
-    expect(taskFrames()).toEqual([
-      ['task_started', undefined],
-      ['task_notification', 'cancelled'],
-      ['result', undefined],
-    ]);
-    expect(stdout()).toContain('"terminal_reason":"budget_exceeded"');
-  });
+      expect(process.exit).toHaveBeenCalledWith(55);
+      expect(run).toHaveBeenCalledOnce();
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_notification', 'cancelled'],
+        ['result', undefined],
+      ]);
+      expect(stdout()).toContain('"terminal_reason":"budget_exceeded"');
+    },
+  );
 
   it('force-stops inherited shells when a prompt returns locally', async () => {
     const { mockConfig, mockLlmClient, backgroundShellRegistry } = fixture;
