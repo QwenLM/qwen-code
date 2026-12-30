@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useCallback, type ReactNode } from 'react';
+import { useCallback } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { workspaceLabel } from '../../utils/workspace';
 import type { ManagedSidebarWorkspaceOption } from '../managed/managed-sidebar-bridge';
