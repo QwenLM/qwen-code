@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.Body;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.TaskProjection;
@@ -112,9 +113,6 @@ public class JdbcManagedExtensionRecordStore
             + "):[0-9]+$");
     private static final Pattern TASK_ID = Pattern.compile(
             "^task_([0-9a-f]{64})$");
-    /** The task kinds a child Session of their own runs (H4b, H4c). */
-    private static final Set<String> CHILD_SESSION_TASK_KINDS = Set.of(
-            "child_agent", "workflow");
     private static final Set<String> SESSION_KEY_FIELDS = Set.of("tenantId",
             "workspaceId", "sessionId");
     private static final Set<String> PAYLOAD_FIELDS = Set.of("domain",
@@ -897,10 +895,13 @@ public class JdbcManagedExtensionRecordStore
     }
 
     public ChildTaskDetails childTaskDetails(String tenantId, String sessionId, TaskRow task) {
-        if (!CHILD_SESSION_TASK_KINDS.contains(task.kind())) {
-            return new ChildTaskDetails(null, null, null);
+        if (!ManagedExtensionProjection.LINKED_TASK_KINDS.contains(task.kind())) {
+            return ChildTaskDetails.NONE;
         }
         JsonNode record = readBody(readResource(tenantId, sessionId, task.resourceId()));
+        if (ManagedDelegationRecords.KIND.equals(task.kind())) {
+            return ChildTaskDetails.ofDelegation(record);
+        }
         JsonNode named = record.get("childSessionId");
         String childId = named == null || named.isNull() ? null : named.textValue();
         boolean publicParent = sessions != null
@@ -1294,7 +1295,7 @@ public class JdbcManagedExtensionRecordStore
             require(childRunResource != null,
                     "Child acceptance must name a child Session run of this Session.");
             JsonNode child = readBody(resources.apply(childRunResource));
-            require(ManagedExtensionRecords.isChildSessionRun(child),
+            require(ManagedExtensionRecords.returnsAcceptedResult(child),
                     "Child acceptance must name a child Session run of this Session.");
             require("settled".equals(child.get("run").get("state").textValue())
                     && "completed".equals(child.get("stopReason").textValue()),
@@ -1325,7 +1326,7 @@ public class JdbcManagedExtensionRecordStore
                             + " child run committed.");
         }
         if (domain.equals("child_run")
-                && ManagedExtensionRecords.isChildSessionRun(record)) {
+                && ManagedExtensionRecords.returnsAcceptedResult(record)) {
             // H4b decision 7 (the reverse of the acceptance's check): the
             // acceptance record is authoritative — the run's delivery may
             // reach accepted/consumed only after its acceptance chain

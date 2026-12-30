@@ -2,7 +2,12 @@
 
 [English](2026-11-05-channel-events-session-link.md) | [简体中文](2026-11-05-channel-events-session-link.zh-CN.md)
 
-Status: implemented (2026-11-05)
+Status: superseded by [Channel and session navigation](ws-channel-session.md) (2026-12-30)
+
+This document records the original implementation. The global `qwen:open-session`
+event and the journal-workspace fallback for ownerless records are historical;
+do not restore them. Current navigation requires explicit session ownership and
+registered, trusted workspaces.
 
 ## Problem
 

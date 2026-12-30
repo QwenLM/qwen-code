@@ -722,11 +722,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     private void settleProcessInTx(String executionCallId, Map<String, Object> terminalEntry) {
-        boolean stopRequested = Boolean.TRUE.equals(terminalEntry.get("stopRequested"));
+        // A close requires this status to equal the Worker's output manifest, so a requested stop is
+        // recorded by how the process exited. That it was requested is kept in the task record.
         Object rawStatus = terminalEntry.get("executionStatus");
         Object evidence = terminalEntry.get("evidence");
         String executionStatus;
-        if (stopRequested || "cancelled".equals(rawStatus)) {
+        if ("cancelled".equals(rawStatus)) {
             executionStatus = "cancelled";
         } else if ("not_started".equals(rawStatus)) {
             executionStatus = "not_started";

@@ -378,7 +378,7 @@ class ManagedDynamicModelCatalogTest {
         // Multi-tenant isolation & multi-Session isolation (R1-24).
         String tenantB = UUID.randomUUID().toString();
         catalogStore.putCatalog(tenant, null, List.of(
-                new CatalogEntry("tenant-a-128k", "A 128K", 128_000L, null, null),
+                new CatalogEntry("tenant-a-128k", "A 128K", 128_000L, List.of("low", "high"), null),
                 new CatalogEntry("tenant-a-32k", "A 32K", 32_768L, null, null)));
         assertThat(catalogStore.getCatalog(tenantB).source()).isEqualTo("static");
         assertThat(service.queryWebShellSessionOptions(tenantB, "alice", "qwen-code").models())
@@ -391,7 +391,8 @@ class ManagedDynamicModelCatalogTest {
         var s2 = transaction().execute(status -> service.createWorkspaceSession(
                 tenant, "alice", "iso-s2", "qwen-code", null, null, null,
                 List.of(new InputBlock("input_text", "s2-turn")),
-                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k"));
+                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k", null,
+                null, null, null, null, null, "high"));
         var s2Turn = store.findTurn(tenant, s2.sessionId(), s2.turnId()).orElseThrow();
         transaction().execute(status -> service.changeWebShellSessionModel(
                 tenant, "alice", s1.sessionId(), "iso-s1-switch", "tenant-a-32k", 1L, null));
@@ -423,6 +424,9 @@ class ManagedDynamicModelCatalogTest {
         assertThat(childModel.modelId()).isEqualTo("tenant-a-128k");
         assertThat(childModel.contextWindowSize()).isEqualTo(128_000L);
         assertThat(childModel.hostCatalog()).isTrue();
+        assertThat(childModel.reasoningEffort()).isEqualTo("high");
+        assertThat(store.findSessionModelSnapshot(tenant, childAdmitted.sessionId()).reasoningEffort())
+                .isEqualTo("high");
 
         // Origin-routed or mismatched-model depth-1 children do not inherit host-catalog columns (R2-11).
         String hexC = "c".repeat(64);
@@ -433,7 +437,7 @@ class ManagedDynamicModelCatalogTest {
                         + "\"modelRoute\":{\"authType\":\"openai\","
                         + "\"endpointDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
                         + "\"providerPin\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
-                        + "\"origin\":{\"modelId\":\"origin-model\",\"authType\":\"openai\","
+                        + "\"origin\":{\"modelId\":\"tenant-a-128k\",\"authType\":\"openai\","
                         + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
         var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
                 tenant, s2.sessionId(), "child-origin", "child-origin-digest", "child",
@@ -443,6 +447,7 @@ class ManagedDynamicModelCatalogTest {
                 store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
         assertThat(originModel.contextWindowSize()).isNull();
         assertThat(originModel.hostCatalog()).isFalse();
+        assertThat(originModel.reasoningEffort()).isEqualTo("high");
 
         var mismatchChildSnapshot = json.readTree(
                 "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
@@ -456,6 +461,7 @@ class ManagedDynamicModelCatalogTest {
                 store.findTurn(tenant, mismatchChild.sessionId(), mismatchChild.turnId()).orElseThrow().promptId());
         assertThat(mismatchModel.contextWindowSize()).isNull();
         assertThat(mismatchModel.hostCatalog()).isFalse();
+        assertThat(mismatchModel.reasoningEffort()).isNull();
     }
 
     private JsonNode catalogJson(String method, String path, Object body, int expectedStatus) throws Exception {

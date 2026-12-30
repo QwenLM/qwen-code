@@ -209,11 +209,12 @@ class RuntimeStageMySqlIT {
 
         StageOutcome terminal = stageStore.stageBatch(new StageBatchRequest(
                 claim, TENANT, WORKSPACE, session, callId,
-                List.of(terminalEntry(callId, 3L, "cap-term", "cancelled", true))));
+                List.of(terminalEntry(callId, 3L, "cap-term", "error", true))));
         assertThat(terminal.stagedThrough()).isEqualTo(3L);
         assertThat(terminal.terminalSettled()).isTrue();
+        // A requested stop keeps the status that the Worker wrote to the output manifest.
         assertThat(executionRepo.findByExecutionCallId(callId + PROCESS_SUFFIX).getExecutionStatus())
-                .isEqualTo("cancelled");
+                .isEqualTo("error");
     }
 
     @Test
