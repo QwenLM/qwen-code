@@ -1280,6 +1280,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。`,
   'approval.option.allowOnce': '是，允許一次',
   'approval.option.allowOnceAndSwitchToDefault': '允許一次並切換到預設模式',
   'approval.option.restorePrevious': '是，恢復之前的模式',
@@ -1564,11 +1566,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'askUser.askDetails': '問細節',
   'askUser.askDetailsHint': '開啟側邊任務，在作答前解釋這個問題',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主會話正在等我回答上面的問題。我想先了解細節，再作答。請先閱讀相關程式碼與上下文。結論以你核實到的事實為準，未核實的內容要標註。
 
-請把解釋寫成自包含單檔案 HTML（內聯 CSS，不引用外部資源）。語言要求：整頁必須用繁體中文寫作——每個標題、正文句子、列表項和標籤都用中文，不要混用其他語言。借鑑 ASD-STE100 受控句式：一句一個意思、主動語態、每句不超過 20 字（程式碼與識別符號按 1 詞計）、同一概念只用一個詞、條件寫在動作之前、三項以上用列表、不用比喻和感嘆號。程式碼、命令、路徑、配置鍵名原樣保留。內容覆蓋：每個問題的背景；每個選項的含義、差異、影響與風險；給出建議並說明理由。不要替我作答，也不要改動主會話。檔案儲存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成後回覆檔案路徑和一句話摘要。`,
+請把解釋寫成自包含單檔案 HTML（內聯 CSS，不引用外部資源）。語言要求：整頁必須用繁體中文寫作——每個標題、正文句子、列表項和標籤都用中文，不要混用其他語言。借鑑 ASD-STE100 受控句式：一句一個意思、主動語態、每句不超過 20 字（程式碼與識別符號按 1 詞計）、同一概念只用一個詞、條件寫在動作之前、三項以上用列表、不用比喻和感嘆號。程式碼、命令、路徑、配置鍵名原樣保留。內容覆蓋：每個問題的背景；每個選項的含義、差異、影響與風險；給出建議並說明理由。不要替我作答，也不要改動主會話。檔案儲存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html）。.qwen/tmp/ 下的檔案不會自動登錄為會話產物。儲存後請呼叫 record_artifact 工具（title 為簡短標題，kind 為 html，workspacePath 為已儲存的檔案路徑）。最後回覆檔案路徑和一句話摘要。`,
   'askUser.multiHint': '可多選',
   'askUser.recommended': '推薦',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 個問題`,

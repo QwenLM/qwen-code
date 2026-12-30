@@ -1467,6 +1467,9 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           if (onSubmitPrompt)
             return onSubmitPrompt(outcome.content, undefined, {
               promptId: outcome.promptId,
+              ...(outcome.skillInvocation && {
+                skillInvocation: outcome.skillInvocation,
+              }),
               modelOverride: outcome.modelOverride,
               refreshContextFilesOnWrite: outcome.refreshContextFilesOnWrite,
               onComplete: outcome.onComplete,

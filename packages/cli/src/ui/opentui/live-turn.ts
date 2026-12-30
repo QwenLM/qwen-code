@@ -170,6 +170,7 @@ export interface OpenTuiSubmitOptions {
    * also submits without provenance.
    */
   submittedPrompt?: string;
+  skillInvocation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillInvocation;
   promptHook?: OpenTuiSteeringSubmission['promptHook'];
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
@@ -774,6 +775,9 @@ export function useOpenTuiLiveTurn(
               sent = true;
               if (seq === turnSeqRef.current) prepared = request;
             },
+            ...(turnOptions?.skillInvocation && {
+              skillInvocation: turnOptions.skillInvocation,
+            }),
             submittedPrompt: turnOptions?.submittedPrompt,
             promptHook: turnOptions?.promptHook,
             humanInput: turnOptions?.humanInput,

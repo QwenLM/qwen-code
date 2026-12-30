@@ -405,6 +405,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           outputFile: '/tmp/agent-1.jsonl',
           subagentType: 'reviewer',
           isBackgrounded: true,
+          isIdle: false,
           resumeBlockedReason: 'approval required',
         },
         {
@@ -426,6 +427,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
         {
           kind: 'shell',
+          isBackgrounded: true,
           id: 'shell-1',
           label: 'npm test',
           description: 'npm test',

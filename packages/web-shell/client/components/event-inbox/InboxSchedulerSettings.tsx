@@ -4,8 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PR_SIGNALS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+} from '@qwen-code/qwen-code-core/utils/inbox-policy-vocabulary.js';
+import {
+  INBOX_POLICY_TEMPLATES,
+  createPolicyFromTemplate,
+  summarizeInboxPolicy,
+  type InboxPolicyTemplate,
+} from './inbox-policy-templates';
 import { InboxSettingsNavigation } from './InboxSettingsNavigation';
 import { InboxModelSummary } from './InboxModelSummary';
 import { inboxSettingsErrors } from './inbox-settings-errors';
@@ -16,7 +27,10 @@ import type {
   DaemonInboxAgentSettings as Settings,
   DaemonInboxAgentSettingsView,
   DaemonInboxAgentState,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { workspaceLabel, sshWorkspaceLabel } from '../../utils/workspace';
+import { RadioGroup, RadioGroupItem } from '../ui/radio-group';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -27,8 +41,11 @@ type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
   models?: DaemonInboxAgentState['models'];
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   busy: boolean;
   refs: Ref[];
+  onReveal?: (target: HTMLElement) => void;
   onSave: (settings: Settings) => void;
   onPreview: (
     settings: Settings,
@@ -57,6 +74,10 @@ const actions: Policy['allowedActions'] = [
   'create_session',
 ];
 const modes = ['off', 'observe', 'assist', 'automatic'] as const;
+const actionIds = new Set<string>(actions);
+const eventKindIds = new Set<string>(INBOX_AGENT_EVENT_KINDS);
+const prSignalIds = new Set<string>(INBOX_AGENT_PR_SIGNALS);
+const playbookIds = new Set<string>(INBOX_AGENT_PLAYBOOK_IDS);
 const grid =
   'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2';
 const row = 'flex flex-wrap items-center gap-x-4 gap-y-2';
@@ -124,8 +145,11 @@ export function InboxSchedulerSettings(props: Props) {
 function Editor({
   view,
   models,
+  workspaces = [],
+  currentCwd,
   busy,
   refs,
+  onReveal,
   onEdit,
   onDirtyChange,
   onRefreshModels,
@@ -150,9 +174,28 @@ function Editor({
     return settings;
   });
   const form = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    // Validation, policy summaries and the sticky actions can resize after focus.
+    const focused = form.current?.querySelector<HTMLElement>(
+      '[role="radio"]:focus, [role="checkbox"]:focus',
+    );
+    if (focused) onReveal?.(focused);
+  }, [draft, onReveal]);
   const setSection = onSectionChange;
   const prefill = useRef<HTMLFieldSetElement>(null);
   const discardFocus = useRef(false);
+  const policyKeys = useRef(new WeakMap<Policy, number>());
+  const policySeq = useRef(0);
+  const expandedPolicies = useRef(new WeakSet<Policy>());
+  const initializedPolicyPanels = useRef(false);
+  function policyKey(policy: Policy) {
+    let id = policyKeys.current.get(policy);
+    if (id === undefined) {
+      id = ++policySeq.current;
+      policyKeys.current.set(policy, id);
+    }
+    return id;
+  }
   useEffect(() => {
     const target = prefill.current;
     if (!target) return;
@@ -213,6 +256,41 @@ function Editor({
     setDraft({ ...draft, ...patch });
     onEdit();
   }
+  const [projectSearch, setProjectSearch] = useState('');
+  const projects = new Map(
+    workspaces
+      .filter((project) => project.trusted)
+      .map((project) => [project.id, project]),
+  );
+  const names = new Map(
+    Array.from(
+      projects,
+      ([id, project]) => [id, workspaceLabel(project)] as const,
+    ),
+  );
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names.values()) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  for (const project of projects.values()) {
+    const name = names.get(project.id)!;
+    const location = project.ssh ? sshWorkspaceLabel(project.ssh) : project.cwd;
+    names.set(
+      project.id,
+      [
+        name,
+        duplicates.has(name) && location,
+        project.cwd === currentCwd && schedulerLabel('currentProject'),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    );
+  }
+  function projectName(id: string) {
+    return names.get(id) ?? id;
+  }
   function select<T extends string>(
     key: string,
     value: T,
@@ -233,7 +311,8 @@ function Editor({
         >
           {!choices.includes(value) && (
             <option disabled value={value}>
-              {value} — {label('unavailable')}
+              {key === 'workspaceId' ? projectName(value) : value} —{' '}
+              {label('unavailable')}
             </option>
           )}
           {choices.map((v) => (
@@ -246,9 +325,14 @@ function Editor({
       </label>
     );
   }
-  function check(text: string, checked: boolean, set: (v: boolean) => void) {
+  function check(
+    text: string,
+    checked: boolean,
+    set: (v: boolean) => void,
+    id = text,
+  ) {
     return (
-      <label key={text} className="flex min-w-0 items-center gap-2">
+      <label key={id} className="flex min-w-0 items-center gap-2">
         <Checkbox checked={checked} onCheckedChange={(v) => set(v === true)} />
         <span className="min-w-0 break-all">{text}</span>
       </label>
@@ -256,24 +340,33 @@ function Editor({
   }
   function multi<T extends string>(
     key: string,
-    choices: T[],
+    choices: readonly T[],
     selected: T[],
     set: (v: T[]) => void,
-    field = key,
+    field: string,
+    display: (id: T) => string,
   ) {
     return (
-      <fieldset className="min-w-0" tabIndex={-1} {...invalid(field)}>
+      <fieldset
+        className="min-w-0"
+        data-policy-field={field}
+        tabIndex={-1}
+        {...invalid(field)}
+      >
         <legend className="mb-1">{label(key)}</legend>
         {error(field)}
         <div className={row}>
-          {Array.from(new Set([...choices, ...selected])).map((id) =>
-            check(
-              choices.includes(id) ? id : `${id} — ${label('unavailable')}`,
+          {Array.from(new Set([...choices, ...selected])).map((id) => {
+            return check(
+              choices.includes(id)
+                ? display(id)
+                : `${key === 'workspaceIds' ? projectName(id) : id} — ${label('unavailable')}`,
               selected.includes(id),
               (v) =>
                 set(v ? [...selected, id] : selected.filter((x) => x !== id)),
-            ),
-          )}
+              id,
+            );
+          })}
         </div>
       </fieldset>
     );
@@ -349,7 +442,25 @@ function Editor({
   }
   const pools = draft.modelPools ?? [];
   const errors = inboxSettingsErrors(draft, view, sessionModels);
+  if (!initializedPolicyPanels.current) {
+    initializedPolicyPanels.current = true;
+    draft.policies.forEach((p, i) => {
+      if (
+        draftPolicy?.policy.id === p.id ||
+        ['id', 'eventKinds', 'prSignals', 'allowedPlaybooks'].some((field) =>
+          errors.has(`policy:${i}:${field}`),
+        )
+      ) {
+        expandedPolicies.current.add(p);
+      }
+    });
+  }
   const valid = errors.size === 0;
+  const poolErrors = [...errors.keys()].filter((key) =>
+    key.startsWith('pool:'),
+  ).length;
+  const advancedErrors =
+    poolErrors + Number(errors.has('executionModelServiceId'));
   const errorPrefix = useId();
   function invalid(key: string) {
     return errors.has(key)
@@ -369,6 +480,11 @@ function Editor({
       )
     );
   }
+  function focusControl(target: HTMLElement | null | undefined) {
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    onReveal?.(target);
+  }
   function focusError() {
     const target = form.current?.querySelector<HTMLElement>(
       '[aria-invalid="true"]',
@@ -384,13 +500,19 @@ function Editor({
     ) {
       details.open = true;
     }
-    target.focus();
-    target.scrollIntoView?.({ block: 'center' });
+    focusControl(target);
   }
   function normalized() {
     if (!valid || busy) return;
     return normalizeForCompare(draft);
   }
+  const creationDisabled =
+    !session.allowCreate || session.strategy === 'existing_only';
+  const refreshModels = onRefreshModels && (
+    <Button type="button" size="sm" variant="outline" onClick={onRefreshModels}>
+      {label('refreshModels')}
+    </Button>
+  );
   const modelPanel = (
     <>
       <section className={panel}>
@@ -398,36 +520,72 @@ function Editor({
           {schedulerLabel('modelSettings')}
         </h3>
         <InboxModelSummary view={view} models={models} />
-        {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
-        <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2">
-          <div className="min-w-0 space-y-1">
-            {model('modelServiceId')}
-            <p className="text-muted-foreground">{label('decisionHint')}</p>
-          </div>
-          <div className="min-w-0 space-y-1">
-            {model('executionModelServiceId')}
-            <p className="text-muted-foreground">{label('executionHint')}</p>
-            {(!session.allowCreate || session.strategy === 'existing_only') && (
-              <p>{label('executionInactive')}</p>
-            )}
-          </div>
+        <div className="min-w-0 space-y-1">
+          {model('modelServiceId')}
+          <p className="text-muted-foreground">{label('decisionHint')}</p>
         </div>
-        {!view.modelServiceIds.length && (
-          <p role="status">{schedulerLabel('noDecisionModels')}</p>
-        )}
-        <details className="min-w-0">
-          <summary className="cursor-pointer">{label('missingModel')}</summary>
-          <p className="my-1 text-muted-foreground">{label('modelHelp')}</p>
-          {onRefreshModels && (
+        {!workspaceIds.length && view.workspaceIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{schedulerLabel('noAccess')}</span>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              onClick={onRefreshModels}
+              onClick={() => {
+                flushSync(() => {
+                  setProjectSearch('');
+                  setSection('projects');
+                });
+                focusControl(
+                  form.current?.querySelector<HTMLElement>(
+                    '[data-settings-section="projects"] [role="checkbox"]',
+                  ),
+                );
+              }}
             >
-              {label('refreshModels')}
+              {schedulerLabel('chooseProjects')}
             </Button>
-          )}
+          </div>
+        )}
+        <RadioGroup
+          aria-label={label('mode')}
+          className="grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]"
+          value={draft.mode}
+          disabled={busy}
+          onValueChange={(mode) => edit({ mode: mode as Settings['mode'] })}
+        >
+          {modes.map((mode) => (
+            <label
+              key={mode}
+              className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2 has-[[aria-checked=true]]:border-primary has-[[aria-checked=true]]:bg-muted"
+            >
+              <RadioGroupItem
+                value={mode}
+                aria-label={label(mode)}
+                aria-describedby={`${errorPrefix}-${mode}`}
+              />
+              <span>
+                <span className="block font-medium">{label(mode)}</span>
+                <span
+                  id={`${errorPrefix}-${mode}`}
+                  className="text-muted-foreground"
+                >
+                  {schedulerLabel(`${mode}Hint`)}
+                </span>
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
+        {!view.modelServiceIds.length && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="status">{schedulerLabel('noDecisionModels')}</p>
+            {refreshModels}
+          </div>
+        )}
+        <details className="min-w-0">
+          <summary className="cursor-pointer">{label('missingModel')}</summary>
+          <p className="my-1 text-muted-foreground">{label('modelHelp')}</p>
+          {!!view.modelServiceIds.length && refreshModels}
           <details className="mt-2">
             <summary className="cursor-pointer">
               {label('transportTitle')}
@@ -438,21 +596,145 @@ function Editor({
           </details>
         </details>
       </section>
-      <InboxModelPools
-        pools={pools}
-        sessionModels={sessionModels}
-        models={models}
-        busy={busy}
-        errors={errors}
-        onChange={(modelPools) => edit({ modelPools })}
-      />
+      <details className="min-w-0 rounded-md border p-2">
+        <summary className="cursor-pointer font-medium">
+          {schedulerLabel('advancedModels')}
+          {advancedErrors > 0 && (
+            <span className="ms-2 text-destructive">
+              {schedulerLabel('advancedErrors')} ({advancedErrors})
+            </span>
+          )}
+          {!advancedErrors &&
+            (draft.mode === 'assist' || draft.mode === 'automatic') && (
+              <span className="block font-normal text-muted-foreground">
+                {label('executionModelServiceId')}:{' '}
+                <bdi>
+                  {creationDisabled
+                    ? label('executionInactive')
+                    : models
+                        ?.find((m) => m.id === draft.executionModelServiceId)
+                        ?.label?.trim() ||
+                      draft.executionModelServiceId ||
+                      label('inherit')}
+                </bdi>
+              </span>
+            )}
+        </summary>
+        <div className="my-3 min-w-0 space-y-1">
+          {model('executionModelServiceId')}
+          <p className="text-muted-foreground">{label('executionHint')}</p>
+          {creationDisabled ? (
+            <p>{label('executionInactive')}</p>
+          ) : draft.executionModelServiceId ? (
+            <p>{schedulerLabel('restrictedSessionHint')}</p>
+          ) : null}
+        </div>
+        <InboxModelPools
+          pools={pools}
+          sessionModels={sessionModels}
+          models={models}
+          busy={busy}
+          errors={errors}
+          onChange={(modelPools) => edit({ modelPools })}
+        />
+      </details>
     </>
   );
+  function toggleProject(id: string, checked: boolean) {
+    if (!checked) {
+      const count = knowledge.filter(
+        (entry) => entry.workspaceId === id,
+      ).length;
+      const affected = policies.filter((policy) =>
+        policy.workspaceIds.includes(id),
+      );
+      if (count || affected.length) {
+        const message = [
+          projectName(id),
+          schedulerLabel('revokeProject'),
+          ...(count ? [`${label('knowledge')}: ${count}`] : []),
+          ...affected.map(
+            (p) =>
+              `${label('policy')}: ${p.name.trim() || p.id || label('requiredField')}`,
+          ),
+        ].join('\n');
+        if (!window.confirm(message)) return;
+      }
+    }
+    edit({
+      workspaceIds: checked
+        ? [...workspaceIds, id]
+        : workspaceIds.filter((value) => value !== id),
+    });
+  }
+  const candidates = new Set(view.workspaceIds);
+  const grants = [...new Set([...candidates, ...workspaceIds])];
+  const query = grants.length > 1 ? projectSearch.trim().toLowerCase() : '';
+  const matches = query
+    ? grants.filter((id) => {
+        if (!candidates.has(id)) return true;
+        const project = projects.get(id);
+        return [
+          id,
+          projectName(id),
+          project?.cwd,
+          project?.ssh && sshWorkspaceLabel(project.ssh),
+        ].some((value) => value?.toLowerCase().includes(query));
+      })
+    : grants;
   const projectPanel = (
     <>
-      {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
-        edit({ workspaceIds }),
-      )}
+      <fieldset className="min-w-0" tabIndex={-1} {...invalid('workspaceIds')}>
+        <legend className="mb-1">{label('workspaceIds')}</legend>
+        {error('workspaceIds')}
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          {grants.length > 1 && (
+            <Input
+              type="search"
+              aria-label={schedulerLabel('searchProjects')}
+              placeholder={schedulerLabel('searchProjects')}
+              value={projectSearch}
+              onChange={(event) => setProjectSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                if (
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                ) {
+                  event.stopPropagation();
+                  return;
+                }
+                if (!projectSearch) return;
+                event.stopPropagation();
+                event.preventDefault();
+                setProjectSearch('');
+              }}
+              className="h-8 min-w-0 max-w-sm"
+            />
+          )}
+          <span
+            className="text-muted-foreground tabular-nums"
+            aria-live="polite"
+          >
+            {schedulerLabel('selectedProjects')}: {workspaceIds.length}
+          </span>
+        </div>
+        <div className={row}>
+          {matches.map((id) =>
+            check(
+              candidates.has(id)
+                ? projectName(id)
+                : `${projectName(id)} — ${label('unavailable')}`,
+              workspaceIds.includes(id),
+              (checked) => toggleProject(id, checked),
+              id,
+            ),
+          )}
+          {!matches.length && query && (
+            <span role="status">{schedulerLabel('noProjectMatches')}</span>
+          )}
+        </div>
+      </fieldset>
       {!workspaceIds.length && (
         <p className="text-muted-foreground">{label('none')}</p>
       )}
@@ -640,7 +922,7 @@ function Editor({
                 workspaceId,
                 workspaceIds,
                 (id) => change({ ...entry, workspaceId: id }),
-                (id) => id,
+                projectName,
                 `knowledge:${i}:workspaceId`,
               )}
               {select(
@@ -703,35 +985,85 @@ function Editor({
       </div>
     </>
   );
+  const eventLabel = (id: string) =>
+    eventKindIds.has(id) ? t(`eventInbox.preference.event.${id}`) : id;
+  const signalLabel = (id: string) =>
+    prSignalIds.has(id) ? t(`eventInbox.preference.signal.${id}`) : id;
+  const playbookLabel = (id: string) =>
+    playbookIds.has(id) ? schedulerLabel(id) : id;
+  const actionLabel = (id: Policy['allowedActions'][number]) =>
+    !actionIds.has(id)
+      ? id
+      : id === 'complete_case' || id === 'resume_session'
+        ? schedulerLabel(id)
+        : id === 'dismiss_event' || id === 'create_session'
+          ? t(`eventInbox.preference.action.${id}`)
+          : t(`eventInbox.agent.kind.${id}`);
+  const summaryLabels = {
+    enabled: label('enabled'),
+    disabled: schedulerLabel('policyDisabled'),
+    noProjects: schedulerLabel('noPolicyProjects'),
+    noEvents: schedulerLabel('noPolicyEvents'),
+    noActions: schedulerLabel('noPolicyActions'),
+    mode: (mode: Policy['mode']) => label(mode),
+    project: projectName,
+    eventKind: eventLabel,
+    prSignal: signalLabel,
+    action: actionLabel,
+    playbook: playbookLabel,
+  };
+  function addPolicyTemplate(template: InboxPolicyTemplate) {
+    const created = createPolicyFromTemplate(
+      template,
+      policies,
+      schedulerLabel(template.labelKey),
+    );
+    const nextIndex = policies.length;
+    flushSync(() => edit({ policies: [...policies, created] }));
+    const group = form.current?.querySelector<HTMLElement>(
+      `[data-policy-field="policy:${nextIndex}:workspaceIds"]`,
+    );
+    focusControl(
+      group?.querySelector<HTMLElement>('[role="checkbox"]') ?? group,
+    );
+  }
   const policyPanel = (
     <>
       {!workspaceIds.length && (
         <p className="text-muted-foreground">{label('none')}</p>
       )}
       {policies.map((p, i) => {
-        const change = (patch: Partial<Policy>) =>
-          edit({ policies: replace(policies, i, { ...p, ...patch }) });
+        const change = (patch: Partial<Policy>) => {
+          const next = { ...p, ...patch };
+          policyKeys.current.set(next, policyKey(p));
+          if (expandedPolicies.current.has(p)) {
+            expandedPolicies.current.add(next);
+          }
+          edit({ policies: replace(policies, i, next) });
+        };
+        const detailErrors = [
+          `policy:${i}:id`,
+          `policy:${i}:eventKinds`,
+          `policy:${i}:prSignals`,
+          `policy:${i}:allowedPlaybooks`,
+        ].filter((field) => errors.has(field)).length;
         return (
           <fieldset
             className={panel}
-            key={i}
+            key={policyKey(p)}
             tabIndex={-1}
             ref={draftPolicy?.policy.id === p.id ? prefill : undefined}
           >
             <legend>
               {label('policy')} {i + 1}
             </legend>
+            <p className="text-muted-foreground">
+              {summarizeInboxPolicy(p, summaryLabels)}
+            </p>
             {check(label('enabled'), p.enabled, (enabled) =>
               change({ enabled }),
             )}
             <div className={grid}>
-              {text(
-                'id',
-                p.id,
-                (id) => change({ id }),
-                false,
-                `policy:${i}:id`,
-              )}
               {text(
                 'name',
                 p.name,
@@ -747,35 +1079,92 @@ function Editor({
               p.workspaceIds,
               (workspaceIds) => change({ workspaceIds }),
               `policy:${i}:workspaceIds`,
+              projectName,
             )}
-            {multi(
-              'allowedActions',
-              actions,
-              p.allowedActions,
-              (allowedActions) => change({ allowedActions }),
-            )}
-            <p className="text-muted-foreground">{label('lines')}</p>
-            <div className={grid}>
-              {(['eventKinds', 'prSignals', 'allowedPlaybooks'] as const).map(
-                (key) => (
-                  <div key={key}>
-                    {text(
-                      key,
-                      (p[key] ?? []).join('\n'),
-                      (value) => change({ [key]: value.split('\n') }),
-                      true,
-                      `policy:${i}:${key}`,
+            <details
+              className="min-w-0 rounded-md border p-2"
+              open={expandedPolicies.current.has(p) || undefined}
+            >
+              <summary className="cursor-pointer font-medium">
+                {schedulerLabel('policyConditions')}
+                {detailErrors > 0 && (
+                  <span className="ms-2 text-destructive">
+                    {schedulerLabel('advancedErrors')} ({detailErrors})
+                  </span>
+                )}
+              </summary>
+              <div className="mt-2 grid min-w-0 gap-2">
+                {text(
+                  'id',
+                  p.id,
+                  (id) => change({ id }),
+                  false,
+                  `policy:${i}:id`,
+                )}
+                {multi(
+                  'eventKinds',
+                  INBOX_AGENT_EVENT_KINDS,
+                  p.eventKinds,
+                  (eventKinds) => change({ eventKinds }),
+                  `policy:${i}:eventKinds`,
+                  eventLabel,
+                )}
+                {(p.eventKinds.includes('pr_attention') ||
+                  !!p.prSignals?.length) && (
+                  <>
+                    {multi(
+                      'prSignals',
+                      INBOX_AGENT_PR_SIGNALS,
+                      p.prSignals ?? [],
+                      (prSignals) => {
+                        if (
+                          !prSignals.length &&
+                          !p.eventKinds.includes('pr_attention')
+                        ) {
+                          form.current
+                            ?.querySelector<HTMLElement>(
+                              `[data-policy-field="policy:${i}:eventKinds"]`,
+                            )
+                            ?.focus();
+                        }
+                        change({ prSignals });
+                      },
+                      `policy:${i}:prSignals`,
+                      signalLabel,
                     )}
-                  </div>
-                ),
-              )}
-            </div>
-            {text(
-              'instructions',
-              p.instructions,
-              (instructions) => change({ instructions }),
-              true,
-            )}
+                    <p className="text-muted-foreground">
+                      {schedulerLabel(
+                        p.eventKinds.includes('pr_attention')
+                          ? 'signalFilter'
+                          : 'signalRequiresEvent',
+                      )}
+                    </p>
+                  </>
+                )}
+                {multi(
+                  'allowedActions',
+                  actions,
+                  p.allowedActions,
+                  (allowedActions) => change({ allowedActions }),
+                  `policy:${i}:allowedActions`,
+                  actionLabel,
+                )}
+                {multi(
+                  'allowedPlaybooks',
+                  INBOX_AGENT_PLAYBOOK_IDS,
+                  p.allowedPlaybooks,
+                  (allowedPlaybooks) => change({ allowedPlaybooks }),
+                  `policy:${i}:allowedPlaybooks`,
+                  playbookLabel,
+                )}
+                {text(
+                  'instructions',
+                  p.instructions,
+                  (instructions) => change({ instructions }),
+                  true,
+                )}
+              </div>
+            </details>
             <Button
               type="button"
               size="sm"
@@ -789,33 +1178,49 @@ function Editor({
           </fieldset>
         );
       })}
-      <div className={row}>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!workspaceIds.length}
-          onClick={() =>
-            edit({
-              policies: [
-                ...policies,
-                {
-                  id: '',
-                  name: '',
-                  enabled: false,
-                  workspaceIds: [],
-                  eventKinds: [],
-                  instructions: '',
-                  mode: 'observe',
-                  allowedActions: [],
-                  allowedPlaybooks: [],
-                },
-              ],
-            })
-          }
-        >
-          {label('addPolicy')}
-        </Button>
+      <div className="grid min-w-0 gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground">
+            {schedulerLabel('policyTemplates')}
+          </span>
+          {INBOX_POLICY_TEMPLATES.map((template) => (
+            <Button
+              key={template.id}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!workspaceIds.length}
+              onClick={() => addPolicyTemplate(template)}
+            >
+              {schedulerLabel(template.labelKey)}
+            </Button>
+          ))}
+        </div>
+        <div className={row}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!workspaceIds.length}
+            onClick={() => {
+              const created: Policy = {
+                id: '',
+                name: '',
+                enabled: false,
+                workspaceIds: [],
+                eventKinds: [],
+                instructions: '',
+                mode: 'observe',
+                allowedActions: [],
+                allowedPlaybooks: [],
+              };
+              expandedPolicies.current.add(created);
+              edit({ policies: [...policies, created] });
+            }}
+          >
+            {label('addPolicy')}
+          </Button>
+        </div>
       </div>
     </>
   );
@@ -842,13 +1247,20 @@ function Editor({
           ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
           : schedulerLabel('select')}
       </p>
+      {valid && dirty && (
+        <p aria-live="polite">
+          {schedulerLabel('afterSave')}:{' '}
+          {draft.mode !== 'off' && !workspaceIds.length
+            ? schedulerLabel('noAccess')
+            : schedulerLabel(`${draft.mode}Hint`)}
+          {draft.mode !== 'off' &&
+            workspaceIds.length > 0 &&
+            ` ${label('workspaceIds')}: ${workspaceIds.length}`}
+        </p>
+      )}
       {!valid && (
         <p role="alert" className="text-destructive">
-          {label(
-            [...errors.keys()].some((key) => key.startsWith('pool:'))
-              ? 'invalidPool'
-              : 'invalid',
-          )}
+          {label(poolErrors ? 'invalidPool' : 'invalid')}
         </p>
       )}
       {scopeExpanded && (

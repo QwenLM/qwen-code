@@ -250,7 +250,7 @@ class ManagedSessionAskUserQuestionControlTest {
         var disabledParentAdmission = tx.execute(status -> service.createWorkspaceSession(tenant, "actor",
                 "parent-disabled", "qwen-code", null, null, null, List.of(new InputBlock("input_text", "hi")),
                 new WorkspaceSelection("ws", "."), null, null, null, null, null, null, null, null, null, null, null,
-                false, null));
+                false, null, null));
         String disabledParent = disabledParentAdmission.sessionId();
         assertThat(disabledParentAdmission.turnId()).isNotBlank();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND turn_id=?",

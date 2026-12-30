@@ -276,6 +276,7 @@ function foldLiveEventData(
             text: ev.text,
             recallText: ev.recallText,
             promptId: ev.promptId,
+            ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
             sentToModel: ev.sentToModel,
           };
           return items;
@@ -299,6 +300,7 @@ function foldLiveEventData(
         text: ev.text,
         ...(ev.recallText === undefined ? {} : { recallText: ev.recallText }),
         promptId: ev.promptId,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         sentToModel: ev.sentToModel,
         ...(ev.historyId === undefined ? {} : { historyId: ev.historyId }),
       });
@@ -355,6 +357,7 @@ function foldLiveEventData(
         items[i] = {
           ...t,
           tool: ev.tool,
+          ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
           title: ev.title,
           confirm: t.confirm === 'pending' ? 'approved' : t.confirm,
         };
@@ -367,6 +370,7 @@ function foldLiveEventData(
         id: ev.id,
         ...(i >= 0 ? { renderId: nid('tool-card') } : {}),
         tool: ev.tool,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         title: ev.title,
         output: '',
         done: false,
@@ -1090,6 +1094,9 @@ function retainNativeCanonicalHistory(
         text: event.text,
         promptId: event.promptId,
         sentToModel: event.sentToModel,
+        ...(event.skillActivation && {
+          skillActivation: event.skillActivation,
+        }),
       });
       break;
     case 'text': {
