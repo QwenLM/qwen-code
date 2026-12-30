@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withPersonalWorkerLock } from './personal-worker-policy.js';
 import {
   assertRunnerDisconnected,
+  assertRunnerPaths,
   checkRunnerPairing,
   manageRunnerService,
 } from './runner-service.js';
@@ -416,6 +417,46 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await fs.rename(`${override}.bak`, override);
     await fs.unlink(file);
     await assertRunnerDisconnected(config);
+  });
+
+  it('rejects runner paths through a lexical .. traversal into a worker root', async () => {
+    const workspace = path.join(root, 'workspace');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+    await fs.symlink(outside, path.join(workspace, 'link'));
+    expect(() =>
+      assertRunnerPaths(
+        path.join(root, 'worker.json'),
+        path.join(root, 'manager.json'),
+        {
+          stateDir: path.join(workspace, 'link', '..', 'state'),
+          logDir: path.join(root, 'log'),
+        },
+        [workspace],
+      ),
+    ).toThrow(/outside worker roots/);
+  });
+
+  it('refuses a user drop-in that overrides a shared unit while offline', async () => {
+    failures.push('show');
+    const shared = path.join(root, 'shared');
+    vi.stubEnv('XDG_CONFIG_DIRS', shared);
+    const dir = path.join(shared, 'systemd', 'user');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, unit),
+      '[Service]\nExecStart=/bin/true\n',
+    );
+    const override = `${file}.d`;
+    await fs.mkdir(override, { recursive: true });
+    await fs.writeFile(
+      path.join(override, 'override.conf'),
+      '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/other.json\n',
+    );
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      /drop-in/,
+    );
   });
 
   it('checks shared user units before changing a pairing without a user bus', async () => {

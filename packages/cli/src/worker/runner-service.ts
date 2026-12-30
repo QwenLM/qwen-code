@@ -264,13 +264,15 @@ export function assertRunnerPaths(
     config?.['dockerSocket'] ?? '/var/run/docker.sock',
   ];
   const canonicalRoots = roots.map(resolvePhysicalConfigPath);
+  const lexicalRoots = roots.map((root) => path.resolve(root));
   if (
-    privatePaths.some(
-      (p) =>
-        typeof p !== 'string' ||
-        !path.isAbsolute(p) ||
-        isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots),
-    )
+    privatePaths.some((p) => {
+      if (typeof p !== 'string' || !path.isAbsolute(p)) return true;
+      return (
+        isPathWithinRoots(path.resolve(p), lexicalRoots) ||
+        isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots)
+      );
+    })
   ) {
     throw new Error(
       'Keep runner configuration, state, logs and the Docker socket outside worker roots.',
@@ -316,16 +318,37 @@ export async function checkRunnerPairing(
     if (home && home !== os.homedir()) files.add(unitPath(home));
   }
   const inspected = new Set<string>();
+  let present = false;
   for (const file of files) {
-    if (await inspectUnit(file, configPath, addedRoots)) inspected.add(file);
+    if (await inspectUnit(file, configPath, addedRoots)) {
+      inspected.add(file);
+      present = true;
+    }
   }
   const manager = await serviceState().catch(() => undefined);
+  const offlineFiles = offlineUserUnitPaths();
   if (!manager) {
-    for (const file of offlineUserUnitPaths()) {
-      if (!files.has(file)) await inspectUnit(file, configPath, addedRoots);
+    for (const file of offlineFiles) {
+      if (
+        !files.has(file) &&
+        (await inspectUnit(file, configPath, addedRoots))
+      ) {
+        present = true;
+      }
     }
-    return;
   }
+  if (present) {
+    for (const file of new Set([...files, ...offlineFiles])) {
+      const local = await fs
+        .readdir(`${file}.d`)
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return [];
+        });
+      if (local.some((name) => name.endsWith('.conf'))) refuseDropIn();
+    }
+  }
+  if (!manager) return;
   if (
     manager['LoadState'] === 'loaded' &&
     !inspected.has(manager['FragmentPath'])
@@ -390,15 +413,6 @@ async function inspectUnit(
     assertRunnerPaths(configPath, managerPath, config, addedRoots);
   }
 
-  // A drop-in can replace ExecStart entirely. Check the on-disk unit even
-  // when the user manager is offline or has not reloaded its overrides yet.
-  const local = await fs
-    .readdir(`${file}.d`)
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return [];
-    });
-  if (local.some((name) => name.endsWith('.conf'))) refuseDropIn();
   return true;
 }
 
