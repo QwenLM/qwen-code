@@ -20,9 +20,11 @@ import {
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import {
   applyHostedReasoningEffort,
+  applyNearestHostedReasoningEffort,
   HostedReasoningEffortUnsupportedError,
   isHostedReasoningEffortSupported,
   type HostedModelSelection,
+  type HostedReasoningSelection,
 } from './hosted-model-selection.js';
 export {
   applyHostedReasoningEffort,
@@ -55,7 +57,7 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -962,7 +964,7 @@ async function runPreparedHostedHarnessTextTurn(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
-  requestedReasoningEffort?: ReasoningEffort,
+  requestedReasoningEffort?: HostedReasoningSelection,
   effectiveCatalogWindow?: number,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
@@ -1164,20 +1166,21 @@ async function runPreparedHostedHarnessTextTurn(
       ? undefined
       : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
-    if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(
-        config,
-        requestedReasoningEffort,
-        // The effort belongs to the origin model, whose pin is checked below.
-        origin
-          ? { reasoningEfforts: [requestedReasoningEffort] }
-          : catalogSelection,
-      );
-    }
+    applyHostedReasoningEffort(
+      config,
+      requestedReasoningEffort,
+      // The effort belongs to the origin model, whose pin is checked below.
+      origin
+        ? { ...catalogSelection, reasoningEfforts: [...REASONING_EFFORT_TIERS] }
+        : catalogSelection,
+    );
     if (origin) {
+      const base = config.getContentGeneratorConfig();
       if (
-        llmPreparedProviderPin(config.getContentGeneratorConfig()) !==
-        origin.providerPin
+        llmPreparedProviderPin(base) !== origin.providerPin &&
+        // The parent leaves out a window that came from the host catalog.
+        llmPreparedProviderPin({ ...base, contextWindowSize: undefined }) !==
+          origin.providerPin
       )
         throw new HostedModelUnavailableError();
       const route = input.publicChildModelRoute!;
@@ -1196,6 +1199,18 @@ async function runPreparedHostedHarnessTextTurn(
         .resolveForModel(
           `${selected.authType}:${selected.id}${selected.registryBaseUrl ? `\0${selected.registryBaseUrl}` : ''}`,
           { failClosed: true },
+        );
+      // A fallback route was pinned as the parent's request used it. An agent
+      // that names a model was pinned with the effort applied.
+      if (
+        requestedReasoningEffort !== undefined &&
+        llmPreparedProviderPin(resolved.contentGeneratorConfig) !==
+          route.providerPin
+      )
+        applyNearestHostedReasoningEffort(
+          config,
+          resolved.contentGeneratorConfig,
+          requestedReasoningEffort,
         );
       if (
         llmPreparedProviderPin(resolved.contentGeneratorConfig) !==
@@ -1264,6 +1279,20 @@ async function runPreparedHostedHarnessTextTurn(
         prepared.providerPin !== llmPreparedProviderPin(routed)
       )
         throw new HostedModelUnavailableError();
+      const origin = {
+        modelId: config.getModel(),
+        authType: active.authType!,
+        endpointDigest: createHash('sha256')
+          .update(active.baseUrl ?? '')
+          .digest('hex'),
+        // A child on another model neither receives nor uses the window that
+        // the host catalog set for this one.
+        providerPin: llmPreparedProviderPin(
+          effectiveCatalogWindow === undefined
+            ? active
+            : { ...active, contextWindowSize: undefined },
+        ),
+      };
       input.toolTurn.setChildModelRoute?.(prepared.request.model, {
         authType: routed.authType,
         endpointDigest: createHash('sha256')
@@ -1271,24 +1300,24 @@ async function runPreparedHostedHarnessTextTurn(
           .digest('hex'),
         providerPin: prepared.providerPin,
         ...(prepared.providerPin !== llmPreparedProviderPin(active)
-          ? {
-              origin: {
-                modelId: config.getModel(),
-                authType: active.authType!,
-                endpointDigest: createHash('sha256')
-                  .update(active.baseUrl ?? '')
-                  .digest('hex'),
-                providerPin: llmPreparedProviderPin(active),
-              },
-            }
+          ? { origin }
           : {}),
       });
       input.toolTurn.setChildModelResolver?.(async (selector) => {
         const resolved = await config
           .getBaseLlmClient()
           .resolveForModel(selector, { failClosed: true });
-        const selected = resolved.contentGeneratorConfig;
+        // The resolved config is cached for this Turn's own requests.
+        const selected = { ...resolved.contentGeneratorConfig };
         if (!selected.authType) throw new HostedModelUnavailableError();
+        const inherits =
+          llmPreparedProviderPin(selected) === llmPreparedProviderPin(active);
+        if (!inherits && requestedReasoningEffort !== undefined)
+          applyNearestHostedReasoningEffort(
+            config,
+            selected,
+            requestedReasoningEffort,
+          );
         return {
           modelId: resolved.model,
           route: {
@@ -1297,19 +1326,7 @@ async function runPreparedHostedHarnessTextTurn(
               .update(selected.baseUrl ?? '')
               .digest('hex'),
             providerPin: llmPreparedProviderPin(selected),
-            ...(!input.modelConfig ||
-            llmPreparedProviderPin(selected) !== llmPreparedProviderPin(active)
-              ? {
-                  origin: {
-                    modelId: config.getModel(),
-                    authType: active.authType!,
-                    endpointDigest: createHash('sha256')
-                      .update(active.baseUrl ?? '')
-                      .digest('hex'),
-                    providerPin: llmPreparedProviderPin(active),
-                  },
-                }
-              : {}),
+            ...(inherits ? {} : { origin }),
           },
         };
       });

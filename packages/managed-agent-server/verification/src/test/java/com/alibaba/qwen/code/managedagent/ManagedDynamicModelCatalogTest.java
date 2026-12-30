@@ -429,25 +429,29 @@ class ManagedDynamicModelCatalogTest {
                 .isEqualTo("high");
 
         // Origin-routed or mismatched-model depth-1 children do not inherit host-catalog columns (R2-11).
+        // The effort follows the origin model, not the child's own model.
         String hexC = "c".repeat(64);
         String hexD = "d".repeat(64);
-        var originChildSnapshot = json.readTree(
-                "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
-                        + "\"approvalRevision\":0,\"modelId\":\"tenant-a-128k\",\"modelRevision\":1,\"skillsRef\":null,"
-                        + "\"modelRoute\":{\"authType\":\"openai\","
-                        + "\"endpointDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
-                        + "\"providerPin\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
-                        + "\"origin\":{\"modelId\":\"tenant-a-128k\",\"authType\":\"openai\","
-                        + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
-        var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
-                tenant, s2.sessionId(), "child-origin", "child-origin-digest", "child",
-                List.of(Map.of("type", "text", "text", "origin")), "origin-payload",
-                new SessionLineage(s2.sessionId(), s2.sessionId(), "run-child-2", 1), originChildSnapshot));
-        var originModel = store.findTurnModelSnapshot(tenant, originChild.sessionId(),
-                store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
-        assertThat(originModel.contextWindowSize()).isNull();
-        assertThat(originModel.hostCatalog()).isFalse();
-        assertThat(originModel.reasoningEffort()).isEqualTo("high");
+        for (String originModelId : List.of("tenant-a-128k", "other-origin")) {
+            var originChildSnapshot = json.readTree(
+                    "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
+                            + "\"approvalRevision\":0,\"modelId\":\"tenant-a-32k\",\"modelRevision\":1,"
+                            + "\"skillsRef\":null,\"modelRoute\":{\"authType\":\"openai\","
+                            + "\"endpointDigest\":\"" + "a".repeat(64) + "\",\"providerPin\":\"" + "b".repeat(64) + "\","
+                            + "\"origin\":{\"modelId\":\"" + originModelId + "\",\"authType\":\"openai\","
+                            + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
+            var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
+                    tenant, s2.sessionId(), "child-" + originModelId, "digest-" + originModelId, "child",
+                    List.of(Map.of("type", "text", "text", "origin")), "origin-payload",
+                    new SessionLineage(s2.sessionId(), s2.sessionId(), "run-" + originModelId, 1),
+                    originChildSnapshot));
+            var originModel = store.findTurnModelSnapshot(tenant, originChild.sessionId(),
+                    store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
+            assertThat(originModel.contextWindowSize()).isNull();
+            assertThat(originModel.hostCatalog()).isFalse();
+            assertThat(originModel.reasoningEffort())
+                    .isEqualTo("tenant-a-128k".equals(originModelId) ? "high" : null);
+        }
 
         var mismatchChildSnapshot = json.readTree(
                 "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
