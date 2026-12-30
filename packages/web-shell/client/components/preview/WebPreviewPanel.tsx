@@ -5,10 +5,8 @@ import {
   CircleStopIcon,
   CrosshairIcon,
   GlobeIcon,
-  MonitorIcon,
   RotateCwIcon,
   SendIcon,
-  SmartphoneIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -38,6 +36,10 @@ import {
   webPreviewDocument,
   type WebPreviewState,
 } from './web-preview';
+import {
+  useWebPreviewViewport,
+  WebPreviewViewport,
+} from './WebPreviewViewport';
 
 function invokeDesktopPreviewOrigin(
   id: string,
@@ -116,6 +118,7 @@ export function WebPreviewPanel({
   const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
+  const layout = useWebPreviewViewport(state.viewport, !!url);
   const urlHref = url?.href;
   const targetOrigin = url?.origin;
   // The proxy listens on the daemon's loopback, but the frame resolves
@@ -400,20 +403,11 @@ export function WebPreviewPanel({
         >
           <RotateCwIcon />
         </Button>
-        {(['desktop', 'mobile'] as const).map((viewport) => (
-          <Button
-            key={viewport}
-            type="button"
-            variant={state.viewport === viewport ? 'secondary' : 'ghost'}
-            size="icon"
-            aria-pressed={state.viewport === viewport}
-            title={t(`webPreview.${viewport}`)}
-            aria-label={t(`webPreview.${viewport}`)}
-            onClick={() => onChange({ ...state, viewport })}
-          >
-            {viewport === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
-          </Button>
-        ))}
+        <WebPreviewViewport
+          fixed={layout.fixed}
+          label={layout.label}
+          onChange={(viewport) => onChange({ ...state, viewport })}
+        />
         {url && (
           <>
             <Button
@@ -566,43 +560,52 @@ export function WebPreviewPanel({
         </div>
       ) : null}
       {url ? (
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-muted">
-          {iframeReady && (!bridgeEnabled || bridgeSession) && (
-            <iframe
-              key={
-                bridgeEnabled
-                  ? `bridge:${bridgeSession?.bridgeId}:${revision}`
-                  : `${url.href}:${revision}`
-              }
-              title={t('webPreview.frame')}
-              className="mx-auto block h-full border-0 bg-white"
-              style={{ width: state.viewport === 'mobile' ? 390 : '100%' }}
-              referrerPolicy="no-referrer"
-              {...(bridgeEnabled && bridgeSession
-                ? {
-                    ref: iframeRef,
-                    inert: !bridgeReady,
-                    onLoad: () => {
-                      // A new document can reuse the frame without the injected script.
-                      setReadySession(undefined);
-                      iframeRef.current?.contentWindow?.postMessage(
-                        {
-                          channel: PREVIEW_BRIDGE_CHANNEL,
-                          nonce: bridgeSession.nonce,
-                          type: 'check-ready',
-                        },
-                        bridgeSession.proxyOrigin,
-                      );
-                    },
-                    sandbox: 'allow-scripts allow-same-origin allow-forms',
-                    src: bridgeSession.proxyUrl,
-                  }
-                : {
-                    srcDoc: webPreviewDocument(url, t('webPreview.page')),
-                    onLoad: () => setDirectLoaded(true),
-                  })}
-            />
-          )}
+        <div
+          ref={layout.ref}
+          className="min-h-0 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
+          dir="ltr"
+        >
+          <div
+            className="mx-auto h-full overflow-clip"
+            style={layout.footprint}
+          >
+            {iframeReady && (!bridgeEnabled || bridgeSession) && (
+              <iframe
+                key={
+                  bridgeEnabled
+                    ? `bridge:${bridgeSession?.bridgeId}:${revision}`
+                    : `${url.href}:${revision}`
+                }
+                title={t('webPreview.frame')}
+                className="block h-full origin-top-left border-0 bg-white"
+                style={layout.style}
+                referrerPolicy="no-referrer"
+                {...(bridgeEnabled && bridgeSession
+                  ? {
+                      ref: iframeRef,
+                      inert: !bridgeReady,
+                      onLoad: () => {
+                        // A new document can reuse the frame without the injected script.
+                        setReadySession(undefined);
+                        iframeRef.current?.contentWindow?.postMessage(
+                          {
+                            channel: PREVIEW_BRIDGE_CHANNEL,
+                            nonce: bridgeSession.nonce,
+                            type: 'check-ready',
+                          },
+                          bridgeSession.proxyOrigin,
+                        );
+                      },
+                      sandbox: 'allow-scripts allow-same-origin allow-forms',
+                      src: bridgeSession.proxyUrl,
+                    }
+                  : {
+                      srcDoc: webPreviewDocument(url, t('webPreview.page')),
+                      onLoad: () => setDirectLoaded(true),
+                    })}
+              />
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">

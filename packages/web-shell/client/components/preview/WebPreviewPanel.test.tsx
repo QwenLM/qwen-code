@@ -174,6 +174,37 @@ function externalLinkHref() {
 }
 
 describe('WebPreviewPanel', () => {
+  it('resizes the same iframe and clips only its scaled footprint', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const url = 'http://localhost:4000';
+    await act(async () => root!.render(renderPanel(url)));
+    const frame = container.querySelector('iframe')!;
+    const src = frame.srcdoc;
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <WebPreviewPanel
+            state={{ url, viewport: { width: 1280, height: 720, zoom: 75 } }}
+            onChange={() => {}}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.srcdoc).toBe(src);
+    expect(frame.style.width).toBe('1280px');
+    expect(frame.style.height).toBe('720px');
+    expect(frame.style.transform).toBe('scale(0.75)');
+    expect(frame.parentElement!.style.width).toBe('960px');
+    expect(frame.parentElement!.style.height).toBe('540px');
+    await act(async () => root!.render(renderPanel(url)));
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.style.width).toBe('100%');
+    expect(frame.style.transform).toBe('');
+  });
+
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
     container = document.createElement('div');
     document.body.append(container);

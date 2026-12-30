@@ -1,6 +1,43 @@
 export interface WebPreviewState {
   url: string;
-  viewport: 'desktop' | 'mobile';
+  viewport: 'desktop' | 'mobile' | FixedViewport;
+}
+
+export interface FixedViewport {
+  width: number;
+  height: number;
+  zoom: 'fit' | 50 | 75 | 100;
+}
+
+export const MIN_DIMENSION = 240;
+export const MAX_DIMENSION = 3840;
+
+function validDimension(value: unknown) {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_DIMENSION &&
+    value <= MAX_DIMENSION
+  );
+}
+
+export function isWebPreviewViewport(
+  value: unknown,
+): value is WebPreviewState['viewport'] {
+  if (value === 'desktop' || value === 'mobile') return true;
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'width' in value &&
+    validDimension(value.width) &&
+    'height' in value &&
+    validDimension(value.height) &&
+    'zoom' in value &&
+    (value.zoom === 'fit' ||
+      value.zoom === 50 ||
+      value.zoom === 75 ||
+      value.zoom === 100)
+  );
 }
 
 function protectedOrigin(url: URL): string {

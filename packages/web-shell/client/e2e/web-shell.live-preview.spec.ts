@@ -274,6 +274,26 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   await first.click();
   await expect(frames).toHaveCount(1);
   await expect(frames).toHaveCSS('width', '390px');
+
+  const viewport = page.getByRole('button', { name: 'Viewport', exact: true });
+  await viewport.click();
+  const width = page.getByRole('spinbutton', { name: 'Custom width' });
+  await width.fill('960');
+  await width.press('Enter');
+  await page.getByRole('button', { name: '50%', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await input.fill('custom viewport');
+  await second.click();
+  await expect(frames).toHaveCount(1);
+  await expect(input).toHaveValue('custom viewport');
+  await expect(viewport).toHaveText(/960 × 844 · 50%/);
+  await page.reload();
+  await expect(input).toBeVisible();
+  await first.click();
+  await expect(frames).toHaveCount(1);
+  await expect(viewport).toHaveText(/960 × 844 · 50%/);
+  expect(await input.evaluate(() => innerWidth)).toBe(960);
+  expect((await frames.boundingBox())?.width).toBe(480);
   await page.getByRole('button', { name: 'Close Historical webpage' }).click();
   await expect(frames).toHaveCount(0);
   await second.click();
@@ -340,7 +360,7 @@ test('runs modules, storage and HMR, preserves tabs, and restores settings', asy
     page.waitForEvent('popup'),
     page.getByRole('link', { name: 'Open externally' }).first().click(),
   ]);
-  await external.waitForLoadState();
+  await external.waitForURL(`${fixtureUrl}/`);
   expect(external.url()).toBe(`${fixtureUrl}/`);
   expect(await external.evaluate(() => window.opener)).toBeNull();
   await external.close();

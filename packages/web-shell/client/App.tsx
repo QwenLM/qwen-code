@@ -81,6 +81,7 @@ import {
 import { TurnNotificationNavigationContext } from './daemon/session/turn-notification-context';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import {
+  isWebPreviewViewport,
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
@@ -2645,7 +2646,7 @@ function parsePersistedArtifactPanelTab(
     case 'web_preview':
       if (
         typeof tab['url'] !== 'string' ||
-        (tab['viewport'] !== 'desktop' && tab['viewport'] !== 'mobile')
+        !isWebPreviewViewport(tab['viewport'])
       ) {
         return;
       }

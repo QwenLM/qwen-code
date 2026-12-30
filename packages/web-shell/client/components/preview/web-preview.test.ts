@@ -1,5 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { parseWebPreviewUrl, webPreviewDocument } from './web-preview';
+import {
+  isWebPreviewViewport,
+  parseWebPreviewUrl,
+  webPreviewDocument,
+} from './web-preview';
+
+describe('persisted viewport', () => {
+  it('accepts legacy shortcuts and bounded rotated layouts', () => {
+    expect(isWebPreviewViewport('desktop')).toBe(true);
+    expect(isWebPreviewViewport('mobile')).toBe(true);
+    for (const zoom of ['fit', 50, 75, 100]) {
+      expect(isWebPreviewViewport({ width: 3840, height: 240, zoom })).toBe(
+        true,
+      );
+    }
+  });
+
+  it.each([
+    null,
+    '390',
+    {},
+    { width: 239, height: 900, zoom: 50 },
+    { width: 390, height: 3841, zoom: 75 },
+    { width: 390.5, height: 900, zoom: 100 },
+    { width: 390, height: 900, zoom: '50' },
+  ])('rejects %j', (value) => {
+    expect(isWebPreviewViewport(value)).toBe(false);
+  });
+});
 
 describe('web preview URLs', () => {
   const parse = (value: string) =>
