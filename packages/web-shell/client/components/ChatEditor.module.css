@@ -3346,10 +3346,14 @@
   animation: sendBtnLoadingSpin 1.8s linear infinite;
 }
 
+.sendBtnArmed .stopIcon::after {
+  content: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stopIcon::after {
     animation: none;
-    background: var(--status-running-fg, var(--agent-blue-500));
+    background: currentColor;
   }
 }
 

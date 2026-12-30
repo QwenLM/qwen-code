@@ -1926,6 +1926,13 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   expect(await ringMask()).toContain('radial-gradient');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(ringAnimation).toBe('none');
+  expect(
+    await square.evaluate(
+      (icon) =>
+        getComputedStyle(icon, '::after').backgroundColor ===
+        getComputedStyle(icon).backgroundColor,
+    ),
+  ).toBe(true);
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect
