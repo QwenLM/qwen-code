@@ -1,0 +1,15 @@
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.summary > span:first-child:not(:only-child) {
+  flex: none;
+}
+
+.elapsed {
+  flex: none;
+  font-size: var(--web-shell-text-sm, 13px);
+  font-variant-numeric: tabular-nums;
+}

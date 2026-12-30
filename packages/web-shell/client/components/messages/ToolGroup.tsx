@@ -69,6 +69,7 @@ import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
   formatElapsed,
+  formatLiveElapsed,
   localizeToolDisplayName,
   StatusIcon,
   truncateText,
@@ -125,6 +126,7 @@ import {
 import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
+import liveStyles from './LiveToolStatus.module.css';
 import {
   getMcpAppDisplay,
   McpApp,
@@ -1113,12 +1115,46 @@ function getSingleToolSummaryInfo(
   };
 }
 
+function isForegroundOperation(tool: ACPToolCall) {
+  return (
+    !tool.wasCancelled &&
+    tool.endTime == null &&
+    tool.executionMode !== 'background' &&
+    !backgroundShellTaskId(tool) &&
+    (!isShellToolName(tool.toolName) ||
+      (!tool.args?.is_background && !tool.args?.run_in_background))
+  );
+}
+
+function isOrdinaryLiveTool(tool: ACPToolCall) {
+  return (
+    isForegroundOperation(tool) &&
+    !isShellToolName(tool.toolName) &&
+    !isSubAgentToolCall(tool) &&
+    !isAskUserQuestionToolName(tool.toolName) &&
+    tool.toolName !== 'ask_user_question_async'
+  );
+}
+
+function LiveToolElapsed({ start }: { start: number }) {
+  const now = useSharedNow(true);
+  if (start > now) return null;
+  const seconds = Math.floor((now - start) / 1000);
+  return (
+    <time className={liveStyles.elapsed} dir="ltr" dateTime={`PT${seconds}S`}>
+      {seconds ? formatLiveElapsed(seconds * 1000) : '0s'}
+    </time>
+  );
+}
+
 function SingleToolSummary({
   tool,
   workspaceCwd,
+  live = false,
 }: {
   tool: ACPToolCall;
   workspaceCwd?: string;
+  live?: boolean;
 }) {
   const { t, language } = useI18n();
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
@@ -1131,12 +1167,26 @@ function SingleToolSummary({
   const isLiveAgent =
     isActive && !isBackgroundAgent && isSubAgentToolCall(tool);
   const now = useSharedNow(isLiveAgent);
-  const runningPrefix =
-    !isAskUserQuestion && !mcpSummary && isActive
-      ? isBackgroundAgent
-        ? t('subagent.background')
-        : t('toolGroup.runningPrefix').trim()
-      : '';
+  let runningPrefix = '';
+  if (live) {
+    const waiting = tool.status === 'pending';
+    if (waiting || !mcpSummary) {
+      runningPrefix = t(
+        waiting ? 'toolGroup.live.waiting' : 'toolGroup.live.running',
+      );
+    }
+    if (waiting && mcpSummary) {
+      return (
+        <>
+          {runningPrefix} {localizeToolDisplayName(tool.toolName, t)}
+        </>
+      );
+    }
+  } else if (!isAskUserQuestion && !mcpSummary && isActive) {
+    runningPrefix = isBackgroundAgent
+      ? t('subagent.background')
+      : t('toolGroup.runningPrefix').trim();
+  }
 
   if (isTodoWriteToolName(tool.toolName) || isAskUserQuestion) {
     return (
@@ -2515,23 +2565,26 @@ export const ToolGroup = memo(function ToolGroup({
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
   const { renderToolHeaderExtra } = useWebShellCustomization();
-  const commands =
+  const liveSummary =
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
     hasRunningTool &&
     !showGroupContent &&
-    !renderToolHeaderExtra
-      ? liveCommands(tools)
+    !renderToolHeaderExtra;
+  const commands = liveSummary ? liveCommands(tools) : undefined;
+  const foreground = tools.filter(
+    (tool) =>
+      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
+  );
+  const liveTool =
+    liveSummary && foreground.length === 1 && isOrdinaryLiveTool(foreground[0])
+      ? foreground[0]
       : undefined;
-  const activeTool =
-    tools.find(
-      (tool) =>
-        isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-    ) ?? (tools.length > 0 ? getActiveTool(tools) : undefined);
   // Single-tool identity stays available for the compact summary and the
   // subagent/monitor drawer shortcut even when thoughts are folded in; only
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
+  const summaryTool = liveTool ?? singleTool;
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2545,15 +2598,12 @@ export const ToolGroup = memo(function ToolGroup({
   const singleMcpAppResourceUri = singleMcpApp?.resourceUri;
   const hasMcpApp = tools.some((tool) => getMcpAppDisplay(tool.rawOutput));
   const hasWorkflow = tools.some((tool) => isWorkflowToolName(tool.toolName));
-  const hasForegroundActiveTool = tools.some(
-    (tool) =>
-      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-  );
-  const streamingThought = thoughts?.find((thought) => thought.isStreaming);
+  const streamingThought =
+    liveSummary && foreground.some(isForegroundOperation)
+      ? undefined
+      : thoughts?.find((thought) => thought.isStreaming);
   const animateSummary =
-    hasRunningTool && hasForegroundActiveTool
-      ? true
-      : streamingThought !== undefined;
+    foreground.length > 0 || streamingThought !== undefined;
   // A detached agent gets neither the running shimmer nor a ticking timer, so
   // without a marker its card is indistinguishable from a finished one. The
   // marker is CSS-only and only fills the gap where nothing else on the row
@@ -2578,7 +2628,9 @@ export const ToolGroup = memo(function ToolGroup({
     !compactSummary && singleSubagent
       ? getSubagentDetailsUnavailableReason(singleSubagent)
       : undefined;
-  const summaryIconTool = hasRunningTool ? (activeTool ?? tools[0]) : tools[0];
+  const summaryIconTool = hasRunningTool
+    ? (foreground[0] ?? getActiveTool(tools))
+    : tools[0];
   const singleMcpSummary = singleTool
     ? formatMcpToolSummary(singleTool, t)
     : null;
@@ -2764,6 +2816,7 @@ export const ToolGroup = memo(function ToolGroup({
           <span
             className={[
               styles.chatSummaryText,
+              liveTool ? liveStyles.summary : '',
               commands && !streamingThought ? styles.liveCommands : '',
               animateSummary && !(commands && !streamingThought)
                 ? styles.chatSummaryTextActive
@@ -2777,10 +2830,11 @@ export const ToolGroup = memo(function ToolGroup({
               t('thinking.running')
             ) : commands ? (
               <LiveCommandSummary tools={commands} />
-            ) : singleTool ? (
+            ) : summaryTool ? (
               <SingleToolSummary
-                tool={singleTool}
+                tool={summaryTool}
                 workspaceCwd={workspaceCwd}
+                live={!!liveTool}
               />
             ) : (
               formatToolGroupSummary(
@@ -2797,6 +2851,13 @@ export const ToolGroup = memo(function ToolGroup({
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>
+          {liveTool &&
+            liveTool.status !== 'pending' &&
+            liveTool.startTime !== undefined &&
+            Number.isFinite(liveTool.startTime) &&
+            liveTool.startTime > 0 && (
+              <LiveToolElapsed start={liveTool.startTime} />
+            )}
           <span
             className={
               showGroupContent

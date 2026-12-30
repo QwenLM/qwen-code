@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../adapters/types';
+import { I18nProvider } from '../../i18n';
+import {
+  TranscriptRenderModeProvider,
+  type TranscriptRenderMode,
+} from '../../transcriptRenderMode';
+import { ToolGroup } from './ToolGroup';
+
+const read: ACPToolCall = {
+  callId: 'read',
+  toolName: 'ReadFile',
+  args: { file_path: 'sample.ts' },
+  status: 'in_progress',
+  startTime: 1_500,
+};
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  container = document.createElement('div');
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+});
+
+function render(
+  tools: ACPToolCall[],
+  thinking = false,
+  mode: TranscriptRenderMode = 'interactive',
+) {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <TranscriptRenderModeProvider value={mode}>
+          <ToolGroup
+            tools={tools}
+            thoughts={
+              thinking
+                ? [{ id: 't', content: 'Considering', isStreaming: true }]
+                : undefined
+            }
+          />
+        </TranscriptRenderModeProvider>
+      </I18nProvider>,
+    ),
+  );
+  return container.querySelector('button')!;
+}
+
+it('tracks pending, running and completion without timing the wait or hiding the tool', () => {
+  const button = render([{ ...read, status: 'pending' }], true);
+  expect(button.textContent).toContain('Waiting ReadFile');
+  expect(button.querySelector('time')).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  render([read], true);
+  expect(button.textContent).toContain('Running ReadFile');
+  expect(button.textContent).toContain('sample.ts');
+  expect(button.querySelector('time')?.dateTime).toBe('PT8S');
+  act(() => vi.advanceTimersByTime(2000));
+  expect(button.querySelector('time')?.textContent).toBe('10s');
+  render([{ ...read, status: 'completed' }], true);
+  expect(button.textContent).toContain('Thinking');
+  expect(button.querySelector('time')).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([undefined, NaN, Infinity, -1, 0, 20_000])(
+  'does not invent elapsed for start %s',
+  (startTime) => {
+    const button = render([{ ...read, startTime }]);
+    expect(button.textContent).toContain('Running');
+    expect(button.querySelector('time')).toBeNull();
+  },
+);
+
+it.each([
+  { wasCancelled: true },
+  { endTime: 9000 },
+  { executionMode: 'background' },
+  { toolName: 'ask_user_question' },
+] as Partial<ACPToolCall>[])('does not time %o', (override) => {
+  expect(render([{ ...read, ...override }]).querySelector('time')).toBeNull();
+});
+
+it.each(['readonly', 'document'] as const)('keeps %s static', (mode) => {
+  expect(render([read], false, mode).querySelector('time')).toBeNull();
+});
+
+it('keeps parallel actions visible without assigning one elapsed time to both', () => {
+  const button = render(
+    [read, { ...read, callId: 'other', args: { file_path: 'other.ts' } }],
+    true,
+  );
+  expect(button.textContent).toContain('sample.ts');
+  expect(button.textContent).toContain('other.ts');
+  expect(button.querySelector('time')).toBeNull();
+});
+
+it('keeps the semantic MCP verb once and stops summary timing on expansion', () => {
+  const tool = { ...read, toolName: 'mcp__browser__click' };
+  const button = render([{ ...tool, status: 'pending' }]);
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).not.toContain('Clicking');
+  render([tool]);
+  expect(button.textContent).toContain('Clicking page element');
+  expect(button.textContent).not.toContain('Running');
+  expect(button.querySelector('time')?.textContent).toBe('8s');
+  act(() => button.click());
+  expect(button.querySelector('time')).toBeNull();
+});

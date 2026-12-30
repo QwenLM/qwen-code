@@ -27,6 +27,8 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       'runningCommands.live.remaining',
       'runningCommands.live.running',
       'runningCommands.live.waiting',
+      'toolGroup.live.running',
+      'toolGroup.live.waiting',
     ]);
     for (const [name, pack] of [
       ['zh-CN', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-CN']],

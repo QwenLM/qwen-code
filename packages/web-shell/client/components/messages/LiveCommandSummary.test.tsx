@@ -404,7 +404,7 @@ it('escapes control characters and truncates long descriptions', () => {
   expect(long.textContent).not.toContain('a'.repeat(121));
 });
 
-it('keeps a streaming thought ahead of live rows', () => {
+it('keeps live rows ahead of a streaming thought', () => {
   act(() =>
     root.render(
       <I18nProvider language="en">
@@ -416,9 +416,13 @@ it('keeps a streaming thought ahead of live rows', () => {
     ),
   );
   const button = container.querySelector('button')!;
-  expect(button.textContent).toContain('Thinking');
-  expect(button.textContent).not.toContain('Waiting');
-  expect(button.querySelector('time')).toBeNull();
+  expect(button.textContent).not.toContain('Thinking');
+  expect(button.textContent).toContain('Waiting');
+  expect(button.querySelector('time')?.textContent).toBe('4s');
+  act(() => button.click());
+  expect(
+    container.querySelector('[data-testid="compact-thinking-summary"]'),
+  ).not.toBeNull();
 });
 
 it.each(['readonly', 'document'] as const)(
