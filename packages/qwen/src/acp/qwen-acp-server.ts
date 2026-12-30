@@ -9,6 +9,7 @@ import { access, readFile } from 'node:fs/promises';
 import {
   RequestError,
   type CancelNotification,
+  type DeleteSessionRequest,
   type ForkSessionRequest,
   type ForkSessionResponse,
   type InitializeRequest,
@@ -61,6 +62,7 @@ import {
 import {
   CoreEvent,
   coreEvents,
+  findTranscriptSessionForDeletion,
   getInFlightDrainBatch,
   getSessionCommandQueue,
   getSessionTranscriptPath,
@@ -78,7 +80,11 @@ import {
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
 import { findRecordedModel } from '../legacy-providers.js';
 import type { ModelLookup } from '../legacy-settings-keys.js';
-import { materializeLegacySessionById } from '../legacy-transcript/index.js';
+import {
+  materializeLegacySessionById,
+  rememberLegacyImportBeforeDelete,
+} from '../legacy-transcript/index.js';
+import { LEGACY_SESSION_FILE_PATTERN } from '../legacy-transcript/legacy-paths.js';
 import type { LegacyApprovalMode } from '../legacy-transcript/types.js';
 import {
   ActiveWorkReporter,
@@ -1406,8 +1412,12 @@ export class QwenAcpServer extends AcpServer {
           )?.getSessionArtifactProjectRoot?.(),
         isTrusted: isWorkspaceTrusted,
         closeLiveSession: (sessionId) => this.closeSession({ sessionId }),
-        deleteSession: (projectDir, sessionId) =>
-          this.manager.deleteSession(projectDir, sessionId),
+        deleteSession: (projectDir, sessionId) => {
+          if (!this.isDaemonChild()) {
+            rememberLegacyImportBeforeDelete(sessionId, projectDir);
+          }
+          return this.manager.deleteSession(projectDir, sessionId);
+        },
         setSessionTitle: (sessionId, title) =>
           this.manager.setSessionTitle(
             this.getCallContext(sessionId),
@@ -1597,6 +1607,33 @@ export class QwenAcpServer extends AcpServer {
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+  }
+
+  override async unstable_deleteSession(
+    params: DeleteSessionRequest,
+  ): Promise<void> {
+    const { sessionId } = params;
+    if (
+      !this.isDaemonChild() &&
+      LEGACY_SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`) &&
+      !/^\d+$/.test(sessionId)
+    ) {
+      await this.ensureAuthenticated();
+      const liveCwd =
+        this.getLiveSessionConfig(sessionId)?.getSessionArtifactProjectRoot();
+      const stored = liveCwd
+        ? undefined
+        : (await this.manager.listSessions()).find(
+            (session) => session.getSessionId() === sessionId,
+          );
+      const projectRoot = stored?.getProjectDir() || stored?.getCwd() || '';
+      const cwd =
+        liveCwd ||
+        (await findTranscriptSessionForDeletion(projectRoot, sessionId))
+          ?.transcriptProjectRoot;
+      if (cwd) rememberLegacyImportBeforeDelete(sessionId, cwd);
+    }
+    return super.unstable_deleteSession(params);
   }
 
   /**

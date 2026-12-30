@@ -19,6 +19,7 @@ import {
   isNonEmptyString,
   isRecord,
   legacyProviderApiKey,
+  normalizeLegacyModelId,
   normalizeProtocol,
   providerHasModel,
   resolveLegacyEntryRoute,
@@ -428,9 +429,7 @@ export function findRecordedModel(
     readonly baseUrl?: string;
   },
 ): string | undefined {
-  const modelId = recorded.modelId
-    .replace(/^(?:\$runtime\|[^|]*\|)+/, '')
-    .trim();
+  const modelId = normalizeLegacyModelId(recorded.modelId);
   if (!recorded.authType) {
     // A reply contains the full 0.x model id, which can itself contain a slash.
     const candidates = Object.entries(providers).filter(
@@ -468,7 +467,16 @@ export function findRecordedModel(
   const implicit = modelAt('');
   if (implicit) return implicit;
 
-  const fallback = findRoutingProvider(providers, selector);
+  const matchingProviders = protocol
+    ? Object.fromEntries(
+        Object.entries(providers).filter(
+          ([, provider]) =>
+            isRecord(provider) &&
+            (normalizeProtocol(provider['protocol']) ?? 'openai') === protocol,
+        ),
+      )
+    : providers;
+  const fallback = findRoutingProvider(matchingProviders, selector);
   return fallback && `${fallback.id}/${fallback.modelId}`;
 }
 

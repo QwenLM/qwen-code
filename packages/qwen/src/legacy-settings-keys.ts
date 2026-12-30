@@ -96,6 +96,10 @@ export function normalizeProtocol(raw: unknown): Protocol | undefined {
   }
 }
 
+export function normalizeLegacyModelId(modelId: string): string {
+  return modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '').trim();
+}
+
 export function providerHasModel(
   provider: SettingsRoot,
   modelId: string,

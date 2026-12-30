@@ -324,25 +324,18 @@ export function materializeLegacySessionByTarget(
   };
 }
 
-/**
- * Converts one 0.x session of `cwd` for an ACP client that restores it by id.
- * Does nothing when the session is already converted, or is not a 0.x one.
- */
-export function materializeLegacySessionById(
+interface LegacySessionLookupOptions {
+  readonly cwd: string;
+  readonly argv?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+}
+
+function findLegacySessionForProject(
   sessionId: string,
-  options: {
-    readonly cwd: string;
-    readonly requireSharedTranscriptRoot?: boolean;
-    readonly resolveModelId?: ResolveLegacyModelId;
-    readonly argv?: readonly string[];
-    readonly env?: NodeJS.ProcessEnv;
-    readonly homeDir?: string;
-  },
-): {
-  readonly status: 'migrated' | 'none' | 'managed' | 'separate-storage';
-  readonly approvalMode?: LegacyApprovalMode;
-} {
-  if (!UUID_PATTERN.test(sessionId)) return { status: 'none' };
+  options: LegacySessionLookupOptions,
+) {
+  if (!UUID_PATTERN.test(sessionId)) return undefined;
   const { cwd, env = process.env } = options;
   const { legacyRuntimeDir, harnessConfigHomeDir } =
     resolveLegacyAndHarnessConfigHomes(
@@ -359,7 +352,7 @@ export function materializeLegacySessionById(
   );
   const srcPath = path.join(dirs.legacyChatsDir, `${sessionId}.jsonl`);
   const dstPath = path.join(dirs.harnessProjectDir, `${sessionId}.jsonl`);
-  if (!fs.existsSync(srcPath)) return { status: 'none' };
+  if (!fs.existsSync(srcPath)) return undefined;
   // `foo-bar` and `foo_bar` share a directory. Another name means a worktree
   // or a moved project, which 0.x keeps here on purpose.
   const probe = probeFirstRecordCwd(srcPath);
@@ -368,8 +361,65 @@ export function materializeLegacySessionById(
     sanitizeLegacyCwd(probe.cwd) === sanitizeLegacyCwd(cwd) &&
     !belongsToCurrentProject(probe.cwd, cwd)
   ) {
-    return { status: 'none' };
+    return undefined;
   }
+  return {
+    dirs,
+    srcPath,
+    dstPath,
+    legacyRuntimeDir,
+    harnessConfigHomeDir,
+    importRecordPath: `${dstPath}.legacy-imported`,
+  };
+}
+
+function writeLegacyImportRecord(importRecordPath: string): void {
+  if (fs.existsSync(importRecordPath)) return;
+  try {
+    fs.writeFileSync(importRecordPath, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (
+      !(error instanceof Error && 'code' in error && error.code === 'EEXIST')
+    ) {
+      throw error;
+    }
+  }
+}
+
+export function rememberLegacyImportBeforeDelete(
+  sessionId: string,
+  cwd: string,
+): void {
+  const session = findLegacySessionForProject(sessionId, { cwd });
+  if (session && fs.existsSync(session.dstPath)) {
+    writeLegacyImportRecord(session.importRecordPath);
+  }
+}
+
+/**
+ * Converts one 0.x session of `cwd` for an ACP client that restores it by id.
+ * Does nothing when the session is already converted, or is not a 0.x one.
+ */
+export function materializeLegacySessionById(
+  sessionId: string,
+  options: LegacySessionLookupOptions & {
+    readonly requireSharedTranscriptRoot?: boolean;
+    readonly resolveModelId?: ResolveLegacyModelId;
+  },
+): {
+  readonly status: 'migrated' | 'none' | 'managed' | 'separate-storage';
+  readonly approvalMode?: LegacyApprovalMode;
+} {
+  const session = findLegacySessionForProject(sessionId, options);
+  if (!session) return { status: 'none' };
+  const {
+    dirs,
+    srcPath,
+    dstPath,
+    legacyRuntimeDir,
+    harnessConfigHomeDir,
+    importRecordPath,
+  } = session;
   const alreadyConverted = fs.existsSync(dstPath);
   if (!alreadyConverted && isManagedSessionFile(srcPath)) {
     return { status: 'managed' };
@@ -381,7 +431,6 @@ export function materializeLegacySessionById(
   ) {
     return { status: alreadyConverted ? 'none' : 'separate-storage' };
   }
-  const importRecordPath = `${dstPath}.legacy-imported`;
   const result = materializeLegacySession({
     sessionId,
     srcPath,
@@ -389,23 +438,12 @@ export function materializeLegacySessionById(
     legacyChatsDir: dirs.legacyChatsDir,
     legacySubagentsDir: dirs.legacySubagentsDir,
     harnessProjectDir: dirs.harnessProjectDir,
-    fallbackCwd: cwd,
+    fallbackCwd: options.cwd,
     resolveModelId: options.resolveModelId,
     importRecordPath,
   });
-  if (
-    (result.status === 'migrated' || result.status === 'skipped-exists') &&
-    !fs.existsSync(importRecordPath)
-  ) {
-    try {
-      fs.writeFileSync(importRecordPath, '', { flag: 'wx', mode: 0o600 });
-    } catch (error) {
-      if (
-        !(error instanceof Error && 'code' in error && error.code === 'EEXIST')
-      ) {
-        throw error;
-      }
-    }
+  if (result.status === 'migrated' || result.status === 'skipped-exists') {
+    writeLegacyImportRecord(importRecordPath);
   }
   return result.status === 'migrated'
     ? { status: 'migrated', approvalMode: result.approvalMode }

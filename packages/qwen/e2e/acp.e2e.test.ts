@@ -839,6 +839,78 @@ describe('qwen --acp started by an editor', () => {
     expect(restored.models?.currentModelId).toBe('fake/fake-model');
   });
 
+  it('uses the recorded protocol when two providers declare the legacy model', async () => {
+    const sandbox = await newSandbox();
+    const sessionId = await sandbox.seedLegacySession('text');
+    const provider = (protocol: 'openai' | 'anthropic', model: string) => ({
+      protocol,
+      model,
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'test-key',
+    });
+    const acp = await startAcp(
+      {
+        settings: {
+          providers: {
+            fallback: provider('openai', 'default-model'),
+            gateway: provider('openai', 'fake-model'),
+            openai: provider('anthropic', 'fake-model'),
+          },
+          model: { name: 'fallback/default-model' },
+        },
+      },
+      sandbox,
+    );
+
+    await acp.initialize();
+    const restored = await acp.connection.loadSession({
+      sessionId,
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+    expect(restored.models?.currentModelId).toBe('gateway/fake-model');
+  });
+
+  it.each(['session/delete', 'deleteSession'])(
+    'does not reimport a CLI-converted 0.x session deleted by %s',
+    async (method) => {
+      const sandbox = await newSandbox();
+      const sessionId = await sandbox.seedLegacySession('text');
+      const cwd = sandbox.project;
+      const legacyFile = path.join(
+        legacyChatsDir(sandbox),
+        `${sessionId}.jsonl`,
+      );
+      const original = (await fs.readFile(legacyFile, 'utf8')).replace(
+        'FIRST-PROMPT',
+        `FIRST-PROMPT ${'x'.repeat(4096)}`,
+      );
+      await fs.writeFile(legacyFile, original);
+
+      // Startup converts the transcript before ACP opens a session for it.
+      const acp = await startAcp({ args: ['--resume', sessionId] }, sandbox);
+      await acp.initialize();
+      const { sessions } = await acp.connection.listSessions({});
+      expect(sessions).toContainEqual(
+        expect.objectContaining({ sessionId, cwd: '' }),
+      );
+      if (method === 'session/delete') {
+        await acp.connection.unstable_deleteSession({ sessionId });
+      } else {
+        expect(
+          await acp.connection.extMethod(method, { sessionId, cwd }),
+        ).toEqual({
+          success: true,
+        });
+      }
+
+      await expect(
+        acp.connection.loadSession({ sessionId, cwd, mcpServers: [] }),
+      ).rejects.toMatchObject({ code: -32002 });
+      expect(await fs.readFile(legacyFile, 'utf8')).toBe(original);
+    },
+  );
+
   it('does not import a deleted 0.x session again in a new ACP connection', async () => {
     const sandbox = await newSandbox();
     const sessionId = await sandbox.seedLegacySession('text');

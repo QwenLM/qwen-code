@@ -6,6 +6,10 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  normalizeLegacyModelId,
+  normalizeProtocol,
+} from '../legacy-settings-keys.js';
 import type {
   LegacyApprovalMode,
   LegacyChatRecord,
@@ -292,6 +296,7 @@ export function readLegacySession(
         readonly baseUrl?: string;
       }
     | undefined;
+  let executionContext: LegacyChatRecord['executionContext'];
   let latestApprovalMode: LegacyApprovalMode | undefined;
   let latestWorkflowMode: 'coordinator' | 'normal' | undefined;
   let latestWorktree: LegacyWorktreeSidecar | undefined;
@@ -311,6 +316,12 @@ export function readLegacySession(
       }
       if (!detectedCwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
         detectedCwd = rec.cwd;
+      }
+      if (
+        rec.type === 'user' &&
+        typeof rec.executionContext?.modelId === 'string'
+      ) {
+        executionContext = rec.executionContext;
       }
 
       const existing = byUuid.get(rec.uuid);
@@ -455,6 +466,15 @@ export function readLegacySession(
     }
   }
 
+  const { modelId: executionModelId, authType } = executionContext ?? {};
+  const inferredAuthType =
+    typeof latestModel?.modelId === 'string' &&
+    executionModelId !== undefined &&
+    normalizeLegacyModelId(latestModel.modelId) ===
+      normalizeLegacyModelId(executionModelId)
+      ? normalizeProtocol(authType)
+      : undefined;
+
   return {
     sessionId: options.sessionId,
     cwd: detectedCwd,
@@ -462,7 +482,11 @@ export function readLegacySession(
     endedAtRewind,
     rewindTimestampMs,
     title: resolvedTitle,
-    model: latestModel && { ...latestModel, ...sessionModel },
+    model: latestModel && {
+      ...latestModel,
+      ...(sessionModel ??
+        (inferredAuthType ? { authType: inferredAuthType } : {})),
+    },
     approvalMode: latestApprovalMode,
     workflowMode: latestWorkflowMode,
     worktree: latestWorktree,
