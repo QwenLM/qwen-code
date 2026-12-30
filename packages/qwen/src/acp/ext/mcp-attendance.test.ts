@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -125,53 +125,30 @@ describe('classifyPromptAttendance', () => {
 
 describe('createMcpAttendanceController', () => {
   it('pauses after 20 unattended notices and resumes on user_message_accepted', () => {
-    const onSessionResumed = vi.fn();
     const controller = createMcpAttendanceController({
       isTrustedParent: () => true,
       isLive: (id) => id === SID,
-      onSessionResumed,
     });
 
     for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES; i++) {
-      const decision = controller.tryDeliverMcpNotice(SID);
-      expect(decision).toEqual({
-        allowed: true,
-        pausedNow: i === MAX_UNATTENDED_MCP_NOTICES,
-        count: i,
-      });
+      expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
     }
-    expect(controller.isPaused(SID)).toBe(true);
-    expect(controller.tryDeliverMcpNotice(SID)).toEqual({
-      allowed: false,
-      pausedNow: false,
-      count: MAX_UNATTENDED_MCP_NOTICES,
-    });
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
 
     const result = controller.handleUserMessageAccepted({ sessionId: SID });
     expect(result).toEqual({});
-    expect(onSessionResumed).toHaveBeenCalledExactlyOnceWith(SID);
-    expect(controller.isPaused(SID)).toBe(false);
-    expect(controller.getUnattendedCount(SID)).toBe(0);
 
-    // Next delivery starts counting from 1 again.
-    expect(controller.tryDeliverMcpNotice(SID)).toEqual({
-      allowed: true,
-      pausedNow: false,
-      count: 1,
-    });
-
-    // Human message before the limit resets without calling onSessionResumed.
-    controller.handleUserMessageAccepted({ sessionId: SID });
-    expect(onSessionResumed).toHaveBeenCalledTimes(1);
-    expect(controller.getUnattendedCount(SID)).toBe(0);
+    // Next 20 deliveries are admitted again before pausing.
+    for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES; i++) {
+      expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
+    }
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
   });
 
   it('deduplicates attendanceKeys so retried channel deliveries do not reset twice', () => {
-    const onSessionResumed = vi.fn();
     const controller = createMcpAttendanceController({
       isTrustedParent: () => true,
       isLive: (id) => id === SID,
-      onSessionResumed,
     });
 
     // First acceptance records KEY_A.
@@ -185,7 +162,7 @@ describe('createMcpAttendanceController', () => {
     for (let i = 0; i < MAX_UNATTENDED_MCP_NOTICES; i++) {
       controller.tryDeliverMcpNotice(SID);
     }
-    expect(controller.isPaused(SID)).toBe(true);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
 
     // Replaying the same KEY_A via prompt metadata or extMethod leaves it paused.
     expect(
@@ -194,22 +171,20 @@ describe('createMcpAttendanceController', () => {
         [CHANNEL_ATTENDANCE_META_KEY]: [KEY_A],
       }),
     ).toBe(false);
-    expect(controller.isPaused(SID)).toBe(true);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
 
     controller.handleUserMessageAccepted({
       sessionId: SID,
       attendanceKeys: [KEY_A],
     });
-    expect(controller.isPaused(SID)).toBe(true);
-    expect(onSessionResumed).not.toHaveBeenCalled();
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
 
     // A fresh key resumes the paused session.
     controller.handleUserMessageAccepted({
       sessionId: SID,
       attendanceKeys: [KEY_A, KEY_B],
     });
-    expect(controller.isPaused(SID)).toBe(false);
-    expect(onSessionResumed).toHaveBeenCalledExactlyOnceWith(SID);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
   });
 
   it('validates trusted parent, sessionId, live session, and attendanceKeys', () => {
@@ -251,15 +226,17 @@ describe('createMcpAttendanceController', () => {
     for (let i = 0; i < MAX_UNATTENDED_MCP_NOTICES; i++) {
       controller.tryDeliverMcpNotice(SID);
     }
-    expect(controller.isPaused(SID)).toBe(true);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
 
     controller.cleanupSession(SID);
-    expect(controller.isPaused(SID)).toBe(false);
-    expect(controller.getUnattendedCount(SID)).toBe(0);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
 
-    controller.tryDeliverMcpNotice(SID);
+    for (let i = 1; i < MAX_UNATTENDED_MCP_NOTICES; i++) {
+      controller.tryDeliverMcpNotice(SID);
+    }
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
     controller.dispose();
-    expect(controller.getUnattendedCount(SID)).toBe(0);
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
   });
 
   it('ignores non-live sessions in recordPromptAttendance and tryDeliverMcpNotice', () => {
@@ -270,11 +247,6 @@ describe('createMcpAttendanceController', () => {
     expect(
       controller.recordPromptAttendance('unknown-session', undefined),
     ).toBe(false);
-    expect(controller.tryDeliverMcpNotice('unknown-session')).toEqual({
-      allowed: true,
-      pausedNow: false,
-      count: 0,
-    });
-    expect(controller.getUnattendedCount('unknown-session')).toBe(0);
+    expect(controller.tryDeliverMcpNotice('unknown-session')).toBe(true);
   });
 });

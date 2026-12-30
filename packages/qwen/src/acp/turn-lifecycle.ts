@@ -124,10 +124,18 @@ export class TurnLifecycleController {
 
   constructor(private readonly host: TurnLifecycleHost) {}
 
-  recordForegroundPrompt(sessionId: string, promptId: string): void {
+  recordForegroundPrompt(sessionId: string, promptId?: string): void {
+    const key = normalizeSessionId(sessionId);
+    const active = this.activeTurns.get(key);
+    if (
+      active?.kind === 'background_notification' &&
+      active.rejected === true
+    ) {
+      this.settleTurn(key, active, 'cancelled', { skipFlush: true });
+    }
     if (!promptId) return;
     this.lastCompletedRpcPromptId.set(
-      normalizeSessionId(sessionId),
+      key,
       promptId.slice(0, MAX_OPTIONAL_META_CHARS),
     );
   }
@@ -286,6 +294,9 @@ export class TurnLifecycleController {
     if (updateKind !== undefined && !isTurnScopedSessionUpdate(updateKind)) {
       return false;
     }
+    if (this.host.isForegroundPrompt(sessionId)) {
+      return false;
+    }
     const active = this.activeTurns.get(normalizeSessionId(sessionId));
     return (
       active?.kind === 'background_notification' && active.rejected === true
@@ -439,7 +450,9 @@ export class TurnLifecycleController {
       state.rejected = true;
       state.admission = Promise.resolve(false);
       this.activeTurns.set(key, state);
-      void this.host.interruptTurn?.(sessionId).catch(() => {});
+      if (!this.host.isForegroundPrompt(sessionId)) {
+        void this.host.interruptTurn?.(sessionId).catch(() => {});
+      }
       return;
     }
 

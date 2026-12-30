@@ -2947,6 +2947,19 @@ export async function loadSessionReplayRecords(
   };
 }
 
+function dropLeadingOrphanToolCallUpdates(
+  updates: SessionUpdate[],
+): SessionUpdate[] {
+  let start = 0;
+  while (
+    start < updates.length &&
+    updates[start]?.sessionUpdate === 'tool_call_update'
+  ) {
+    start += 1;
+  }
+  return start > 0 ? updates.slice(start) : updates;
+}
+
 export function buildBulkLoadReplayEnvelope<
   TNotice extends { readonly update: SessionUpdate },
 >(
@@ -2968,7 +2981,9 @@ export function buildBulkLoadReplayEnvelope<
   let updates: SessionUpdate[] = [];
   if (sourceUpdates.length > maxUpdates) {
     hasMore = true;
-    updates = sourceUpdates.slice(-maxUpdates);
+    updates = dropLeadingOrphanToolCallUpdates(
+      sourceUpdates.slice(-maxUpdates),
+    );
   } else {
     updates = [...sourceUpdates];
   }
@@ -2997,7 +3012,7 @@ export function buildBulkLoadReplayEnvelope<
   ) {
     hasMore = true;
     const drop = Math.max(1, Math.ceil(updates.length / 4));
-    updates = updates.slice(drop);
+    updates = dropLeadingOrphanToolCallUpdates(updates.slice(drop));
   }
 
   const includedNotices: TNotice[] = [];

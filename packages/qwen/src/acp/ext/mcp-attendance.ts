@@ -32,16 +32,9 @@ export interface PromptAttendanceDecision {
   readonly keys?: readonly string[];
 }
 
-export interface McpNoticeDeliveryDecision {
-  readonly allowed: boolean;
-  readonly pausedNow: boolean;
-  readonly count: number;
-}
-
 export interface McpAttendanceHost {
   isTrustedParent(): boolean;
   isLive(sessionId: string): boolean;
-  onSessionResumed?(sessionId: string): void;
 }
 
 export interface McpAttendanceController {
@@ -56,9 +49,7 @@ export interface McpAttendanceController {
     sessionId: string,
     meta: Record<string, unknown> | null | undefined,
   ): boolean;
-  tryDeliverMcpNotice(sessionId: string): McpNoticeDeliveryDecision;
-  isPaused(sessionId: string): boolean;
-  getUnattendedCount(sessionId: string): number;
+  tryDeliverMcpNotice(sessionId: string): boolean;
   cleanupSession(sessionId: string): void;
   dispose(): void;
 }
@@ -156,11 +147,7 @@ export function createMcpAttendanceController(
       }
       if (!fresh) return false;
     }
-    const wasPaused = state.unattendedNotices >= MAX_UNATTENDED_MCP_NOTICES;
     state.unattendedNotices = 0;
-    if (wasPaused) {
-      host.onSessionResumed?.(sessionId);
-    }
     return true;
   };
 
@@ -214,32 +201,14 @@ export function createMcpAttendanceController(
     },
     tryDeliverMcpNotice(sessionId) {
       if (!isLiveSession(sessionId)) {
-        return { allowed: true, pausedNow: false, count: 0 };
+        return true;
       }
       const state = stateFor(normalizeSessionId(sessionId));
       if (state.unattendedNotices >= MAX_UNATTENDED_MCP_NOTICES) {
-        return {
-          allowed: false,
-          pausedNow: false,
-          count: state.unattendedNotices,
-        };
+        return false;
       }
       state.unattendedNotices += 1;
-      return {
-        allowed: true,
-        pausedNow: state.unattendedNotices === MAX_UNATTENDED_MCP_NOTICES,
-        count: state.unattendedNotices,
-      };
-    },
-    isPaused(sessionId) {
-      const state = states.get(normalizeSessionId(sessionId));
-      return (
-        state !== undefined &&
-        state.unattendedNotices >= MAX_UNATTENDED_MCP_NOTICES
-      );
-    },
-    getUnattendedCount(sessionId) {
-      return states.get(normalizeSessionId(sessionId))?.unattendedNotices ?? 0;
+      return true;
     },
     cleanupSession(sessionId) {
       states.delete(normalizeSessionId(sessionId));

@@ -476,7 +476,7 @@ export class QwenAcpServer extends AcpServer {
       consumePendingBackgroundNotification: (sessionId, modelText) =>
         this.consumePendingBackgroundNotification(sessionId, modelText),
       shouldAdmitMcpEventNotice: (sessionId) =>
-        this.mcpAttendance.tryDeliverMcpNotice(sessionId).allowed,
+        this.mcpAttendance.tryDeliverMcpNotice(sessionId),
       extMethod:
         typeof params.connection.extMethod === 'function'
           ? (method, payload) => params.connection.extMethod(method, payload)
@@ -1865,9 +1865,7 @@ export class QwenAcpServer extends AcpServer {
         params._meta as Record<string, unknown> | null | undefined,
       );
     }
-    if (promptId) {
-      this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
-    }
+    this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
     this.activeWorkReporter?.notifyChanged();
     const renameToken = isExplicitRenamePrompt(record.promptText)
       ? Symbol()

@@ -28,10 +28,12 @@ import {
   readInterruptedShellSidecar,
   writeInterruptedShellSidecar,
 } from './ext/recovered-shells.js';
+import { buildBulkLoadReplayEnvelope } from './ext/session-data.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
 } from './qwen-acp-server.test-helpers.js';
+import { UpdateMetaTracker } from './update-meta.js';
 
 const SID = '33333333-3333-4333-8333-333333333333';
 const CAP = 'trusted-parent-secret';
@@ -623,5 +625,144 @@ describe('QwenAcpServer Drift-4: MCP unattended notification pause (#22863)', ()
     });
     emitMcpEventNotice(201);
     expect(interrupt).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not mute outbound updates or permissions for a human turn after unattended MCP pause', async () => {
+    vi.spyOn(AcpServer.prototype, 'initialize').mockResolvedValue({
+      protocolVersion: 1,
+    });
+    const updateMeta = new UpdateMetaTracker(async () => {});
+    const interrupt = vi.fn(async () => {});
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: CAP,
+      updateMeta,
+    });
+    live.add(SID);
+    manager['interrupt'] = interrupt;
+    (
+      server as unknown as {
+        getCallContext: (id: string) => { signal: AbortSignal };
+      }
+    ).getCallContext = () => ({ signal: new AbortController().signal });
+
+    await server.initialize({
+      protocolVersion: 1,
+      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
+    });
+
+    const emitMcpEventNotice = (n: number) => {
+      (
+        server as unknown as {
+          onThreadEvent(sid: string, event: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(SID, {
+        kind: 'messageReplay',
+        commandUuid: `mcp-${n}`,
+        message: {
+          isSynthetic: true,
+          commandMode: 'task-notification',
+          origin: { kind: 'task-notification', taskType: 'mcp_events' },
+          message: {
+            content:
+              '<task-notification><task-id>mcpev_mute</task-id><summary>MCP events "ci": 1 unread.</summary></task-notification>',
+          },
+        },
+      });
+    };
+
+    for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES + 1; i++) {
+      emitMcpEventNotice(i);
+    }
+    // While idle, outbound updates from the refused notice stay suppressed.
+    expect(
+      updateMeta.shouldSuppressOutboundUpdate(SID, 'agent_message_chunk'),
+    ).toBe(true);
+
+    // During the next foreground human turn (even without a promptId), text,
+    // tool calls, and permission requests must NOT be suppressed.
+    let suppressedChunkDuringPrompt: boolean | undefined;
+    let suppressedToolDuringPrompt: boolean | undefined;
+    let suppressedPermissionDuringPrompt: boolean | undefined;
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(async () => {
+      suppressedChunkDuringPrompt = updateMeta.shouldSuppressOutboundUpdate(
+        SID,
+        'agent_message_chunk',
+      );
+      suppressedToolDuringPrompt = updateMeta.shouldSuppressOutboundUpdate(
+        SID,
+        'tool_call',
+      );
+      suppressedPermissionDuringPrompt =
+        updateMeta.shouldSuppressOutboundUpdate(SID);
+      // A paused MCP notice arriving mid-foreground-turn must not interrupt it.
+      for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES + 1; i++) {
+        emitMcpEventNotice(100 + i);
+      }
+      return { stopReason: 'end_turn' };
+    });
+
+    await server.prompt({
+      sessionId: SID,
+      prompt: [{ type: 'text', text: 'hello after pause' }],
+    });
+
+    expect(suppressedChunkDuringPrompt).toBe(false);
+    expect(suppressedToolDuringPrompt).toBe(false);
+    expect(suppressedPermissionDuringPrompt).toBe(false);
+    // interrupt was only called once for the idle paused notice, not during the foreground turn.
+    expect(interrupt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('buildBulkLoadReplayEnvelope truncation and overflow', () => {
+  it('trims leading orphan tool_call_update when truncating by maxUpdates and routes overflow notices', () => {
+    const loaded = {
+      records: [],
+      complete: true,
+      updates: [
+        {
+          sessionUpdate: 'tool_call' as const,
+          toolCallId: 'c1',
+          title: 'Read',
+          status: 'in_progress' as const,
+        },
+        {
+          sessionUpdate: 'tool_call_update' as const,
+          toolCallId: 'c1',
+          status: 'completed' as const,
+        },
+        {
+          sessionUpdate: 'agent_message_chunk' as const,
+          content: { type: 'text' as const, text: 'final answer' },
+        },
+      ],
+    };
+    const notice = {
+      taskId: 'b-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk' as const,
+        content: {
+          type: 'text' as const,
+          text: 'Background shell b-1 was interrupted by daemon shutdown.',
+        },
+      },
+    };
+
+    const byUpdates = buildBulkLoadReplayEnvelope(loaded, [notice], {
+      maxUpdates: 2,
+    });
+    expect(byUpdates.envelope.hasMore).toBe(true);
+    expect(byUpdates.envelope.updates[0]?.sessionUpdate).toBe(
+      'agent_message_chunk',
+    );
+    expect(byUpdates.includedNotices).toHaveLength(1);
+    expect(byUpdates.overflowNotices).toHaveLength(0);
+
+    const byBytes = buildBulkLoadReplayEnvelope(loaded, [notice], {
+      maxBytes: 120,
+    });
+    expect(byBytes.envelope.hasMore).toBe(true);
+    expect(byBytes.includedNotices).toHaveLength(0);
+    expect(byBytes.overflowNotices).toEqual([notice]);
   });
 });
