@@ -198,11 +198,11 @@ it('compares the gap against the sample time, not a cache hit', async () => {
     },
   ]);
   await sampler.sample([]);
-  clock.mockReturnValue(5_000);
+  clock.mockReturnValue(9_000);
   await sampler.sample([]);
   user += 5;
   idle += 15;
-  clock.mockReturnValue(40_000);
+  clock.mockReturnValue(38_000);
   expect((await sampler.sample([])).cpuPercent).toBeUndefined();
 });
 
