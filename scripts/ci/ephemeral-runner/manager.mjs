@@ -1369,7 +1369,7 @@ export function createManager(config, dependencies = {}) {
         throw error;
       }
     };
-    if (state?.repo && (containers.length || networks.length)) {
+    if (state?.name && (containers.length || networks.length)) {
       const labels = await collectIdentities(containers, networks);
       if (labels.some((name) => name !== state.name)) {
         progress.phase = 'identity';

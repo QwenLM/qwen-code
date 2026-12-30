@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
 import { createManager } from './manager.mjs';
@@ -151,6 +152,24 @@ test('identity-less sweep refuses duplicate registration names before DELETE', a
   assert.ok(
     !f.calls.some((c) => c.program === 'gh' && c.args.includes('DELETE')),
   );
+});
+
+test('legacy unscoped slot state still rejects foreign local resource labels', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer(otherLabels);
+  await writeFile(
+    join(f.config.stateDir, 'slot-1.json'),
+    JSON.stringify({
+      name: labels['qwen.instance'],
+      runnerName: runner.name,
+      runnerId: 77,
+      uncertain: false,
+    }),
+  );
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Local runner identity mismatch/);
+  assert.equal(manager.cleanupStatus().cleanupIssue, 'identity');
+  assert.ok(!f.calls.some((c) => c.program === 'docker' && c.args[0] === 'rm'));
 });
 
 test('a failed multi-identity runner list is a remote failure', async (t) => {
