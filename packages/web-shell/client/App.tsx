@@ -201,6 +201,7 @@ import {
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useComposerCommands } from './hooks/useComposerCommands';
+import { useSkillPrefill } from './hooks/use-skill-prefill';
 import {
   availableSessionSkillInfos,
   availableSkillInfos,
@@ -12120,19 +12121,6 @@ export function App({
     settingsAvailable,
     workspaceContextActive,
   ]);
-  const handleUseSkill = useCallback(
-    (name: string) => {
-      closePanel();
-      expandMobileComposerIfCollapsed();
-      window.setTimeout(() => {
-        promptLinkAttribution.clear();
-        editorRef.current?.replaceReplyQuotes?.([]);
-        editorRef.current?.setText(`/${name} `);
-        editorRef.current?.focus();
-      }, 0);
-    },
-    [closePanel, expandMobileComposerIfCollapsed, promptLinkAttribution],
-  );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
   // position:absolute overlay that would otherwise cover the former — so opening
@@ -12299,6 +12287,33 @@ export function App({
       showChat();
     }
   }, [closePanel, showChat]);
+  const skillPrefillBlocked =
+    managedMode ||
+    composerShellMode ||
+    sessionWriteBlocked ||
+    !!sidebarSwitchingSessionId ||
+    !!connection.missingSession;
+  const skillComposer = {
+    workspaceCwd: composerWorkspaceCwd,
+    referenceBlocked: skillPrefillBlocked,
+    activity: toolActivityMessages,
+  };
+  const queueSkillPrefill = useSkillPrefill(
+    editorRef,
+    {
+      scope: composerMenuScopeKey,
+      sessionId: connection.sessionId,
+      client: workspace.client,
+    },
+    chatActive,
+    skillPrefillBlocked,
+  );
+  const handleUseSkill = (name: string) => {
+    if (skillPrefillBlocked) return;
+    queueSkillPrefill(name);
+    returnToChat();
+    expandMobileComposerIfCollapsed();
+  };
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
@@ -16516,6 +16531,22 @@ export function App({
           ? 'auth.required'
           : 'settings.models.addDisabled';
         pushToast('info', t(key));
+      } else if (
+        notice.workflowStartError &&
+        notice.code !== 'acp_child_capacity_exhausted'
+      ) {
+        // Leaving and reopening Workflows discards the original page's alert.
+        const alert = appRootRef.current?.querySelector<HTMLElement>(
+          '[data-workflow-start-error]',
+        );
+        if (
+          alert?.dataset['workflowStartError'] !== notice.workflowStartError
+        ) {
+          pushToast(
+            toastToneFromNotice(notice),
+            t(`workflowRuns.${notice.workflowStartError}`),
+          );
+        }
       } else if (shouldToastNotice(notice)) {
         pushToast(
           toastToneFromNotice(notice),
@@ -28961,7 +28992,11 @@ export function App({
         ) : null;
       case 'skills':
         return (
-          <SkillsManagerPage onClose={closePanel} onUseSkill={handleUseSkill} />
+          <SkillsManagerPage
+            onClose={closePanel}
+            onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
+          />
         );
       case 'agents':
         return (
@@ -28994,6 +29029,7 @@ export function App({
           <PluginManagerPage
             onClose={returnToChat}
             onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
             showBackButton={!navigationRailVisible}
             initialFocusRef={focusRefs.pluginTabRef}
             initialTab={pluginInitialTab}
