@@ -2700,11 +2700,12 @@ export const ToolGroup = memo(function ToolGroup({
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {import.meta.env.MODE !== 'transcript' &&
-          singleTool &&
+          tools[0] &&
           !compactToolLines &&
           !documentMode && (
             <ToolRowActions
-              tool={singleTool}
+              tool={tools[0]}
+              groupSummary={singleTool ? undefined : revealTargetRef}
               sourceRecordIds={sourceRecordIds}
               onTurnOutputOpen={onTurnOutputOpen}
             />

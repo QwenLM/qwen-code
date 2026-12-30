@@ -99,16 +99,18 @@ function ToolDetailsAction(props: ToolDetailsActionProps) {
     return null;
   return (
     <>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        title={t('tools.details')}
-        aria-label={t('tools.details')}
-        className={styles.trajectoryLink}
-        onClick={(event) => setTrigger(event.currentTarget)}
-      >
-        <PanelRightOpenIcon size={14} aria-hidden="true" />
-      </button>
+      {!props.groupSummary && (
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          title={t('tools.details')}
+          aria-label={t('tools.details')}
+          className={styles.trajectoryLink}
+          onClick={(event) => setTrigger(event.currentTarget)}
+        >
+          <PanelRightOpenIcon size={14} aria-hidden="true" />
+        </button>
+      )}
       {trigger && (
         <ToolDetailsDrawer {...props} trigger={trigger} close={close} />
       )}
@@ -126,6 +128,7 @@ const statusKeys = {
 function ToolDetailsDrawer({
   tool,
   target,
+  groupSummary,
   onTurnOutputOpen,
   trigger,
   close,
@@ -195,7 +198,8 @@ function ToolDetailsDrawer({
           if (navigating.current || doc.activeElement !== doc.body) return;
           const destination = trigger.isConnected
             ? trigger
-            : turnId && scope?.collapsedTurns.get(turnId);
+            : (groupSummary?.current ??
+              (turnId && scope?.collapsedTurns.get(turnId)));
           if (destination) destination.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {

@@ -198,6 +198,38 @@ it.each(['collapse', 'moved', 'session', 'workspace', 'Escape'])(
   },
 );
 
+it('keeps the original drawer through group growth and restores the group summary', async () => {
+  render([tool]);
+  act(() => details()!.click());
+  const original = dialog()!;
+  expect(original.contains(document.activeElement)).toBe(true);
+  render([
+    { ...tool, rawOutput: 'Updated' },
+    { ...tool, callId: 'second', rawOutput: 'Other' },
+  ]);
+  expect(dialog()).toBe(original);
+  expect(original.textContent).toContain('Updated');
+  expect(original.textContent).not.toContain('Other');
+  expect(original.contains(document.activeElement)).toBe(true);
+  expect(details()).toBeNull();
+  act(() => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(
+    host.querySelector('button[aria-expanded]'),
+  );
+});
+
 it('opens a scoped dialog without expanding and follows the mounted call', () => {
   render([{ ...tool, status: 'in_progress', rawOutput: undefined }]);
   const inline = host.querySelector<HTMLButtonElement>('[aria-expanded]')!;
