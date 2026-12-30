@@ -208,6 +208,28 @@ it('ignores an in-flight response but accepts the next identical observation', (
   publish(live({ hasTurnError: true }));
   expect(status()).toBe('error');
 });
+it('keeps a settlement observed while an active kind is still visible', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'turn',
+      outcome: 'completed',
+    }),
+  );
+  expect(status()).toBe('running');
+  prompt = 'idle';
+  rerenderReact(root, panel());
+  expect(status()).toBe('unread');
+  prompt = 'waiting';
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+  prompt = 'idle';
+  rerenderReact(root, panel());
+  expect(status()).toBeUndefined();
+});
 it('uses only the mounted child and discards stale or replayed outcomes', () => {
   const root = mountReact(panel());
   const terminal = {
@@ -233,6 +255,25 @@ it('uses only the mounted child and discards stale or replayed outcomes', () => 
   blocks = [{ kind: 'permission', sessionId: 'child' }];
   rerenderReact(root, panel());
   expect(status()).toBe('approval');
+  blocks = [{ kind: 'permission', toolCall: { rawInput: { questions: [] } } }];
+  rerenderReact(root, panel());
+  expect(status()).toBe('question');
+  blocks = [{ kind: 'permission' }];
+  rerenderReact(root, panel());
+  expect(status()).toBe('approval');
+  blocks = [{ kind: 'permission', sessionId: 'another' }];
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+  blocks = [
+    {
+      kind: 'permission',
+      sessionId: 'child',
+      resolved: 'allow_once',
+      toolCall: { rawInput: { questions: [] } },
+    },
+  ];
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
   blocks = [];
   prompt = 'idle';
   rerenderReact(root, panel());

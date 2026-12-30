@@ -284,8 +284,8 @@ function SideTaskStatusBridge({
   const pending = blocks.filter(
     (block) =>
       block.kind === 'permission' &&
-      !block.resolved &&
-      block.sessionId === sessionId,
+      block.resolved === undefined &&
+      (block.sessionId === undefined || block.sessionId === sessionId),
   );
   const kind = resolveSidebarSessionStatus(
     {
@@ -309,9 +309,16 @@ function SideTaskStatusBridge({
           : null,
     );
   });
+  const activeKindRef = useRef(kind);
   useLayoutEffect(() => {
-    if (!connected || kind) setTerminal(undefined);
-  }, [connected, kind, onStatus]);
+    if (!connected) {
+      activeKindRef.current = undefined;
+      setTerminal(undefined);
+      return;
+    }
+    if (kind && !activeKindRef.current) setTerminal(undefined);
+    activeKindRef.current = kind;
+  }, [connected, kind]);
   const status = connected ? (kind ?? terminal) : undefined;
   useLayoutEffect(() => {
     onStatus(status);
