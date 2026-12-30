@@ -1217,12 +1217,23 @@ export function toRpcError(err: unknown): {
         message: errMsg(err),
         data: { errorKind: 'session_busy', httpStatus: 409 },
       };
-    case 'SessionNotFoundError':
+    case 'SessionNotFoundError': {
+      const sessionError = err as { code?: unknown; sessionId?: unknown };
       return {
         code: RPC.INVALID_PARAMS,
         message: errMsg(err),
-        data: { errorKind: 'session_not_found', httpStatus: 404 },
+        data: {
+          errorKind:
+            sessionError.code === 'session_closing'
+              ? 'session_closing'
+              : 'session_not_found',
+          httpStatus: 404,
+          ...(typeof sessionError.sessionId === 'string'
+            ? { sessionId: sessionError.sessionId }
+            : {}),
+        },
       };
+    }
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
     case 'InvalidClientIdError':

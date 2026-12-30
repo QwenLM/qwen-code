@@ -40,7 +40,11 @@ export function classifyWorkflowStartError(error: unknown): WorkflowStartError {
   if (status === 400 && code === 'workflow_invalid_params')
     return 'startInvalid';
   if (status === 401 || status === 403) return 'startAccess';
-  if (status === 404 && code === 'session_not_found') return 'startSession';
+  if (
+    status === 404 &&
+    (code === 'session_not_found' || code === 'session_closing')
+  )
+    return 'startSession';
   if (
     (status === 409 && code === 'session_busy') ||
     (status === 503 && code === 'system_overloaded')

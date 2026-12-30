@@ -39,17 +39,27 @@ describe('session close errors', () => {
     });
   });
 
-  it('maps SessionNotFoundError to a structured 404 session_not_found', () => {
-    expect(
-      toRpcError(
-        Object.assign(new Error('gone'), { name: 'SessionNotFoundError' }),
-      ),
-    ).toEqual({
-      code: RPC.INVALID_PARAMS,
-      message: 'gone',
-      data: { errorKind: 'session_not_found', httpStatus: 404 },
-    });
-  });
+  it.each([
+    ['session_not_found', 'session_not_found'],
+    ['session_closing', 'session_closing'],
+  ] as const)(
+    'maps SessionNotFoundError to a structured 404 %s',
+    (code, errorKind) => {
+      expect(
+        toRpcError(
+          Object.assign(new Error('gone'), {
+            name: 'SessionNotFoundError',
+            code,
+            sessionId: 'sess-9',
+          }),
+        ),
+      ).toEqual({
+        code: RPC.INVALID_PARAMS,
+        message: 'gone',
+        data: { errorKind, httpStatus: 404, sessionId: 'sess-9' },
+      });
+    },
+  );
 });
 
 describe('startup errors across bundle boundaries', () => {

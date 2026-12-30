@@ -186,6 +186,7 @@ it.each([
   [503, 'system_overloaded', 'busy'],
   [403, 'forbidden', 'Access denied'],
   [404, 'session_not_found', 'session'],
+  [404, 'session_closing', 'session'],
   [504, 'init_timeout', 'timed out'],
   [500, 'workflow_invalid_params', 'could not confirm'],
   [400, 'workflow_unknown', 'could not confirm'],
