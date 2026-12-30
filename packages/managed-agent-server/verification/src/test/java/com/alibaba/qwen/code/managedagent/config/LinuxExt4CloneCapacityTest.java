@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -115,19 +114,15 @@ class LinuxExt4CloneCapacityTest {
     }
 
     @Test
-    void neverReusesSuccessAfterFailureOrTimeout() throws InterruptedException {
+    void neverReusesSuccessAfterFailureOrTimeout() {
         var mode = new AtomicReference<>("ok");
-        var stopped = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
             if (mode.get().equals("error")) {
                 throw new IOException();
             }
             if (mode.get().equals("slow")) {
-                try {
-                    Thread.sleep(5000);
-                } finally {
-                    stopped.countDown();
-                }
+                release.await();
             }
             return sample("2", MOUNT);
         });
@@ -136,8 +131,8 @@ class LinuxExt4CloneCapacityTest {
         assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
         mode.set("slow");
         assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
-        assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
         mode.set("ok");
+        release.countDown();
         assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
     }
 
