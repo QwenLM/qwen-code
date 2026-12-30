@@ -2139,6 +2139,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.runKind.gateBlocked': 'حُظرت البوابة',
   'turnOutputs.imagePreview': 'معاينة الصورة',
   'turnOutputs.reviewLatest': 'عرض تغييرات الملفات الأخيرة',
+  'turnOutputs.largeSourcePrompt': 'الملف كبير. اعرض المعاينة الكاملة لعرضه.',
   'codeReview.authoritativeVerdict': 'الحكم المعتمد',
   'codeReview.targetEffort': (v) =>
     `الهدف: ${v?.['target'] ?? ''} · الجهد: ${v?.['effort'] ?? ''}`,

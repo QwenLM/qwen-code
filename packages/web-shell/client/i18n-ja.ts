@@ -3059,6 +3059,8 @@ ${v.url}`
   'turnOutputs.sourceCurrent': '現在のワークスペースファイル',
   'turnOutputs.previewCurrentSource': '現在のソースを表示',
   'turnOutputs.previewSavedSnapshot': '保存したプレビューを表示',
+  'turnOutputs.largeSourcePrompt':
+    'ファイルが大きいため、完全なプレビューをレンダリングして表示してください。',
   'turnOutputs.sourceChanged': '公開後にソースが変更されました',
   'turnOutputs.sourceMissing': 'ソースファイルがありません',
   'turnOutputs.sourceUnavailable': 'ソースファイルを利用できません',

@@ -2844,6 +2844,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.sourceCurrent': '目前工作區檔案',
   'turnOutputs.previewCurrentSource': '檢視目前原始檔案',
   'turnOutputs.previewSavedSnapshot': '檢視已儲存的預覽',
+  'turnOutputs.largeSourcePrompt': '檔案過大，請完整排版預覽後檢視。',
   'turnOutputs.sourceChanged': '原始檔案發佈後已修改',
   'turnOutputs.sourceMissing': '原始檔案已不存在',
   'turnOutputs.sourceUnavailable': '原始檔案無法使用',

@@ -446,7 +446,9 @@ export function SavedWebPreview({
       </div>
       {sourceViewOpen && !showingCurrentSource ? (
         <div className="flex min-h-0 flex-1 flex-col items-start gap-2 rounded-lg border border-border p-3 text-sm">
-          <p className="text-muted-foreground">{t('artifact.longDocument')}</p>
+          <p className="text-muted-foreground">
+            {t('turnOutputs.largeSourcePrompt')}
+          </p>
           <Button
             variant="outline"
             size="sm"

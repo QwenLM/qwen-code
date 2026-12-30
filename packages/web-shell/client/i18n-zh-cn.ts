@@ -3011,6 +3011,7 @@ export const ZH: Messages = {
   'turnOutputs.sourceCurrent': '当前工作区文件',
   'turnOutputs.previewCurrentSource': '查看当前源文件',
   'turnOutputs.previewSavedSnapshot': '查看保存的预览',
+  'turnOutputs.largeSourcePrompt': '文件过大，请渲染完整预览后查看。',
   'turnOutputs.sourceChanged': '源文件发布后已修改',
   'turnOutputs.sourceMissing': '源文件已不存在',
   'turnOutputs.sourceUnavailable': '源文件不可用',

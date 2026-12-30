@@ -3123,6 +3123,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.sourceCurrent': 'Current workspace file',
   'turnOutputs.previewCurrentSource': 'View current source',
   'turnOutputs.previewSavedSnapshot': 'View saved preview',
+  'turnOutputs.largeSourcePrompt':
+    'This file is large. Render the full preview to view it.',
   'turnOutputs.sourceChanged': 'Source modified since published',
   'turnOutputs.sourceMissing': 'Source file missing',
   'turnOutputs.sourceUnavailable': 'Source file unavailable',

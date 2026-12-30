@@ -695,7 +695,7 @@ describe('SavedWebPreview', () => {
     act(() => preview?.click());
     await waitForCheck(() =>
       expect(container.textContent).toContain(
-        'File is large. Source is shown by default.',
+        'This file is large. Render the full preview to view it.',
       ),
     );
     expect(container.querySelector('iframe')).toBeNull();

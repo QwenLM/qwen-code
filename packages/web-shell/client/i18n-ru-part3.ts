@@ -869,6 +869,8 @@ export const RU_PART3: Record<
   'turnOutputs.sourceCurrent': 'Текущий файл рабочей области',
   'turnOutputs.previewCurrentSource': 'Просмотреть текущий исходный файл',
   'turnOutputs.previewSavedSnapshot': 'Просмотреть сохранённый предпросмотр',
+  'turnOutputs.largeSourcePrompt':
+    'Файл большой. Выполните полный предпросмотр, чтобы просмотреть его.',
   'turnOutputs.sourceChanged': 'Исходный файл изменён после публикации',
   'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
   'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',
