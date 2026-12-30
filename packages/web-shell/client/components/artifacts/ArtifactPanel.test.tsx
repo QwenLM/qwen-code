@@ -3844,11 +3844,9 @@ describe('ArtifactPanel add menu', () => {
     const existing = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((button) => button.textContent === 'Investigate flaky tests');
-    const create = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((button) => button.textContent === 'New');
+    const create = document.body.querySelector('[role="menuitem"]');
     expect(existing).not.toBeUndefined();
-    expect(create).not.toBeUndefined();
+    expect(create?.textContent).toBe('NewCtrl+Alt+N');
 
     act(() => existing?.click());
     expect(onOpenSideTask).toHaveBeenCalledWith({
@@ -3862,9 +3860,8 @@ describe('ArtifactPanel add menu', () => {
         new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
       );
     });
-    const reopenedCreate = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((button) => button.textContent === 'New');
+    const reopenedCreate =
+      document.body.querySelector<HTMLElement>('[role="menuitem"]');
     act(() => reopenedCreate?.click());
     expect(onCreateSideTask).toHaveBeenCalledOnce();
   });

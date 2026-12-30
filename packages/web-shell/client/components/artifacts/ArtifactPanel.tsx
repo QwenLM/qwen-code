@@ -104,6 +104,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -1032,6 +1033,9 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
+  const sideTaskShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
+    ? '⌥⌘N'
+    : 'Ctrl+Alt+N';
   const showSideTaskMenuItems =
     items.includes('sideTask') &&
     sideTaskAvailable &&
@@ -1217,6 +1221,7 @@ export function ArtifactPanel({
               />
             ),
             label: t('sideTask.create'),
+            shortcut: sideTaskShortcut,
             disabled: sideTasksLoading || overloadPaused,
             onSelect: onCreateSideTask,
           },
@@ -1304,6 +1309,7 @@ export function ArtifactPanel({
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
+                shortcut: sideTaskShortcut,
                 disabled: sideTasksLoading || overloadPaused,
                 busy: sideTasksLoading,
                 onSelect: onCreateSideTask,
@@ -1345,10 +1351,31 @@ export function ArtifactPanel({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent
                       align="end"
-                      className="w-80"
+                      className="w-80 scroll-pt-11"
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
+                      <div className="sticky -top-1 z-10 bg-popover py-1 border-b">
+                        <DropdownMenuItem
+                          disabled={sideTasksLoading || overloadPaused}
+                          onSelect={onCreateSideTask}
+                        >
+                          <CirclePlusIcon
+                            className={styles.sideTaskNewIcon}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
+                          <span className={styles.sideTaskListTitle}>
+                            {t('sideTask.new')}
+                          </span>
+                          <DropdownMenuShortcut
+                            aria-hidden="true"
+                            className="tracking-normal"
+                          >
+                            {sideTaskShortcut}
+                          </DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                      </div>
                       {sideTasks.map((sideTask) => {
                         const content = (
                           <>
@@ -1431,20 +1458,6 @@ export function ArtifactPanel({
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
                       />
-                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                      <DropdownMenuItem
-                        disabled={sideTasksLoading || overloadPaused}
-                        onSelect={onCreateSideTask}
-                      >
-                        <CirclePlusIcon
-                          className={styles.sideTaskNewIcon}
-                          strokeWidth={1.6}
-                          aria-hidden="true"
-                        />
-                        <span className={styles.sideTaskListTitle}>
-                          {t('sideTask.new')}
-                        </span>
-                      </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ),

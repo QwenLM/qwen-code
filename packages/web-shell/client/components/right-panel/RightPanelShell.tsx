@@ -19,6 +19,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { Skeleton } from '../ui/skeleton';
@@ -54,6 +55,7 @@ export interface RightPanelMenuItem {
   key: string;
   icon?: ReactNode;
   label: string;
+  shortcut?: string;
   disabled?: boolean;
   onSelect?: () => void;
 }
@@ -70,6 +72,7 @@ export interface RightPanelEmptyAction {
   icon?: ReactNode;
   title?: string;
   hint?: string;
+  shortcut?: string;
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
@@ -327,6 +330,14 @@ export function RightPanelShell({
                       <span className={styles.sideTaskListTitle}>
                         {entry.label}
                       </span>
+                      {entry.shortcut && (
+                        <DropdownMenuShortcut
+                          aria-hidden="true"
+                          className="tracking-normal"
+                        >
+                          {entry.shortcut}
+                        </DropdownMenuShortcut>
+                      )}
                     </DropdownMenuItem>
                   ),
                 )}
@@ -422,6 +433,14 @@ export function RightPanelShell({
                     <span className={styles.emptyActionHint}>
                       {action.hint}
                     </span>
+                    {action.shortcut && (
+                      <kbd
+                        aria-hidden="true"
+                        className="shrink-0 text-xs text-muted-foreground"
+                      >
+                        {action.shortcut}
+                      </kbd>
+                    )}
                     <ChevronRightIcon
                       className={styles.emptyActionChevron}
                       strokeWidth={action.chevronStrokeWidth ?? 1.6}

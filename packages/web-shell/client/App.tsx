@@ -936,6 +936,7 @@ import {
   isEditableTarget,
   isFocusUnclaimed,
 } from './utils/dom';
+import { matchViewShortcut } from './view-shortcuts';
 import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
@@ -25803,31 +25804,32 @@ export function App({
   const splitViewHotkeyAvailable =
     canOpenSplitView && sidebarFooterItems.includes('splitView');
 
+  const sideTaskHotkeyAvailable =
+    sideTasksAvailable &&
+    connected &&
+    !sessionWriteBlocked &&
+    !connection.catchingUp &&
+    rightPanelHeaderItemVisible &&
+    rightPanelItems.includes('sideTask') &&
+    !interactionBlocked &&
+    !approvalOverlayActive &&
+    !overloadPaused &&
+    // The catalog only starts loading once the panel opens.
+    !(artifactPanelOpen && sideTasksLoading);
+
   useEffect(() => {
-    // View navigation hotkeys (#13175): Cmd/Ctrl+Shift+O presses the Session
-    // Overview button, Cmd/Ctrl+\ the Split View button. Match the physical
-    // key (e.code) rather than the produced character so the chords work on
-    // non-QWERTY layouts; ISO keyboards report the key that types "\" as
-    // IntlBackslash. Capture phase, so the chords also work while the
-    // composer has focus.
     const onViewShortcut = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing) return;
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const shortcut = matchViewShortcut(e, chatPaneRef.current);
       let open: (() => void) | undefined;
-      if (e.shiftKey && e.code === 'KeyO') {
-        if (sessionsOverviewHotkeyAvailable) {
-          open = openSessionsOverviewFromSidebar;
-        }
-      } else if (
-        !e.shiftKey &&
-        (e.code === 'Backslash' || e.code === 'IntlBackslash')
-      ) {
-        if (splitViewHotkeyAvailable) {
-          open =
-            mainViewRef.current === 'split' && activePanelRef.current === null
-              ? handleSplitExit
-              : openSplitViewFromSidebar;
-        }
+      if (shortcut === 'sideTask' && sideTaskHotkeyAvailable) {
+        open = createEmptySideTask;
+      } else if (shortcut === 'overview' && sessionsOverviewHotkeyAvailable) {
+        open = openSessionsOverviewFromSidebar;
+      } else if (shortcut === 'split' && splitViewHotkeyAvailable) {
+        open =
+          mainViewRef.current === 'split' && activePanelRef.current === null
+            ? handleSplitExit
+            : openSplitViewFromSidebar;
       }
       if (!open) return;
       // Covering surfaces keep the keyboard: a shell modal or a host
@@ -25836,19 +25838,6 @@ export function App({
       // and the web terminal.
       if (modalDialogOpen || artifactPanelFullscreen) return;
       if (isWebTerminalTarget(e)) return;
-      // Other editable targets — Session Overview search, session rename,
-      // settings inputs, the Live shortcut recorder — must not have the view
-      // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer stays exempt: the chords
-      // produce no text there (issue #13175). Shadow-DOM portal hosts
-      // retarget the event to the host element, so resolve the real target.
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-web-shell-composer-editor]')
-      ) {
-        return;
-      }
       if (hasOpenModalSurface(portalRoot)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -25864,6 +25853,8 @@ export function App({
     openSplitViewFromSidebar,
     portalRoot,
     sessionsOverviewHotkeyAvailable,
+    sideTaskHotkeyAvailable,
+    createEmptySideTask,
     splitViewHotkeyAvailable,
   ]);
 
