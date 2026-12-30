@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { expect } from 'vitest';
+import { META_KEYS } from '../../src/child/meta-keys.js';
 import {
   CHILD_NOTIFICATIONS,
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
@@ -14,6 +17,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
 } from '../../src/child/methods.js';
 import { conformance } from '../conformance.js';
+import { ALLOW_ONCE } from '../daemon.js';
 import { refuse, reply } from '../fake-model.js';
 
 type Params = Record<string, unknown>;
@@ -324,5 +328,119 @@ conformance.childToDaemonNotification(
       statusCode: 400,
       failureReason: TEXT,
     });
+  },
+);
+
+conformance.childToDaemonNotification(
+  CHILD_NOTIFICATIONS.permissionCancelled,
+  async ({ daemon, child, model, act, take }) => {
+    const sessionId = await daemon.newSession();
+    // An agent may be free to change files.
+    const step = act('runInBackground', { command: 'touch never.txt' });
+    // Some children give an id only to what an agent of theirs asks.
+    const steps = child.toolCalls.startAgent
+      ? act('startAgent', {
+          description: 'Runs a command',
+          prompt: `Run it ${model.script(step, reply('Done'))}`,
+          background: false,
+        })
+      : step;
+    let decide!: (response: RequestPermissionResponse) => void;
+    const decision = new Promise<RequestPermissionResponse>((resolve) => {
+      decide = resolve;
+    });
+    let turn!: Promise<unknown>;
+    const childRequestId = await new Promise<unknown>((resolve, reject) => {
+      daemon.onPermission((request) => {
+        const id = request._meta?.[META_KEYS.childPermissionRequestId];
+        // The child cannot take back a request without an id.
+        if (id === undefined) return ALLOW_ONCE(request);
+        resolve(id);
+        return decision;
+      });
+      turn = take(sessionId, steps);
+      turn.then(() => reject(new Error('no request with an id')), reject);
+    });
+
+    await daemon.cancel(sessionId);
+
+    expect(childRequestId).toEqual(TEXT);
+    expect(
+      await daemon.nextNotification(
+        CHILD_NOTIFICATIONS.permissionCancelled,
+        of(sessionId),
+      ),
+    ).toEqual({ sessionId, childRequestId });
+    // The turn has ended without the user's decision.
+    await turn;
+    decide({ outcome: { outcome: 'cancelled' } });
+  },
+);
+
+conformance.childToDaemonRequest(
+  SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
+  async ({ daemon, home, act, take }) => {
+    const { resolveSessionAccess } = SERVE_CONTROL_EXT_METHODS;
+    const sessionId = await daemon.newSession();
+    // In this mode the old child asks. Another child may not have it.
+    await daemon.setMode(sessionId, 'auto').catch(() => {});
+    // Auto checks session access for reads under the sandbox's .ssh directory.
+    const sshDir = path.join(home, '.ssh');
+    const dirs = {
+      alone: path.join(sshDir, 'alone'),
+      folder: path.join(sshDir, 'folder'),
+      other: path.join(sshDir, 'other'),
+      inOther: path.join(sshDir, 'other', 'packages'),
+    };
+    for (const dir of Object.values(dirs)) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'file.txt'), 'PONG');
+    }
+    /** What the user can allow for good when the model reads this directory. */
+    const read = async (dir: string, answer: Params) => {
+      const offers: string[] = [];
+      const asked: Params[] = [];
+      daemon.answer(resolveSessionAccess, (params) => {
+        asked.push(params);
+        return answer;
+      });
+      daemon.onPermission(({ options }) => {
+        const lasting = options.filter(({ kind }) => kind === 'allow_always');
+        offers.push(...lasting.map(({ name }) => name));
+        const chosen =
+          lasting.find(({ name }) => name.includes(home)) ??
+          options.find(({ kind }) => kind === 'allow_once');
+        return { outcome: { outcome: 'selected', optionId: chosen!.optionId } };
+      });
+      const file = path.join(dir, 'file.txt');
+      const { told } = await take(sessionId, act('readFile', { path: file }));
+      await daemon.nextRequest(resolveSessionAccess);
+      // The child may ask again before it takes the user's decision.
+      for (const params of asked) {
+        expect(params).toEqual({ callerSessionId: sessionId, directory: dir });
+      }
+      expect(told).toContain('PONG');
+      return offers.filter((name) => name.includes(home));
+    };
+
+    // Nothing to offer, so the user can only allow the one call.
+    expect(await read(dirs.alone, {})).toEqual([]);
+
+    // The directory, which the user allows. Then the child does not ask.
+    const folder = { root: dirs.folder };
+    expect(await read(dirs.folder, folder)).toEqual([
+      expect.stringContaining(dirs.folder),
+    ]);
+    expect(await read(dirs.folder, folder)).toEqual([]);
+
+    // A workspace that has it, until the daemon opens that one again.
+    const workspace = { root: dirs.other, generation: 'first' };
+    expect(await read(dirs.inOther, workspace)).toEqual([
+      expect.stringContaining(dirs.other),
+    ]);
+    expect(await read(dirs.other, workspace)).toEqual([]);
+    expect(
+      await read(dirs.inOther, { ...workspace, generation: 'second' }),
+    ).toEqual([expect.stringContaining(dirs.other)]);
   },
 );

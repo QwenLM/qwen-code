@@ -565,6 +565,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: root,
+      diskFreeBytes: expect.any(Number),
       directories: [{ name: 'inside', canonicalPath: inside }],
       truncated: false,
     });
@@ -655,6 +656,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: workspace,
+      diskFreeBytes: expect.any(Number),
     });
 
     const register = await wsPost(

@@ -2,8 +2,9 @@
 
 [English](2026-12-30-managed-schema-large-text-audit.md) | [简体中文](2026-12-30-managed-schema-large-text-audit.zh-CN.md)
 
-Status: Proposed; Batch 1 (`V18`) and Batch 2 (`V19`) implemented. Date:
-2026-12-30. Issue: [#23252](https://github.com/QwenLM/qwen-code/issues/23252).
+Status: Proposed; Batch 1 (`V18`), Batch 2 (`V19`), and Batch 3 (`V20`)
+implemented. Date: 2026-12-30. Issue:
+[#23252](https://github.com/QwenLM/qwen-code/issues/23252).
 
 ## Problem and Current State
 
@@ -70,17 +71,23 @@ Three technical gaps blocked narrowing before this change:
   `MODIFY COLUMN` compatibility for generated-column-referenced columns
   `ma_session_journal_tx.operation` and
   `ma_runtime_binding.provision_seed_ciphertext`).
+- Ship Batch 3 as incremental migration
+  `V20__narrow_bounded_mediumtext_columns.sql` narrowing 10 proven bounded
+  Group B, C, and E columns across 6 tables from `LONGTEXT` to `MEDIUMTEXT`
+  (`16,777,215` bytes max, all with existing encoded UTF-8 upper bounds
+  `<= 8 MiB` and zero application-contract changes).
 - Document operator preflight SQL, older-binary behavior, rollout order, and
   rollback procedure.
 
 ### Out of Scope
 
-- Narrowing the remaining 34 columns (Groups B, C, D, and E) in Batches 1–2.
-  Approved Group B/C/E changes will ship in later incremental migrations after
-  live-data `OCTET_LENGTH` verification and any required validator hardening.
+- Narrowing the remaining 24 columns (16 columns requiring validator/config
+  hardening in Batch 4+ and 8 columns retaining `LONGTEXT`) in Batches 1–3.
+  Approved Batch 4+ changes will ship after adding explicit application/config
+  caps and live-data `OCTET_LENGTH` verification.
 - Tightening existing 65,536-byte application contracts (such as
-  `ProjectedMessageParts` or `RuntimeResourceHandle`) in Batches 1–2.
-- Editing `V1__managed_schema.sql` or any shipped `V2`–`V18` migration in
+  `ProjectedMessageParts` or `RuntimeResourceHandle`) in Batches 1–3.
+- Editing `V1__managed_schema.sql` or any shipped `V2`–`V19` migration in
   place.
 - Marking any type-narrowing migration with the additive `compat_` prefix.
 
@@ -195,6 +202,39 @@ Like `V18`, `V19` is intentionally **not** named `V19__compat_*`, and reuses
 the generic `ManagedSchema.validateNarrowingPreflight` guard automatically
 across all 13 tables present in the applied prefix.
 
+### 3b. Batch 3 Migration (`V20`)
+
+`V20__narrow_bounded_mediumtext_columns.sql` narrows 10 proven bounded Group B,
+C, and E columns across 6 tables from `LONGTEXT` to `MEDIUMTEXT` (`16,777,215`
+bytes max) using 10 standalone `ALTER TABLE ... MODIFY COLUMN ... MEDIUMTEXT
+[NULL|NOT NULL] COMMENT ...` statements preserving every column's existing
+nullability, comment, and check constraints, with zero application-validator
+or contract changes:
+
+- `ma_session.external_package_child_proof_json` (`NULL`, `<= 35,538 B`
+  production writer / `<= 65,536 B` V2 CHECK preserved untouched)
+- `ma_message.parts_json` (`NOT NULL`, `<= 65,536 B` exact inclusive inline
+  contract before `ma_resource` offload)
+- `ma_message.attributes_json` (`NOT NULL`, `<= 8,388,629 B` / ~8.00 MiB via
+  `MAX_ATTACHMENT_INPUT_BYTES = 8 MiB`; all other shapes `<= ~1 MiB`)
+- `ma_public_event.text` (`NULL`, `<= 65,536 B` exact `16,384` code points × 4
+  UTF-8 bytes)
+- `ma_runtime_binding.resource_handle_json` (`NULL`, `<= 65,536 B` exact
+  inclusive `RuntimeResourceHandle.MAXIMUM_BYTES`)
+- `ma_runtime_binding.loss_evidence_json` (`NULL`, `<= ~156,000 B` worst case)
+- `ma_runtime_binding.stop_evidence_json` (`NULL`, `<= ~156,000 B` worst case)
+- `ma_runtime_binding.drain_receipt_json` (`NULL`, `<= ~138,200 B` worst case)
+- `ma_side_query.answer_text` (`NULL`, `<= 1,048,576 B` exact 1 MiB UTF-8 cap)
+- `ma_operation_work.payload_json` (`NOT NULL`, `<= ~1.6 MiB` worst case
+  double-JSON-encoded 256 KiB work rows)
+
+Like `V18` and `V19`, `V20` is intentionally **not** named `V20__compat_*`, and
+exercises the `LONGTEXT -> MEDIUMTEXT` (`16,777,215`-byte) path of
+`ManagedSchema.validateNarrowingPreflight` across all 6 tables present in the
+applied prefix. Columns that require config or validator hardening first (or
+that target `TEXT` after hardening so their tables are not altered twice) are
+deferred to Batch 4+.
+
 ### 4. Aggregate-Only Operator Preflight Queries
 
 Operators must run read-only aggregate queries before applying any narrowing
@@ -273,6 +313,37 @@ SELECT COALESCE(MAX(OCTET_LENGTH(provider_receipt_json)), 0) AS max_receipt_byte
 FROM ma_delivery;
 ```
 
+**Batch 3 (`V20`, target `MEDIUMTEXT` limit `16,777,215` bytes across 6 tables):**
+
+```sql
+SELECT COALESCE(MAX(OCTET_LENGTH(external_package_child_proof_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(external_package_child_proof_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_session;
+SELECT COALESCE(MAX(OCTET_LENGTH(parts_json)), 0) AS max_parts_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(parts_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_parts_rows,
+       COALESCE(MAX(OCTET_LENGTH(attributes_json)), 0) AS max_attributes_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(attributes_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_attributes_rows
+FROM ma_message;
+SELECT COALESCE(MAX(OCTET_LENGTH(text)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(text) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_public_event;
+SELECT COALESCE(MAX(OCTET_LENGTH(resource_handle_json)), 0) AS max_handle_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(resource_handle_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_handle_rows,
+       COALESCE(MAX(OCTET_LENGTH(loss_evidence_json)), 0) AS max_loss_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(loss_evidence_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_loss_rows,
+       COALESCE(MAX(OCTET_LENGTH(stop_evidence_json)), 0) AS max_stop_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(stop_evidence_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_stop_rows,
+       COALESCE(MAX(OCTET_LENGTH(drain_receipt_json)), 0) AS max_drain_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(drain_receipt_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_drain_rows
+FROM ma_runtime_binding;
+SELECT COALESCE(MAX(OCTET_LENGTH(answer_text)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(answer_text) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_side_query;
+SELECT COALESCE(MAX(OCTET_LENGTH(payload_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(payload_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_operation_work;
+```
+
 **Reusable template for later batches (`65535` for `TEXT`, `16777215` for
 `MEDIUMTEXT`):**
 
@@ -297,14 +368,14 @@ non-zero.
 
 #### Summary by Audited Recommendation
 
-| Group     | Columns | Audited Recommendation Breakdown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A         |      22 | All **22 → `TEXT`** (4 in Batch 1 `V18`; 18 in Batch 2 `V19`, with MySQL 8.4 and H2 generated-column compatibility verified).                                                                                                                                                                                                                                                                                                                                                                                         |
-| B         |       6 | **1 → `TEXT` or `MEDIUMTEXT`** (`external_package_child_proof_json`, writer `<= 35,538 B` vs V2 `65,536 B` CHECK); **5 → `MEDIUMTEXT`** (3 hit inclusive `65,536 B`; 2 depend on unbounded `client-files.max-payload-bytes`). `ma_message.parts_json` could target `TEXT` if offload threshold changes from `> 65536` to `> 65535`.                                                                                                                                                                                   |
-| C         |      14 | **10 → `MEDIUMTEXT`** (proven `> 65,535 B` and `<= 16 MiB`, with noted SPI/hardening caveats); **4 → retain `LONGTEXT`** (`ma_turn.input_json`, `ma_user_message.input_json`, `ma_public_event.data_json`, `ma_agent_definition.definition_json` can exceed `16,777,215 B` under current validators).                                                                                                                                                                                                                 |
-| D         |       2 | **2 → retain `LONGTEXT`** (aggregate history/queue snapshots provably exceed `16 MiB`).                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| E         |      12 | **2 → `TEXT`** (`ma_session_worktree.{plan_json, identity_json}`); **3 → `TEXT` with validator hardening (or `MEDIUMTEXT` as-is)** (`ma_operation.lifecycle_effects_receipt_json`, `ma_side_query.usage_json`, `ma_storage.registration_json`); **5 → `MEDIUMTEXT`** (`ma_event_stream.output_ranges_json`, `ma_message.attributes_json`, `ma_operation_work.payload_json`, `ma_runtime_stage.entry_json`, `ma_session_record.options_json`); **2 → retain `LONGTEXT`** (`ma_operation.{request_json, result_json}`). |
-| **Total** |  **56** | **22 narrowed in `V18`–`V19`** (all Group A complete); **3–6 future `TEXT` candidates**; **20–23 future `MEDIUMTEXT` candidates**; **8 retain `LONGTEXT`**.                                                                                                                                                                                                                                                                                                                                                           |
+| Group     | Columns | Audited Recommendation Breakdown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------- | ------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A         |      22 | All **22 → `TEXT`** (4 in Batch 1 `V18`; 18 in Batch 2 `V19`, with MySQL 8.4 and H2 generated-column compatibility verified).                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| B         |       6 | **4 → `MEDIUMTEXT` in Batch 3 `V20`** (`ma_message.parts_json`, `ma_public_event.text`, `ma_runtime_binding.resource_handle_json`, `ma_session.external_package_child_proof_json`, preserving existing `65,536 B` contracts and V2 CHECK); **2 → `MEDIUMTEXT` in Batch 4+** (`ma_client_files_request.{payload_json, response_json}`, awaiting boot-time ceiling on `client-files.max-payload-bytes`).                                                                                                                                                                                |
+| C         |      14 | **4 → `MEDIUMTEXT` in Batch 3 `V20`** (`ma_runtime_binding.{loss_evidence_json, stop_evidence_json, drain_receipt_json}`, `ma_side_query.answer_text`); **6 → `MEDIUMTEXT` in Batch 4+** after noted SPI/validator hardening; **4 → retain `LONGTEXT`** (`ma_turn.input_json`, `ma_user_message.input_json`, `ma_public_event.data_json`, `ma_agent_definition.definition_json` can exceed `16,777,215 B` under current validators).                                                                                                                                                  |
+| D         |       2 | **2 → retain `LONGTEXT`** (aggregate history/queue snapshots provably exceed `16 MiB`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| E         |      12 | **2 → `MEDIUMTEXT` in Batch 3 `V20`** (`ma_message.attributes_json`, `ma_operation_work.payload_json`); **2 → `TEXT` in Batch 4+** (`ma_session_worktree.{plan_json, identity_json}`); **3 → `TEXT` with validator hardening (or `MEDIUMTEXT` as-is)** (`ma_operation.lifecycle_effects_receipt_json`, `ma_side_query.usage_json`, `ma_storage.registration_json`); **3 → `MEDIUMTEXT` in Batch 4+** (`ma_event_stream.output_ranges_json`, `ma_runtime_stage.entry_json`, `ma_session_record.options_json`); **2 → retain `LONGTEXT`** (`ma_operation.{request_json, result_json}`). |
+| **Total** |  **56** | **32 narrowed in `V18`–`V20`** (22 Group A `TEXT` + 10 proven `MEDIUMTEXT`); **2–5 future `TEXT` candidates**; **11–14 future `MEDIUMTEXT` candidates** (awaiting Batch 4+ hardening); **8 retain `LONGTEXT`**.                                                                                                                                                                                                                                                                                                                                                                       |
 
 #### Group A — 22 Columns (`TEXT` Candidates)
 
@@ -335,14 +406,14 @@ non-zero.
 
 #### Group B — 6 Columns (64 KiB Inclusive / Configurable Boundaries)
 
-| #   | Table.Column                                   | Production Writers                                                              | Encoded UTF-8 Bound / Uncertainty                                                                                                                                                                             | Chosen Type & Rationale                                                                                                                                                                   |
-| --- | ---------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 23  | `ma_client_files_request.payload_json`         | `ClientFilesRelayStore.enqueue`                                                 | **61,440 B** default, but `qwen.managed-agent.client-files.max-payload-bytes` validates only `>= 1` (`ManagedAgentProperties.java:393-395`) with no upper cap.                                                | `MEDIUMTEXT` (add boot-time ceiling `<= 16,777,215`, or `<= 65,535` if targeting `TEXT`).                                                                                                 |
-| 24  | `ma_client_files_request.response_json`        | `ClientFilesRelayStore.answer`                                                  | Same as #23 (`61,440 B` default, unguarded upper config limit).                                                                                                                                               | `MEDIUMTEXT` (same as #23).                                                                                                                                                               |
-| 25  | `ma_message.parts_json`                        | `ProjectedMessageParts.writeItem`, `AgentMessageProjection.upsertItem` (`'[]'`) | **65,536 B exact (inclusive)** — offload to `ma_resource` triggers only at `bytes.length > 64 * 1024` (`ProjectedMessageParts.java:90`, `ProjectedMessageBatchPreparation.java:438`), **1 byte over `TEXT`**. | `MEDIUMTEXT` as-is; or `TEXT` only after changing both offload checks to `> 65535` (preserving valid 65,536 B bodies via `ma_resource`) and verifying zero existing 65,536 B inline rows. |
-| 26  | `ma_public_event.text`                         | `JdbcManagedTaskEventStore.appendOutput`                                        | **65,536 B exact** (`MAX_OUTPUT_CHARS = 16,384` code points × 4 UTF-8 bytes/char = 65,536 B, **1 byte over `TEXT`**).                                                                                         | `MEDIUMTEXT` to preserve accepted 16,384-code-point astral text (or `TEXT` only if UTF-8 byte cap `<= 65535` is added).                                                                   |
-| 27  | `ma_runtime_binding.resource_handle_json`      | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                   | **65,536 B exact (inclusive)** (`RuntimeResourceHandle.MAXIMUM_BYTES = 64 * 1024`, **1 byte over `TEXT`**).                                                                                                   | `MEDIUMTEXT` to preserve accepted 65,536-byte handles without breaking contract.                                                                                                          |
-| 28  | `ma_session.external_package_child_proof_json` | `ChildSessionAdmissions.admitChild`                                             | **35,538 B** exact production max (`WorkspaceAttachmentAuthorizer.PackageChildProof.toJson` with `<= 256` MCP server names), but V2 `CHECK` permits `<= 65536`.                                               | `TEXT` if tightening/aligning with V2 `CHECK`, or `MEDIUMTEXT` to keep synthetic 65,536-byte rows valid without touching the V2 check constraint.                                         |
+| #   | Table.Column                                   | Production Writers                                                              | Encoded UTF-8 Bound / Uncertainty                                                                                                                                                                             | Chosen Type & Rationale                                                                                                                              |
+| --- | ---------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 23  | `ma_client_files_request.payload_json`         | `ClientFilesRelayStore.enqueue`                                                 | **61,440 B** default, but `qwen.managed-agent.client-files.max-payload-bytes` validates only `>= 1` (`ManagedAgentProperties.java:393-395`) with no upper cap.                                                | `MEDIUMTEXT` (add boot-time ceiling `<= 16,777,215`, or `<= 65,535` if targeting `TEXT`).                                                            |
+| 24  | `ma_client_files_request.response_json`        | `ClientFilesRelayStore.answer`                                                  | Same as #23 (`61,440 B` default, unguarded upper config limit).                                                                                                                                               | `MEDIUMTEXT` (same as #23).                                                                                                                          |
+| 25  | `ma_message.parts_json`                        | `ProjectedMessageParts.writeItem`, `AgentMessageProjection.upsertItem` (`'[]'`) | **65,536 B exact (inclusive)** — offload to `ma_resource` triggers only at `bytes.length > 64 * 1024` (`ProjectedMessageParts.java:90`, `ProjectedMessageBatchPreparation.java:438`), **1 byte over `TEXT`**. | `MEDIUMTEXT` (**Batch 3 / V20**; preserves existing 65,536 B inline contract, and can still narrow to `TEXT` later if offload changes to `> 65535`). |
+| 26  | `ma_public_event.text`                         | `JdbcManagedTaskEventStore.appendOutput`                                        | **65,536 B exact** (`MAX_OUTPUT_CHARS = 16,384` code points × 4 UTF-8 bytes/char = 65,536 B, **1 byte over `TEXT`**).                                                                                         | `MEDIUMTEXT` (**Batch 3 / V20**; preserves accepted 16,384-code-point astral text).                                                                  |
+| 27  | `ma_runtime_binding.resource_handle_json`      | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                   | **65,536 B exact (inclusive)** (`RuntimeResourceHandle.MAXIMUM_BYTES = 64 * 1024`, **1 byte over `TEXT`**).                                                                                                   | `MEDIUMTEXT` (**Batch 3 / V20**; preserves accepted 65,536-byte handles without breaking contract).                                                  |
+| 28  | `ma_session.external_package_child_proof_json` | `ChildSessionAdmissions.admitChild`                                             | **35,538 B** exact production max (`WorkspaceAttachmentAuthorizer.PackageChildProof.toJson` with `<= 256` MCP server names), but V2 `CHECK` permits `<= 65536`.                                               | `MEDIUMTEXT` (**Batch 3 / V20**; preserves V2 `<= 65536` check constraint untouched).                                                                |
 
 #### Group C — 14 Columns (Above `TEXT`)
 
@@ -353,10 +424,10 @@ non-zero.
 | 31  | `ma_extension_package.permission_declarations_json` | `JdbcExtensionPackageRepository.preparePublish`                                                                                                                                                                                                                                                      | **<= 8 MiB** push / **<= ~16 MiB** pull (subset of descriptor capped by `HostedHarnessClient` 8 MiB push or `ma_harness_request.reply_body MEDIUMBLOB` 16,777,215 B).                                                                                  | `MEDIUMTEXT` (fits within upstream 16 MiB `MEDIUMBLOB` bound).                                              |
 | 32  | `ma_public_event.data_json`                         | `AgentEventJournal.appendEvents`, `appendPublicEventsIfAbsent`, `appendEvent`, `TurnDeltaReconciliation`                                                                                                                                                                                             | **Unbounded** — embeds full `ma_turn.input_json` in `turn.accepted` (`>= 24 MB` for pure text) plus unbounded reconciled assistant text deltas.                                                                                                        | **Retain `LONGTEXT`** (provably exceeds `MEDIUMTEXT`).                                                      |
 | 33  | `ma_request_receipt.result_json`                    | 10 writers across namespaces (`JdbcManagedSessionSkills`, `JdbcAutomationLedgerStore`, `JdbcDefinitionPreparationStore`, `ManagedMemoryStore`, `AgentSessionPolicies`, `JdbcShellEnvironmentStore`, `WorkspaceCreationStore`, `ManagedReceipts`, `ManagedStatusQueryStore`, `ManagedSideQueryStore`) | **~2.11 MiB** across bounded in-repo namespaces (`SESSION_CREATE_ACTOR` 2 MiB skills + pins; `AUTOMATION` ~400 KiB). Uncertainty: SPI `SOURCE_DEFINITION_PREPARATION` (`AgentDefinition.metadata`) and custom `MemoryProvider` have no store-side cap. | `MEDIUMTEXT` (once SPI receipt cap `<= 16 MiB` is documented/enforced; otherwise keep `LONGTEXT`).          |
-| 34  | `ma_runtime_binding.loss_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~156,000 B** worst case (`RuntimeRecoveryEvidence.toJson` double-JSON-encodes the 64 KiB `resourceHandle.toJson()`).                                                                                                                                 | `MEDIUMTEXT`.                                                                                               |
-| 35  | `ma_runtime_binding.stop_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~156,000 B** worst case (same `RuntimeRecoveryEvidence.toJson` shape as #34).                                                                                                                                                                        | `MEDIUMTEXT`.                                                                                               |
-| 36  | `ma_runtime_binding.drain_receipt_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~138,200 B** worst case (`RuntimeDrainReceipt.toJson` double-JSON-encodes the 64 KiB `resourceHandle.toJson()`).                                                                                                                                     | `MEDIUMTEXT`.                                                                                               |
-| 37  | `ma_side_query.answer_text`                         | `ManagedSideQueryStore.snapshot`, `terminal`                                                                                                                                                                                                                                                         | **1,048,576 B exact (1 MiB)** enforced in UTF-8 bytes at `ManagedSideQueryStore.java:470`.                                                                                                                                                             | `MEDIUMTEXT`.                                                                                               |
+| 34  | `ma_runtime_binding.loss_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~156,000 B** worst case (`RuntimeRecoveryEvidence.toJson` double-JSON-encodes the 64 KiB `resourceHandle.toJson()`).                                                                                                                                 | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                           |
+| 35  | `ma_runtime_binding.stop_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~156,000 B** worst case (same `RuntimeRecoveryEvidence.toJson` shape as #34).                                                                                                                                                                        | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                           |
+| 36  | `ma_runtime_binding.drain_receipt_json`             | `JdbcRuntimeBindingRepository.insertBinding`, `updateBinding`                                                                                                                                                                                                                                        | **~138,200 B** worst case (`RuntimeDrainReceipt.toJson` double-JSON-encodes the 64 KiB `resourceHandle.toJson()`).                                                                                                                                     | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                           |
+| 37  | `ma_side_query.answer_text`                         | `ManagedSideQueryStore.snapshot`, `terminal`                                                                                                                                                                                                                                                         | **1,048,576 B exact (1 MiB)** enforced in UTF-8 bytes at `ManagedSideQueryStore.java:470`.                                                                                                                                                             | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                           |
 | 38  | `ma_turn.input_json`                                | `AgentSessionCommands.insertTurn`                                                                                                                                                                                                                                                                    | **>= 24 MB** (up to **~128 MB** via promoted `ma_user_message`): `ManagedUserMessagePolicy.input` skips the 8 MiB byte cap for pure-text inputs (`<= 4,000,000` code points).                                                                          | **Retain `LONGTEXT`** (provably exceeds `MEDIUMTEXT` unless pure-text byte cap is added).                   |
 | 39  | `ma_user_message.input_json`                        | `JdbcManagedUserMessageStore.command`                                                                                                                                                                                                                                                                | **~24 MB – ~128 MB** (same pure-text gap as #38, and `Command.input` lacks `@Size(max = 100)` block limit).                                                                                                                                            | **Retain `LONGTEXT`**.                                                                                      |
 | 40  | `ma_workspace.conflict_paths`                       | `JdbcChildWorkspaceStore.transition`                                                                                                                                                                                                                                                                 | **~410 KiB – 2.46 MiB** under POSIX `PATH_MAX = 4,096` (up to 100 paths); theoretical uncertainty: Git tree paths have no per-path cap in Java.                                                                                                        | `MEDIUMTEXT` (optionally cap per-path display length).                                                      |
@@ -375,14 +446,14 @@ non-zero.
 | #   | Table.Column                                  | Production Writers                                                                                                                                                                             | Encoded UTF-8 Bound / Uncertainty                                                                                                                                                                                           | Chosen Type & Rationale                                                                                |
 | --- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | 45  | `ma_event_stream.output_ranges_json`          | `JdbcManagedTaskEventStore.appendOutput`                                                                                                                                                       | **Unbounded key count** (`2 + 88 × N` B for `N` distinct `(captureId, streamId)` pairs; `BACKLOG_BOUND = 512` does not cap keys).                                                                                           | `MEDIUMTEXT` (or `TEXT` only after adding a key-count cap).                                            |
-| 46  | `ma_message.attributes_json`                  | `AgentMessageProjection.upsertItem`, `ProjectedMessageParts.writeItem` (`'{}'`)                                                                                                                | **8,388,629 B (~8.00 MiB)** via `inputAttachments` (capped at `MAX_ATTACHMENT_INPUT_BYTES = 8 MiB`); other shapes `<= ~1 MiB`.                                                                                              | `MEDIUMTEXT`.                                                                                          |
+| 46  | `ma_message.attributes_json`                  | `AgentMessageProjection.upsertItem`, `ProjectedMessageParts.writeItem` (`'{}'`)                                                                                                                | **8,388,629 B (~8.00 MiB)** via `inputAttachments` (capped at `MAX_ATTACHMENT_INPUT_BYTES = 8 MiB`); other shapes `<= ~1 MiB`.                                                                                              | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                      |
 | 47  | `ma_operation.lifecycle_effects_receipt_json` | `JdbcWorkspaceLifecycleStore.saveLocked`, `AgentLifecycleOperations.beginLifecycle`                                                                                                            | **~2.2 KiB** canonical shape; **1 MiB** unclosed-key HTTP ceiling (`HttpSupport.MAXIMUM_JSON_BYTES`).                                                                                                                       | `TEXT` after closing/capping keys in `verifyEffects`, or `MEDIUMTEXT` as-is.                           |
 | 48  | `ma_operation.request_json`                   | 17 active production classes across 30 `OperationKind`s (notably `WorkspaceIdentityReattestationStore`, `WorkspaceRecoveryStore`, `WorkspaceMigrationStore`, `JdbcPrWatchInjectionRepository`) | **Unbounded** (`WorkspaceIdentityReattestationStore` embeds unbounded worktrees + `1 MiB` Base64 files; recovery/migration allow `<= 16 MiB`; `PR_WATCH_INJECT` reaches ~65.9 KiB).                                         | **Retain `LONGTEXT`** until reattestation/recovery request sizes are capped well below 16 MiB.         |
 | 49  | `ma_operation.result_json`                    | 13 active production classes (notably `WorkspaceRecoveryStore.finish`, `JdbcSshWorkspaceStore.reserve`, `JdbcExternalOwnerRecoveryRepository.complete`)                                        | **Up to ~32 MiB+** (`WorkspaceRecoveryStore.finish` double-JSON-encodes an un-sized `result` from a `<= 16 MiB` worker message).                                                                                            | **Retain `LONGTEXT`** as-is (`MEDIUMTEXT` only after bounding `WorkspaceRecoveryStore.finish` result). |
-| 50  | `ma_operation_work.payload_json`              | `WorkspaceOperations.insertWork`, `updateWork`, `RuntimeAdmissionFences.reserveControl` (`'{}'`)                                                                                               | **~520 KiB – 1.6 MiB** worst case (`WorkspaceRecoveryStore.asset` and `sessionComplete` double-JSON-encode `<= 256 KiB` metadata/summary).                                                                                  | `MEDIUMTEXT`.                                                                                          |
+| 50  | `ma_operation_work.payload_json`              | `WorkspaceOperations.insertWork`, `updateWork`, `RuntimeAdmissionFences.reserveControl` (`'{}'`)                                                                                               | **~520 KiB – 1.6 MiB** worst case (`WorkspaceRecoveryStore.asset` and `sessionComplete` double-JSON-encode `<= 256 KiB` metadata/summary).                                                                                  | `MEDIUMTEXT` (**Batch 3 / V20**).                                                                      |
 | 51  | `ma_runtime_stage.entry_json`                 | `JdbcRuntimeStageStore.insertStageRow`                                                                                                                                                         | **<= ~16 MiB** (bounded by `HttpRuntimeTransport.pullObservationsV3` 16 MiB pull cap; raw `lines[]` has no per-entry byte cap and Fastjson2 `WriteNulls` re-encoding sits near the 16,777,215 B edge).                      | `MEDIUMTEXT` (add explicit `<= 15 MiB` guard in `stageBatch` before narrowing).                        |
 | 52  | `ma_session_record.options_json`              | `JdbcManagedActionStore.apply`, `SideQueryConversation.save`                                                                                                                                   | **~65,580 B** for `ACTION` (`MAX_INLINE_RESOURCE_BYTES = 65,536 B` + Jackson number formatting -> **exceeds `TEXT` 65,535 B**); ~5–35 KiB for `CONVERSATION` (`acceptedTurns` keys lack per-key length cap).                | `MEDIUMTEXT` (or `TEXT` only with explicit `<= 65,535 B` cap).                                         |
-| 53  | `ma_session_worktree.plan_json`               | `JdbcSessionWorktreeStore.admit`, `WorkspaceIdentityReattestationStore.complete`                                                                                                               | **~1–2 KiB** typical; **~41–50 KiB** extreme adversarial OS `PATH_MAX` paths (closed 21-field `Plan` record).                                                                                                               | `TEXT` (Batch 3 / future batch after adding explicit path-length check on `commonDirectory`).          |
+| 53  | `ma_session_worktree.plan_json`               | `JdbcSessionWorktreeStore.admit`, `WorkspaceIdentityReattestationStore.complete`                                                                                                               | **~1–2 KiB** typical; **~41–50 KiB** extreme adversarial OS `PATH_MAX` paths (closed 21-field `Plan` record).                                                                                                               | `TEXT` (Batch 4+ after adding explicit path-length check on `commonDirectory`).                        |
 | 54  | `ma_session_worktree.identity_json`           | `JdbcSessionWorktreeStore.complete`, `WorkspaceIdentityReattestationStore.complete`                                                                                                            | **~0.5–9 KiB** typical; **~25–50 KiB** adversarial; theoretical rogue-SSH unclosed `target` map up to ~65.5 KiB (`RECORD_LIMIT = 64 KiB`).                                                                                  | `TEXT` after closing `target` keys in `SshSessionWorktreeOperations.encodeIdentity`.                   |
 | 55  | `ma_side_query.usage_json`                    | `ManagedSideQueryStore.snapshot`, `terminal`                                                                                                                                                   | **~200 B – 2 KiB** typical; **uncapped** in Java (`snapshot` performs no size/shape validation on `result.usage()`).                                                                                                        | `TEXT` after adding `<= 8–16 KiB` cap in `ManagedSideQueryStore.snapshot`, or `MEDIUMTEXT` as-is.      |
 | 56  | `ma_storage.registration_json`                | `WorkspaceStorageGuard.prepareAlias`, `ExternalStorageRegistrationStore`, `JdbcSshWorkspaceStore.reserve`                                                                                      | `LOCAL <= 168 B`, `EXTERNAL <= 5.5 KiB`, `EPHEMERAL <= 2.6 KiB`, `SSH_LOCAL ~1.8–4 KiB` normal (**~128 KiB** theoretical worst case because `SshWorkspaceService.register` copies unclosed `identity` twice into `marker`). | `TEXT` after whitelisting SSH `identity` keys, or `MEDIUMTEXT` as-is.                                  |
@@ -391,19 +462,20 @@ non-zero.
 
 ### Older-Binary Behavior
 
-Because `V18__narrow_session_turn_bounded_text_columns.sql` and
-`V19__narrow_remaining_group_a_bounded_text_columns.sql` are **not** marked
-`compat_`, an older (`V17` or `V18`) binary facing a newer narrowed database
-(`V18` or `V19`) fails closed on all three startup/check paths:
+Because `V18__narrow_session_turn_bounded_text_columns.sql`,
+`V19__narrow_remaining_group_a_bounded_text_columns.sql`, and
+`V20__narrow_bounded_mediumtext_columns.sql` are **not** marked `compat_`, an
+older (`V17`, `V18`, or `V19`) binary facing a newer narrowed database (`V18`,
+`V19`, or `V20`) fails closed on all three startup/check paths:
 
 - **Server Flyway startup (`ManagedSchemaConfiguration`)**: refuses before
-  `flyway.migrate()` with `Database schema version 19 is newer than or
-unsupported by this server distribution (latest supported: 18)` (or `18` vs
-  `17` for `V17` binaries).
+  `flyway.migrate()` with `Database schema version 20 is newer than or
+unsupported by this server distribution (latest supported: 19)` (or the first
+  unsupported newer version `18`/`19` for `V17`/`V18` binaries).
 - **Broker / embedded startup (`ManagedSchema.initialize` / `validate`)**:
   refuses on future unmarked Flyway history; on a history-free MySQL catalog,
-  `ManagedSchemaCatalog` also rejects `TEXT` where older builds expect
-  `LONGTEXT`.
+  `ManagedSchemaCatalog` also rejects `TEXT` or `MEDIUMTEXT` where older builds
+  expect `LONGTEXT`.
 - **Upgrade preflight (`ManagedAgentPreflight.schemaCheck` /
   `ManagedLocalSchemaPreflight`)**: reports `FAIL` /
   `QWEN_SCHEMA_BLOCKED:newer:<dbVersion>:<supportedVersion>`.
@@ -412,51 +484,54 @@ unsupported by this server distribution (latest supported: 18)` (or `18` vs
 
 1. Take a consistent database backup before upgrading.
 2. Run the read-only aggregate `OCTET_LENGTH` preflight queries for every
-   pending batch (`V18` and/or `V19`). Abort if any `oversized_*` count is
-   non-zero and investigate without logging or truncating payload values.
-3. Quiesce or drain older (`V17`/`V18`) replicas so no older process restarts
-   against the upgraded database during rollout.
-4. Start the `V19` Server distribution. `ManagedSchemaConfiguration` validates
+   pending batch (`V18`, `V19`, and/or `V20`). Abort if any `oversized_*` count
+   is non-zero and investigate without logging or truncating payload values.
+3. Quiesce or drain older (`V17`/`V18`/`V19`) replicas so no older process
+   restarts against the upgraded database during rollout.
+4. Start the `V20` Server distribution. `ManagedSchemaConfiguration` validates
    the current applied catalog, re-runs the aggregate-only `OCTET_LENGTH`
-   preflight guard, executes pending narrowing migrations (`V18`/`V19`), and
-   validates the resulting `TEXT` catalog.
-5. Upgrade and start Broker/Worker instances against the `V19` catalog.
+   preflight guard, executes pending narrowing migrations (`V18`–`V20`), and
+   validates the resulting `TEXT` and `MEDIUMTEXT` catalog.
+5. Upgrade and start Broker/Worker instances against the `V20` catalog.
 
 ### Rollback
 
-Type narrowing is outside the additive `compat` policy, so `V17` and `V18`
-binaries cannot start directly against a `V19` database:
+Type narrowing is outside the additive `compat` policy, so `V17`, `V18`, and
+`V19` binaries cannot start directly against a `V20` database:
 
-- **Preferred rollback**: stop `V19` writers and restore the pre-upgrade
+- **Preferred rollback**: stop `V20` writers and restore the pre-upgrade
   database backup before restarting older binaries.
 - **Forward-fix alternative (when data written after upgrade must be kept)**:
   do **not** manually delete rows from `flyway_schema_history` or run
-  `flyway repair`. Instead, ship a new incremental migration (`V20+`) that
+  `flyway repair`. Instead, ship a new incremental migration (`V21+`) that
   widens the affected column(s) back to `LONGTEXT` (or `MEDIUMTEXT`) and deploy
   the fixed build.
 
 ## Design Decisions and Rationale
 
-- **Phased rollout (Batch 1 `V18` of 4 columns → Batch 2 `V19` of remaining 18
-  Group A columns)**: Batch 1 proves the shared `TEXT` tooling, aggregate-only
-  preflight guard, MySQL/H2 metadata validation, and rollout mechanics on four
-  tightly bounded columns (`<= 8,192 B` and `<= 19,689 B`); Batch 2 completes
-  all 22 proven bounded Group A columns using the same generic guard and
-  verified MySQL 8.4 / H2 generated-column compatibility.
+- **Phased rollout (Batch 1 `V18` of 4 `TEXT` columns → Batch 2 `V19` of
+  remaining 18 Group A `TEXT` columns → Batch 3 `V20` of 10 proven `MEDIUMTEXT`
+  columns)**: Batch 1 proves the shared `TEXT` tooling, aggregate-only
+  preflight guard, MySQL/H2 metadata validation, and rollout mechanics; Batch 2
+  completes all 22 proven bounded Group A columns; Batch 3 narrows the 10
+  proven `<= 8 MiB` Group B/C/E columns directly to their permanent `MEDIUMTEXT`
+  destination with zero application-contract changes while deferring
+  validator-dependent columns to Batch 4+.
 - **Generic pre-migration narrowing guard derived from `appliedPrefix` vs
-  `targetScripts`**: detects any `LONGTEXT`/`MEDIUMTEXT -> TEXT` or
-  `LONGTEXT -> MEDIUMTEXT` transition on columns that already exist in the
-  current catalog, avoids querying columns not yet added during multi-version
-  upgrades (e.g., `V1 -> V19`), groups checks into one table scan per affected
-  table, and automatically protects future narrowing batches (`V20+`).
+  `targetScripts`**: detects any `LONGTEXT`/`MEDIUMTEXT -> TEXT` (`65,535` B)
+  or `LONGTEXT -> MEDIUMTEXT` (`16,777,215` B) transition on columns that
+  already exist in the current catalog, avoids querying columns not yet added
+  during multi-version upgrades (e.g., `V1 -> V20`), groups checks into one
+  table scan per affected table, and automatically protects future narrowing
+  batches (`V21+`).
 - **`16,383` minimum `COLUMN_SIZE` for `TEXT` plus exact MySQL `TYPE_NAME`**:
   respects MySQL 8.4 `utf8mb4` `CHARACTER_MAXIMUM_LENGTH = floor(65535 / 4) =
 16,383`, catches `TINYTEXT` (`63`/`255`) and narrow `VARCHAR` (`< 16,383`) on
   H2, and enforces exact fail-closed MySQL storage-type checks across `TEXT`,
   `MEDIUMTEXT`, `LONGTEXT`, `TINYTEXT`, and `VARCHAR`.
-- **Single-column `ALTER TABLE` statements in `V18` and `V19`**: matches
-  `V10`/`V16`/`V17` and guarantees identical execution on H2 `MODE=MySQL` and
-  MySQL 8.4.
+- **Single-column `ALTER TABLE` statements in `V18`, `V19`, and `V20`**:
+  matches `V10`/`V16`/`V17` and guarantees identical execution on H2
+  `MODE=MySQL` and MySQL 8.4.
 
 ## Constraints and Risks
 
@@ -486,13 +561,14 @@ binaries cannot start directly against a `V19` database:
     `VARCHAR` when DDL declares `TEXT` and rejects `TEXT` when DDL declares
     `LONGTEXT`.
   - `ManagedSchemaConfigurationTest`, `ManagedLocalH2MigrationTest`, and
-    `ManagedSchemaTextNarrowingTest`: fresh install at `V19`, `V1..V18 -> V19`
-    upgrades, generated-column and CHECK-constraint preservation across `V19`,
-    pre-migration abort when an existing Batch 1 or Batch 2 row exceeds
-    `65,535` UTF-8 bytes (including multi-byte UTF-8 and exact `65,535` vs
-    `65,536` boundary) without modifying schema or logging payload text, and
-    `V17`/`V18` older-distribution refusal of `V19` on both Flyway and Broker
-    paths.
+    `ManagedSchemaTextNarrowingTest`: fresh install at `V20`, `V1..V19 -> V20`
+    upgrades, generated-column and CHECK-constraint preservation across `V19`
+    and `V20`, `65,536`-byte inline contract preservation across `V20`,
+    pre-migration abort when an existing row exceeds `65,535` bytes (`TEXT`) or
+    `16,777,215` bytes (`MEDIUMTEXT`, including multi-byte UTF-8 and exact
+    boundary checks) without modifying schema or logging payload text, and
+    `V17`/`V18`/`V19` older-distribution refusal of `V20` on both Flyway and
+    Broker paths.
   - Shell environment & permission rule persistence tests: UTF-8 multi-byte
     values, JSON escaping (`"`/`\`), null removals, Session updates, frozen
     Turn snapshots, and idempotent retries against the `V18` `TEXT` columns.
@@ -500,17 +576,19 @@ binaries cannot start directly against a `V19` database:
     profiles.
 - **MySQL 8.4 integration tests (`ManagedSchemaMySqlIT` and
   `ManagedSchemaTextNarrowingMySqlIT`)**:
-  - Fresh install (`Flyway` and `Broker` parity) and `V10..V18 -> V19` upgrade
+  - Fresh install (`Flyway` and `Broker` parity) and `V10..V19 -> V20` upgrade
     preserving existing rows, generated columns (`is_activation_record`,
-    `is_provision_seeded`), and CHECK constraints (`ck_ma_session_model_config`),
-    confirming all 22 Group A columns have `DATA_TYPE = 'text'`,
-    `CHARACTER_OCTET_LENGTH = 65535`, and preserved nullability.
-  - Exact MySQL `TEXT` metadata acceptance and fail-closed mismatch rejection
-    (`LONGTEXT`, `MEDIUMTEXT`, `TINYTEXT`, `VARCHAR(255)` vs `TEXT`, and
-    `TEXT` vs retained `LONGTEXT`).
-  - Exact `65,535`-byte write accepted and `65,536`-byte write rejected in
-    strict SQL mode; pre-migration `OCTET_LENGTH` guard aborts `V17 -> V19`
-    and `V18 -> V19` before any `ALTER TABLE` when a `65,536`-byte row exists
+    `is_provision_seeded`), and CHECK constraints (`ck_ma_session_model_config`,
+    `ck_ma_session_external_package_child_proof`), confirming all 22 Group A
+    columns have `DATA_TYPE = 'text'` (`65,535` B) and all 10 Batch 3 columns
+    have `DATA_TYPE = 'mediumtext'` (`16,777,215` B) with preserved nullability.
+  - Exact MySQL `TEXT` and `MEDIUMTEXT` metadata acceptance and fail-closed
+    mismatch rejection (`LONGTEXT`, `MEDIUMTEXT`, `TINYTEXT`, `VARCHAR(255)` vs
+    `TEXT`; `LONGTEXT`, `TEXT` vs `MEDIUMTEXT`; `TEXT` vs retained `LONGTEXT`).
+  - Exact `65,535`-byte (`TEXT`) and `16,777,215`-byte (`MEDIUMTEXT`) writes
+    accepted and `+1`-byte writes rejected in strict SQL mode (MySQL error
+    1406); pre-migration `OCTET_LENGTH` guard aborts `V17 -> V20`, `V18 -> V20`,
+    and `V19 -> V20` before any `ALTER TABLE` when an oversized row exists
     (leaving earlier tables untouched at their pre-upgrade version).
 
 ## Acceptance Criteria
@@ -519,12 +597,13 @@ binaries cannot start directly against a `V19` database:
   bounds or remaining uncertainties, target type, and rationale, accompanied
   by aggregate-only `OCTET_LENGTH` preflight SQL.
 - `TEXT` is supported across DDL parsing, migration folding, and Server/Broker
-  startup validation; MySQL type mismatches fail closed and H2 metadata is
-  accepted.
+  startup validation; MySQL type mismatches fail closed across `TEXT`,
+  `MEDIUMTEXT`, and `LONGTEXT`, and H2 metadata is accepted.
 - Pre-migration narrowing aborts cleanly on rows exceeding target byte limits
   without truncating or logging payloads.
-- `V18` (4 columns) and `V19` (18 columns) narrow all 22 proven bounded Group A
-  columns while keeping `V1`–`V18` immutable and unmarked as `compat_`,
-  verified on H2 and real MySQL 8.4 for fresh installs, `V17/V18 -> V19`
-  upgrades, generated columns, boundary writes (`65,535` vs `65,536`),
-  Shell/permission workflows, and `V17`/`V18` older-binary refusal.
+- `V18` (4 `TEXT`), `V19` (18 `TEXT`), and `V20` (10 `MEDIUMTEXT`) narrow 32
+  proven bounded columns while keeping `V1`–`V19` immutable and unmarked as
+  `compat_`, verified on H2 and real MySQL 8.4 for fresh installs,
+  `V17`/`V18`/`V19 -> V20` upgrades, generated columns, boundary writes
+  (`65,535`/`65,536` and `16,777,215`/`16,777,216`), Shell/permission
+  workflows, and `V17`/`V18`/`V19` older-binary refusal.
