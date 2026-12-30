@@ -750,10 +750,15 @@ export function sanitizeClassifierReason(raw: string): string {
 }
 
 function isServiceFailure(error: unknown, signal: AbortSignal): boolean {
-  return (
-    signal.aborted ||
-    (!isAbortError(error) && !isContextLengthExceededError(error))
-  );
+  if (signal.aborted) return true;
+  // generateJson wraps provider errors unless the caller's signal was aborted.
+  if (
+    isAbortError(error) ||
+    (error instanceof Error && isAbortError(error.cause))
+  ) {
+    return false;
+  }
+  return !isContextLengthExceededError(error);
 }
 
 function failUnavailable(
