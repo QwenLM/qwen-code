@@ -40,6 +40,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -141,12 +143,105 @@ class LocalPhysicalWorkerPoolGuardTest {
             assertEquals(1, spawns.get());
             pool.unregisterContext(workerC.url(), seedC, null);
             pool.finishRetirement(seedC, registration(workerC));
+
+            // B is still live. A failed write for another seed cannot establish emptiness.
+            var seedD = RuntimeProvisionSeed.create("capped-stale-d", 1);
+            failPlacement(pool, seedD, root);
+            pool.forgetUnstartedPlacement(seedD);
+            var workerD = pool.registerContext(boot(seedD, root), seedD, ignored -> {});
+            spawnedWorkers.add(workerD.process().toHandle());
+            assertEquals(workerC.pid(), workerD.pid());
         } finally {
             readers.shutdownNow();
             for (Process process : pool.snapshotProcessesAndClose()) {
                 spawnedWorkers.add(process.toHandle());
                 process.destroyForcibly();
             }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({", false", "0, false", "0, true"})
+    void closeProtectsInFlightPlacementWrites(Integer limit, boolean retry) throws Exception {
+        Path root = temporary.toRealPath();
+        var seed = RuntimeProvisionSeed.create("closing", 1);
+        try (var readers = Executors.newSingleThreadExecutor()) {
+            var pool = new LocalPhysicalWorkerPool(() -> new ProcessBuilder("node", fakeWorker().toString()),
+                    root, true, readers, List.of(), limit);
+            if (retry) {
+                failPlacement(pool, seed, root);
+            }
+            var registered = pool.registerContext(boot(seed, root), seed, worker -> {
+                spawnedWorkers.add(worker.process().toHandle());
+                assertTrue(pool.snapshotProcessesAndClose().isEmpty());
+            });
+            assertEquals(retry ? 2 : 1, spawnedWorkers.size());
+            assertEquals(spawnedWorkers.getFirst().pid(), registered.pid());
+            assertTrue(registered.isAlive());
+        }
+    }
+
+    @Test
+    void retryAfterPlacementFailureRecordsAgainAfterSlotRefusal() throws Exception {
+        Path root = temporary.toRealPath();
+        var seed = RuntimeProvisionSeed.create("closing-identity", 1);
+        try (var readers = Executors.newSingleThreadExecutor()) {
+            var pool = new LocalPhysicalWorkerPool(() ->
+                    new ProcessBuilder("node", fakeWorker().toString(), "--always-identity-closing"),
+                    root, true, readers, List.of(), 0);
+            failPlacement(pool, seed, root);
+            AtomicInteger writes = new AtomicInteger();
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                var refused = assertThrows(RuntimeBrokerException.class, () ->
+                        pool.registerContext(boot(seed, root), seed, worker -> {
+                            spawnedWorkers.add(worker.process().toHandle());
+                            writes.incrementAndGet();
+                        }));
+                assertEquals("runtime_pool_slot_refused", refused.getCode());
+                assertEquals(attempt, writes.get());
+            }
+        }
+    }
+
+    @Test
+    void retryAfterVisibleRetirementClosesDetachedEmptyWorker() throws Exception {
+        Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../../dist/cli.js")).toAbsolutePath();
+        assumeTrue(Files.isRegularFile(cli));
+        Path root = temporary.toRealPath();
+        Path state = root.resolve("state");
+        var store = new LocalRuntimeStore(state, DurableLocalProcessRuntimeProvisionerTest.HOST);
+        var command = List.of("node", cli.toString(), "managed-runtime-worker");
+        var req = request("retirement", root);
+        var seed = RuntimeProvisionSeed.create("binding-retirement", 1);
+        byte[] key = new byte[32];
+        byte[] rotated = new byte[32];
+        rotated[0] = 1;
+        RuntimeBindingRecord drain;
+        ProcessHandle worker;
+        try (var first = new LocalProcessRuntimeProvisioner(command, state, TRANSPORT, null, store)
+                .withPoolRecoveryKeys(List.of(key)).withPhysicalWorkerPool(true, 0)) {
+            var handle = join(first.ensureResource(req, seed, null));
+            var lease = join(first.provision(req, seed));
+            drain = draining(req, seed, handle, lease);
+            var pool = poolOf(first);
+            // Simulate a visible rename followed by a failed directory sync, before finishRetirement.
+            worker = store.locked(req, seed, handle, false, (resource, reg) -> {
+                spawnedWorkers.add(reg.process());
+                pool.unregisterContext(reg.endpoint(), seed, reg);
+                resource.save(reg.withState(LocalRuntimeStore.State.RETIRED));
+                return reg.process();
+            });
+        }
+        assertTrue(worker.isAlive());
+        try (var missingKey = new LocalProcessRuntimeProvisioner(command, state, TRANSPORT, null, store)
+                .withPoolRecoveryKeys(List.of(rotated))) {
+            assertTrue(join(missingKey.stopDrained(drain)).matches(drain));
+            assertTrue(worker.isAlive());
+        }
+        try (var restarted = new LocalProcessRuntimeProvisioner(command, state, TRANSPORT, null, store)
+                .withPoolRecoveryKeys(List.of(rotated, key))) {
+            assertTrue(join(restarted.stopDrained(drain)).matches(drain));
+            worker.onExit().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -174,15 +269,14 @@ class LocalPhysicalWorkerPoolGuardTest {
                                 any(CopyOption.class), any(CopyOption.class)))
                         .thenAnswer(invocation -> {
                             if (moves.getAndIncrement() == 0) {
+                                invocation.callRealMethod();
                                 throw new IOException("directory sync failed");
                             }
                             return invocation.callRealMethod();
                         });
                 thrown = assertThrows(InvocationTargetException.class, () -> start.invoke(provider, req, seed));
             }
-            var poolField = LocalProcessRuntimeProvisioner.class.getDeclaredField("physicalWorkerPool");
-            poolField.setAccessible(true);
-            var pool = (LocalPhysicalWorkerPool) poolField.get(provider);
+            var pool = poolOf(provider);
             var cause = thrown.getCause();
             assertTrue(cause instanceof RuntimeBrokerException);
             assertTrue(pool.isPlacementWriteFailure((RuntimeBrokerException) cause));
@@ -198,6 +292,22 @@ class LocalPhysicalWorkerPoolGuardTest {
                     store.locked(req, seed, handle, false, (resource, reg) -> reg.state()));
             await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
         }
+    }
+
+    private void failPlacement(LocalPhysicalWorkerPool pool, RuntimeProvisionSeed seed, Path root) {
+        var failure = assertThrows(RuntimeBrokerException.class, () ->
+                pool.registerContext(boot(seed, root), seed, worker -> {
+                    spawnedWorkers.add(worker.process().toHandle());
+                    throw new IOException("placement failed");
+                }));
+        assertTrue(pool.isPlacementWriteFailure(failure));
+    }
+
+    private static LocalPhysicalWorkerPool poolOf(LocalProcessRuntimeProvisioner provider)
+            throws ReflectiveOperationException {
+        var field = LocalProcessRuntimeProvisioner.class.getDeclaredField("physicalWorkerPool");
+        field.setAccessible(true);
+        return (LocalPhysicalWorkerPool) field.get(provider);
     }
 
     private Path fakeWorker() {

@@ -707,6 +707,13 @@ public final class LocalProcessRuntimeProvisioner
                     if (pooledActive) {
                         // A prior atomic rename may have succeeded even if the directory sync failed.
                         physicalWorkerPool.finishRetirement(seed, registration);
+                    } else if (worker != null && registration.state() == LocalRuntimeStore.State.RETIRED
+                            && registration.endpoint() != null && !poolRecoveryKeys.isEmpty()) {
+                        try {
+                            LocalPhysicalWorkerPool.retireDetached(registration, seed, poolRecoveryKeys);
+                        } catch (RuntimeException ignored) {
+                            // An interrupted retirement may leave a spare, but the slot is already fenced.
+                        }
                     }
                     return new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                             seed.getProvisionRequestId(), registration.handle(), Instant.now(), mode, proofScope);

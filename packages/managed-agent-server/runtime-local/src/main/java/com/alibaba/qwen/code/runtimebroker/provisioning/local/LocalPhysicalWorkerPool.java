@@ -64,7 +64,7 @@ final class LocalPhysicalWorkerPool {
     private final ReentrantLock lock = new ReentrantLock();
     private final ConcurrentLinkedQueue<ActiveWorker> workers = new ConcurrentLinkedQueue<>();
     private final Map<RuntimeProvisionSeed, ActiveWorker> placements = new HashMap<>();
-    private final Set<RuntimeProvisionSeed> unrecordedPlacements = new HashSet<>();
+    private final Set<RuntimeProvisionSeed> failedPlacements = new HashSet<>();
     private final ConcurrentMap<RuntimeProvisionSeed, SeedLock> seedLocks = new ConcurrentHashMap<>();
     private final List<byte[]> recoveryKeys;
     private final Integer maxIdle;
@@ -126,7 +126,8 @@ final class LocalPhysicalWorkerPool {
         ActiveWorker prior;
         lock.lock();
         try {
-            prior = placements.get(seed);
+            // A failed placement write never sent a register RPC, so a refusal can release its retry.
+            prior = failedPlacements.contains(seed) ? null : placements.get(seed);
         } finally {
             lock.unlock();
         }
@@ -186,7 +187,7 @@ final class LocalPhysicalWorkerPool {
     private ActiveWorker reserve(RuntimeProvisionSeed seed, PlacementRecorder recorder) {
         while (true) {
             ActiveWorker existing = null;
-            boolean existingPlacement = false;
+            boolean needsRecording = false;
             CompletableFuture<ActiveWorker> leaderSpawn = null;
             CompletableFuture<ActiveWorker> waitForSpawn = null;
             lock.lock();
@@ -197,18 +198,17 @@ final class LocalPhysicalWorkerPool {
                 ActiveWorker placed = placements.get(seed);
                 if (placed != null && placed.isAlive()) {
                     existing = placed;
-                    existingPlacement = unrecordedPlacements.contains(seed);
+                    needsRecording = failedPlacements.remove(seed);
                 } else {
                     workers.removeIf(candidate -> !candidate.isAlive());
                     placements.values().removeIf(candidate -> !candidate.isAlive());
-                    unrecordedPlacements.retainAll(placements.keySet());
+                    failedPlacements.retainAll(placements.keySet());
                     for (ActiveWorker candidate : workers) {
                         if (candidate.hasCapacity()) {
                             placements.put(seed, candidate);
-                            unrecordedPlacements.add(seed);
                             candidate.reservedSlots++;
                             existing = candidate;
-                            existingPlacement = true;
+                            needsRecording = true;
                             break;
                         }
                     }
@@ -226,7 +226,7 @@ final class LocalPhysicalWorkerPool {
             }
 
             if (existing != null) {
-                return existingPlacement ? recordPlacement(seed, existing, recorder) : existing;
+                return needsRecording ? recordPlacement(seed, existing, recorder) : existing;
             }
             if (waitForSpawn != null) {
                 try {
@@ -255,14 +255,13 @@ final class LocalPhysicalWorkerPool {
                     ActiveWorker placed = placements.get(seed);
                     if (placed != null && placed.isAlive()) {
                         existing = placed;
-                        existingPlacement = unrecordedPlacements.contains(seed);
+                        needsRecording = failedPlacements.remove(seed);
                         excess = removeExcessIdle(spawned);
                     } else {
                         placements.put(seed, spawned);
-                        unrecordedPlacements.add(seed);
                         spawned.reservedSlots++;
                         existing = spawned;
-                        existingPlacement = true;
+                        needsRecording = true;
                     }
                 } finally {
                     lock.unlock();
@@ -286,32 +285,28 @@ final class LocalPhysicalWorkerPool {
                 leaderSpawn.completeExceptionally(error);
                 throw error;
             }
-            return existingPlacement ? recordPlacement(seed, existing, recorder) : existing;
+            return needsRecording ? recordPlacement(seed, existing, recorder) : existing;
         }
     }
 
     private ActiveWorker recordPlacement(RuntimeProvisionSeed seed, ActiveWorker worker,
             PlacementRecorder recorder) {
-        if (durable && maxIdle != null) {
-            lock.lock();
-            try {
-                worker.registrationGeneration++;
-                worker.emptyConfirmed = false;
-            } finally {
-                lock.unlock();
-            }
-        }
         try {
             recorder.save(worker);
+            return worker;
+        } catch (IOException error) {
+            // Only a completed failure is reclaimable. A save in flight may still publish a lease.
+            boolean retain;
             lock.lock();
             try {
-                unrecordedPlacements.remove(seed);
+                retain = durable && maxIdle != null && !closed && placements.get(seed) == worker;
+                if (retain) {
+                    failedPlacements.add(seed);
+                }
             } finally {
                 lock.unlock();
             }
-            return worker;
-        } catch (IOException error) {
-            if (maxIdle == null || !durable) {
+            if (!retain) {
                 forget(seed, worker, false);
             }
             throw provisionFailed("Managed Runtime pool placement could not be recorded.",
@@ -332,7 +327,7 @@ final class LocalPhysicalWorkerPool {
             lock.unlock();
         }
         if (worker != null) {
-            forget(seed, worker, false, true);
+            forget(seed, worker, false);
         }
     }
 
@@ -353,22 +348,15 @@ final class LocalPhysicalWorkerPool {
     }
 
     private void forget(RuntimeProvisionSeed seed, ActiveWorker worker, boolean refused) {
-        forget(seed, worker, refused, false);
-    }
-
-    private void forget(RuntimeProvisionSeed seed, ActiveWorker worker, boolean refused, boolean confirmedEmpty) {
         lock.lock();
         try {
             if (!placements.remove(seed, worker)) {
                 return;
             }
-            unrecordedPlacements.remove(seed);
+            failedPlacements.remove(seed);
             worker.refused = refused;
             if (--worker.reservedSlots != 0) {
                 return;
-            }
-            if (confirmedEmpty) {
-                worker.emptyConfirmed = true;
             }
             if (refused || closed) {
                 workers.remove(worker);
@@ -555,23 +543,17 @@ final class LocalPhysicalWorkerPool {
             closed = true;
             inFlight = pendingSpawn;
             pendingSpawn = null;
-            Map<ActiveWorker, Integer> unrecorded = new HashMap<>();
-            for (RuntimeProvisionSeed seed : unrecordedPlacements) {
-                ActiveWorker worker = placements.get(seed);
-                if (worker != null) {
-                    unrecorded.merge(worker, 1, Integer::sum);
-                }
+            for (RuntimeProvisionSeed seed : failedPlacements) {
+                placements.remove(seed).reservedSlots--;
             }
+            failedPlacements.clear();
             processes = workers.stream()
                     .filter(ActiveWorker::isAlive)
-                    .filter(worker -> !durable || worker.reservedSlots <= unrecorded.getOrDefault(worker, 0))
+                    .filter(worker -> !durable || worker.reservedSlots == 0)
                     .map(ActiveWorker::process)
                     .toList();
             workers.clear();
-            placements.entrySet().removeIf(entry -> !durable
-                    || entry.getValue().reservedSlots <= unrecorded.getOrDefault(entry.getValue(), 0)
-                    || !entry.getValue().isAlive());
-            unrecordedPlacements.retainAll(placements.keySet());
+            placements.values().removeIf(worker -> !durable || worker.reservedSlots == 0 || !worker.isAlive());
         } finally {
             lock.unlock();
         }

@@ -36,6 +36,10 @@ At `b7e4cd3749e4`, use the existing YAML map `qwen.managed-agent.runtime-broker.
 
 ## Ownership and non-guarantees
 
+During shutdown, a durable reservation protects the worker throughout the first placement write and every retry. Shutdown discards reservations whose write has already failed. A retry takes its reservation out of that set under the pool lock before starting I/O.
+
+If the last unregister succeeds and the `RETIRED` rename becomes visible before directory sync fails, a new provider may find the original process still running. On a drain retry with verified process identity and recovery keys, it repeats the authenticated unregister with `closeIfEmpty`. The worker checks for siblings. This extra request is best effort and cannot invalidate a committed retirement.
+
 The budget is volatile, not a new ownership source. Never import detached, foreign or unverifiable processes into the count or kill them by PID. Preserve recovery, key rotation and unconfirmed-stop errors. No changes to `LocalRuntimeStore` format, SQL schema, tokens, protocol, tenant authorization or workspace isolation. A tenant can release only its own eligible binding; any sibling reservation protects the process. No tenant-visible process inventory or cross-tenant eviction control.
 
 The bound applies to **eligible retained workers**, not all live PIDs, pending exits, active capacity, orphan cleanup, memory or time to exit. An allowed spare may remain indefinitely. A small limit can increase cold starts. No new sweeper, forced termination or automatic release of quiet bindings.
