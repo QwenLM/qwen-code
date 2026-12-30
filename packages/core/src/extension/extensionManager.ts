@@ -27,10 +27,7 @@ import * as os from 'node:os';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getExtensionContextFileNames } from './context-files.js';
-import {
-  isExtensionContextProtectionEnabled,
-  protectInstalledExtensionPermissions,
-} from './extension-context-protection.js';
+import { protectInstalledExtensionContext } from './extension-context-protection.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   EXTENSION_SETTINGS_FILENAME,
@@ -3886,15 +3883,11 @@ export class ExtensionManager {
           throw new Error('Prepared extension could not be loaded.');
         }
 
-        if (
-          installMetadata.type !== 'link' &&
-          isExtensionContextProtectionEnabled()
-        ) {
-          await protectInstalledExtensionPermissions(
-            stagingPath,
-            stagedExtension.contextFiles,
-          );
-        }
+        await protectInstalledExtensionContext(
+          installMetadata.type,
+          stagingPath,
+          stagedExtension.contextFiles,
+        );
 
         signal?.throwIfAborted();
         if (prepareOnly) {
@@ -3995,15 +3988,11 @@ export class ExtensionManager {
             { throwOnError: true, versionSlot },
           );
           if (!extension) throw new Error('Extension not found after commit.');
-          if (
-            installMetadata.type !== 'link' &&
-            isExtensionContextProtectionEnabled()
-          ) {
-            await protectInstalledExtensionPermissions(
-              destinationPath,
-              extension.contextFiles,
-            );
-          }
+          await protectInstalledExtensionContext(
+            installMetadata.type,
+            destinationPath,
+            extension.contextFiles,
+          );
         } catch (reloadError) {
           this.dropCachedExtension(extensionId);
           this.applyStoreActivation(snapshot);
@@ -4334,15 +4323,11 @@ export class ExtensionManager {
             { throwOnError: true, versionSlot: prepared.versionSlot },
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
-        if (
-          prepared.installMetadata.type !== 'link' &&
-          isExtensionContextProtectionEnabled()
-        ) {
-          await protectInstalledExtensionPermissions(
-            prepared.destinationDirectory,
-            extension.contextFiles,
-          );
-        }
+        await protectInstalledExtensionContext(
+          prepared.installMetadata.type,
+          prepared.destinationDirectory,
+          extension.contextFiles,
+        );
         this.extensionCache?.set(extensionCacheKey(extension), extension);
         this.applyStoreActivation(snapshot);
       } catch (error) {

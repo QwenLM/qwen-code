@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import type { ExtensionInstallMetadata } from '../config/config.js';
 
 export const PROTECT_EXTENSION_CONTEXT_ENV =
   'QWEN_CODE_PROTECT_EXTENSION_CONTEXT';
@@ -77,4 +78,15 @@ export async function protectInstalledExtensionPermissions(
       await fs.chmod(realCandidate, 0o600);
     }
   }
+}
+
+// ponytail: 'link' installs point at a source directory the manager does not own.
+export async function protectInstalledExtensionContext(
+  installType: ExtensionInstallMetadata['type'],
+  installDir: string,
+  contextFiles: readonly string[],
+): Promise<void> {
+  if (installType === 'link') return;
+  if (!isExtensionContextProtectionEnabled()) return;
+  await protectInstalledExtensionPermissions(installDir, contextFiles);
 }
