@@ -82,7 +82,7 @@ export function resolveEnvVarsInString(
 export const HOOK_ORIGINAL_VALUES = '__qwenOriginalValues';
 
 export function getHookUrlTemplatePrefix(url: string): string | undefined {
-  return /^(?:https?:\/\/\$\{\w+\}(?::\$\{\w+\})?@|\$\{\w+\}(?=\/))/i.exec(
+  return /^(?:https?:\/\/\$\{\w+\}(?::\$\{\w+\})?@|\$\{\w+\}(?=[/?#]))/i.exec(
     url,
   )?.[0];
 }

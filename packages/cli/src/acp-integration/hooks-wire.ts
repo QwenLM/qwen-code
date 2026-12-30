@@ -83,13 +83,16 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
 
   const templatePrefix = getHookUrlTemplatePrefix(url);
   const resolvedPrefixLength = getHookResolvedUrlPrefixLength(config);
-  // The literal slash keeps the rest outside a complete base URL's authority.
-  if (hasCredentials && templatePrefix && url[templatePrefix.length] === '/') {
+  const templateDelimiter = templatePrefix
+    ? url.charAt(templatePrefix.length)
+    : '';
+  // A literal delimiter keeps the suffix outside a complete base URL's authority.
+  if (hasCredentials && templatePrefix && /[/?#]/.test(templateDelimiter)) {
     const base =
       url === config.url
         ? templatePrefix
         : resolvedPrefixLength !== undefined &&
-            config.url[resolvedPrefixLength] === '/'
+            config.url[resolvedPrefixLength] === templateDelimiter
           ? config.url.slice(0, resolvedPrefixLength)
           : undefined;
     if (base !== undefined) {
