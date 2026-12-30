@@ -175,6 +175,38 @@ describe('startHostedEventIngest with ephemeral text deltas', () => {
     buffer.close();
   });
 
+  it('clears a persisted mount wait with real in-progress tool progress', async () => {
+    const { buffer, requests, start } = ephemeralFixture([]);
+    const handle = start();
+    try {
+      const call = { callId: 'call:1', name: 'task_create' };
+      buffer.workspaceWaitResolved(
+        call,
+        () => 0,
+        () => handle.wake(),
+      );
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]!.events).toEqual([
+        expect.objectContaining({
+          deltaSeq: 1,
+          type: 'session_update',
+          promptId: PROMPT_ID,
+          data: {
+            sessionId: SESSION_ID,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: call.callId,
+              name: call.name,
+              status: 'in_progress',
+            },
+          },
+        }),
+      ]);
+    } finally {
+      await handle.park();
+    }
+  });
+
   it('delivers mount wait edges as updates to the same call without its arguments', async () => {
     const { buffer, requests, start } = ephemeralFixture([]);
     const handle = start();

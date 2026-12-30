@@ -155,6 +155,7 @@ function createTurn(
     callId: string;
     name: string;
   }) => (() => void) | undefined,
+  onWorkspaceWaitResolved?: (call: { callId: string; name: string }) => void,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -189,6 +190,7 @@ function createTurn(
     undefined,
     {
       onWorkspaceWait,
+      onWorkspaceWaitResolved,
       profile: 'hosted-workspace-shell/1',
       ...(memberPlanMode ? { memberPlanMode: true } : {}),
       childAgents: {
@@ -411,6 +413,76 @@ it('reports a resumed command wait while reacquiring its held mount is busy', as
     name: 'task_create',
   });
   expect(end).toHaveBeenCalledOnce();
+});
+
+it('clears a persisted wait with real tool progress when takeover reacquires a free mount', async () => {
+  await seedFirstInput(
+    teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+      'write the board',
+  );
+  const [run] = await parkCalls(
+    [{ callId: 'call-hold', toolName: 'task_create' }],
+    true,
+  );
+  const start = vi.fn();
+  const resolved = vi.fn();
+  await createTurn(
+    'prompt',
+    false,
+    undefined,
+    start,
+    resolved,
+  ).resumeCommandWaitRuns([run!], true, 'model', new AbortController().signal);
+  expect(start).not.toHaveBeenCalled();
+  expect(resolved).toHaveBeenCalledExactlyOnceWith({
+    callId: 'call-hold',
+    name: 'task_create',
+  });
+});
+
+it('does not report progress for a resumed command whose result is already journaled', async () => {
+  await seedFirstInput(
+    teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+      'write the board',
+  );
+  const [run] = await parkCalls(
+    [{ callId: 'call-hold', toolName: 'task_create' }],
+    true,
+  );
+  await session.sink.write({
+    uuid: randomUUID(),
+    parentUuid: null,
+    sessionId: sessionKey.sessionId,
+    timestamp: new Date().toISOString(),
+    model: 'model',
+    type: 'tool_result',
+    cwd: rootDir,
+    version: 'test',
+    daemonPromptId: 'prompt',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'call-hold',
+            name: 'task_create',
+            response: { result: 'done' },
+          },
+        },
+      ],
+    },
+  });
+  const start = vi.fn();
+  const resolved = vi.fn();
+  await createTurn(
+    'prompt',
+    false,
+    undefined,
+    start,
+    resolved,
+  ).resumeCommandWaitRuns([run!], true, 'model', new AbortController().signal);
+  expect(start).not.toHaveBeenCalled();
+  expect(resolved).not.toHaveBeenCalled();
 });
 
 // #14063: every wait settlement preserves the member-message guidance.

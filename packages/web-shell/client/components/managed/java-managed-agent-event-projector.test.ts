@@ -460,6 +460,12 @@ describe('java managed agent event projector', () => {
       item('in_progress', { status: 'queued', kind: 'tool_call_update' }),
     ).toMatchObject({ type: 'workspace_wait' });
     expect(
+      item('in_progress', {
+        status: 'in_progress',
+        kind: 'tool_call_update',
+      }),
+    ).toMatchObject({ type: 'tool_started' });
+    expect(
       item('completed', { status: 'completed', kind: 'tool_call_update' }),
     ).toMatchObject({ type: 'tool_completed' });
   });

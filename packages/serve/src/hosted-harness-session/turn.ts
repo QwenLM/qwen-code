@@ -1114,6 +1114,12 @@ export async function executeHostedTurn(
                       () => authority.committedSequence,
                       wakeIngest,
                     ),
+                  onWorkspaceWaitResolved: (call) =>
+                    buffer?.workspaceWaitResolved(
+                      call,
+                      () => authority.committedSequence,
+                      wakeIngest,
+                    ),
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,

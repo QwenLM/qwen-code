@@ -19,7 +19,7 @@ export interface HostedEphemeralDelta {
     sessionUpdate: 'tool_call_update';
     toolCallId: string;
     name: string;
-    status: 'queued' | 'pending';
+    status: 'queued' | 'pending' | 'in_progress';
   };
   readonly byteLength: number;
 }
@@ -88,6 +88,37 @@ export class HostedPromptDeltaBuffer {
       finished = true;
       emit('pending');
     };
+  }
+
+  workspaceWaitResolved(
+    { callId, name }: { callId: string; name: string },
+    anchor: () => number,
+    wake: () => void,
+  ): void {
+    const update = {
+      sessionUpdate: 'tool_call_update' as const,
+      toolCallId: callId,
+      name,
+      status: 'in_progress' as const,
+    };
+    const byteLength = Buffer.byteLength(JSON.stringify(update));
+    if (
+      this.closed ||
+      this.abandoned ||
+      this.queuedBytes + byteLength > this.maxBytes
+    )
+      return;
+    this.items.push({
+      anchorSequence: Math.max(anchor(), this.ackedJournalCursor),
+      deltaSeq: ++this.nextDeltaSeq,
+      messageId: 'workspace-mount',
+      kind: 'workspace',
+      text: '',
+      toolUpdate: update,
+      byteLength,
+    });
+    this.queuedBytes += byteLength;
+    wake();
   }
 
   async append(

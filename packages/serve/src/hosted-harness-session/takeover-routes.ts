@@ -547,6 +547,12 @@ export function registerHostedTakeoverRoutes({
                     () => session.managed.authority.committedSequence,
                     wakeIngest,
                   ),
+                onWorkspaceWaitResolved: (call) =>
+                  buffer?.workspaceWaitResolved(
+                    call,
+                    () => session.managed.authority.committedSequence,
+                    wakeIngest,
+                  ),
                 memory: session.memory,
                 memoryOnly: !session.toolProfile,
                 mcp: session.mcp,

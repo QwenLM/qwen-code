@@ -1943,6 +1943,9 @@ export class HostedWorkspaceToolTurn {
   private readonly onWorkspaceWait?: (
     call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
   ) => (() => void) | undefined;
+  private readonly onWorkspaceWaitResolved?: (
+    call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ) => void;
   private readonly childAgents?: HostedChildAgentSession;
   private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
@@ -2037,6 +2040,7 @@ export class HostedWorkspaceToolTurn {
     // at every call site.
     extras?: {
       onWorkspaceWait?: HostedWorkspaceToolTurn['onWorkspaceWait'];
+      onWorkspaceWaitResolved?: HostedWorkspaceToolTurn['onWorkspaceWaitResolved'];
       memory?: HostedMemorySession;
       memoryOnly?: boolean;
       mcp?: HostedMcpSession;
@@ -2170,6 +2174,7 @@ export class HostedWorkspaceToolTurn {
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
     this.onWorkspaceWait = extras?.onWorkspaceWait;
+    this.onWorkspaceWaitResolved = extras?.onWorkspaceWaitResolved;
     this.profile = extras?.profile;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
     this.monitors = this.foregroundOnly ? undefined : extras?.monitors;
@@ -9404,15 +9409,22 @@ export class HostedWorkspaceToolTurn {
     const commands = this.commands;
     if (commands === undefined)
       throw new Error('Recovered command wait has no command funnel.');
+    const journaled = await journaledToolResultIds(this.session, this.promptId);
     if (holdsWorkspaceMount && !this.acquired) {
-      const run = runs.find((entry) => !entry.folded);
+      const run = runs.find(
+        (entry) => !entry.folded && !journaled.has(entry.functionCallId),
+      );
       await this.acquire(
         false,
         signal,
         run && { callId: run.functionCallId, name: run.toolName },
       );
+      if (run)
+        this.onWorkspaceWaitResolved?.({
+          callId: run.functionCallId,
+          name: run.toolName,
+        });
     }
-    const journaled = await journaledToolResultIds(this.session, this.promptId);
     await this.syncCommandTimedOutFromDurable();
     for (const run of runs) {
       if (run.folded) continue;
