@@ -6,7 +6,9 @@
 import createDOMPurify from 'dompurify';
 import {
   DIAGRAM_STYLE,
+  TAB_BAR,
   DiagramTabs,
+  animatingTabElements,
   clearIcons,
   drawIcons,
   findTabButton,
@@ -15,7 +17,6 @@ import {
   isAvailableTab,
   selectTab,
   settleTabs,
-  transitioningElements,
   type TabSelection,
 } from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
@@ -25,7 +26,6 @@ const MAX_INPUTS = 64;
 const MAX_INPUT_BYTES = 16_000;
 const MAX_MARKUP = 16_000;
 const ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-const TAB_BAR = '.gu-tabs > div:first-child';
 const PLAIN_TAB_BAR = `${TAB_BAR}:not([role=tablist])`;
 const ACTIVE_TAB_BAR = `${TAB_BAR}[role=tablist]`;
 const TAGS = (
@@ -137,8 +137,13 @@ export class ViewSurface {
       const focused = focusedElementInTabPanel(bar);
       if (!focused || focused === retry.focusedElement) return;
     }
-    if (retry !== 'waiting') this.tabBarRetries.set(bar, 'pending');
+    this.queueTabBarRetry(bar);
   };
+
+  private queueTabBarRetry(bar: Element) {
+    if (this.tabBarRetries.get(bar) !== 'waiting')
+      this.tabBarRetries.set(bar, 'pending');
+  }
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -223,6 +228,7 @@ export class ViewSurface {
       'transitionrun',
       'transitionend',
       'transitioncancel',
+      'animationstart',
       'animationend',
       'animationcancel',
     ];
@@ -244,14 +250,18 @@ export class ViewSurface {
         scrollTimer = setTimeout(settle, 100);
         return;
       }
-      const starting = event.type === 'transitionrun';
-      const canceled = event.type === 'transitioncancel';
+      const starting =
+        event.type === 'transitionrun' || event.type === 'animationstart';
+      const canceled =
+        event.type === 'transitioncancel' || event.type === 'animationcancel';
       if (starting || event.type === 'transitionend' || canceled) {
+        const plainBars = doc.body.querySelectorAll(PLAIN_TAB_BAR);
+        if (starting && !plainBars.length) return;
         const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
-        const transitioning = transitioningElements(doc);
+        const animating = animatingTabElements(doc);
         const retryBars = new Set<Element>();
-        for (const bar of doc.body.querySelectorAll(PLAIN_TAB_BAR)) {
+        for (const bar of plainBars) {
           const retry = this.tabBarRetries.get(bar);
           if (
             !retry ||
@@ -260,7 +270,7 @@ export class ViewSurface {
             !affectsTabBar(target, bar)
           )
             continue;
-          if (transitioning.some((element) => affectsTabBar(element, bar))) {
+          if (animating.some((element) => affectsTabBar(element, bar))) {
             this.tabBarRetries.set(bar, 'waiting');
             continue;
           }
@@ -277,8 +287,8 @@ export class ViewSurface {
         if (starting) return;
         if (retryBars.size) {
           this.fit({ retryBars });
-          // A transition started by the retry can expand the same bar again.
-          const restarted = transitioningElements(doc);
+          // An effect started by the retry can expand the same bar again.
+          const restarted = animatingTabElements(doc);
           for (const bar of retryBars) {
             if (restarted.some((element) => affectsTabBar(element, bar))) {
               this.tabBarRetries.set(bar, {
@@ -295,7 +305,7 @@ export class ViewSurface {
             typeof this.tabBarRetries.get(bar) === 'object' &&
             !retryBars.has(bar) &&
             affectsTabBar(target, bar) &&
-            !transitioning.some((element) => affectsTabBar(element, bar))
+            !animating.some((element) => affectsTabBar(element, bar))
           )
             this.tabBarRetries.delete(bar);
         }
@@ -354,6 +364,13 @@ export class ViewSurface {
           event.type === 'click' ? target.closest('button[id]') : null;
         const control = button ?? target.closest('[id]');
         if (!control?.id || !doc.body.contains(control)) return;
+        if (event.type !== 'click') {
+          for (const bar of doc.body.querySelectorAll(TAB_BAR)) {
+            const retry = this.tabBarRetries.get(bar);
+            if (typeof retry === 'object' && retry.focusedElement === control)
+              this.queueTabBarRetry(bar);
+          }
+        }
         const inputs = this.inputs();
         const input = inputs[control.id];
         this.onEvent({
@@ -529,9 +546,9 @@ export class ViewSurface {
     const focusedTab = findTabButton(focusedViewElement(body.ownerDocument));
     this.applyTo(body, patches, (element) => {
       const bar = element.closest(TAB_BAR);
-      if (bar) this.tabBarRetries.set(bar, 'pending');
+      if (bar) this.queueTabBarRetry(bar);
       for (const child of element.querySelectorAll(TAB_BAR)) {
-        this.tabBarRetries.set(child, 'pending');
+        this.queueTabBarRetry(child);
       }
     });
     this.fit({ redrawIcons, focusedTab });
@@ -606,9 +623,9 @@ export class ViewSurface {
     if (!body || !view || this.stopped) return;
     const width = this.layoutWidth();
     if (width !== this.fittedWidth) {
-      this.tabBarRetries = new WeakMap(
-        Array.from(body.querySelectorAll(TAB_BAR), (bar) => [bar, 'pending']),
-      );
+      for (const bar of body.querySelectorAll(TAB_BAR)) {
+        this.queueTabBarRetry(bar);
+      }
     }
     this.fittedWidth = width;
     const laidOut = this.fittedWidth > 0;

@@ -781,28 +781,57 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     ).toEqual(['Timeouts']);
   }, 30_000);
 
-  it.each(['opacity', 'background-color'])(
-    'restores tabs when the last %s transition is canceled',
+  it.each(['opacity', 'background-color', 'keyframe'])(
+    'restores tabs after canceling the %s effect',
     async (property) => {
-      const onlyFade = property === 'opacity';
-      const transition = onlyFade
-        ? 'opacity 550ms 180ms'
+      const repeatResize = property === 'opacity';
+      const keyframe = property === 'keyframe';
+      const transition = repeatResize
+        ? 'opacity 550ms 900ms'
         : 'opacity 150ms 250ms, background-color 1600ms';
-      const { page, view } = await openDiagram(
-        `#bar { opacity: 1; background-color: #eef6ff; transition: ${transition} }
-       @media (max-width: 420px) { #bar { opacity: 0; background-color: #fff } }
-       #bar:hover { transition-property: ${onlyFade ? 'none' : 'opacity'} }`,
-        380,
-      );
+      const css = keyframe
+        ? `@keyframes fade { from { opacity: 0 } }
+           @keyframes badge-fade { from { opacity: 0.4 } }
+           #bar { opacity: 1; animation: fade 550ms 180ms both }
+           #badge { animation: badge-fade 3s both }
+           @media (max-width: 420px) { #bar { opacity: 0; animation: none } #badge { animation: none } }
+           #bar:hover { animation: none }`
+        : `#bar { opacity: 1; background-color: #eef6ff; transition: ${transition} }
+           @media (max-width: 420px) { #bar { opacity: 0; background-color: #fff } }
+           #bar:hover { transition-property: ${repeatResize ? 'none' : 'opacity'} }`;
+      const { page, view } = await openDiagram(css, 380);
       await page.locator('iframe').evaluate((frame, property) => {
         const element = frame as HTMLIFrameElement;
-        const bar = element.contentDocument!.getElementById('bar')!;
+        const doc = element.contentDocument!;
+        const bar = doc.getElementById('bar')!;
+        if (property === 'keyframe') {
+          const badge = doc.createElement('span');
+          badge.id = 'badge';
+          badge.textContent = ' New';
+          badge.setAttribute('aria-hidden', 'true');
+          bar.lastElementChild!.append(badge);
+        }
+        bar.addEventListener('transitionrun', (event) => {
+          if (event.propertyName === 'opacity')
+            bar.setAttribute('data-fade-started', '');
+        });
         bar.addEventListener('transitioncancel', (event) => {
           if (event.propertyName === property)
-            bar.setAttribute('data-transition-canceled', '');
+            bar.setAttribute('data-effect-canceled', '');
         });
-        element.style.width = '760px';
+        bar.addEventListener('animationcancel', () => {
+          bar.setAttribute('data-effect-canceled', '');
+        });
+        element.style.width = property === 'opacity' ? '560px' : '760px';
       }, property);
+      if (repeatResize) {
+        await view
+          .locator('#bar[data-fade-started]')
+          .waitFor({ timeout: 4000 });
+        await page.locator('iframe').evaluate((frame) => {
+          (frame as HTMLIFrameElement).style.width = '760px';
+        });
+      }
       await page.waitForFunction((onlyFade) => {
         const frame = document.querySelector('iframe')!;
         const bar = frame.contentDocument!.getElementById('bar')!;
@@ -810,11 +839,25 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
           frame.contentWindow!.getComputedStyle(bar).opacity,
         );
         return onlyFade ? opacity > 0.2 && opacity < 0.8 : opacity === 1;
-      }, onlyFade);
+      }, repeatResize || keyframe);
+      if (keyframe)
+        expect(await view.locator('#bar').getAttribute('role')).toBeNull();
       await view.locator('#bar > button:last-child').hover();
       await view
-        .locator('#bar[data-transition-canceled]')
+        .locator('#bar[data-effect-canceled]')
         .waitFor({ timeout: 4000 });
+      if (keyframe) {
+        expect(await view.locator('#bar').getAttribute('role')).toBe('tablist');
+        expect(
+          await view
+            .locator('#badge')
+            .evaluate((badge) =>
+              badge
+                .getAnimations()
+                .some((animation) => animation.playState === 'running'),
+            ),
+        ).toBe(true);
+      }
       await view
         .getByRole('tab', { name: 'Timeouts' })
         .click({ timeout: 4000 });
@@ -827,7 +870,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
 
   it('restores the selected topic after a same-width HTML redraw fades in', async () => {
     const topics = (id: string) =>
-      `<div id="${id}"><button>Paths</button><button>Timeouts</button></div>
+      `<div id="${id}"><button id="${id}-paths">Paths</button><button>Timeouts</button></div>
        <section id="paths">Paths</section><section id="timeouts">Timeouts</section>`;
     const script = singleCard({
       title: 'Request topics',
@@ -835,6 +878,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       html: `<button id="refresh">Refresh topics</button>
         <button id="refresh-labels">Refresh labels</button>
         <button id="refresh-one">Refresh one topic</button>
+        <button id="refresh-keyframe">Refresh animated topic</button>
+        <button id="refresh-role">Refresh role-styled topic</button>
+        <button id="refresh-role-labels">Refresh role-styled labels</button>
         <button id="refresh-hidden">Hide one topic</button>
         <button id="update-note">Update note</button>
         <p id="note">Note unchanged.</p>
@@ -842,6 +888,8 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       css: `#new-bar, #new-bar > button { opacity: 1; transition: opacity 150ms 160ms }
         #partial-bar > button:last-child { opacity: 1; transition: opacity 150ms 3s }
         #partial-bar:hover > button:last-child { transition: none }
+        #keyframe-bar > button:last-child, #role-bar[role=tablist] > button:last-child { animation: label-fade 180ms 160ms both }
+        @keyframes label-fade { from { opacity: 0 } }
         #hidden-bar > button:last-child { opacity: 0 }
         #hidden-bar > button:last-child[role=tab]::after { content: '*'; opacity: 1; transition: opacity 250ms }
         @starting-style {
@@ -857,10 +905,20 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       ui.on('refresh-one', 'click', function () {
         ui.html('topics', ${JSON.stringify(topics('partial-bar'))});
       });
+      ui.on('refresh-keyframe', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('keyframe-bar'))});
+      });
+      ui.on('refresh-role', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('role-bar'))});
+      });
+      ui.on('refresh-role-labels', 'click', function () {
+        ui.html('role-bar', '<button>Updated paths</button><button id="role-refreshed-timeouts">Updated timeouts</button>');
+      });
       ui.on('refresh-hidden', 'click', function () {
         ui.html('topics', ${JSON.stringify(topics('hidden-bar'))});
       });
       ui.on('update-note', 'click', function () {
+        ui.html('partial-bar-paths', 'Paths <strong>2</strong>');
         ui.text('note', 'Note updated.');
       });`,
     });
@@ -899,6 +957,14 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
             note.setAttribute(`data-${type}`, '');
         });
       }
+      doc.addEventListener('animationend', (event) => {
+        const label = event.target as Element;
+        if (event.animationName === 'label-fade' && label.parentElement)
+          note.setAttribute(
+            `data-${label.id || label.parentElement.id}-finished`,
+            '',
+          );
+      });
     });
     await view.getByRole('button', { name: 'Refresh one topic' }).click();
     await view.locator('#note[data-transitionrun]').waitFor({ timeout: 4000 });
@@ -912,6 +978,43 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       .locator('#partial-bar')
       .getByRole('tab', { name: 'Timeouts', selected: true })
       .waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+    await view.getByRole('button', { name: 'Refresh animated topic' }).click();
+    await view
+      .locator('#note[data-keyframe-bar-finished]')
+      .waitFor({ timeout: 4000 });
+    await view
+      .locator('#keyframe-bar')
+      .getByRole('tab', { name: 'Timeouts', selected: true })
+      .waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+    await view
+      .getByRole('button', { name: 'Refresh role-styled topic' })
+      .click();
+    await view
+      .locator('#note[data-role-bar-finished]')
+      .waitFor({ timeout: 4000 });
+    await view
+      .locator('#role-bar')
+      .getByRole('tab', { name: 'Timeouts' })
+      .click({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+    await view
+      .getByRole('button', { name: 'Refresh role-styled labels' })
+      .click();
+    await view
+      .locator('#note[data-role-refreshed-timeouts-finished]')
+      .waitFor({ timeout: 4000 });
+    await view
+      .locator('#role-bar')
+      .getByRole('tab', { name: 'Updated timeouts' })
+      .click({ timeout: 4000 });
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
     ]);
@@ -989,32 +1092,41 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['Details']);
   }, 30_000);
 
-  it.each(['button', 'bar', 'color transition'])(
+  it.each(['button', 'bar', 'color transition', 'same checkbox'])(
     'restores tabs after an editing transition (%s)',
     async (variant) => {
       const hideBar = variant === 'bar';
-      const withColor = variant === 'color transition';
+      const sameCheckbox = variant === 'same checkbox';
+      const withColor = variant === 'color transition' || sameCheckbox;
       const colorStyles = withColor
         ? `#editor { transition: opacity 180ms 250ms }
            #editor button { color: #444; transition: color 800ms, opacity 100ms }
            #editor[role=tablist] button { color: #245ea5 }
            @media (max-width: 420px) { #editor { opacity: 0 } }`
         : '';
-      const firstInput = withColor
-        ? '<label>First filter <input id="first-filter"></label>'
-        : '';
+      const firstInput =
+        variant === 'color transition'
+          ? '<label>First filter <input id="first-filter"></label>'
+          : '';
       const { page, view } = await openDiagram(
         `#editor, #editor button:last-child { opacity: 1; transition: opacity 180ms }
-       body:has(#filter:focus) ${hideBar ? '#editor' : '#editor button:last-child'} { opacity: ${hideBar ? 0 : 0.5}; pointer-events: none }
+       body:has(#filter:focus${sameCheckbox ? ':checked' : ''}) ${hideBar ? '#editor' : '#editor button:last-child'} { opacity: ${hideBar ? 0 : 0.5}; pointer-events: none }
        ${colorStyles}`,
         withColor ? 380 : 760,
         ['Paths', 'Timeouts'],
         `<div class="gu-tabs"><div id="editor"><button>Overview</button><button>Details</button></div>
-        <section>${firstInput}<label>Filter <input id="filter"></label></section><section id="details">Details</section></div>
+        <section>${firstInput}<label>Filter <input id="filter" ${sameCheckbox ? 'type="checkbox"' : ''}></label></section><section id="details">Details</section></div>
         <button id="done">Done</button>`,
       );
+      const filter = view.getByRole(sameCheckbox ? 'checkbox' : 'textbox', {
+        name: 'Filter',
+        exact: true,
+      });
       if (withColor) {
-        await view.getByRole('textbox', { name: 'First filter' }).focus();
+        const editor = sameCheckbox
+          ? filter
+          : view.getByRole('textbox', { name: 'First filter' });
+        await editor.focus();
         await page.locator('iframe').evaluate((frame) => {
           (frame as HTMLIFrameElement).style.width = '760px';
         });
@@ -1033,9 +1145,11 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
             ),
         ).toBe(true);
       }
-      await view.getByRole('textbox', { name: 'Filter', exact: true }).focus();
+      if (sameCheckbox) await filter.press('Space');
+      else await filter.focus();
       await view.locator('#details').waitFor();
-      await view.getByRole('button', { name: 'Done' }).click();
+      if (sameCheckbox) await filter.press('Tab');
+      else await view.getByRole('button', { name: 'Done' }).click();
       await view.getByRole('tab', { name: 'Details' }).click({ timeout: 4000 });
       expect(
         await view.locator('#editor ~ section:visible').allTextContents(),

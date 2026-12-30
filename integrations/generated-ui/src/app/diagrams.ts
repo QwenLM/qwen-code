@@ -116,6 +116,8 @@ export function drawIcons(body: HTMLElement, limit: number) {
   }
 }
 
+export const TAB_BAR = '.gu-tabs > div:first-child';
+
 function tabButtons(list: Element) {
   return Array.from(list.children).filter(
     (el): el is HTMLButtonElement => el.tagName === 'BUTTON',
@@ -168,19 +170,36 @@ export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
   );
 }
 
-function runningTransitions(root: Document | Element) {
+function activeAnimations(root: Document | Element) {
   const animations = root.getAnimations();
   return animations.filter(
-    (animation): animation is CSSTransition =>
-      'transitionProperty' in animation &&
-      (animation.pending || animation.playState === 'running'),
+    (animation) => animation.pending || animation.playState === 'running',
   );
 }
 
-export function transitioningElements(doc: Document) {
-  return runningTransitions(doc).flatMap((animation) => {
+function animatesOpacity(animation: Animation) {
+  if ('transitionProperty' in animation)
+    return animation.transitionProperty === 'opacity';
+  if (!('animationName' in animation) || animation.playState !== 'running')
+    return false;
+  const effect = animation.effect as KeyframeEffect | null;
+  return (
+    !!effect &&
+    !effect.pseudoElement &&
+    Number.isFinite(effect.getComputedTiming().endTime) &&
+    effect.getKeyframes().some((keyframe) => 'opacity' in keyframe)
+  );
+}
+
+export function animatingTabElements(doc: Document) {
+  return activeAnimations(doc).flatMap((animation) => {
     const element = (animation.effect as KeyframeEffect | null)?.target;
-    return element ? [element] : [];
+    if (!element) return [];
+    if ('transitionProperty' in animation) return [element];
+    const affectsTabs =
+      element.matches(`${TAB_BAR}, ${TAB_BAR} > button`) ||
+      element.querySelector(TAB_BAR) !== null;
+    return affectsTabs && animatesOpacity(animation) ? [element] : [];
   });
 }
 
@@ -410,13 +429,26 @@ function showTabs(
 ): HTMLButtonElement | 'unavailable' | undefined {
   if (buttons.length !== panels.length) return;
 
+  const preferredButton = preferred && buttons[panels.indexOf(preferred)];
+  if (
+    laidOut &&
+    preferredButton &&
+    !preferredButton.matches(':disabled') &&
+    !isAvailableTab(preferredButton, true) &&
+    activeAnimations(preferredButton).some(animatesOpacity)
+  ) {
+    // A fade tied to the tab roles can disappear when the bar expands.
+    restoreTabs(list, laidOut);
+    if (activeAnimations(preferredButton).some(animatesOpacity))
+      return 'unavailable';
+  }
+
   remember(list, 'role', 'style');
   list.setAttribute('role', 'tablist');
   for (const button of buttons) {
     remember(button, 'role', 'aria-selected', 'tabindex', 'aria-controls');
     button.setAttribute('role', 'tab');
   }
-  const preferredButton = preferred && buttons[panels.indexOf(preferred)];
   // Focus can scroll overflow:hidden, but touch and mouse users cannot.
   if (
     laidOut &&
@@ -427,16 +459,6 @@ function showTabs(
     (list as HTMLElement).style.setProperty('overflow-x', 'auto', 'important');
   }
   const reachable = buttons.filter((button) => isAvailableTab(button, laidOut));
-  if (
-    laidOut &&
-    preferredButton &&
-    !reachable.includes(preferredButton) &&
-    !preferredButton.matches(':disabled') &&
-    runningTransitions(preferredButton).some(
-      (animation) => animation.transitionProperty === 'opacity',
-    )
-  )
-    return 'unavailable';
   const current =
     preferredButton && reachable.includes(preferredButton)
       ? preferredButton
