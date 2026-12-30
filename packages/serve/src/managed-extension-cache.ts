@@ -244,57 +244,103 @@ export class ManagedExtensionCache {
     // so a stale lstat decision can never move a freshly published archive
     // aside or expose a transient ENOENT gap to concurrent readers.
     const lockPath = path.join(this.directory, `.replace-lock-${digest}`);
-    const releaseLock = await this.acquireReplaceLock(lockPath);
+    const lock = await this.acquireReplaceLock(lockPath);
+    let quarantine: string | undefined;
+    let published = false;
     try {
-      const currentStat = await fs.lstat(target).catch(() => null);
-      if (!currentStat?.isDirectory()) {
-        if (currentStat?.isFile()) {
-          try {
-            await this.hashAndValidateArchive(target, digest);
-            return;
-          } catch {
-            // Existing non-directory target is corrupt; replace atomically.
-          }
-        }
-        await fs.rename(temporary, target);
-        return;
-      }
-      const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
-      let quarantined = false;
       try {
+        const currentStat = await fs.lstat(target).catch(() => null);
+        if (!currentStat?.isDirectory()) {
+          if (currentStat?.isFile()) {
+            try {
+              await this.hashAndValidateArchive(target, digest);
+              return;
+            } catch {
+              // Existing non-directory target is corrupt; replace atomically.
+            }
+          }
+          await fs.rename(temporary, target);
+          published = true;
+          return;
+        }
+        if (!(await lock.isOwned())) {
+          await this.hashAndValidateArchive(target, digest);
+          return;
+        }
+        const quarantinePath = path.join(
+          this.directory,
+          `.replace-${randomUUID()}`,
+        );
         try {
-          await fs.rename(target, quarantine);
-          quarantined = true;
+          await fs.rename(target, quarantinePath);
+          quarantine = quarantinePath;
         } catch (renameError) {
           if ((renameError as NodeJS.ErrnoException).code !== 'ENOENT') {
             throw renameError;
           }
         }
         await fs.rename(temporary, target);
+        published = true;
       } finally {
-        if (quarantined) {
+        await lock.release();
+      }
+    } finally {
+      if (quarantine) {
+        const qStat = await fs.lstat(quarantine).catch(() => null);
+        if (published || qStat?.isDirectory()) {
           await fs
             .rm(quarantine, { recursive: true, force: true })
             .catch(() => undefined);
+        } else {
+          await fs.link(quarantine, target).catch(() => undefined);
+          await fs.rm(quarantine, { force: true }).catch(() => undefined);
         }
       }
-    } finally {
-      await releaseLock();
     }
   }
 
-  private async acquireReplaceLock(
-    lockPath: string,
-  ): Promise<() => Promise<void>> {
+  private async acquireReplaceLock(lockPath: string): Promise<{
+    isOwned: () => Promise<boolean>;
+    release: () => Promise<void>;
+  }> {
     const staleMs = 5_000;
     const deadline = Date.now() + 10_000;
     while (true) {
       try {
+        const token = randomUUID();
         const handle = await fs.open(lockPath, 'wx', 0o600);
-        await handle.close();
-        return async () => {
+        let dev: bigint;
+        let ino: bigint;
+        try {
+          await handle.writeFile(token, 'utf8');
+          ({ dev, ino } = await handle.stat({ bigint: true }));
+        } catch (statError) {
+          await handle.close().catch(() => undefined);
           await fs.rm(lockPath, { force: true }).catch(() => undefined);
+          throw statError;
+        }
+        await handle.close();
+        const isOwned = async (): Promise<boolean> => {
+          const current = await fs
+            .lstat(lockPath, { bigint: true })
+            .catch(() => null);
+          if (
+            !current ||
+            !current.isFile() ||
+            current.dev !== dev ||
+            current.ino !== ino
+          ) {
+            return false;
+          }
+          const content = await fs.readFile(lockPath, 'utf8').catch(() => null);
+          return content === token;
         };
+        const release = async (): Promise<void> => {
+          if (await isOwned()) {
+            await fs.rm(lockPath, { force: true }).catch(() => undefined);
+          }
+        };
+        return { isOwned, release };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
           throw error;

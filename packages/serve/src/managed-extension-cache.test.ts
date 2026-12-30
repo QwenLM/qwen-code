@@ -497,4 +497,121 @@ describe('ManagedExtensionCache', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('releases the replace lock before recursive quarantine deletion and preserves a reclaimed lock owned by another holder', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'lock-ownership-cache');
+    const target = path.join(cachePath, `${digest}.tar.gz`);
+    const lockPath = path.join(cachePath, `.replace-lock-${digest}`);
+    const cache = new ManagedExtensionCache(cachePath);
+
+    // 1. Lock must already be released when recursive quarantine fs.rm runs.
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.writeFile(path.join(target, 'nested', 'junk'), 'x');
+    const origRm = fs.rm.bind(fs);
+    let sawQuarantineRm = false;
+    let lockExistedDuringQuarantineRm = true;
+    const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (p, opts) => {
+      if (String(p).includes('.replace-') && String(p) !== lockPath) {
+        sawQuarantineRm = true;
+        lockExistedDuringQuarantineRm = Boolean(
+          await fs.lstat(lockPath).catch(() => null),
+        );
+      }
+      return origRm(p, opts);
+    });
+    try {
+      await cache.upload(digest, Readable.from(bytes));
+      expect(sawQuarantineRm).toBe(true);
+      expect(lockExistedDuringQuarantineRm).toBe(false);
+    } finally {
+      rmSpy.mockRestore();
+    }
+
+    // 2. If another holder reclaims lockPath (new inode) while holder A is paused
+    // after lstat, holder A must neither quarantine the newly published archive
+    // nor unlink holder B's active lock in its finally block.
+    await fs.rm(target, { force: true });
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    const origLstat = fs.lstat.bind(fs);
+    const origRename = fs.rename.bind(fs);
+    let holderASawDir!: () => void;
+    let releaseHolderA!: () => void;
+    const holderAPaused = new Promise<void>((resolve) => {
+      holderASawDir = resolve;
+    });
+    const waitToReleaseA = new Promise<void>((resolve) => {
+      releaseHolderA = resolve;
+    });
+    let seenEisdir = false;
+    let paused = false;
+    let quarantineMovesAfterTakeover = 0;
+
+    const lstatSpy = vi
+      .spyOn(fs, 'lstat')
+      .mockImplementation(async (p, opts) => {
+        const stat = await origLstat(p, opts as never);
+        if (
+          seenEisdir &&
+          !paused &&
+          String(p) === target &&
+          stat.isDirectory()
+        ) {
+          paused = true;
+          holderASawDir();
+          await waitToReleaseA;
+        }
+        return stat;
+      });
+    const renameSpy = vi
+      .spyOn(fs, 'rename')
+      .mockImplementation(async (oldPath, newPath) => {
+        if (String(newPath).includes('.replace-')) {
+          quarantineMovesAfterTakeover += 1;
+        }
+        try {
+          return await origRename(oldPath, newPath);
+        } catch (error) {
+          if (
+            String(newPath) === target &&
+            (error as NodeJS.ErrnoException).code === 'EISDIR'
+          ) {
+            seenEisdir = true;
+          }
+          throw error;
+        }
+      });
+
+    try {
+      const holderA = cache.upload(digest, Readable.from(bytes));
+      await holderAPaused;
+
+      // Simulate holder B reclaiming the lock (even if the filesystem reuses
+      // the inode immediately) and publishing valid archive bytes.
+      await fs.rm(lockPath, { force: true });
+      const bHandle = await fs.open(lockPath, 'wx', 0o600);
+      await bHandle.writeFile('holder-b-token', 'utf8');
+      const bLockStat = await bHandle.stat({ bigint: true });
+      await bHandle.close();
+      await fs.rm(target, { recursive: true, force: true });
+      await fs.writeFile(target, bytes);
+      const publishedStat = await origLstat(target, { bigint: true });
+
+      releaseHolderA();
+      await holderA;
+
+      const lockAfterA = await origLstat(lockPath, { bigint: true });
+      expect(lockAfterA.dev).toBe(bLockStat.dev);
+      expect(lockAfterA.ino).toBe(bLockStat.ino);
+      expect(await fs.readFile(lockPath, 'utf8')).toBe('holder-b-token');
+      expect(quarantineMovesAfterTakeover).toBe(0);
+      expect((await origLstat(target, { bigint: true })).ino).toBe(
+        publishedStat.ino,
+      );
+    } finally {
+      lstatSpy.mockRestore();
+      renameSpy.mockRestore();
+      await fs.rm(lockPath, { force: true }).catch(() => undefined);
+    }
+  });
 });
