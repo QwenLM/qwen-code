@@ -20,6 +20,8 @@ export const inboxSettingsMessages = {
     invalidField: 'Invalid value',
     enableMember: 'Enable at least one member',
     duplicateMember: 'Model and effort already in this pool',
+    routingConflict:
+      'Routing conflict: duplicate maintenance cost tier or multiple development pools pause routing. Keep at most one maintenance pool per tier and one development pool.',
     firstError: 'Go to first error',
     unsaved: 'Unsaved changes',
     discard: 'Discard changes',
@@ -39,11 +41,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       'Check your model configuration and make sure the daemon can access the credentials, then refresh the model list. New sessions and model pools only support session models.',
     transportTitle: 'HTTP security',
-    poolStatus: 'Configuration only · No routing',
+    poolStatus: 'Saved pools route maintenance tasks',
     modelTransport:
       'Prefer HTTPS. Only 127.0.0.1 and [::1] are exempt by default; any other HTTP base URL, including localhost, must be listed exactly in the user setting serve.inboxHttpModelBaseUrls. HTTP exposes credentials and event content in plain text.',
     pools: 'Model pools',
-    poolHint: 'Not all models support the requested reasoning effort.',
+    poolHint:
+      'Saved maintenance pools route maintenance tasks. Not all models support the requested reasoning effort; duplicate same-purpose pools pause routing.',
     pool: 'Pool',
     poolId: 'Pool ID',
     poolName: 'Pool name',
@@ -62,7 +65,7 @@ export const inboxSettingsMessages = {
     addPool: 'Add pool',
     noModels: 'No authorized session models.',
     invalidPool:
-      'Give each pool a unique ID and a name. Select an authorized model for every member, enable at least one and avoid duplicate model/effort pairs within a pool.',
+      'Give each pool a unique ID and a name. Select an authorized model for every member, enable at least one and avoid duplicate model/effort pairs within a pool. Avoid duplicate routing purposes or maintenance cost tiers.',
     choose: 'Not selected',
     inherit: 'Use default session model',
     unavailable: 'Unavailable',
@@ -121,6 +124,8 @@ export const inboxSettingsMessages = {
     invalidField: '请检查此项的值',
     enableMember: '请至少启用一名成员',
     duplicateMember: '池内已有相同的模型和推理档位',
+    routingConflict:
+      '路由冲突：重复的维护档位或多个开发模型池会暂停路由。每种维护档位及开发用途最多保留一个模型池。',
     firstError: '定位首个错误',
     unsaved: '未保存的修改',
     discard: '放弃修改',
@@ -140,11 +145,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       '请检查模型配置，确认 daemon 能读取所需凭证，然后刷新模型列表。新会话和模型池只能选择会话模型。',
     transportTitle: 'HTTP 安全说明',
-    poolStatus: '仅配置 · 不参与路由',
+    poolStatus: '已保存的模型池会参与维护任务路由',
     modelTransport:
       '请优先使用 HTTPS。默认仅 127.0.0.1 和 [::1] 例外；其他 HTTP 基础 URL（包括 localhost）必须精确列在用户级设置 serve.inboxHttpModelBaseUrls 中。HTTP 会以明文暴露凭证和事件内容。',
     pools: '模型池',
-    poolHint: '并非所有模型都支持请求的推理档位。',
+    poolHint:
+      '已保存的维护模型池会影响维护任务路由。并非所有模型都支持请求的推理档位；重复的同用途模型池会暂停路由。',
     pool: '模型池',
     poolId: '模型池 ID',
     poolName: '模型池名称',
@@ -163,7 +169,7 @@ export const inboxSettingsMessages = {
     addPool: '添加模型池',
     noModels: '没有已授权的会话模型。',
     invalidPool:
-      '请填写唯一的模型池 ID 和名称。为每位成员选择已授权的模型，每池至少启用一名成员，池内模型与推理档位组合不能重复。',
+      '请填写唯一的模型池 ID 和名称。为每位成员选择已授权的模型，每池至少启用一名成员，池内模型与推理档位组合不能重复。并避免重复的路由用途或维护成本档位。',
     choose: '未选择',
     inherit: '使用默认会话模型',
     unavailable: '不可用',
@@ -222,6 +228,8 @@ export const inboxSettingsMessages = {
     invalidField: '請檢查此項的值',
     enableMember: '請至少啟用一名成員',
     duplicateMember: '池內已有相同的模型和推理等級',
+    routingConflict:
+      '路由衝突：重複的維護等級或多個開發模型池會暫停路由。每種維護等級及開發用途最多保留一個模型池。',
     firstError: '前往第一個錯誤',
     unsaved: '未儲存的變更',
     discard: '捨棄變更',
@@ -241,11 +249,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       '請檢查模型設定，確認 daemon 能讀取所需的認證資訊，然後重新整理模型清單。新工作階段和模型池只能選擇工作階段模型。',
     transportTitle: 'HTTP 安全說明',
-    poolStatus: '僅供設定 · 不參與路由',
+    poolStatus: '已儲存的模型池會參與維護任務路由',
     modelTransport:
       '請優先使用 HTTPS。預設僅 127.0.0.1 和 [::1] 例外；其他 HTTP 基底 URL（包括 localhost）必須精確列在使用者層級設定 serve.inboxHttpModelBaseUrls 中。HTTP 會以明文暴露認證資訊和事件內容。',
     pools: '模型池',
-    poolHint: '模型不一定支援所要求的推理等級。',
+    poolHint:
+      '已儲存的維護模型池會影響維護任務路由。模型不一定支援所要求的推理等級；重複的同用途模型池會暫停路由。',
     pool: '模型池',
     poolId: '模型池 ID',
     poolName: '模型池名稱',
@@ -264,7 +273,7 @@ export const inboxSettingsMessages = {
     addPool: '新增模型池',
     noModels: '沒有已授權的會話模型。',
     invalidPool:
-      '請填寫唯一的模型池 ID 和名稱。為每位成員選擇已授權的模型，每池至少啟用一名成員，池內模型與推理等級組合不可重複。',
+      '請填寫唯一的模型池 ID 和名稱。為每位成員選擇已授權的模型，每池至少啟用一名成員，池內模型與推理等級組合不可重複。並避免重複的路由用途或維護成本等級。',
     choose: '未選取',
     inherit: '使用預設工作階段模型',
     unavailable: '無法使用',
@@ -323,6 +332,8 @@ export const inboxSettingsMessages = {
     invalidField: 'Неверное значение',
     enableMember: 'Включите хотя бы одного участника',
     duplicateMember: 'Эта модель с таким уровнем уже есть в пуле',
+    routingConflict:
+      'Конфликт маршрутизации: повторяющийся уровень стоимости обслуживания или несколько пулов разработки приостанавливают маршрутизацию. Оставьте не более одного пула обслуживания на уровень и одного пула разработки.',
     firstError: 'К первой ошибке',
     unsaved: 'Несохранённые изменения',
     discard: 'Отменить изменения',
@@ -343,11 +354,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       'Проверьте настройки модели и убедитесь, что демону доступны учётные данные. Затем обновите список моделей. Для новых сеансов и пулов доступны только модели сеансов.',
     transportTitle: 'Безопасность HTTP',
-    poolStatus: 'Только настройка · Без маршрутизации',
+    poolStatus: 'Сохранённые пулы участвуют в маршрутизации обслуживания',
     modelTransport:
       'Предпочитайте HTTPS. По умолчанию исключение составляют только 127.0.0.1 и [::1]; любой другой базовый URL с HTTP, включая localhost, должен быть точно указан в пользовательской настройке serve.inboxHttpModelBaseUrls. HTTP передаёт учётные данные и содержимое событий открытым текстом.',
     pools: 'Пулы моделей',
-    poolHint: 'Не все модели поддерживают запрошенный уровень рассуждения.',
+    poolHint:
+      'Сохранённые пулы обслуживания влияют на маршрутизацию задач обслуживания. Не все модели поддерживают запрошенный уровень рассуждения; повторяющиеся пулы одного назначения приостанавливают маршрутизацию.',
     pool: 'Пул',
     poolId: 'ID пула',
     poolName: 'Название пула',
@@ -366,7 +378,7 @@ export const inboxSettingsMessages = {
     addPool: 'Добавить пул',
     noModels: 'Нет разрешённых моделей сеанса.',
     invalidPool:
-      'Укажите уникальный ID и имя пула. Выберите разрешённые модели для всех участников и включите хотя бы одного. Не повторяйте пары модели и уровня в пуле.',
+      'Укажите уникальный ID и имя пула. Выберите разрешённые модели для всех участников и включите хотя бы одного. Не повторяйте пары модели и уровня в пуле. Избегайте конфликтов маршрутизации по назначению и уровню стоимости обслуживания.',
     choose: 'Не выбрано',
     inherit: 'Использовать модель сеанса по умолчанию',
     unavailable: 'Недоступно',
@@ -426,6 +438,8 @@ export const inboxSettingsMessages = {
     invalidField: 'قيمة غير صالحة',
     enableMember: 'فعّل عضوًا واحدًا على الأقل',
     duplicateMember: 'النموذج ومستوى التفكير موجودان بالفعل في المجموعة',
+    routingConflict:
+      'تعارض في التوجيه: تكرار مستوى تكلفة الصيانة أو وجود عدة مجموعات تطوير يوقف التوجيه. أبقِ مجموعة صيانة واحدة لكل مستوى ومجموعة تطوير واحدة.',
     firstError: 'انتقل إلى أول خطأ',
     unsaved: 'تغييرات غير محفوظة',
     discard: 'تجاهل التغييرات',
@@ -445,11 +459,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       'راجع إعدادات النموذج وتأكد من أن خدمة الخلفية (daemon) تستطيع الوصول إلى بيانات الاعتماد، ثم حدّث قائمة النماذج. لا يمكن اختيار سوى نماذج الجلسات للجلسات الجديدة ومجموعات النماذج.',
     transportTitle: 'أمان HTTP',
-    poolStatus: 'إعداد فقط · بلا توجيه',
+    poolStatus: 'المجموعات المحفوظة توجّه مهام الصيانة',
     modelTransport:
       'يُفضّل استخدام HTTPS. افتراضيًا يُستثنى فقط 127.0.0.1 و[::1] (loopback)؛ يجب إدراج أي عنوان URL أساسي آخر يستخدم HTTP، بما في ذلك localhost، حرفيًا في إعداد المستخدم serve.inboxHttpModelBaseUrls. يكشف HTTP بيانات الاعتماد ومحتوى الأحداث بنص صريح غير مشفّر.',
     pools: 'مجموعات النماذج',
-    poolHint: 'قد لا يدعم النموذج مستوى الاستدلال المطلوب.',
+    poolHint:
+      'تؤثر مجموعات الصيانة المحفوظة في توجيه مهام الصيانة. قد لا يدعم النموذج مستوى الاستدلال المطلوب؛ المجموعات المكررة للأغراض نفسها توقف التوجيه.',
     pool: 'المجموعة',
     poolId: 'معرّف المجموعة',
     poolName: 'اسم المجموعة',
@@ -468,7 +483,7 @@ export const inboxSettingsMessages = {
     addPool: 'إضافة مجموعة',
     noModels: 'لا توجد نماذج جلسة مصرّح بها.',
     invalidPool:
-      'أدخل معرّفًا فريدًا واسمًا لكل مجموعة. اختر نموذجًا مصرّحًا به لكل عضو وفعّل عضوًا واحدًا على الأقل. لا تكرّر نفس النموذج والمستوى في المجموعة.',
+      'أدخل معرّفًا فريدًا واسمًا لكل مجموعة. اختر نموذجًا مصرّحًا به لكل عضو وفعّل عضوًا واحدًا على الأقل. لا تكرّر نفس النموذج والمستوى في المجموعة. وتجنّب تعارضات التوجيه بين الأغراض ومستويات التكلفة.',
     choose: 'غير محدد',
     inherit: 'استخدام نموذج الجلسة الافتراضي',
     unavailable: 'غير متاح',
@@ -527,6 +542,8 @@ export const inboxSettingsMessages = {
     invalidField: '値を確認してください',
     enableMember: '少なくとも 1 人のメンバーを有効にしてください',
     duplicateMember: '同じモデルと推論レベルがプールにあります',
+    routingConflict:
+      'ルーティング競合：同じコスト階層の保守プールや複数の開発プールがあるとルーティングが一時停止します。保守は階層ごとに 1 つ、開発も 1 つまでにしてください。',
     firstError: '最初のエラーへ',
     unsaved: '未保存の変更',
     discard: '変更を破棄',
@@ -547,11 +564,12 @@ export const inboxSettingsMessages = {
     modelHelp:
       'モデルの設定と、デーモンが認証情報を読み取れることを確認してから、モデル一覧を更新してください。新規セッションとモデルプールではセッションモデルのみ選択できます。',
     transportTitle: 'HTTP のセキュリティ',
-    poolStatus: '設定のみ · ルーティング対象外',
+    poolStatus: '保存済みプールは保守タスクのルーティングに使用されます',
     modelTransport:
       'HTTPS を推奨します。既定では 127.0.0.1 と [::1] のみが例外です。localhost を含むそれ以外の HTTP ベース URL は、ユーザー設定 serve.inboxHttpModelBaseUrls に完全一致で記載する必要があります。HTTP では認証情報とイベント内容が平文で送信され、漏えいの危険があります。',
     pools: 'モデルプール',
-    poolHint: '指定した推論レベルに対応していないモデルもあります。',
+    poolHint:
+      '保存済みの保守プールは保守タスクのルーティングに影響します。指定した推論レベルに対応していないモデルもあります。同じ用途のプールが重複するとルーティングが一時停止します。',
     pool: 'プール',
     poolId: 'プール ID',
     poolName: 'プール名',
@@ -570,7 +588,7 @@ export const inboxSettingsMessages = {
     addPool: 'プールを追加',
     noModels: '許可されたセッションモデルがありません。',
     invalidPool:
-      '一意のプール ID と名前を入力してください。各メンバーに許可されたモデルを選び、少なくとも 1 つを有効にしてください。同じプール内でモデルと推論レベルの組み合わせは重複できません。',
+      '一意のプール ID と名前を入力してください。各メンバーに許可されたモデルを選び、少なくとも 1 つを有効にしてください。同じプール内でモデルと推論レベルの組み合わせは重複できません。また、用途や保守コスト階層の重複によるルーティング競合を避けてください。',
     choose: '未選択',
     inherit: '既定のセッションモデルを使用',
     unavailable: '利用不可',

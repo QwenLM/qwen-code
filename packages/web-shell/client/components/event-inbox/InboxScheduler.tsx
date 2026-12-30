@@ -283,9 +283,11 @@ export function InboxScheduler({
   closeDetailRef,
   onSettingsDirty,
   onRefreshModels,
+  settingsResetToken,
 }: {
   onSettingsDirty?: (dirty: boolean) => void;
   onRefreshModels?: () => Promise<void>;
+  settingsResetToken?: number;
   start?: Bucket | 'settings';
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
@@ -361,6 +363,13 @@ export function InboxScheduler({
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const [editorKey, setEditorKey] = useState(0);
+  useEffect(() => {
+    if (!settingsResetToken) return;
+    setTab('cases');
+    setPendingDraftPolicy(undefined);
+    setPreview(undefined);
+    setEditorKey((key) => key + 1);
+  }, [settingsResetToken]);
   useEffect(() => onSettingsDirty?.(dirty), [dirty, onSettingsDirty]);
   const canLeaveSettings = () =>
     !dirty || window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
@@ -1361,11 +1370,30 @@ export function InboxScheduler({
                   refs={refs}
                   onSave={save}
                   onDirtyChange={setDirty}
+                  onDiscard={() => setPendingDraftPolicy(undefined)}
                   onRefreshModels={() =>
                     void run(async (signal) => {
                       await onRefreshModels?.();
                       if (signal.aborted) return;
-                      await load(signal, filter, item);
+                      const snapshot =
+                        await client.getInboxAgentSettings(signal);
+                      if (signal.aborted) return;
+                      if (
+                        dirtyRef.current &&
+                        viewRef.current &&
+                        snapshot.revision !== viewRef.current.revision
+                      ) {
+                        if (
+                          !window.confirm(
+                            t('eventInbox.schedulerSettings.confirmDiscard'),
+                          )
+                        ) {
+                          setNotice('conflict');
+                          return;
+                        }
+                        setPendingDraftPolicy(undefined);
+                      }
+                      await load(signal, filter, item, false, snapshot);
                     })
                   }
                   onEdit={() => setPreview(undefined)}
@@ -1497,6 +1525,7 @@ export function InboxScheduler({
             <InboxManageBar
               client={client}
               view={view}
+              settingsDirty={dirty}
               onSettingsUpdated={handleLearningSettingsUpdated}
               onApplied={() => setLearningRefreshToken((n) => n + 1)}
               onConflictRefresh={async (signal) => {

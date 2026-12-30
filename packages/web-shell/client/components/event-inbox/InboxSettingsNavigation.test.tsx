@@ -162,8 +162,19 @@ it('opens a hidden learning error, then locates the next section and discards bo
   expect(document.activeElement).toBe(
     screen.getByRole('textbox', { name: 'Text' }),
   );
+  const confirm = vi
+    .spyOn(window, 'confirm')
+    .mockReturnValueOnce(false)
+    .mockReturnValue(true);
   click('Discard changes');
+  expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
+  expect(screen.getByRole('textbox', { name: 'Text' })).toBeTruthy();
+  click('Discard changes');
+  expect(confirm).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('textbox')).toBeNull();
+  expect(document.activeElement).toBe(
+    screen.getByRole('tab', { selected: true }),
+  );
   select('Sessions and limits');
   expect(
     screen.getByRole<HTMLInputElement>('spinbutton', { name: /Max episodes/ })
@@ -171,7 +182,7 @@ it('opens a hidden learning error, then locates the next section and discards bo
   ).toBe('2000');
 });
 
-it('reveals only a current-revision policy prefill', () => {
+it('reveals only a current-revision policy prefill', async () => {
   const { reload } = setup({
     key: 1,
     revision: 1,
@@ -193,10 +204,14 @@ it('reveals only a current-revision policy prefill', () => {
   expect(
     screen.getByRole<HTMLInputElement>('textbox', { name: 'Policy ID' }).value,
   ).toBe('p');
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole('group', { name: 'Policy 1' }),
+    ),
+  );
   reload();
   expect(
-    screen.getByRole('tab', { name: 'Models', selected: true }),
+    screen.getByRole('tab', { name: 'Policies', selected: true }),
   ).toBeTruthy();
-  select('Policies');
   expect(screen.queryByRole('textbox', { name: 'Policy ID' })).toBeNull();
 });

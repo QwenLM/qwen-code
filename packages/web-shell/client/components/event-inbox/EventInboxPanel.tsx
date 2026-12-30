@@ -182,6 +182,7 @@ export interface EventInboxPanelProps {
   hostLiveStateWorkspaceCwds?: readonly string[];
   sideSessionHost?: EventInboxSideSessionHost;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
 }
 
 function isInboxRoute(basePath: string | undefined) {
@@ -204,6 +205,7 @@ export function EventInboxPanel({
   hostLiveStateWorkspaceCwds,
   sideSessionHost,
   initialFocusRef,
+  onSettingsDirtyChange,
 }: EventInboxPanelProps) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
@@ -224,6 +226,7 @@ export function EventInboxPanel({
   const [autoOpened, setAutoOpened] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsResetToken, setSettingsResetToken] = useState(0);
   const [manualTrigger, setManualTrigger] = useState(0);
   const [manualHandoff, setManualHandoff] = useState<
     InboxAskManualHandoff & { seq: number }
@@ -268,6 +271,13 @@ export function EventInboxPanel({
   decisionsSnapshotRef.current = decisions;
   const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
   const hasAgent = Boolean(agent);
   const [searchQuery, setSearchQuery] = useState(() =>
     isInboxRoute(basePath) ? linkedInboxQuery() : '',
@@ -1536,6 +1546,7 @@ export function EventInboxPanel({
             onViewContextChange={handleViewContextChange}
             onStatusChange={setSchedulerStatus}
             onSettingsDirtyChange={setSettingsDirty}
+            settingsResetToken={settingsResetToken}
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
@@ -1625,6 +1636,7 @@ export function EventInboxPanel({
             }
             setAskOpen(false);
             setAgentOpen('decisions');
+            setSettingsResetToken((value) => value + 1);
             manualHandoffSeqRef.current += 1;
             setManualHandoff({
               ...handoff,

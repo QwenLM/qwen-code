@@ -124,6 +124,33 @@ describe('InboxModelSummary', () => {
     ]);
   });
 
+  it('shows labels for saved non-HTTP decision and execution models', () => {
+    render(
+      <I18nProvider language="en">
+        <InboxModelSummary
+          view={{
+            ...view,
+            modelServiceIds: ['model1', 'worker'],
+            settings: {
+              ...view.settings,
+              mode: 'automatic',
+              modelServiceId: 'model1',
+              executionModelServiceId: 'worker',
+              session: { ...view.settings.session, allowCreate: true },
+            },
+          }}
+          models={[
+            { id: 'model1', label: 'Regular' },
+            { id: 'worker', label: 'Worker' },
+          ]}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getAllByRole('definition').map((el) => el.textContent),
+    ).toEqual(['Automatic within grants', 'Regular', 'Worker', '0']);
+  });
+
   it('distinguishes forced off from saved off and identifies each missing model', () => {
     const summary = (mode: 'assist' | 'off') => (
       <I18nProvider language="en">

@@ -12115,11 +12115,23 @@ export function App({
   // one closes the other. Without this, opening Scheduled Tasks then Daemon
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
+  const eventInboxSettingsDirtyRef = useRef(false);
+  const handleEventInboxSettingsDirtyChange = useCallback((dirty: boolean) => {
+    eventInboxSettingsDirtyRef.current = dirty;
+  }, []);
+  const canLeaveEventInbox = useCallback(
+    () =>
+      activePanel !== 'event-inbox' ||
+      !eventInboxSettingsDirtyRef.current ||
+      window.confirm(t('eventInbox.schedulerSettings.confirmDiscard')),
+    [activePanel, t],
+  );
   const openPanel = useCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
+      if (!canLeaveEventInbox()) return;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12138,7 +12150,7 @@ export function App({
         );
       }
     },
-    [showChat],
+    [canLeaveEventInbox, showChat],
   );
   const {
     settingsInitialCategory,
@@ -12185,6 +12197,7 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
+      if (!canLeaveEventInbox()) return;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       // Route through showChat so leaving the cockpit strips its ?view=cockpit
@@ -12195,7 +12208,7 @@ export function App({
       setMainView(view);
       navigationRef.current?.openPage(page);
     },
-    [showChat],
+    [canLeaveEventInbox, showChat],
   );
   const openScheduledTasks = useCallback(
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
@@ -12237,12 +12250,18 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
+    if (!canLeaveEventInbox()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     if (!navigationRef.current) showChat();
     setMainView('artifacts');
     navigationRef.current?.openPage('artifacts');
-  }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
+  }, [
+    canLeaveEventInbox,
+    projectFeaturesAvailable,
+    showChat,
+    workspaceArtifactLibraryAvailable,
+  ]);
   useEffect(() => {
     if (
       mainView === 'artifacts' &&
@@ -29016,6 +29035,7 @@ export function App({
               mcpAppsVisible: !artifactPanelFullscreen,
             }}
             initialFocusRef={focusRefs.headingRef}
+            onSettingsDirtyChange={handleEventInboxSettingsDirtyChange}
           />
         );
       case 'sessions':
@@ -29741,6 +29761,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
+                    if (!canLeaveEventInbox()) return;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -29827,6 +29848,7 @@ export function App({
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
+                          if (!canLeaveEventInbox()) return;
                           closeMobileDrawer();
                           setManagedHome(true);
                           returnToChat();

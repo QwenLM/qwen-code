@@ -165,7 +165,7 @@ describe('inboxSettingsErrors', () => {
     ).toEqual([
       ['pool:1:member:2', 'duplicateMember'],
       ['pool:1:member:3', 'invalidField'],
-      ['pool:1:member:4', 'invalidField'],
+      ['pool:1:member:4:effort', 'invalidField'],
     ]);
   });
 
@@ -236,6 +236,68 @@ describe('inboxSettingsErrors', () => {
       ['policy:1:id', 'invalidField'],
       ['policy:1:name', 'invalidField'],
     ]);
+  });
+
+  it('flags duplicate maintenance tiers and multiple development pools as routing conflicts', () => {
+    const maintenance = {
+      ...pool,
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+    };
+    expect(
+      errors({
+        modelPools: [
+          maintenance,
+          { ...maintenance, id: 'other', name: 'Other' },
+        ],
+      }),
+    ).toEqual([
+      ['pool:0:routing', 'routingConflict'],
+      ['pool:1:routing', 'routingConflict'],
+    ]);
+    expect(
+      errors({
+        modelPools: [
+          maintenance,
+          {
+            ...maintenance,
+            id: 'other',
+            name: 'Other',
+            costTier: 'high',
+          },
+        ],
+      }),
+    ).toEqual([]);
+    const development = { ...maintenance, purpose: 'development' };
+    expect(
+      errors({
+        modelPools: [
+          development,
+          {
+            ...development,
+            id: 'other',
+            name: 'Other',
+            costTier: 'high',
+          },
+        ],
+      }),
+    ).toEqual([
+      ['pool:0:routing', 'routingConflict'],
+      ['pool:1:routing', 'routingConflict'],
+    ]);
+  });
+
+  it('reports an invalid reasoning effort under the effort field', () => {
+    expect(
+      errors({
+        modelPools: [
+          {
+            ...pool,
+            members: [{ ...member, reasoningEffort: 'ultra' as never }],
+          },
+        ],
+      }),
+    ).toEqual([['pool:0:member:0:effort', 'invalidField']]);
   });
 
   it('accepts inclusive learning bounds, zero delay and empty top-level scope', () => {

@@ -116,6 +116,7 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
           id={active === id ? activeId : undefined}
           className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 [overflow-wrap:anywhere] hover:bg-muted data-active:bg-accent data-active:text-accent-foreground"
           data-active={active === id ? '' : undefined}
+          onMouseEnter={() => setHighlight(id)}
           onClick={() => select(id)}
         >
           {display(id)}
@@ -160,7 +161,13 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
             aria-label={label}
             collisionPadding={8}
             className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-96 max-w-[var(--radix-popover-content-available-width)]"
-            onEscapeKeyDown={(event) => event.stopPropagation()}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) {
+                event.preventDefault();
+                return;
+              }
+              event.stopPropagation();
+            }}
           >
             <Input
               className="min-h-11"
@@ -177,7 +184,11 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
                 setHighlight(undefined);
               }}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
+                if (
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
+                  return;
                 if (event.key === 'Enter') {
                   event.preventDefault();
                   if (active !== undefined) select(active);

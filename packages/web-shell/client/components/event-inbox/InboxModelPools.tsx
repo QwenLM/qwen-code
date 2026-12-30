@@ -210,6 +210,11 @@ export function InboxModelPools({
               <legend className="sr-only">
                 {label('pool')} {i + 1}
               </legend>
+              {errors.has(`${field}:routing`) && (
+                <div tabIndex={-1} {...invalid(`${field}:routing`)}>
+                  {error(`${field}:routing`)}
+                </div>
+              )}
               <div className={grid}>
                 {(['id', 'name'] as const).map((prop) => {
                   const name = prop === 'id' ? 'poolId' : 'poolName';

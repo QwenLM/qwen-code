@@ -577,7 +577,7 @@ for (const width of [390, 1360]) {
       agent.locator('dl').filter({ hasText: 'Saved mode' }),
     ).toContainText(south.label);
     await expect(
-      agent.getByText('Configuration only · No routing'),
+      agent.getByText('Saved pools route maintenance tasks'),
     ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('model-settings.png') });
     await decision.click();
@@ -638,6 +638,7 @@ for (const width of [390, 1360]) {
     await expect(
       agent.getByRole('textbox', { name: 'Instructions', exact: true }),
     ).toHaveValue('stale preview');
+    page.once('dialog', (dialog) => dialog.accept());
     await button('Discard changes').click();
     await expect(
       agent.getByRole('textbox', { name: 'Instructions', exact: true }),
@@ -670,6 +671,17 @@ for (const width of [390, 1360]) {
       exact: true,
     });
     await instructions.fill('refresh draft');
+    if (width === 1360) {
+      const homeDialog = page.waitForEvent('dialog').then(async (dialog) => {
+        expect(dialog.message()).toContain('Discard unsaved settings?');
+        await dialog.dismiss();
+      });
+      await Promise.all([
+        homeDialog,
+        page.getByRole('button', { name: 'Home', exact: true }).click(),
+      ]);
+      await expect(instructions).toHaveValue('refresh draft');
+    }
     const refresh = button('Refresh');
     page.once('dialog', (dialog) => dialog.dismiss());
     await refresh.click();
@@ -709,7 +721,7 @@ for (const width of [390, 1360]) {
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
     await models.click();
-    await expect(agent).toContainText('Configuration only');
+    await expect(agent).toContainText('Saved pools route maintenance tasks');
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
     const poolId = agent.getByLabel('Pool ID');

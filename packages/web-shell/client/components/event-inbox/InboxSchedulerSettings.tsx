@@ -37,7 +37,12 @@ type Props = {
   onEdit: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onRefreshModels?: () => void;
+  onDiscard?: () => void;
   draftPolicy?: { key: number; revision: number; policy: Policy };
+};
+type EditorProps = Props & {
+  section: string;
+  onSectionChange: (section: string) => void;
 };
 type Policy = Settings['policies'][number];
 const actions: Policy['allowedActions'] = [
@@ -60,16 +65,53 @@ function replace<T>(items: T[], index: number, value: T) {
   return items.map((item, i) => (i === index ? value : item));
 }
 
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonical(item)]),
+    );
+  }
+  return value;
+}
+
+function normalizeForCompare(settings: Settings): Settings {
+  const ids = (values: string[]) =>
+    values.map((id) => id.trim()).filter(Boolean);
+  const next = { ...settings };
+  if (!next.modelPools?.length) delete next.modelPools;
+  return {
+    ...next,
+    policies: settings.policies.map((policy) => {
+      const signals = ids(policy.prSignals ?? []);
+      return {
+        ...policy,
+        eventKinds: ids(policy.eventKinds),
+        allowedPlaybooks: ids(policy.allowedPlaybooks),
+        prSignals: signals.length ? signals : undefined,
+      };
+    }),
+  };
+}
+
 export function InboxSchedulerSettings(props: Props) {
   const draftPolicy =
     props.draftPolicy && props.draftPolicy.revision === props.view.revision
       ? props.draftPolicy
       : undefined;
+  const [section, setSection] = useState(draftPolicy ? 'policies' : 'models');
+  useEffect(() => {
+    if (draftPolicy) setSection('policies');
+  }, [draftPolicy]);
   return (
     <Editor
       key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
       {...props}
       draftPolicy={draftPolicy}
+      section={section}
+      onSectionChange={setSection}
     />
   );
 }
@@ -82,10 +124,13 @@ function Editor({
   onEdit,
   onDirtyChange,
   onRefreshModels,
+  onDiscard,
   onSave,
   onPreview,
   draftPolicy,
-}: Props) {
+  section,
+  onSectionChange,
+}: EditorProps) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
@@ -100,26 +145,42 @@ function Editor({
     return settings;
   });
   const form = useRef<HTMLFieldSetElement>(null);
-  const [section, setSection] = useState(draftPolicy ? 'policies' : 'models');
+  const setSection = onSectionChange;
   const prefill = useRef<HTMLFieldSetElement>(null);
+  const discardFocus = useRef(false);
   useEffect(() => {
     const target = prefill.current;
     if (!target) return;
     // The scheduler resets its scroll container when opening settings.
     const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true });
       target.scrollIntoView?.({ block: 'start' });
     });
     return () => cancelAnimationFrame(frame);
   }, []);
   const saved = { ...view.settings, ...view.unavailableModels };
-  const changed = (
-    Object.keys({ ...saved, ...draft }) as Array<keyof Settings>
-  ).filter(
-    (key) =>
-      JSON.stringify(draft[key] ?? (key === 'modelPools' ? [] : undefined)) !==
-      JSON.stringify(saved[key] ?? (key === 'modelPools' ? [] : undefined)),
-  ).length;
+  const normalizedDraft = normalizeForCompare(draft);
+  const normalizedSaved = normalizeForCompare(saved);
+  const changed = [
+    ...new Set([
+      ...Object.keys(normalizedDraft),
+      ...Object.keys(normalizedSaved),
+    ]),
+  ].filter((key) => {
+    const field = key as keyof Settings;
+    return (
+      JSON.stringify(canonical(normalizedDraft[field])) !==
+      JSON.stringify(canonical(normalizedSaved[field]))
+    );
+  }).length;
   const dirty = changed > 0;
+  useEffect(() => {
+    if (dirty || !discardFocus.current) return;
+    discardFocus.current = false;
+    form.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
+  }, [dirty]);
   useEffect(() => {
     onDirtyChange?.(dirty);
     if (!dirty) return;
@@ -323,22 +384,7 @@ function Editor({
   }
   function normalized() {
     if (!valid || busy) return;
-    const ids = (values: string[]) =>
-      values.map((id) => id.trim()).filter(Boolean);
-    const settings = { ...draft };
-    if (!pools.length) delete settings.modelPools;
-    return {
-      ...settings,
-      policies: policies.map((p) => {
-        const signals = ids(p.prSignals ?? []);
-        return {
-          ...p,
-          eventKinds: ids(p.eventKinds),
-          allowedPlaybooks: ids(p.allowedPlaybooks),
-          prSignals: signals.length ? signals : undefined,
-        };
-      }),
-    };
+    return normalizeForCompare(draft);
   }
   const modelPanel = (
     <>
@@ -372,7 +418,6 @@ function Editor({
               type="button"
               size="sm"
               variant="outline"
-              disabled={dirty}
               onClick={onRefreshModels}
             >
               {label('refreshModels')}
@@ -572,6 +617,9 @@ function Editor({
   );
   const knowledgePanel = (
     <>
+      {!workspaceIds.length && (
+        <p className="text-muted-foreground">{label('none')}</p>
+      )}
       {knowledge.map((entry, i) => {
         const change = (v: typeof entry) =>
           edit({ knowledge: replace(knowledge, i, v) });
@@ -652,6 +700,9 @@ function Editor({
   );
   const policyPanel = (
     <>
+      {!workspaceIds.length && (
+        <p className="text-muted-foreground">{label('none')}</p>
+      )}
       {policies.map((p, i) => {
         const change = (patch: Partial<Policy>) =>
           edit({ policies: replace(policies, i, { ...p, ...patch }) });
@@ -659,6 +710,7 @@ function Editor({
           <fieldset
             className={panel}
             key={i}
+            tabIndex={-1}
             ref={draftPolicy?.policy.id === p.id ? prefill : undefined}
           >
             <legend>
@@ -821,8 +873,11 @@ function Editor({
               size="sm"
               variant="ghost"
               onClick={() => {
+                if (!window.confirm(label('confirmDiscard'))) return;
+                discardFocus.current = true;
                 setDraft(saved);
                 onEdit();
+                onDiscard?.();
               }}
             >
               {label('discard')}

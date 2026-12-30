@@ -7,6 +7,7 @@
 
 import { createRef } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,7 +16,7 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, WEB_SHELL_LANGUAGES } from '../../i18n';
 import { InboxModelPicker } from './InboxModelPicker';
 import { inboxModelPickerMessages } from './inbox-model-picker-messages';
 
@@ -38,6 +39,24 @@ const trigger = () => screen.getByRole('button', { name: props.label });
 function open() {
   fireEvent.click(trigger());
   return screen.getByRole('combobox');
+}
+function pressKey(
+  target: HTMLElement | Document,
+  key: string,
+  init: { isComposing?: boolean; keyCode?: number } = {},
+) {
+  act(() => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      isComposing: init.isComposing ?? false,
+    });
+    if (init.keyCode !== undefined) {
+      Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
+    }
+    target.dispatchEvent(event);
+  });
 }
 
 describe('InboxModelPicker', () => {
@@ -202,16 +221,161 @@ describe('InboxModelPicker', () => {
   });
 
   it('does not open a disabled trigger', () => {
-    render(
+    const picker = (disabled = true) => (
       <I18nProvider language="en">
-        <InboxModelPicker {...props} disabled />
-      </I18nProvider>,
+        <InboxModelPicker {...props} disabled={disabled} />
+      </I18nProvider>
     );
+    const { rerender } = render(picker());
+    expect((trigger() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(trigger());
+    expect(screen.queryByRole('listbox')).toBeNull();
+    rerender(picker(false));
+    expect((trigger() as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ar', 'ru'] as const)(
+  it('wires combobox semantics and keeps the same-value guard', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} onChange={onChange} />
+      </I18nProvider>,
+    );
+    const input = open();
+    const listbox = screen.getByRole('listbox');
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+    expect(input.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', { name: 'Shared alpha' }).id,
+    );
+    expect(
+      screen
+        .getByRole('option', { name: 'Shared alpha' })
+        .getAttribute('data-active'),
+    ).toBe('');
+    fireEvent.click(screen.getByRole('option', { name: 'Shared alpha' }));
+    expect(onChange).not.toHaveBeenCalled();
+    const reopened = open();
+    fireEvent.keyDown(reopened, { key: 'Enter' });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('selects a typed first match with Enter, then closes and resets query and highlight', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} onChange={onChange} />
+      </I18nProvider>,
+    );
+    const input = open();
+    fireEvent.change(input, { target: { value: 'vendor' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('vendor/model');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    const reopened = open() as HTMLInputElement;
+    expect(reopened.value).toBe('');
+    expect(reopened.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', { name: 'Shared alpha' }).id,
+    );
+  });
+
+  it('wraps ArrowUp and ArrowDown and resets a keyboard highlight on typing', () => {
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} />
+      </I18nProvider>,
+    );
+    const input = open();
+    const activeId = () => input.getAttribute('aria-activedescendant');
+    pressKey(input, 'ArrowDown');
+    expect(
+      screen
+        .getByRole('option', { name: /inbox-http:b/ })
+        .getAttribute('data-active'),
+    ).toBe('');
+    expect(activeId()).toBe(
+      screen.getByRole('option', { name: /inbox-http:b/ }).id,
+    );
+    pressKey(input, 'ArrowUp');
+    expect(activeId()).toBe(
+      screen.getByRole('option', { name: 'Shared alpha' }).id,
+    );
+    pressKey(input, 'ArrowUp');
+    expect(activeId()).toBe(screen.getByRole('option', { name: 'Choose' }).id);
+    pressKey(input, 'ArrowUp');
+    expect(activeId()).toBe(screen.getByRole('option', { name: 'bare' }).id);
+    pressKey(input, 'ArrowDown');
+    expect(activeId()).toBe(screen.getByRole('option', { name: 'Choose' }).id);
+    pressKey(input, 'ArrowDown');
+    pressKey(input, 'ArrowDown');
+    expect(activeId()).toBe(
+      screen.getByRole('option', { name: /inbox-http:b/ }).id,
+    );
+    fireEvent.change(input, { target: { value: 'shared' } });
+    expect(
+      screen
+        .getByRole('option', { name: 'Shared alpha' })
+        .getAttribute('data-active'),
+    ).toBe('');
+  });
+
+  it('updates the active row on pointer hover so Enter selects the hovered option', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} onChange={onChange} />
+      </I18nProvider>,
+    );
+    const input = open();
+    const hovered = screen.getByRole('option', { name: /vendor\/model/ });
+    fireEvent.mouseEnter(hovered);
+    expect(hovered.getAttribute('data-active')).toBe('');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('vendor/model');
+  });
+
+  it('does not select a stale keyboard highlight after the option is revoked', () => {
+    const onChange = vi.fn();
+    const picker = (ids: string[]) => (
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} ids={ids} onChange={onChange} />
+      </I18nProvider>
+    );
+    const { rerender } = render(picker(props.ids));
+    const input = open();
+    pressKey(input, 'ArrowDown');
+    expect(input.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', { name: /inbox-http:b/ }).id,
+    );
+    rerender(picker(['alpha']));
+    pressKey(input, 'Enter');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps the listbox and query during IME Escape and ignores keyCode 229 Enter', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxModelPicker {...props} onChange={onChange} />
+      </I18nProvider>,
+    );
+    const input = open();
+    fireEvent.change(input, { target: { value: 'vendor' } });
+    pressKey(input, 'Enter', { isComposing: true });
+    pressKey(input, 'Enter', { keyCode: 229 });
+    expect(onChange).not.toHaveBeenCalled();
+    pressKey(input, 'Escape', { isComposing: true });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    pressKey(document, 'Escape', { keyCode: 229 });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    expect((input as HTMLInputElement).value).toBe('vendor');
+    pressKey(input, 'Enter');
+    expect(onChange).toHaveBeenCalledWith('vendor/model');
+  });
+
+  it.each(WEB_SHELL_LANGUAGES)(
     'renders %s without catalog metadata',
     (language) => {
       render(
@@ -220,7 +384,8 @@ describe('InboxModelPicker', () => {
         </I18nProvider>,
       );
       expect(trigger().textContent).toBe('Choose');
-      expect(open().getAttribute('aria-label')).toBe(
+      const input = open();
+      expect(input.getAttribute('aria-label')).toBe(
         inboxModelPickerMessages[language].search,
       );
       expect(
@@ -228,6 +393,15 @@ describe('InboxModelPicker', () => {
           name: inboxModelPickerMessages[language].runtime,
         }).textContent,
       ).toContain('bare');
+      expect(
+        screen.getByRole('group', {
+          name: inboxModelPickerMessages[language].http,
+        }).textContent,
+      ).toContain('inbox-http:b');
+      fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
+      expect(screen.getByRole('status').textContent).toBe(
+        inboxModelPickerMessages[language].none,
+      );
     },
   );
 });

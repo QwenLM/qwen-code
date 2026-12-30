@@ -140,6 +140,10 @@ describe('InboxSchedulerSettings', () => {
     const tasks = screen.getByLabelText('Concurrent tasks') as HTMLInputElement;
     expect(tasks.closest('details')?.open).toBe(true);
     expect(document.activeElement).toBe(tasks);
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    click('Discard changes');
+    expect(tasks.value).toBe('0');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     click('Discard changes');
     expect(tasks.value).toBe('3');
     expect(save.disabled).toBe(true);
@@ -889,7 +893,12 @@ describe('InboxSchedulerSettings', () => {
       ...view.settings,
       instructions: 'test',
     });
-    update({ busy: true });
+    update({ view: { ...view, revision: 2 }, refs: [], busy: true });
+    expect(
+      screen
+        .getByRole<HTMLButtonElement>('button', { name: 'Save settings' })
+        .matches(':disabled'),
+    ).toBe(true);
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
   });

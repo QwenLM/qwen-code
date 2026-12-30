@@ -38,6 +38,7 @@ function setup(
   initial: Pools = [pool],
   sessionModels = ['a', 'b', 'c'],
   errors = new Map<string, string>(),
+  busy = false,
 ) {
   const changed = vi.fn<(pools: Pools) => void>();
   function Editor() {
@@ -48,6 +49,7 @@ function setup(
           pools={pools}
           sessionModels={sessionModels}
           errors={errors}
+          busy={busy}
           onChange={(next) => {
             changed(next);
             setPools(next);
@@ -78,39 +80,47 @@ function change(input: HTMLElement, value: string) {
 
 describe('InboxModelPools', () => {
   it.each([
-    ['en', 'Duplicate pool'],
-    ['zh-CN', '复制模型池'],
-    ['zh-TW', '複製模型池'],
-    ['ja', 'プールを複製'],
-    ['ru', 'Дублировать пул'],
-    ['ar', 'نسخ المجموعة'],
-  ] as const)('localizes pool controls in %s', (language, copy) => {
-    const { container } = render(
-      <I18nProvider language={language}>
-        <InboxModelPools
-          pools={[pool]}
-          errors={new Map()}
-          sessionModels={['a']}
-          onChange={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-    open(container.querySelector('details')!);
-    expect(screen.getByRole('button', { name: copy })).toBeTruthy();
-    expect(container.textContent).not.toContain('eventInbox.');
-  });
+    ['en', 'Duplicate pool', 'Remove pool', 'Remove this pool?'],
+    ['zh-CN', '复制模型池', '移除模型池', '移除此模型池？'],
+    ['zh-TW', '複製模型池', '移除模型池', '移除此模型池？'],
+    ['ja', 'プールを複製', 'プールを削除', 'このプールを削除しますか？'],
+    ['ru', 'Дублировать пул', 'Удалить пул', 'Удалить этот пул?'],
+    ['ar', 'نسخ المجموعة', 'إزالة المجموعة', 'هل تريد إزالة هذه المجموعة؟'],
+  ] as const)(
+    'localizes pool controls and confirm prompt in %s',
+    (language, copy, remove, confirmText) => {
+      const onChange = vi.fn();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const { container } = render(
+        <I18nProvider language={language}>
+          <InboxModelPools
+            pools={[pool]}
+            errors={new Map()}
+            sessionModels={['a']}
+            onChange={onChange}
+          />
+        </I18nProvider>,
+      );
+      open(container.querySelector('details')!);
+      expect(screen.getByRole('button', { name: copy })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: remove }));
+      expect(confirm).toHaveBeenCalledWith(`${confirmText}\nReview · pool-1`);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('eventInbox.');
+    },
+  );
   it('shows draft summaries and assigns editable IDs without changing existing IDs', () => {
     const { latest, cards } = setup([pool, { ...pool, id: 'pool-3' }]);
     expect(
       screen.getByRole('heading', {
-        name: 'Model pools (2) · Configuration only · No routing',
+        name: 'Model pools (2) · Saved pools route maintenance tasks',
       }),
     ).toBeTruthy();
-    expect(screen.getAllByText(/Configuration only/)).toHaveLength(1);
     expect(
-      screen.getByText(
-        'Not all models support the requested reasoning effort.',
-      ),
+      screen.getAllByText(/Saved pools route maintenance tasks/),
+    ).toHaveLength(1);
+    expect(
+      screen.getByText(/Not all models support the requested reasoning effort/),
     ).toBeTruthy();
     expect(cards()[0].open).toBe(false);
     expect(cards()[0].querySelector('summary')?.textContent).toContain(
@@ -213,6 +223,45 @@ describe('InboxModelPools', () => {
     click('Reset');
     expect(cards()).toHaveLength(2);
   });
+  it('disables member model controls while busy', () => {
+    const { cards } = setup([pool], ['a', 'b', 'c'], new Map(), true);
+    open(cards()[0]);
+    const picker = screen.getAllByLabelText('Member model')[0];
+    expect((picker as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(picker);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('shows routing conflicts in the summary and details with a focus target', () => {
+    const errors = new Map([['pool:1:routing', 'routingConflict']]);
+    const { cards } = setup(
+      [pool, { ...pool, id: 'other' }],
+      undefined,
+      errors,
+    );
+    expect(cards()[1].querySelector('summary')?.textContent).toContain(
+      'Routing conflict',
+    );
+    expect(cards()[1].open).toBe(false);
+    const target = cards()[1].querySelector<HTMLElement>(
+      '[aria-invalid="true"]',
+    )!;
+    expect(target.textContent).toContain('Routing conflict');
+    cards()[1].open = true;
+    target.focus();
+    expect(document.activeElement).toBe(target);
+  });
+
+  it('falls back to the pool ID when removing the last member without models', () => {
+    const { cards } = setup([pool], []);
+    open(cards()[0]);
+    const member = within(cards()[0]).getByRole('group', { name: 'Member 1' });
+    fireEvent.click(within(member).getByRole('button', { name: 'Remove' }));
+    expect(document.activeElement).toBe(
+      within(cards()[0]).getByLabelText('Pool ID'),
+    );
+  });
+
   it('keeps unauthorized options disabled and restores focus without an authorized model', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const { cards } = setup([pool], []);
@@ -238,6 +287,7 @@ describe('InboxModelPools', () => {
     ['costTier', 'Cost tier'],
     ['enabled', null],
     ['member:1', 'Member model'],
+    ['member:1:effort', 'Requested effort'],
   ])(
     'exposes the hidden %s error to first-error navigation',
     (suffix, name) => {

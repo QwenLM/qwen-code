@@ -74,6 +74,17 @@ export function inboxSettingsErrors(
     }
   }
 
+  const routingCounts = new Map<string, number>();
+  for (const { purpose, costTier } of draft.modelPools ?? []) {
+    const key =
+      purpose === 'development'
+        ? 'development'
+        : purpose === 'maintenance' &&
+            (costTier === 'flash' || costTier === 'high')
+          ? `maintenance:${costTier}`
+          : undefined;
+    if (key) routingCounts.set(key, (routingCounts.get(key) ?? 0) + 1);
+  }
   const poolIds = new Set<string>();
   draft.modelPools?.forEach(({ id, name, purpose, costTier, members }, i) => {
     const pool = `pool:${i}`;
@@ -91,19 +102,32 @@ export function inboxSettingsErrors(
     poolIds.add(id);
     if (costTier !== 'flash' && costTier !== 'high')
       errors.set(`${pool}:costTier`, 'invalidField');
+    const routingKey =
+      purpose === 'development'
+        ? 'development'
+        : purpose === 'maintenance' &&
+            (costTier === 'flash' || costTier === 'high')
+          ? `maintenance:${costTier}`
+          : undefined;
+    if (routingKey && (routingCounts.get(routingKey) ?? 0) > 1)
+      errors.set(`${pool}:routing`, 'routingConflict');
     if (!members.some((m) => m.enabled === true))
       errors.set(`${pool}:enabled`, 'enableMember');
     const seen = new Set<string>();
     members.forEach(({ modelServiceId, reasoningEffort, enabled }, j) => {
       const key = `${pool}:member:${j}`;
       const pair = JSON.stringify([modelServiceId, reasoningEffort]);
+      if (
+        reasoningEffort !== undefined &&
+        !REASONING_EFFORT_TIERS.includes(reasoningEffort as ReasoningEffort)
+      ) {
+        errors.set(`${key}:effort`, 'invalidField');
+      }
       if (typeof modelServiceId !== 'string' || !modelServiceId.trim()) {
         errors.set(key, 'requiredField');
       } else if (
         typeof enabled !== 'boolean' ||
-        /\p{Cc}/u.test(modelServiceId) ||
-        (reasoningEffort !== undefined &&
-          !REASONING_EFFORT_TIERS.includes(reasoningEffort as ReasoningEffort))
+        /\p{Cc}/u.test(modelServiceId)
       ) {
         errors.set(key, 'invalidField');
       } else if (seen.has(pair)) {

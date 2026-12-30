@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettingsView,
   DaemonInboxAgentState,
@@ -24,10 +23,13 @@ export function InboxModelSummary({ view, models }: Props) {
   const { settings, unavailableModels } = view;
   const mode = unavailableModels?.mode ?? settings.mode;
   const { session, modelServiceId, executionModelServiceId } = settings;
-  const decision =
-    modelServiceId && isInboxHttpModelId(modelServiceId)
-      ? models?.find(({ id }) => id === modelServiceId)?.label || modelServiceId
-      : modelServiceId;
+  const modelLabel = (id?: string) => {
+    if (!id) return undefined;
+    const name = models
+      ?.find(({ id: modelId }) => modelId === id)
+      ?.label?.trim();
+    return name || id;
+  };
   const noCreation =
     !session.allowCreate || session.strategy === 'existing_only';
 
@@ -44,7 +46,8 @@ export function InboxModelSummary({ view, models }: Props) {
         <dt className="text-muted-foreground">{label('modelServiceId')}</dt>
         <dd>
           <bdi>
-            {unavailableModels?.modelServiceId ?? decision ?? label('choose')}
+            {modelLabel(unavailableModels?.modelServiceId ?? modelServiceId) ??
+              label('choose')}
           </bdi>
           {unavailableModels?.modelServiceId && ` · ${label('unavailable')}`}
         </dd>
@@ -55,9 +58,10 @@ export function InboxModelSummary({ view, models }: Props) {
         </dt>
         <dd>
           <bdi>
-            {unavailableModels?.executionModelServiceId ??
-              executionModelServiceId ??
-              copy.defaultModel}
+            {modelLabel(
+              unavailableModels?.executionModelServiceId ??
+                executionModelServiceId,
+            ) ?? copy.defaultModel}
           </bdi>
           {unavailableModels?.executionModelServiceId &&
             ` · ${label('unavailable')}`}
