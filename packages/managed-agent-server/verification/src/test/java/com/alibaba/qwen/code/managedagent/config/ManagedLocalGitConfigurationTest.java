@@ -32,6 +32,7 @@ class ManagedLocalGitConfigurationTest {
         var config = new ManagedLocalGitConfiguration();
         var settings = new ManagedAgentProperties();
         var identities = mock(StorageIdentityReader.class);
+        assertThat(config.workspaceGitWitness(settings)).isNull();
         assertThat(config.workspaceGitSupervisor(null, settings)).isNull();
         assertThat(config.workspaceGitStopVerifier(null)).isNull();
         assertThat(config.workspaceGitRunner(null, identities)).isNull();

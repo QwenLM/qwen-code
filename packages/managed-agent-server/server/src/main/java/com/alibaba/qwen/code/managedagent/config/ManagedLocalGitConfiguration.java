@@ -11,6 +11,8 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitWitness;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.lang.Nullable;
@@ -22,6 +24,8 @@ import java.util.Set;
 
 @Configuration(proxyBeanMethods = false)
 public class ManagedLocalGitConfiguration {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedLocalGitConfiguration.class);
+
     record Scope(String context, String physical, String actor, Set<String> operations) implements Supervisor {
         static Scope from(Map<String, String> options) {
             String context = option(options, "git-index-context");
@@ -76,6 +80,7 @@ public class ManagedLocalGitConfiguration {
             WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), scope.operations().contains("refs"));
             return new WorkspaceGitWitness(supervisor);
         } catch (IOException | RuntimeException unavailable) {
+            LOG.warn("LOCAL Git witness disabled by configuration or isolation validation");
             return null;
         }
     }

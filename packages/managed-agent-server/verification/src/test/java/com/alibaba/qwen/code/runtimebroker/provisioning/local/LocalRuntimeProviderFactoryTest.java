@@ -7,8 +7,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -85,6 +88,53 @@ class LocalRuntimeProviderFactoryTest {
                                 .doesNotContain("Workspace root");
                     });
         }
+    }
+
+    @Test
+    void gitIsolationRequiresPrivateRootAndExcludesSharedFeatures() throws Exception {
+        var factory = new LocalRuntimeProviderFactory();
+        Path root = temporary.toRealPath();
+        if (!"Linux".equals(System.getProperty("os.name"))) {
+            var nonLinux = gitSettings(root);
+            assertThatThrownBy(() -> factory.requireGitIsolation(nonLinux))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> factory.createGitSupervisor(nonLinux))
+                    .isInstanceOf(IllegalStateException.class);
+            return;
+        }
+        var valid = gitSettings(root);
+        factory.requireGitIsolation(valid);
+        for (int mutation = 0; mutation < 7; mutation++) {
+            var invalid = gitSettings(root);
+            var broker = invalid.getRuntimeBroker();
+            switch (mutation) {
+                case 0 -> broker.setEnabled(false);
+                case 1 -> invalid.getHarness().setWorkspaceFilesEnabled(false);
+                case 2 -> broker.setWorkspaceCreationRoot("");
+                case 3 -> broker.setPhysicalWorkerPoolEnabled(true);
+                case 4 -> broker.setExternalWorkspaceCompanionEnabled(true);
+                case 5 -> broker.setLocalDirectoryImportEnabled(true);
+                case 6 -> broker.getSsh().setEnabled(true);
+            }
+            assertThatThrownBy(() -> factory.requireGitIsolation(invalid))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("exclusive private local");
+        }
+    }
+
+    private ManagedAgentProperties gitSettings(Path root) throws Exception {
+        Path creation = root.resolve("creation");
+        Files.createDirectories(creation, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Files.setPosixFilePermissions(creation, PosixFilePermissions.fromString("rwx------"));
+        var settings = settings();
+        var broker = settings.getRuntimeBroker();
+        broker.setEnabled(true);
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        broker.setWorkspaceCreationRoot(creation.toString());
+        broker.setProviderOptions(Map.of("private-rootfs", root.resolve("image").toString(),
+                "cgroup-root", "/sys/fs/cgroup/d30b1-test"));
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        return settings;
     }
 
     private ManagedAgentProperties settings() {

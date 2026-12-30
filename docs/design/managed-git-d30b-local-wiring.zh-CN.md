@@ -24,11 +24,11 @@ D30b-1 在 D30a（`WorkspaceGitCapabilities`）、D28（`WorkspaceGitMutations`�
 
 ## 供 Clone 分层使用的稳定接口
 
-为保持 Spring Bean 依赖无环并避免重复实现隔离与日志装配，D30b-1 暴露三处稳定扩展接缝：
+为保持 Spring Bean 依赖无环并避免重复实现隔离与日志装配，D30b-1 暴露三处稳定扩展接缝，由后续 **D30b-2** Clone 装配切片消费（分支 `feat/managed-git-d30b-2`）：
 
-- `LocalRuntimeProviderFactory.requireGitIsolation(ManagedAgentSettings)`：包级本地运行时隔离门禁，供同包本地工厂复用。
+- `LocalRuntimeProviderFactory.requireGitIsolation(ManagedAgentSettings)`：包级本地运行时隔离门禁，供同包本地工厂复用（D30b-2 的本地 Git 工厂在构造 supervisor 前调用）。
 - `ManagedWorkspaceGitConfiguration.JobStopVerifier`：可选 `@FunctionalInterface`，仅处理 `WorkspaceGitJournal` 中 `entry.cloneJob()` 条目（缺省返回 `false`，绝不回退检出 `StopVerifier`）。
-- `ManagedWorkspaceGitConfiguration.JobCommands`：可选 `@FunctionalInterface`，仅处理 `WorkspaceGitService` 的 `clone*` 操作（缺省返回 `409 workspace_git_unsupported`，接入不会开启检出面）。
+- `ManagedWorkspaceGitConfiguration.JobCommands`：可选 `@FunctionalInterface`，仅处理 `WorkspaceGitService` 的 `clone*` 操作（缺省返回 `409 workspace_git_unsupported`，接入不会开启检出面）；D30b-2 提供该 Bean 及 `JobStopVerifier`。
 
 ## 验证
 

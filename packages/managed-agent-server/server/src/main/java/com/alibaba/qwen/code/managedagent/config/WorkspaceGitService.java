@@ -90,7 +90,12 @@ final class WorkspaceGitService implements WorkspaceGitCommands, WorkspaceGitCap
                 || !(request.get("operation") instanceof String operation) || !OPERATIONS.contains(operation)) {
             throw new ManagedAgentException(409, "workspace_git_unsupported", "Workspace Git operation is not supported.");
         }
-        var locator = new Locator(null, (String) request.get("workspaceId"), (String) request.get("cwdRelative"));
+        final Locator locator;
+        try {
+            locator = new Locator(null, (String) request.get("workspaceId"), (String) request.get("cwdRelative"));
+        } catch (RuntimeException invalid) {
+            throw new ManagedAgentException(400, "invalid_request", "Invalid Workspace Git request.");
+        }
         var scoped = access.apply((binding, physical) -> supervisor.exclusive(binding, physical)
                 && supervisor.authorizedIndexVersion(binding, physical, actor, locator, "preview") == 1
                 && ("preview".equals(operation)

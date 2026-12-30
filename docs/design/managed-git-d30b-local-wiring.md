@@ -57,16 +57,19 @@ disabled because the private LOCAL provider cannot isolate them.
 ## Extension seams for a separate Clone layer
 
 To keep the Spring bean graph cycle-free and avoid duplicating isolation or
-journal wiring, D30b-1 exposes three stable extension points:
+journal wiring, D30b-1 exposes three stable extension points consumed by the
+follow-up **D30b-2** Clone assembly slice (branch `feat/managed-git-d30b-2`):
 
 - `LocalRuntimeProviderFactory.requireGitIsolation(ManagedAgentSettings)`:
-  package-private local-runtime isolation guard shared by local factories.
+  package-private local-runtime isolation guard shared by local factories
+  (D30b-2's local Git factories call it before constructing a supervisor).
 - `ManagedWorkspaceGitConfiguration.JobStopVerifier`: optional `@FunctionalInterface`
   wired into `WorkspaceGitJournal` exclusively for `entry.cloneJob()` rows
   (absent returns `false`; never falls back to checkout `StopVerifier`).
 - `ManagedWorkspaceGitConfiguration.JobCommands`: optional `@FunctionalInterface`
   wired into `WorkspaceGitService` exclusively for `clone*` operations (absent
-  returns `409 workspace_git_unsupported`; presence never enables checkout).
+  returns `409 workspace_git_unsupported`; presence never enables checkout);
+  D30b-2 supplies both this bean and `JobStopVerifier`.
 
 ## Verification
 
