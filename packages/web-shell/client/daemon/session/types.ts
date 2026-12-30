@@ -6,6 +6,11 @@
 
 import type { ReactNode } from 'react';
 import type {
+  SwarmSnapshotQuery,
+  SwarmSnapshotResponse,
+  SwarmUpdatedSignal,
+} from '../../components/swarm/swarm-types.js';
+import type {
   CreateSessionRequest,
   DaemonBranchSessionRequest,
   DaemonWorktreeBranchResult,
@@ -124,6 +129,26 @@ export type DaemonWorkflowModeStatus =
   | 'ready'
   | 'unsupported';
 
+export type DaemonPendingTimelineChange =
+  | {
+      readonly kind: 'model';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previousModelId?: string;
+      readonly previousModelLabel?: string;
+      readonly modelId: string;
+      readonly modelLabel?: string;
+    }
+  | {
+      readonly kind: 'reasoning_effort';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previous?: string;
+      readonly next: string;
+    };
+
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
   followupScope?: string;
@@ -164,6 +189,7 @@ export interface DaemonConnectionState {
   models?: DaemonModelInfo[];
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
+  pendingTimelineChange?: DaemonPendingTimelineChange;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -177,6 +203,8 @@ export interface DaemonConnectionState {
   goalState?: GoalSnapshotV2;
   /** True when `goalState` came from persisted disk state on a `-32601` engine. */
   goalReadOnly?: boolean;
+  /** Latest SSE `swarm_updated` notification for the current session. */
+  swarmUpdate?: SwarmUpdatedSignal;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -867,7 +895,10 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+    pr: Omit<
+      DaemonSessionPrInfo,
+      'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+    >,
   ): Promise<SessionMetadataResult>;
   /** Explicitly remove a bound GitHub PR from the current session. */
   unbindSessionPr(target: {
@@ -1034,6 +1065,30 @@ export interface DaemonSessionActions {
   getGoal(): Promise<GoalStateResponse>;
   getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
   getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  getSwarm(query?: SwarmSnapshotQuery): Promise<SwarmSnapshotResponse>;
+  activateSwarm?(request?: {
+    title?: string;
+    goal?: string;
+    swarmId?: string;
+  }): Promise<SwarmSnapshotResponse>;
+  stopSwarm?(swarmId?: string): Promise<{ stopped: boolean }>;
+  postSwarmMessage?(request: {
+    swarmId?: string;
+    text: string;
+    requestId?: string;
+  }): Promise<{
+    seq: number;
+    head: number;
+    mentions: string[];
+    all: boolean;
+    deduplicated: boolean;
+    warnings?: string[];
+  }>;
+  sendSwarmDirectMessage?(request: {
+    swarmId?: string;
+    memberName: string;
+    text: string;
+  }): Promise<{ memberName: string; workerSessionId: string }>;
   acknowledgeGoalStage(
     request?: DaemonSessionGoalStageAckRequest,
   ): Promise<DaemonSessionGoalStagesResponse | undefined>;

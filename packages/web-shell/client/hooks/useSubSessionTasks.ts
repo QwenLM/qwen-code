@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { SESSION_SUB_SESSION_SEND_FEATURE } from '../constants/sessions';
 import { useI18n } from '../i18n';
+import { useSubSessionAttention } from './use-sub-session-attention';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
@@ -24,6 +25,7 @@ import { getSessionCatalogStore } from '../session-catalog/session-catalog-store
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
+const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
 
 /**
  * The launches this session made that the daemon lists for it: a person's
@@ -130,9 +132,16 @@ function useSubSessionTasks(
         : tasks,
     [lockedWorkspaceCwd, tasks],
   );
+  const hasTaskSnapshot =
+    enabled &&
+    successfulRequest !== undefined &&
+    successfulRequest.owner === owner &&
+    successfulRequest.sessionId === sessionId;
+  const snapshotTasks = hasTaskSnapshot ? visible : EMPTY_TASKS;
   return {
-    tasks: visible,
-    currentTasks: successfulRequest === request ? visible : undefined,
+    tasks: snapshotTasks,
+    currentTasks: successfulRequest === request ? snapshotTasks : undefined,
+    hasTaskSnapshot,
   };
 }
 
@@ -204,7 +213,7 @@ export function useEnvironmentSubSessions(deps: {
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
-  const { tasks, currentTasks } = useSubSessionTasks(
+  const { tasks, currentTasks, hasTaskSnapshot } = useSubSessionTasks(
     connection.sessionId,
     tasksSupported &&
       connection.status === 'connected' &&
@@ -214,6 +223,11 @@ export function useEnvironmentSubSessions(deps: {
     refreshKey + cancelRefreshNonce,
     lockedWorkspaceCwd,
     connection.freshEmptySession === true,
+  );
+  const { acknowledged, acknowledge } = useSubSessionAttention(
+    tasks,
+    workspace?.baseUrl,
+    logicalSessionKey,
   );
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
@@ -359,8 +373,11 @@ export function useEnvironmentSubSessions(deps: {
     () => ({
       tasks,
       currentTasks,
+      hasTaskSnapshot,
+      acknowledgedTasks: acknowledged,
       props: {
         subSessions: tasks,
+        acknowledgedSubSessions: acknowledged,
         subSessionWorkspaceCwd: workspaceCwd,
         subSessionCatalogSummaries: catalogSummaries,
         onOpenSubSession,
@@ -368,7 +385,9 @@ export function useEnvironmentSubSessions(deps: {
         cancellingSubSessionIds: cancellingIds,
       },
       fleet: {
-        subSessions: tasks,
+        subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        hasOverviewHistory: tasks.length > 0,
+        onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
         onOpenSubSession,
@@ -378,9 +397,12 @@ export function useEnvironmentSubSessions(deps: {
       },
     }),
     [
+      acknowledged,
+      acknowledge,
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,

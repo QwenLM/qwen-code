@@ -5,7 +5,11 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
-import { hasTablePreview } from '../../utils/table-preview.js';
+import {
+  beginPendingEffortTimelineChange,
+  beginPendingModelTimelineChange,
+} from './pending-timeline-change.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -140,6 +144,7 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
+import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -641,8 +646,8 @@ export function createDaemonSessionActions({
     // Workspace history stores plain text, so it cannot restore snapshot chips.
     if (
       options?.suppressInputHistory ||
-      hasTablePreview(text) ||
-      hasTablePreview(options?.submittedPrompt ?? '') ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
       options?.inputAnnotations?.some(
         (annotation) => annotation?.reference?.kind === 'table-selection',
       )
@@ -2869,7 +2874,15 @@ export function createDaemonSessionActions({
         'switch_model',
       );
       const isOwner = captureConfigOwner(session);
-      const initialModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const initialModel = beforeConnection.currentModel;
+      const clearPendingChange = beginPendingModelTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        modelId,
+      );
       try {
         const result = await trackSessionConfigMutation(
           session,
@@ -2982,6 +2995,8 @@ export function createDaemonSessionActions({
           error,
           'switch_model',
         );
+      } finally {
+        clearPendingChange();
       }
     },
 
@@ -3074,9 +3089,17 @@ export function createDaemonSessionActions({
       if (persistedAction) pendingPersistedReasoningAction = persistedAction;
 
       const actionToken = ++reasoningActionToken;
-      const sourceModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const sourceModel = beforeConnection.currentModel;
       const sourceModelGeneration = modelMutationGeneration;
       const isOwner = captureConfigOwner(session);
+      const clearPendingChange = beginPendingEffortTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        value,
+      );
       const mutation = beginSessionConfigMutation(
         sessionConfigGeneration,
         session,
@@ -3181,6 +3204,7 @@ export function createDaemonSessionActions({
           'set_reasoning_effort',
         );
       } finally {
+        clearPendingChange();
         mutation.finish();
         if (isOwner() && getConnection().workflowModeStatus !== undefined) {
           queueSessionConfigRefresh(sessionConfigGeneration, session, () => {
@@ -4753,6 +4777,7 @@ export function createDaemonSessionActions({
 
     ...createGoalStageSessionActions(sessionRef),
     ...createTeamSessionActions(sessionRef),
+    ...createSwarmSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>

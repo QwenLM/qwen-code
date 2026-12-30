@@ -4,7 +4,9 @@
 
 **Status:** Implemented
 **Date:** 2026-11-07
-**Scope:** `packages/acp-bridge/src/session-control-plane.ts`,
+**Scope:** `packages/acp-bridge/src/session/`, `packages/acp-bridge/src/channel/`,
+`packages/acp-bridge/src/eventBus.ts`, `packages/sdk-typescript/src/daemon/`,
+`packages/serve/src/routes/session/`, `packages/serve/src/support/commands/channel/`,
 `packages/web-shell/client/**`
 
 ## 1. Problem
@@ -20,7 +22,7 @@ pump attached to it. The existing idle reaper refuses to close any session with
 reached 64/64 this way on 2026-11-07; all 64 sessions were idle channel
 sessions and the user could not create a new one.
 
-## 2. Current Behavior
+## 2. Original Behavior
 
 - `entryIsAutoCloseCandidate` returns false for every session with a live SSE
   subscriber, regardless of who owns the subscription.
@@ -41,8 +43,7 @@ sessions and the user could not create a new one.
 
 ## 4. Non-goals
 
-- LRU eviction at the `maxSessions` boundary. This design does not change
-  admission; a full workspace still returns 503 when no session is reapable.
+- Raising `maxSessions`. Admission still returns 503 when no slot can be freed.
 - Changing channel route retention or adding per-channel session caps.
 - Releasing sessions while a turn, background task, or pending interaction is
   active.
@@ -68,9 +69,22 @@ if (
 }
 ```
 
-Only the session reaper passes `allowChannelSubscribers: true`. The
-detach-close path keeps the original guard, so a user-owned session that still
-has another subscriber is not closed by a partial detach.
+The idle reaper permits all channel subscribers after the idle timeout.
+Detach keeps the original guard against closing a session with subscribers.
+
+At `maxSessions`, the [capacity LRU](2026-12-10-daemon-housekeeping-and-idle-eviction.md)
+uses a shorter grace period and permits only a single worker stream. On
+create, resume, or worktree reset the worker sends `qwen-channel-worker:<pid>`
+as its client ID hint; at worktree reset it also sends `sourceType: "channel"`
+in the request body because the replacement inherits no source metadata.
+The bridge records the worker role on the entry and tracks every issued ID
+minted for that role; each detaching registration removes only its own ID.
+A registration without this hint never arms the role, so a foreground
+client's own subscription always protects the session. The SDK retains the
+hint and re-sends it on client-id-heal re-attach, so a worker's heal re-arms
+through the hint path. Only a sole subscription whose client ID belongs to
+the recorded worker IDs qualifies. An anonymous stream, an unrecognized ID or
+a second subscription protects the session. The hint grants no permissions.
 
 All other guards remain unchanged:
 
@@ -111,12 +125,11 @@ every slot is held by active work); it does not replace automatic reclamation.
 
 ## 6. Rejected Alternatives
 
-| Alternative                                 | Reason not chosen                                                                  |
-| ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Raise `maxSessions`                         | Delays the failure and increases per-workspace memory.                             |
-| LRU eviction at admission                   | Broader behavior change; still listed as a P1 follow-up in the idle-reaper design. |
-| Channel-side idle TTL                       | Requires a new cross-package bridge close method and per-channel configuration.    |
-| Always ignore SSE subscribers in the reaper | Would close user sessions with an open tab, which is not acceptable.               |
+| Alternative                                 | Reason not chosen                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| Raise `maxSessions`                         | Delays the failure and increases per-workspace memory.                          |
+| Channel-side idle TTL                       | Requires a new cross-package bridge close method and per-channel configuration. |
+| Always ignore SSE subscribers in the reaper | Would close user sessions with an open tab, which is not acceptable.            |
 
 ## 7. Risks and Mitigations
 
@@ -130,6 +143,7 @@ every slot is held by active work); it does not replace automatic reclamation.
 
 ## 8. Validation
 
+- `packages/acp-bridge/src/session/idle-session-eviction.channel.test.ts` checks that capacity eviction skips viewer and anonymous subscriptions and reclaims a worker-only session.
 - `packages/acp-bridge/src/bridge.test.ts`:
   - reaps an idle channel session while its channel subscriber is attached;
   - keeps a non-channel session with an attached subscriber past the TTL.
@@ -146,7 +160,7 @@ every slot is held by active work); it does not replace automatic reclamation.
 - `packages/web-shell/client/components/dialogs/ReleaseSessionDialog.test.tsx`:
   channel sessions are listed, qwen-live keeps its existing place, and agent
   sessions stay out.
-- `packages/cli/src/serve/multi-workspace-sessions.test.ts`: a live session
+- `packages/serve/src/multi-workspace-sessions.test.ts`: a live session
   stays reachable when twenty newer closed channel sessions fill the persisted
   page.
 - Manual browser run on the built Web Shell against a daemon with
@@ -164,11 +178,10 @@ every slot is held by active work); it does not replace automatic reclamation.
    sessions, frees a slot and the next create succeeds even when newer closed
    persisted history fills the first catalog page.
 5. Existing reaper tests and web-shell type checks pass.
+6. At capacity, an older channel session with a viewer stays connected while
+   a newer eligible session with only its worker stream closes.
 
 ## 10. Follow-ups
 
-- Implement LRU eviction at the `maxSessions` boundary so a full workspace can
-  reclaim an idle session instead of returning 503 (tracked in
-  `docs/design/session-idle-reaper/README.md` as P1).
 - Consider a per-channel retention policy if channel session volume grows
   beyond the shared idle TTL.

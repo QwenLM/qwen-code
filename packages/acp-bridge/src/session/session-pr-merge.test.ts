@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SessionPrInfo } from '../bridgeTypes.js';
-import { mergeSessionPrsFromSidecar } from './session-pr-merge.js';
+import {
+  mergeSessionPrsFromSidecar,
+  reconcileSessionPrList,
+  recordSessionPrWrite,
+} from './session-pr-merge.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/20427';
 
@@ -21,6 +25,52 @@ function pr(overrides: Partial<SessionPrInfo> = {}): SessionPrInfo {
 }
 
 describe('mergeSessionPrsFromSidecar', () => {
+  it('takes explicit dependencies, update markers and clears from disk', () => {
+    const marker = '2026-12-29T00:00:00.000Z';
+    const bound = pr({
+      dependsOnPrs: [{ number: 1, url: 'https://github.com/o/r/pull/1' }],
+      dependsOnPrsUpdatedAt: marker,
+    });
+    expect(mergeSessionPrsFromSidecar([pr()], [bound])).toEqual([bound]);
+    expect(
+      mergeSessionPrsFromSidecar([pr({ url: `${PR_URL}/` })], [bound]),
+    ).toEqual([bound]);
+    expect(mergeSessionPrsFromSidecar([bound], [pr()])).toEqual([pr()]);
+    const cleared = pr({ dependsOnPrsUpdatedAt: marker });
+    expect(mergeSessionPrsFromSidecar([bound], [cleared])).toEqual([cleared]);
+  });
+
+  it('matches live and sidecar bindings across URL variants', () => {
+    const live = pr({
+      state: 'open',
+      activity: { observedAt: '2026-12-14T04:00:00.000Z' },
+    });
+    const sidecar = pr({
+      url: `${PR_URL}/files`,
+      state: 'merged',
+      role: 'fix',
+      activity: { observedAt: '2026-12-14T03:00:00.000Z' },
+    });
+    expect(mergeSessionPrsFromSidecar([live], [sidecar])).toEqual([
+      expect.objectContaining({
+        number: 20427,
+        url: PR_URL,
+        state: 'merged',
+        role: 'fix',
+      }),
+    ]);
+  });
+
+  it('keeps an unpersisted unbind suppressed across URL variants', () => {
+    const entry: { prs?: SessionPrInfo[] } = {};
+    recordSessionPrWrite(entry, 'unbind', {
+      number: 20427,
+      url: `${PR_URL}/files`,
+    });
+    reconcileSessionPrList(entry, [pr()]);
+    expect(entry.prs).toBeUndefined();
+  });
+
   it('hydrates from sidecar when live bindings are empty', () => {
     const sidecar = [
       pr({
