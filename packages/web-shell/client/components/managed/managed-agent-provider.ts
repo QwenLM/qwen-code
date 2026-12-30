@@ -1010,6 +1010,7 @@ export interface ManagedAgentProvider {
         isDirectory: boolean;
         allowed: boolean;
         canonicalPath?: string;
+        diskFreeBytes?: number;
         reason?: string;
       }>;
       createWorkspace(

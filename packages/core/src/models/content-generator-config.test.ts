@@ -194,6 +194,27 @@ describe('buildAgentContentGeneratorConfig', () => {
       );
       expect(result.thinkingMandatory).toBeUndefined();
     });
+
+    it.each([
+      [undefined, { authType: 'openai' }, true],
+      ['custom-model', { authType: 'openai' }, undefined],
+      [undefined, { authType: 'anthropic' }, undefined],
+      [
+        undefined,
+        { authType: 'openai', baseUrl: 'https://other.example.com' },
+        undefined,
+      ],
+    ])(
+      'keeps a required "off" only on the same route (%s, %j)',
+      (model, overrides, expected) => {
+        const result = buildOver(model, overrides, {
+          ...parentConfig,
+          reasoning: false,
+          thinkingOffRequired: true,
+        });
+        expect(result.thinkingOffRequired).toBe(expected);
+      },
+    );
   });
 
   describe('cross-provider, no registry match', () => {

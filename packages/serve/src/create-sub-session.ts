@@ -48,6 +48,7 @@ import {
 } from './prompt-terminal-ledger.js';
 import {
   buildSentCompletionPair,
+  confirmedFirstTurnStatus,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionResultBudget,
@@ -150,6 +151,7 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
+import { observeFirstTurnRecord } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -3341,11 +3343,8 @@ export function createSubSessionLauncher(
           ]);
           trackBackgroundWork(
             (async () => {
-              let status: Exclude<OutgoingSubSessionStatus, 'running'> =
-                'failed';
-              let result: string | undefined;
-              try {
-                const completion = await Promise.race([
+              await observeFirstTurnRecord({
+                observe: () =>
                   awaitFirstTurn(
                     bridge,
                     sessionId,
@@ -3359,24 +3358,22 @@ export function createSubSessionLauncher(
                       pendingPermissionIds,
                     },
                   ),
-                  turnError,
-                ]);
-                status = sentCompletionStatus(completion.stopReason);
-                result = completion.result;
-              } catch {
-                if (followSignal.aborted) status = 'cancelled';
-              } finally {
-                // A failed dispatch settles the record while its stream is open.
-                followAc.abort();
-                listed.settled(
-                  status,
-                  result,
-                  undefined,
-                  captureDeliveryMetadata,
-                );
-                releaseListed();
-                if (slotFollowsTurn) releaseOnce();
-              }
+                firstTurn,
+                turnError,
+                followSignal,
+                settle: (status, result, lostContact) => {
+                  // A failed dispatch settles the record while its stream is open.
+                  followAc.abort();
+                  listed.settled(
+                    status,
+                    result,
+                    lostContact,
+                    captureDeliveryMetadata,
+                  );
+                  releaseListed();
+                  if (slotFollowsTurn) releaseOnce();
+                },
+              });
             })(),
           );
         }
@@ -4581,6 +4578,7 @@ export function createSubSessionLauncher(
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let settledLostContact = false;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: LaunchResult | Error) => {
@@ -4724,8 +4722,11 @@ export function createSubSessionLauncher(
             case 'first_turn':
               if (sessionId === undefined || sent || firstTurnSeen) return;
               firstTurnSeen = true;
-              // Protocol v1 sends only the status after a first-turn timeout.
-              if (event.stopReason !== 'timeout') {
+              // A later v1 settled event confirms status only. It cannot
+              // turn a partial first-turn reply into a complete result.
+              settledStatus =
+                confirmedFirstTurnStatus(event.stopReason) ?? settledStatus;
+              if (sentCompletionStatus(event.stopReason) === 'completed') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
               }
               answer({
@@ -4743,6 +4744,7 @@ export function createSubSessionLauncher(
               return;
             case 'settled':
               settledStatus = event.status;
+              settledLostContact = event.lostContact === true;
               return;
             default:
               return;
@@ -4757,7 +4759,11 @@ export function createSubSessionLauncher(
             const ended = `Daemon "${link.name}" ended the launch without a result.`;
             answer(new Error(ended));
             if (sent) deliver(undefined, ended);
-            record?.settled(settledStatus ?? 'failed', linkedResult);
+            record?.settled(
+              settledStatus ?? 'failed',
+              linkedResult,
+              settledLostContact,
+            );
           },
           (error: unknown) => {
             const message =
@@ -4770,8 +4776,9 @@ export function createSubSessionLauncher(
                   : '';
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
-            if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus, linkedResult);
+            const priorStatus = deliveredStatus ?? settledStatus;
+            if (priorStatus !== undefined) {
+              record?.settled(priorStatus, linkedResult);
               return;
             }
             if (sent) deliver(undefined, `${message}${note}`);
