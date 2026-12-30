@@ -87,6 +87,39 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     expect(activated).toEqual(['src-ts-skill']);
   });
 
+  it('anchors on the repository root when the workspace is a subdirectory', async () => {
+    const repoRoot = createTempDir('qwen-skill-wt-repo-');
+    // A bare `.git` directory makes repoRoot read as the repository top level.
+    fs.mkdirSync(path.join(repoRoot, '.git'));
+    const wsRoot = path.join(repoRoot, 'packages', 'app');
+    const worktreeDir = path.join(repoRoot, '.qwen', 'worktrees', 't1');
+    fs.mkdirSync(wsRoot, { recursive: true });
+    fs.mkdirSync(path.join(worktreeDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(worktreeDir, 'src', 'app.ts'),
+      'export const ok = true;\n',
+      'utf8',
+    );
+
+    writeSkill(worktreeDir, 'wt-paths-skill', 'paths:\n  - "src/**/*.ts"\n');
+    writeSkill(wsRoot, 'workspace-only-skill');
+
+    const skillManager = new SkillManager(worktreeConfig(wsRoot, worktreeDir));
+    await skillManager.refreshCache();
+
+    expect(skillManager.getSkillsBaseDirs('project')).toContain(
+      path.join(worktreeDir, '.qwen', 'skills'),
+    );
+
+    const projectSkills = await skillManager.listSkills({ level: 'project' });
+    expect(projectSkills.map((s) => s.name)).toEqual(['wt-paths-skill']);
+
+    const activated = await skillManager.matchAndActivateByPath(
+      path.join(worktreeDir, 'src', 'app.ts'),
+    );
+    expect(activated).toEqual(['wt-paths-skill']);
+  });
+
   it('honours a custom worktree.root setting', async () => {
     const wsRoot = createTempDir('qwen-skill-wt-custom-');
     const worktreeDir = path.join(wsRoot, '.worktrees', 't1');

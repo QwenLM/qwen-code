@@ -46,6 +46,7 @@ import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
 import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { findGitRoot } from '../utils/gitUtils.js';
 import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
@@ -1144,10 +1145,13 @@ export class SkillManager {
     const sessionRoot = this.config.getProjectRoot();
     const workspaceRoot =
       this.config.storage?.getProjectRoot?.() ?? sessionRoot;
+    // Worktrees are created under the repository top level, which is an
+    // ancestor of the bound workspace when a session binds a subdirectory.
+    const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
     return isPathInsideWorktreeRoot(
       sessionRoot,
       this.config.getWorktreeRoot?.(),
-      workspaceRoot,
+      repoRoot,
     )
       ? sessionRoot
       : workspaceRoot;
