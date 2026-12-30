@@ -638,6 +638,35 @@ test('JIT cleanup rewrap preserves stale 403 Retry-After zero from deletion', as
   assert.match(logs.join(' '), /retrying in 15s/);
 });
 
+test('an exit-zero HTTP 302 JIT response retains a rejected anchor and recovers', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        return 'HTTP/2 302 Found\nRetry-After: 30\nX-RateLimit-Remaining: 50\n\n{"message":"Moved Permanently"}';
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const saved = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(saved.rejected, true);
+  assert.equal(saved.uncertain, true);
+  advance(30_000);
+  await manager.start({ cleanupOnly: true });
+  assert.deepEqual(
+    (await readdir(f.config.stateDir)).filter(
+      (name) => name.startsWith('slot-') || name.endsWith('.rejected.json'),
+    ),
+    [],
+  );
+});
+
 test('a cleanup rollover at fifty seconds adopts the fresh remaining budget', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);

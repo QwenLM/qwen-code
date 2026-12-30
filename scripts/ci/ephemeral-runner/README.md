@@ -304,6 +304,9 @@ window may be shortened by a shorter Retry-After or an authoritative reset;
 explicit longer retry deadlines are never shortened. Responses to requests
 sent before a window expired do not alter the new window's supply or cooldown;
 fresh non-2xx responses still honor Retry-After even when their reset header is stale.
+A response whose reset header is older than the known window keeps the new
+window's remaining supply and honors its Retry-After; without Retry-After the
+exhausted response holds the known reset.
 Confirmed rate-limit signals on a JIT failure whose status could still have
 created a registration (3xx/408/5xx) retain a rejected cleanup anchor instead
 of falling into the uncertain/lost-JIT fail-closed path. Shared retry deadlines

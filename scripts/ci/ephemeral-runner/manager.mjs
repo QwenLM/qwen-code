@@ -876,21 +876,46 @@ export function createManager(config, dependencies = {}) {
     const mutation = args.includes('-X');
     if (mutation) listing = undefined;
     try {
-      const output = await run(
-        'gh',
-        ['api', '--include', ...args, ...(input ? ['--input', '-'] : [])],
-        {
-          env: process.env,
-          input: input && JSON.stringify(input),
-          ...(signal && { signal, timeout: 4000 }),
-        },
-      );
-      const response = githubResponse(output);
-      observe(response, requestGeneration, requestStartedAt);
+      let response;
+      try {
+        const output = await run(
+          'gh',
+          ['api', '--include', ...args, ...(input ? ['--input', '-'] : [])],
+          {
+            env: process.env,
+            input: input && JSON.stringify(input),
+            ...(signal && { signal, timeout: 4000 }),
+          },
+        );
+        response = githubResponse(output);
+        if (
+          response.status !== undefined &&
+          (response.status < 200 || response.status >= 300) &&
+          /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit|secondary rate limit|abuse detection/i.test(
+            response.body ?? '',
+          )
+        )
+          response.limitMessage = true;
+        observe(response, requestGeneration, requestStartedAt);
+      } catch (error) {
+        observe(error, requestGeneration, requestStartedAt);
+        throw error;
+      }
+      if (
+        response.status !== undefined &&
+        (response.status < 200 || response.status >= 300)
+      ) {
+        const error = new Error(`gh failed (exit 0, HTTP ${response.status})`);
+        error.status = response.status;
+        if (response.retryAt !== undefined) error.retryAt = response.retryAt;
+        if (response.remaining !== undefined)
+          error.remaining = response.remaining;
+        if (response.reset !== undefined) error.reset = response.reset;
+        if (response.retry !== undefined) error.retry = response.retry;
+        if (response.limitMessage) error.limitMessage = true;
+        throw error;
+      }
       return response;
-    } catch (error) {
-      observe(error, requestGeneration, requestStartedAt);
-      throw error;
     } finally {
       if (mutation) listing = undefined;
     }

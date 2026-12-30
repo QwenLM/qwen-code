@@ -720,11 +720,14 @@ test('short Retry-After with zero remaining is not stretched by reset fallback',
       return f.command(program, args, options);
     },
   });
-  await manager.cleanup(1, {
-    name: 'ecs-qwen-trial-1-66666666-6666-4666-8666-666666666666',
-    runnerName: 'slot1',
-    runnerId: 1,
-  });
+  await assert.rejects(
+    manager.cleanup(1, {
+      name: 'ecs-qwen-trial-1-66666666-6666-4666-8666-666666666666',
+      runnerName: 'slot1',
+      runnerId: 1,
+    }),
+    /HTTP 429/,
+  );
   assert.equal(quota.until, 1_001_000);
   assert.equal(quota.resetAt, 1_001_000);
 });
