@@ -173,8 +173,9 @@ specific provider — configure `permissions.autoMode.classifier` in
   `stage1Model ?? fastModel ?? mainModel`.
 - **`stage2Model`** — Optional model override for Stage 2 (same selector
   formats). Resolves as `stage2Model ?? fastModel ?? mainModel`.
-- Blank or syntactically invalid overrides are ignored with a warning and
-  fall back to `fastModel ?? mainModel`.
+- Blank or syntactically invalid overrides are ignored (they emit a
+  debug-level warning when debug logging is enabled) and fall back to
+  `fastModel ?? mainModel`.
 - Cross-provider selectors (for example `"anthropic:claude-haiku-4-5"`)
   must be registered under `modelProviders` so Qwen Code can build an
   independent client for that provider; otherwise the request falls back to
