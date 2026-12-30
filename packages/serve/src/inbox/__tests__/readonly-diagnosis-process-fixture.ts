@@ -123,7 +123,7 @@ function writeFakeGh(binDir: string, stateFile: string, headSha: string) {
 }
 
 export async function setupIsolatedDaemonScenario(
-  mode: 'success' | 'forbidden_tool',
+  mode: 'success' | 'forbidden_tool' | 'model-pool',
   baseEnv: NodeJS.ProcessEnv,
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `v2f-${mode}-`)));
@@ -233,6 +233,7 @@ export async function setupIsolatedDaemonScenario(
       }
       const rawBody = Buffer.concat(chunks).toString('utf8');
       const parsed = JSON.parse(rawBody) as {
+        model: string;
         tools?: Array<{ function?: { name?: string } }>;
         messages?: Array<{ role: string; content?: unknown }>;
       };
@@ -254,7 +255,7 @@ export async function setupIsolatedDaemonScenario(
         res.end(
           JSON.stringify({
             id: `cmpl-${randomUUID().slice(0, 8)}`,
-            model: MODEL,
+            model: parsed.model,
             object: 'chat.completion',
             created: 1,
             choices: [
@@ -297,6 +298,15 @@ export async function setupIsolatedDaemonScenario(
         return;
       }
 
+      if (mode === 'model-pool' && parsed.model === 'gpt-5.1') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: { code: 'insufficient_quota', message: 'quota exceeded' },
+          }),
+        );
+        return;
+      }
       workerStep += 1;
       if (mode === 'forbidden_tool') {
         reply(null, [
@@ -357,12 +367,15 @@ export async function setupIsolatedDaemonScenario(
       privacy: { usageStatisticsEnabled: false },
       modelProviders: {
         openai: [
-          {
-            id: MODEL,
+          ...[
+            MODEL,
+            ...(mode === 'model-pool' ? ['gpt-5.1', 'gpt-5.4'] : []),
+          ].map((id) => ({
+            id,
             envKey: 'OPENAI_API_KEY',
             baseUrl: `http://127.0.0.1:${modelAddr.port}/v1`,
             generationConfig: { contextWindowSize: 32768 },
-          },
+          })),
         ],
       },
     }),
@@ -487,11 +500,39 @@ export async function setupIsolatedDaemonScenario(
     }>('GET', '/daemon/inbox/agent/settings');
     expect(init.status).toBe(200);
     const workspaceId = init.json.workspaceIds[0]!;
-    const modelServiceId = init.json.modelServiceIds[0]!;
+    const modelServiceId = init.json.modelServiceIds.find((id) =>
+      id.startsWith(MODEL),
+    )!;
+    const pool =
+      mode === 'model-pool'
+        ? {
+            modelPools: [
+              {
+                id: 'maintenance',
+                name: 'Maintenance',
+                purpose: 'maintenance',
+                costTier: 'flash',
+                members: [
+                  {
+                    modelServiceId: 'gpt-5.1(openai)',
+                    reasoningEffort: 'medium',
+                    enabled: true,
+                  },
+                  {
+                    modelServiceId: 'gpt-5.4(openai)',
+                    reasoningEffort: 'low',
+                    enabled: true,
+                  },
+                ],
+              },
+            ],
+          }
+        : {};
     const patch = await api('PATCH', '/daemon/inbox/agent/settings', {
       revision: init.json.revision,
       settings: {
         ...init.json.settings,
+        ...pool,
         mode: 'automatic',
         modelServiceId,
         workspaceIds: [workspaceId],

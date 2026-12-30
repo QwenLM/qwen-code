@@ -951,6 +951,9 @@ export default {
     'In diesem Arbeitsbereich sind keine Erweiterungen aktiv. Verwenden Sie --all, um alle installierten Versionen anzuzeigen.',
   'Removes unreferenced versioned extensions.':
     'Entfernt nicht referenzierte versionierte Erweiterungen.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Prüft den Mod in einer lokalen Erweiterung und listet auf, was in Qwen Code läuft.',
+  'The directory of the extension.': 'Das Verzeichnis der Erweiterung.',
   'Show what would be pruned without modifying disk or store state.':
     'Zeigt an, was bereinigt würde, ohne Datenträger oder Store-Zustand zu ändern.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1350,12 +1353,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3435,4 +3438,20 @@ export default {
     'Erinnerungen sind unverbindlicher Kontext und keine erzwungenen Regeln. Verwenden Sie /permissions für Regeln, die erzwungen werden müssen.',
   'advisory context only; use /permissions for enforced rules':
     'nur unverbindlicher Kontext; für erzwungene Regeln /permissions verwenden',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR-Abhängigkeit gesetzt: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR-Abhängigkeit entfernt: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR-Abhängigkeiten werden nur für GitHub-HTTPS-Pull-Request-URLs unterstützt.',
+  'A PR cannot depend on itself.':
+    'Ein PR kann nicht von sich selbst abhängen.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Für einen Review- oder Verify-PR kann keine Abhängigkeit gesetzt werden.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Mehrere Bindungen entsprechen PR #{{number}}; kein Abhängigkeitsziel auswählbar.',
+  'Failed to update PR dependency: {{message}}':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden: {{message}}',
+  'Failed to update PR dependency.':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden.',
 };

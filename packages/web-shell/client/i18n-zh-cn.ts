@@ -72,6 +72,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
@@ -1935,7 +1936,7 @@ export const ZH: Messages = {
   'contextUsage.free': '空闲',
   'contextUsage.instructionFiles': '指令文件',
   'contextUsage.autoMemory': '自动记忆',
-  'contextUsage.memoryFiles': 'Memory 文件',
+  'contextUsage.memoryFiles': '记忆文件',
   'contextUsage.messages': '消息',
   'contextUsage.startupContext': '启动上下文',
   'contextUsage.unattributed': '未归因',
@@ -3238,7 +3239,7 @@ export const ZH: Messages = {
   'sidebar.removeWorkspacePrompts': (v) => `活动提示：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceStarts': (v) => `待启动会话：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceConnections': (v) => `ACP 连接：${v?.count ?? 0}`,
-  'sidebar.removeWorkspaceMemoryTasks': (v) => `Memory 任务：${v?.count ?? 0}`,
+  'sidebar.removeWorkspaceMemoryTasks': (v) => `记忆任务：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceWorkers': (v) => `Channel worker：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceVoiceSessions': (v) => `语音会话：${v?.count ?? 0}`,
   'sidebar.noSessions': '暂无会话',
@@ -3735,11 +3736,12 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
-  'prCommand.usage': '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'prCommand.usage':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3902,7 +3904,7 @@ export const ZH: Messages = {
   'local.help': '查看帮助和可用命令',
   'local.language': '切换 UI 语言',
   'local.mcp': '管理 MCP servers',
-  'local.memory': '管理 memory',
+  'local.memory': '管理记忆',
   'local.model': '切换模型或设置 fast model',
   'local.new': '开始新对话',
   'local.plan': '进入 Plan 模式',
@@ -4353,7 +4355,7 @@ export const ZH: Messages = {
   'goals.error.clearFailed': '清除目标失败',
   'goals.error.controlBusy': '还有一个目标操作正在进行，请等它完成后再试。',
   'memory.add': '添加',
-  'memory.add.desc': '写入一条持久 memory',
+  'memory.add.desc': '写入一条持久记忆',
   'memory.autoDream': (v) =>
     `自动整理：${v?.status ?? '未知'} · ${v?.lastDream ?? '从未'} · /dream 立即运行`,
   'memory.autoDreamUnsupported': 'web-shell 暂不支持修改自动整理设置。',
@@ -4362,45 +4364,45 @@ export const ZH: Messages = {
   'memory.autoMemoryUnsupported': 'web-shell 暂不支持修改自动记忆设置。',
   'memory.autoSkill': (v) => `自动技能：${v?.status ?? '未知'}`,
   'memory.autoSkillUnsupported': 'web-shell 暂不支持修改自动技能设置。',
-  'memory.chooseScope': '选择 memory 的保存位置',
-  'memory.closed': 'Memory 面板已关闭。',
-  'memory.contentEmpty': 'Memory 内容为空。',
-  'memory.file': 'Memory 文件',
-  'memory.fileOpen': 'Memory 文件已打开。',
-  'memory.fileTruncated': '无法获取完整的 Memory 文件内容，已禁用编辑。',
-  'memory.files': 'Memory 文件',
+  'memory.chooseScope': '选择记忆的保存位置',
+  'memory.closed': '记忆面板已关闭。',
+  'memory.contentEmpty': '记忆内容为空。',
+  'memory.file': '记忆文件',
+  'memory.fileOpen': '记忆文件已打开。',
+  'memory.fileTruncated': '无法获取完整的记忆文件内容，已禁用编辑。',
+  'memory.files': '记忆文件',
   'memory.footer': 'Enter 确认 · Esc 取消',
   'memory.footer.back': 'Esc 返回',
   'memory.global': '用户级',
-  'memory.global.desc': '保存到全局用户 memory 文件',
+  'memory.global.desc': '保存到全局用户记忆文件',
   'memory.globalReadUnsupported':
-    '全局 memory 位于当前 workspace 之外，当前 daemon 文件读取接口不能打开它的内容。',
-  'memory.loading': '正在加载 memory...',
-  'memory.loadingFile': '正在加载 memory 文件...',
-  'memory.lastDream': '5 hours ago',
-  'memory.menu': 'Memory',
+    '全局记忆位于当前 workspace 之外，当前 daemon 文件读取接口不能打开它的内容。',
+  'memory.loading': '正在加载记忆...',
+  'memory.loadingFile': '正在加载记忆文件...',
+  'memory.lastDream': '5 小时前',
+  'memory.menu': '记忆',
   'memory.never': '从未',
-  'memory.noFiles': '未找到 memory 文件。',
+  'memory.noFiles': '未找到记忆文件。',
   'memory.on': '开',
   'memory.openFolderUnsupported': 'web-shell 暂不支持打开自动记忆文件夹。',
-  'memory.placeholder': (v) => `写入${v?.scope ?? 'memory'}内容...`,
+  'memory.placeholder': (v) => `写入${v?.scope ?? '记忆'}内容...`,
   'memory.project': '工作区级',
   'memory.project.desc': '保存到当前工作区的记忆文件',
   'memory.refresh': '刷新',
-  'memory.refresh.desc': '重新加载 memory 文件信息',
-  'memory.refreshed': 'Memory 已刷新。',
-  'memory.refreshFailed': '无法刷新 Memory，请重试。',
-  'memory.refreshSuperseded': '刷新期间 Memory 已发生变化，请重试。',
-  'memory.save': '保存 Memory',
-  'memory.savedIn': (v) => `Saved in ${v?.path ?? ''}`,
+  'memory.refresh.desc': '重新加载记忆文件信息',
+  'memory.refreshed': '记忆已刷新。',
+  'memory.refreshFailed': '无法刷新记忆，请重试。',
+  'memory.refreshSuperseded': '刷新期间记忆已发生变化，请重试。',
+  'memory.save': '保存记忆',
+  'memory.savedIn': (v) => `已保存于 ${v?.path ?? ''}`,
   'memory.saved': (v) =>
-    `${v?.scope ?? 'Memory'} 已保存：${v?.bytes ?? 0} 字节 -> ${v?.path ?? ''}`,
+    `${v?.scope ?? '记忆'} 已保存：${v?.bytes ?? 0} 字节 -> ${v?.path ?? ''}`,
   'memory.saving': '保存中...',
   'memory.show': '查看',
-  'memory.show.desc': '查看已配置的 memory 文件',
-  'memory.status': 'Workspace 和用户 memory 文件',
+  'memory.show.desc': '查看已配置的记忆文件',
+  'memory.status': 'Workspace 和用户记忆文件',
   'memory.unknown': '未知',
-  'memory.write': '写入 memory 内容',
+  'memory.write': '写入记忆内容',
   'mode.auto': '智能审批',
   'mode.auto.desc':
     '使用分类器评估工具调用，安全操作自动批准，风险操作阻止或请求确认',
@@ -5678,6 +5680,8 @@ export const ZH: Messages = {
   'channels.editor.section.access': '访问控制',
   'channels.editor.section.access.description':
     '分别设置谁可以私聊，以及哪些群聊可以使用此频道。',
+  'channels.editor.draftPreview': '草稿预览',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks': '与命名任务冲突',
   'channels.editor.section.advanced': '高级设置',
   'channels.editor.section.advanced.description':
     '连接、路由与会话行为的少改调优项。',
@@ -6129,6 +6133,10 @@ export const ZH: Messages = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `该渠道把以下群组条目存成了非对象：${v?.repositories ?? ''}。只要它还在，daemon 就会拒绝每次保存，而表单里没有对应的行。请在 settings.json 里修正或删除该条目，然后重新加载渠道。`,
   'channels.editor.validation.invalidOption': '请移除不在允许列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '请选择「按用户隔离」或关闭「命名任务」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '请开启「投递到 PR 绑定会话」或移除操作模板。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需开启「投递到 PR 绑定会话」才能要求活跃监视。',
   'channels.editor.validation.repoFilterRequired':
@@ -6252,6 +6260,7 @@ export const ZH: Messages = {
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...GOAL_STAGES_MESSAGES_ZH,
   ...TEAM_PANEL_MESSAGES_ZH,
+  ...SWARM_PANEL_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,

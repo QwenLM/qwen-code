@@ -100,7 +100,6 @@ import {
 import { createHostedLoopFireClassifier } from '../hosted-harness-model.js';
 import { hostedRecoveryImages } from '../hosted-harness-profile.js';
 import {
-  hostedConfigScopedOwnerId,
   HostedHookSession,
   parseHostedHookPin,
 } from '../hosted-hook-session.js';
@@ -2744,10 +2743,7 @@ export function registerHostedSessionOpenRoutes({
         if (extensionBundle)
           await HostedMcpSession.releaseSupersededDrained(
             managed,
-            hostedConfigScopedOwnerId(
-              managed.authority.sessionHeader.sessionKey,
-              extensionBundle.configRevision,
-            ),
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           );
         session.mcp = new HostedMcpSession(
           { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
@@ -2765,12 +2761,8 @@ export function registerHostedSessionOpenRoutes({
           effectiveHookCatalog,
           session.mcp?.broker,
           () => session.lifecycleProtocolVersion === 2,
-          extensionBundle
-            ? hostedConfigScopedOwnerId(
-                session.managed.authority.sessionHeader.sessionKey,
-                extensionBundle.configRevision,
-              )
-            : undefined,
+          extensionBundle &&
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           !!(externalPackageChildren && publicChildExtensionAgent),
         );
       if (extensionBundle && extensionManagement)
@@ -3869,7 +3861,8 @@ export function registerHostedSessionOpenRoutes({
       // undefined and this restore runs even for a Session that later settles
       // as v2 (R28-1). A load cannot know which protocol will close it, so the
       // protection lives at release. A v1 detach can drain a restored Hook
-      // owner only with its current mount claim. Terminal close can release it.
+      // owner only with its current mount claim. A v2 close leaves a live Hook or
+      // MCP owner to that owner's own terminal close (#23127).
       if (
         !create &&
         brokerOptions &&

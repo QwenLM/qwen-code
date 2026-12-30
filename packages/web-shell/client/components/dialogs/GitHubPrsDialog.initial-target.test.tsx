@@ -243,11 +243,11 @@ describe('GitHubPrsContent initial target PR', () => {
       77,
       undefined,
       undefined,
-      'o/r',
+      'github.com/o/r',
     );
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       encodeURIComponent('/repo'),
-      '/github/prs/77/decision?repo=o%2Fr',
+      '/github/prs/77/decision?repo=github.com%2Fo%2Fr',
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.any(Object),
     );
@@ -276,7 +276,7 @@ describe('GitHubPrsContent initial target PR', () => {
     workspaceJsonRequest.mockResolvedValue(crossDecision);
     mount({
       initialPrNumber: 42,
-      initialPrUrl: 'https://github.com/other/repo/pull/42',
+      initialPrUrl: 'https://github.com/other/repo/PULL/42',
     });
     await flush();
 
@@ -284,11 +284,11 @@ describe('GitHubPrsContent initial target PR', () => {
       42,
       undefined,
       undefined,
-      'other/repo',
+      'github.com/other/repo',
     );
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       encodeURIComponent('/repo'),
-      '/github/prs/42/decision?repo=other%2Frepo',
+      '/github/prs/42/decision?repo=github.com%2Fother%2Frepo',
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.any(Object),
     );

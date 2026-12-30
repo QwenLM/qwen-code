@@ -304,6 +304,38 @@ describe('createSpawnChannelFactory env policy', () => {
     await channel.kill();
     expect(terminate.mock.calls).toEqual([[true], [false]]);
   });
+
+  it('wires setShutdownPreparation into ProcessRegistry.shutdown', async () => {
+    const child = createFakeChildProcess();
+    vi.mocked(child.kill).mockImplementation(() => {
+      child.emit('exit', 0, null);
+      return true;
+    });
+    mockSpawn.mockReturnValue(child);
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      const callback = args[3] as (
+        error: Error | null,
+        stdout: string,
+        stderr: string,
+      ) => void;
+      callback(null, '12345 1 12345 S 1\n', '');
+      if (String(args[0]).toLowerCase().includes('taskkill')) {
+        child.emit('exit', 0, null);
+      }
+      return new EventEmitter();
+    });
+    const registry = new ProcessRegistry();
+    const channel = await createSpawnChannelFactory({
+      processRegistry: registry,
+    })('/tmp/project');
+    expect(typeof channel.setShutdownPreparation).toBe('function');
+    const prepare = vi.fn(async () => {});
+    channel.setShutdownPreparation!(prepare);
+
+    await registry.shutdown();
+
+    expect(prepare).toHaveBeenCalledOnce();
+  });
   it('passes optional child args after --acp', async () => {
     mockSpawn.mockReturnValue(createFakeChildProcess());
 
