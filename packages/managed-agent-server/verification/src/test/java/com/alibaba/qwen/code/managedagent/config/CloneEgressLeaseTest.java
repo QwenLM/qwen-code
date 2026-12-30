@@ -144,8 +144,8 @@ class CloneEgressLeaseTest {
         });
         lease.renew(new Proof(BASE, 1, now, 10));
         failing.set(false);
-        lease.renew(new Proof(BASE, 2, now + 1, 10));
         now++;
+        lease.renew(new Proof(BASE, 2, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
@@ -153,6 +153,15 @@ class CloneEgressLeaseTest {
     void malformedBaselineCannotArm() {
         for (var binding : List.of(
                 new Binding("", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", " ", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", " ", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", " ", SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, " ", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", " ", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", " ", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", "b", " ", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", " ", 3),
+                new Binding("t", "a", "v", WORKER, null, "1:2", "h", "b", "i", POLICY, 3),
                 new Binding("t", "a", "v", WORKER, Path.of("relay"), "1:2", "h", "b", "i", POLICY, 3),
                 new Binding("t", "a", "v", WORKER, Path.of("/relay/../relay"), "1:2", "h", "b", "i", POLICY, 3),
                 new Binding("t", "a", "v", WORKER, SOCKET, "1:x", "h", "b", "i", POLICY, 3),
@@ -170,8 +179,8 @@ class CloneEgressLeaseTest {
     void nonPositiveSequenceCannotArm() {
         var lease = new CloneEgressLease(BASE, settings, () -> now);
         lease.renew(new Proof(BASE, 0, now, 10));
-        lease.renew(new Proof(BASE, 1, now + 1, 10));
         now++;
+        lease.renew(new Proof(BASE, 1, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
