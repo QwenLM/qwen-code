@@ -118,7 +118,9 @@ describe('InboxSchedulerSettings', () => {
     fireEvent.click(screen.getByText('Can’t find a model?'));
     click('Refresh models');
     expect(onRefreshModels).toHaveBeenCalledOnce();
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     expect(screen.getAllByRole('definition')[0].textContent).toBe('Off');
     click('Go to first error (1)');
     expect(document.activeElement).toBe(
@@ -273,7 +275,9 @@ describe('InboxSchedulerSettings', () => {
     change('Cost tier', 'high');
     choose('Member model', 'model1');
     change('Requested effort', 'max');
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
     choose('Decision model', 'model2');
@@ -581,10 +585,12 @@ describe('InboxSchedulerSettings', () => {
     expect(onSave).toHaveBeenCalledTimes(2);
     tab('Models');
     choose('Decision model', 'model1');
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(2);
-    change('Mode', 'off');
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(3);
     update({ view: { ...view, revision: 3, modelServiceIds: [] } });
@@ -637,7 +643,9 @@ describe('InboxSchedulerSettings', () => {
 
   it('previews an edited snapshot without saving and submits the same structured policy and knowledge', () => {
     const { onPreview, onSave, onEdit } = setup();
-    change('Mode', 'assist');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
     choose('Decision model', 'model1');
@@ -657,12 +665,18 @@ describe('InboxSchedulerSettings', () => {
     const policy = within(screen.getByRole('group', { name: 'Policy 1' }));
     expect(policy.queryByLabelText('beta')).toBeNull();
     fireEvent.click(policy.getByLabelText('alpha'));
-    fireEvent.click(policy.getByLabelText('dispatch_playbook'));
+    fireEvent.click(policy.getByLabelText('Dispatch playbook'));
     change('Policy ID', 'p');
     change('Policy name', 'PR');
-    change('Event kinds', 'pr_attention');
-    change('PR signals', 'failingCi\nchangesRequested');
-    change('Allowed playbooks', 'maintain_pr');
+    expect(policy.queryByLabelText('Failing CI')).toBeNull();
+    for (const name of [
+      'PR attention',
+      'Failing CI',
+      'Changes requested',
+      'Maintain PR',
+    ]) {
+      fireEvent.click(policy.getByRole('checkbox', { name }));
+    }
     click('Preview matches');
     expect(onSave).not.toHaveBeenCalled();
     const expected = {
@@ -694,7 +708,8 @@ describe('InboxSchedulerSettings', () => {
     ]);
     click('Save settings');
     expect(onSave).toHaveBeenCalledWith(expected);
-    change('PR signals', '');
+    fireEvent.click(policy.getByLabelText('Failing CI'));
+    fireEvent.click(policy.getByLabelText('Changes requested'));
     click('Save settings');
     expect(onSave.mock.calls[1][0].policies[0].prSignals).toBeUndefined();
   });
@@ -747,10 +762,15 @@ describe('InboxSchedulerSettings', () => {
     change('Policy ID', 'p');
     change('Policy name', 'PR');
     expect(disabled('Save settings')).toBe(true);
-    change('Event kinds', 'turn_errored');
-    change('PR signals', 'failingCi');
+    fireEvent.click(policy.getByLabelText('Turn failed'));
+    fireEvent.click(policy.getByLabelText('PR attention'));
+    fireEvent.click(policy.getByLabelText('Failing CI'));
+    fireEvent.click(policy.getByLabelText('PR attention'));
     expect(disabled('Save settings')).toBe(true);
-    change('Event kinds', 'pr_attention');
+    expect(
+      policy.getByRole('checkbox', { name: 'Failing CI', checked: true }),
+    ).toBeTruthy();
+    fireEvent.click(policy.getByLabelText('PR attention'));
     expect(disabled('Save settings')).toBe(false);
     click('Save settings');
     expect(onPreview).not.toHaveBeenCalled();
@@ -769,7 +789,7 @@ describe('InboxSchedulerSettings', () => {
     fireEvent.click(policy.getByLabelText('beta'));
     change('Policy ID', 'p');
     change('Policy name', 'PR');
-    change('Event kinds', 'pr_attention');
+    fireEvent.click(policy.getByLabelText('PR attention'));
     expect(
       (
         screen.getByRole('button', {
@@ -778,6 +798,15 @@ describe('InboxSchedulerSettings', () => {
       ).disabled,
     ).toBe(false);
     tab('Project access and instructions');
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    fireEvent.click(screen.getAllByLabelText('beta')[0]!);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Policy: PR'));
+    expect(
+      screen.getByRole('checkbox', { name: 'beta', checked: true }),
+    ).toBeTruthy();
     fireEvent.click(screen.getAllByLabelText('beta')[0]!);
     expect(
       (
@@ -829,9 +858,12 @@ describe('InboxSchedulerSettings', () => {
       executionModelServiceId: 'removed-session',
     };
     const { onSave } = setup({ view: { ...view, unavailableModels } });
-    expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
-      'automatic',
-    );
+    expect(
+      screen.getByRole('radio', {
+        name: 'Automatic within grants',
+        checked: true,
+      }),
+    ).toBeTruthy();
     for (const [name, id] of [
       ['Decision model', 'removed-decision'],
       ['New session model', 'removed-session'],
@@ -848,14 +880,16 @@ describe('InboxSchedulerSettings', () => {
     }
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
-    change('Mode', 'off');
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
     click('Save settings');
     expect(onSave).toHaveBeenCalledWith({
       ...view.settings,
       ...unavailableModels,
       mode: 'off',
     });
-    change('Mode', 'automatic');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Automatic within grants' }),
+    );
     choose('Decision model', 'model1');
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
