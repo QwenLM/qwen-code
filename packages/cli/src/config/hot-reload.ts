@@ -222,14 +222,34 @@ export function registerMcpHotReload(
     // #4615.
     const promptable = getPromptableMcpServers(next, cwd);
 
-    // Push the admission lists BEFORE reconcile — the discovery pass inside
-    // reinitializeMcpServers reads them to skip excluded / non-allowed /
-    // pending servers.
-    config.setExcludedMcpServers(nextGating.excluded ?? []);
-    config.setAllowedMcpServers(nextGating.allowed);
-    config.setPendingMcpServers(nextGating.pending);
-
     try {
+      // Materialize before changing admission lists so a lazy-worktree
+      // materialization failure leaves those lists untouched.
+      await config.prepareMcpServersReload?.(next, nextGating.allowed, {
+        excluded: nextGating.excluded,
+        pending: nextGating.pending,
+      });
+    } catch (err) {
+      debugLogger.error(
+        `prepareMcpServersReload threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        `Failed to materialize lazy worktree before reloading MCP settings: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+    try {
+      // Push the admission lists BEFORE reconcile — the discovery pass inside
+      // reinitializeMcpServers reads them to skip excluded / non-allowed /
+      // pending servers.
+      config.setExcludedMcpServers(nextGating.excluded ?? []);
+      config.setAllowedMcpServers(nextGating.allowed);
+      config.setPendingMcpServers(nextGating.pending);
       await config.reinitializeMcpServers(next);
       const finalStatuses = Object.keys(next)
         .map((name) => `${name}=${getMCPServerStatus(name)}`)
