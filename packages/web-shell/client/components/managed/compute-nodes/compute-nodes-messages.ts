@@ -774,6 +774,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
 export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   title: '遠端計算節點',
   subtitle: '已配對的 Worker 裝置、即時容量與選機預覽',
+  fleetTitle: 'GitHub Actions',
   refresh: '重新整理節點',
   refreshing: '重新整理中…',
   pairDevice: '配對裝置',
