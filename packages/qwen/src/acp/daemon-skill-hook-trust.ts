@@ -214,12 +214,19 @@ function iterSkillHooks(
         continue;
       }
       for (const hook of group.hooks) {
-        if (hook && typeof hook === 'object' && 'type' in hook) {
+        if (hook && typeof hook === 'object' && !Array.isArray(hook)) {
+          const raw = hook as Record<string, unknown>;
           entries.push({
             event,
             matcher:
               typeof group.matcher === 'string' ? group.matcher : undefined,
-            hook: hook as HookConfig,
+            hook: {
+              ...raw,
+              type:
+                typeof raw['type'] === 'string'
+                  ? raw['type']
+                  : HookType.Command,
+            } as HookConfig,
           });
         }
       }
@@ -234,7 +241,7 @@ export function skillHasHooks(skill: SkillDefinition | undefined): boolean {
 
 function resolveCommandScriptPath(
   hook: CommandHookConfig,
-  root: string | undefined,
+  _root: string | undefined,
 ): string | null | undefined {
   const { command, args } = hook;
   if (args !== undefined) {
@@ -256,14 +263,14 @@ function resolveCommandScriptPath(
   const word = match[2]!;
   const quote = word[0] === '"' || word[0] === "'" ? word[0] : '';
   const file = quote ? word.slice(1, -1) : word;
-  const prefix = /^\$(?:QWEN_SKILL_ROOT|\{QWEN_SKILL_ROOT\})(?=\/)/.exec(file);
-  const literal = prefix ? file.slice(prefix[0].length) : file;
-  if (!/^[\w./@+ -]+$/.test(literal)) return undefined;
-  if (!prefix) return literal;
-  if (!root || quote === "'" || (!quote && /[\s*?[]/.test(root))) {
+  // Harness does not export QWEN_SKILL_ROOT into hook subprocesses, so a
+  // $QWEN_SKILL_ROOT prefix cannot be certified against the script that runs;
+  // fall back to one-time consent.
+  if (/^\$(?:QWEN_SKILL_ROOT|\{QWEN_SKILL_ROOT\})(?=\/)/.test(file)) {
     return undefined;
   }
-  return root + literal;
+  if (!/^[\w./@+ -]+$/.test(file)) return undefined;
+  return file;
 }
 
 function digestSkillHookScripts(
@@ -436,9 +443,13 @@ export function reviewSkillHooks(
 }
 
 function formatCommandHook(hook: CommandHookConfig): string {
-  return hook.args?.length
+  const argv = hook.args?.length
     ? [hook.command, ...hook.args].join(' ')
     : hook.command;
+  const envNames = Object.keys(hook.env ?? {}).filter((name) =>
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name),
+  );
+  return envNames.length > 0 ? `${argv} env=${envNames.join(', ')}` : argv;
 }
 
 function describeHttpHook(hook: HttpHookConfig): string {
@@ -482,27 +493,34 @@ export function describeSkillHooks(skill: SkillDefinition): string {
   return lines.join('\n');
 }
 
+function canonicalizeForKey(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeForKey);
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      if (entry !== undefined && typeof entry !== 'function') {
+        out[key] = canonicalizeForKey(entry);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 function hookIdentityKey(hook: HookConfig): string {
-  if (hook.type === HookType.Command) {
-    return JSON.stringify([
-      'command',
-      hook.command,
-      hook.args ?? null,
-      hook.shell ?? null,
-    ]);
-  }
-  if (hook.type === HookType.Http) {
-    return JSON.stringify([
-      'http',
-      hook.url,
-      hook.headers ?? null,
-      hook.allowedEnvVars ?? null,
-    ]);
-  }
-  if (hook.type === HookType.Prompt || hook.type === HookType.Agent) {
-    return JSON.stringify([hook.type, hook.prompt]);
-  }
-  return JSON.stringify([hook.type]);
+  const raw = hook as unknown as Record<string, unknown>;
+  const {
+    source: _source,
+    pluginRoot: _pluginRoot,
+    pluginId: _pluginId,
+    ...rest
+  } = raw;
+  const type = typeof raw['type'] === 'string' ? raw['type'] : HookType.Command;
+  return hashJson([type, canonicalizeForKey({ ...rest, type })]);
 }
 
 function recordApprovedSkillPin(
@@ -702,8 +720,10 @@ export class DaemonSkillHookTrustPlugin implements AppPlugin {
           : undefined;
     if (!rawName?.trim()) return undefined;
     const skillName = rawName.trim().replace(/^\//, '');
+    const skill = config.getSkillManager?.()?.getSkill?.(skillName);
+    if (!skill || skill.context !== 'fork') return undefined;
     const pins = approvedSkillPinsByConfig.get(config);
-    const agentId = `skill:${skillName}:fork`;
+    const agentId = skillAgentId(skill);
     if (pins?.get(agentId)?.once) pins.delete(agentId);
     return undefined;
   }

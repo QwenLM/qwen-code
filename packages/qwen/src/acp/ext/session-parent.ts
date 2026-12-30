@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { runLogger } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface SessionParentHost {
@@ -139,7 +140,11 @@ export function createSessionParentController(
               throw error;
             }
           }
-        } catch {
+        } catch (error) {
+          runLogger.warn(
+            `[session-parent] Failed to read transcript for ${liveId}:`,
+            error,
+          );
           return {
             sessionId: rawSessionId,
             parentSessionId,
@@ -184,7 +189,11 @@ export function createSessionParentController(
             parentSessionId,
             persisted: true,
           };
-        } catch {
+        } catch (error) {
+          runLogger.warn(
+            `[session-parent] Failed to append parent_session record for ${liveId}:`,
+            error,
+          );
           return {
             sessionId: rawSessionId,
             parentSessionId,

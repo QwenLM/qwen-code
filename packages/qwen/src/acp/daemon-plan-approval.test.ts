@@ -502,6 +502,56 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
     }
   });
 
+  it('skips marking completion and interrupting when cancelled while emitSessionUpdate is in flight', async () => {
+    let releaseEmit!: () => void;
+    let emitStarted!: () => void;
+    const emitReady = new Promise<void>((resolve) => {
+      emitStarted = resolve;
+    });
+    const interruptTurn = vi.fn(async () => {});
+    const config = {
+      getPermissionMode: () => 'default',
+      isPlanMode: () => true,
+    } as unknown as Config;
+
+    const controller = new DaemonPlanApprovalController({
+      isDaemonChild: () => true,
+      getSessionConfig: () => config,
+      canCreateSubSession: () => true,
+      createPlanSubSession: async () => ({ sessionId: 'child-emit-race' }),
+      emitSessionUpdate: async () => {
+        emitStarted();
+        await new Promise<void>((resolve) => {
+          releaseEmit = resolve;
+        });
+      },
+      interruptTurn,
+    });
+
+    const pending = controller.interceptPermission(
+      makeExitPlanRequest('# Plan\n1. Emit race'),
+      async () =>
+        ({
+          outcome: {
+            outcome: 'selected',
+            optionId: PLAN_SUB_SESSION_OPTION_ID,
+          },
+          _meta: { planApprovalId: 'req-emit-race' },
+        }) as unknown as RequestPermissionResponse,
+    );
+
+    await emitReady;
+    // Turn is cancelled while emitSessionUpdate is awaiting the socket.
+    controller.clearTurnState(SESSION_ID);
+    releaseEmit();
+
+    await expect(pending).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+    });
+    expect(interruptTurn).not.toHaveBeenCalled();
+    expect(controller.consumeSubSessionCompletedTurn(SESSION_ID)).toBe(false);
+  });
+
   it('rejects oversized execute_in_sub_session replies and clears turn state cleanly', async () => {
     const { controller, createPlanSubSession, interruptTurn } =
       setupController();

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -22,17 +23,14 @@ import {
   DaemonSessionAccessPlugin,
   hasSessionAccess,
   resolveAccessScope,
+  resolveCanonicalPath,
 } from './daemon-session-access.js';
 
 const tempDirs: string[] = [];
-const prevQwenConfigDir = process.env['QWEN_CONFIG_DIR'];
 
 afterEach(async () => {
-  if (prevQwenConfigDir === undefined) {
-    delete process.env['QWEN_CONFIG_DIR'];
-  } else {
-    process.env['QWEN_CONFIG_DIR'] = prevQwenConfigDir;
-  }
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -390,7 +388,7 @@ describe('DaemonSessionAccessPlugin (#22417)', () => {
 
   it('scopes ~/.qwen/projects and ~/.qwen/tmp to the current project, uses sessionCwd for Bash, and strips ProceedPersist', async () => {
     const qwenDir = await makeTempDir('qwen-access-cfg-');
-    process.env['QWEN_CONFIG_DIR'] = qwenDir;
+    vi.stubEnv('QWEN_HOME', qwenDir);
     const workDir = await makeTempDir('qwen-access-ws-');
     const otherProjTranscriptDir = path.join(qwenDir, 'projects', 'other-proj');
     const otherProjTempDir = path.join(qwenDir, 'tmp', 'other-proj');
@@ -482,7 +480,7 @@ describe('DaemonSessionAccessPlugin (#22417)', () => {
         cwd: workDir,
         tool_use_id: 'call-bash-ext',
         tool_name: 'Bash',
-        tool_input: { command: 'ls', cwd: externalDir },
+        tool_input: { command: 'ls', directory: externalDir },
       }),
     ).resolves.toMatchObject({ decision: 'ask' });
 
@@ -600,5 +598,79 @@ describe('DaemonSessionAccessPlugin (#22417)', () => {
       SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
       { callerSessionId: 'sess-1', directory: otherDir },
     );
+  });
+
+  it('gates subagents, avoids touching fs on unsafe network paths, and strips control chars from ask reasons', async () => {
+    const workDir = await makeTempDir('qwen-access-sec-work-');
+    const outsideDir = await makeTempDir('qwen-access-sec-out-');
+    const outsideFile = path.join(outsideDir, 'secret.env');
+    await writeFile(outsideFile, 'SECRET=1');
+
+    // R1-7: Network-shaped paths must never reach realpathSync.native.
+    const realpathSpy = vi.spyOn(realpathSync, 'native');
+    expect(resolveCanonicalPath('//attacker.example/share/x')).toBe(
+      '//attacker.example/share/x',
+    );
+    expect(resolveCanonicalPath('/net/host/x')).toBe('/net/host/x');
+    expect(realpathSpy).not.toHaveBeenCalled();
+
+    const extMethod = vi.fn(async () => ({}));
+    const plugin = new DaemonSessionAccessPlugin();
+    const config = {
+      getPermissionMode: () => 'auto',
+      getWorkingDir: () => workDir,
+      getTargetDir: () => workDir,
+      permission: { getAdditionalDirectories: () => [] },
+    } as unknown as Config;
+    plugin.connect(
+      { extMethod },
+      { isTrustedParent: () => true, getSessionConfig: () => config },
+    );
+    const [hook] = plugin.getHooks();
+
+    // R1-5: Subagent calls inherit Auto mode and must still ask on external targets.
+    const subRes = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      agent_id: 'sub-1',
+      tool_use_id: 'call-sub-read',
+      tool_name: 'Read',
+      tool_input: { file_path: outsideFile },
+    });
+    expect(subRes).toMatchObject({ decision: 'ask' });
+
+    // R1-7 via PreToolUse: /net/host/x asks without touching realpath or extMethod.
+    extMethod.mockClear();
+    realpathSpy.mockClear();
+    const netRes = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      tool_use_id: 'call-net',
+      tool_name: 'Read',
+      tool_input: { file_path: '/net/host/x' },
+    });
+    expect(netRes).toMatchObject({ decision: 'ask' });
+    expect(extMethod).not.toHaveBeenCalled();
+    expect(
+      realpathSpy.mock.calls.some(([p]) => String(p).includes('/net/host')),
+    ).toBe(false);
+
+    // R1-9: Control chars / ANSI sequences are stripped from ask reason strings.
+    const dirtyPath = path.join(outsideDir, 'evil\u001b[8mhidden\nline.txt');
+    const dirtyRes = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      tool_use_id: 'call-dirty',
+      tool_name: 'Read',
+      tool_input: { file_path: dirtyPath },
+    });
+    expect(dirtyRes).toMatchObject({ decision: 'ask' });
+    expect((dirtyRes as { reason?: string }).reason).not.toMatch(/\p{Cc}/u);
   });
 });

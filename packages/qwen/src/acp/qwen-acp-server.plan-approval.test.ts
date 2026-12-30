@@ -22,6 +22,8 @@ import {
   PLAN_RESTORE_PREVIOUS_OPTION_ID,
   PLAN_SUB_SESSION_OPTION_ID,
 } from './daemon-plan-approval.js';
+import type { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import type { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
 import type { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
 import { wrapConnectionWithUpdateMeta } from './update-meta.js';
@@ -42,6 +44,8 @@ function setupPlanServer(options: {
     req: RequestPermissionRequest,
   ) => Promise<RequestPermissionResponse>;
   createSubSession?: () => Promise<{ sessionId: string }>;
+  sessionAccess?: DaemonSessionAccessPlugin;
+  skillHookTrust?: DaemonSkillHookTrustPlugin;
 }) {
   let permissionMode = options.initialMode ?? 'default';
   let planMode = true;
@@ -137,6 +141,8 @@ function setupPlanServer(options: {
       parentCapability: 'secret-cap',
       toolGuardInstalled: false,
       subSessions,
+      sessionAccess: options.sessionAccess,
+      skillHookTrust: options.skillHookTrust,
       updateMeta: tracker,
     },
   );
@@ -324,37 +330,80 @@ describe('QwenAcpServer Plan approval integration (#22386, #22839, #23230)', () 
     expect(extNotification).not.toHaveBeenCalled();
   });
 
-  it('strips proceed_once_and_switch_to_default on fallback prompts while in Plan mode', async () => {
+  it('delegates non-plan permission requests to sessionAccess and skillHookTrust in order', async () => {
+    const accessConnect = vi.fn();
+    const accessIntercept = vi.fn(async (req: RequestPermissionRequest) =>
+      req.toolCall.toolCallId === 'access-call'
+        ? {
+            outcome: {
+              outcome: 'selected' as const,
+              optionId: 'proceed_once',
+            },
+          }
+        : undefined,
+    );
+    const skillConnect = vi.fn();
+    const skillIntercept = vi.fn(async (req: RequestPermissionRequest) =>
+      req.toolCall.toolCallId === 'skill-call'
+        ? {
+            outcome: {
+              outcome: 'selected' as const,
+              optionId: 'cancel',
+            },
+          }
+        : undefined,
+    );
+
     const { connection, sentPermissions } = setupPlanServer({
       initialMode: 'auto',
-      requestPermission: async () => ({
-        outcome: { outcome: 'selected', optionId: 'proceed_once' },
-      }),
+      sessionAccess: {
+        connect: accessConnect,
+        interceptPermission: accessIntercept,
+        clearSession: vi.fn(),
+      } as unknown as DaemonSessionAccessPlugin,
+      skillHookTrust: {
+        connect: skillConnect,
+        interceptPermission: skillIntercept,
+        clearSession: vi.fn(),
+      } as unknown as DaemonSkillHookTrustPlugin,
     });
 
-    await connection.requestPermission({
+    expect(accessConnect).toHaveBeenCalledOnce();
+    expect(skillConnect).toHaveBeenCalledOnce();
+
+    const accessResp = await connection.requestPermission({
       sessionId: SESSION_ID,
       options: [
         { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-        {
-          optionId: 'proceed_once_and_switch_to_default',
-          name: 'Allow and switch to Default',
-          kind: 'allow_once',
-        },
-        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
       ],
       toolCall: {
-        toolCallId: 'read-1',
+        toolCallId: 'access-call',
         status: 'pending',
-        title: 'WebSearch',
-        _meta: { toolName: 'WebSearch' },
+        title: 'Read external',
+        _meta: { toolName: 'Read' },
       },
     });
+    expect(accessResp).toEqual({
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    expect(accessIntercept).toHaveBeenCalledOnce();
+    expect(skillIntercept).not.toHaveBeenCalled();
 
-    expect(sentPermissions[0]?.options.map((o) => o.optionId)).toEqual([
-      'proceed_once',
-      'cancel',
-    ]);
+    const skillResp = await connection.requestPermission({
+      sessionId: SESSION_ID,
+      options: [{ optionId: 'cancel', name: 'Reject', kind: 'reject_once' }],
+      toolCall: {
+        toolCallId: 'skill-call',
+        status: 'pending',
+        title: 'Activate Skill',
+        _meta: { toolName: 'Skill' },
+      },
+    });
+    expect(skillResp).toEqual({
+      outcome: { outcome: 'selected', optionId: 'cancel' },
+    });
+    expect(skillIntercept).toHaveBeenCalledOnce();
+    expect(sentPermissions).toHaveLength(0);
   });
 
   it('clears pending exit mode on cancel so a later setSessionMode is not hijacked', async () => {

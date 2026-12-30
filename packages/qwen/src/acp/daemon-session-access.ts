@@ -7,6 +7,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type {
   AgentSideConnection,
   RequestPermissionRequest,
@@ -16,7 +17,9 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import type { AppPlugin } from '@qwen-code/cli';
 import {
   getCwd,
+  getOriginalCwd,
   getSessionTranscriptPath,
+  isFsTouchUnsafePath,
   ToolConfirmationOutcome,
   type Config,
 } from '@qwen-code/core';
@@ -48,6 +51,13 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 const OPTION_ALLOW_SESSION_WORKSPACE = 'allow_session_workspace';
 const OPTION_ALLOW_SESSION_DIRECTORY = 'allow_session_directory';
 const MAX_PENDING_CALLS = 256;
+const RESOLVE_ACCESS_TIMEOUT_MS = 10_000;
+
+function displayPath(raw: string): string {
+  return stripVTControlCharacters(raw)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .trim();
+}
 
 export interface AccessScope {
   readonly target: string;
@@ -87,7 +97,9 @@ export function isPathWithinRoot(candidate: string, root: string): boolean {
  * into not-yet-created subdirectories canonicalize consistently.
  */
 export function resolveCanonicalPath(target: string): string {
+  if (isFsTouchUnsafePath(target)) return target;
   const absolute = path.resolve(target);
+  if (isFsTouchUnsafePath(absolute)) return absolute;
   try {
     return realpathSync.native(absolute);
   } catch {
@@ -113,18 +125,28 @@ export async function resolveAccessScope(
   target: string,
   allowMissingFile: boolean,
 ): Promise<AccessScope | undefined> {
-  if (!path.isAbsolute(target)) return undefined;
+  if (!path.isAbsolute(target) || isFsTouchUnsafePath(target)) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const canonical = resolveCanonicalPath(target);
+    if (isFsTouchUnsafePath(canonical)) return undefined;
     const stats = statSync(canonical, { throwIfNoEntry: false });
     if (!stats && !allowMissingFile) return undefined;
     const directory = stats?.isDirectory()
       ? canonical
       : path.dirname(canonical);
-    const response = await connection.extMethod(
-      SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
-      { callerSessionId: sessionId, directory },
-    );
+    const response = await Promise.race([
+      connection.extMethod(SERVE_CONTROL_EXT_METHODS.resolveSessionAccess, {
+        callerSessionId: sessionId,
+        directory,
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('resolve-session-access timed out')),
+          RESOLVE_ACCESS_TIMEOUT_MS,
+        );
+      }),
+    ]);
     const root = response['root'];
     const generation = response['generation'];
     if (
@@ -152,8 +174,11 @@ export async function resolveAccessScope(
     if (!(isDirectory ?? creatingParent)) return undefined;
     return { target, root, generation };
   } catch {
-    // Unresolvable paths and older daemons keep the one-time prompt.
+    // Unresolvable paths, stalled resolvers, and older daemons keep the
+    // one-time prompt.
     return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -170,6 +195,7 @@ export function hasSessionAccess(
 
 function resolveInputPath(rawPath: string, sessionCwd: string): string {
   const trimmed = rawPath.trim();
+  if (isFsTouchUnsafePath(trimmed)) return trimmed;
   if (trimmed === '~') return os.homedir();
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
     return path.join(os.homedir(), trimmed.slice(2));
@@ -253,12 +279,21 @@ function extractToolTarget(
     };
   }
   if (SHELL_TOOLS.has(toolName)) {
-    const rawCwd = toolInput?.['cwd'];
-    const shellDir =
-      typeof rawCwd === 'string' && rawCwd.trim()
-        ? resolveInputPath(rawCwd, sessionCwd)
-        : sessionCwd || getCwd();
-    return { target: shellDir, allowMissingFile: false };
+    const rawDir = toolInput?.['directory'];
+    if (typeof rawDir === 'string' && rawDir.trim()) {
+      return {
+        target: resolveInputPath(rawDir, sessionCwd),
+        allowMissingFile: false,
+      };
+    }
+    // Harness Bash tracks an earlier `cd` via the shell cwd (`getCwd()`); when
+    // the shell moved away from `getOriginalCwd()`, check that directory.
+    const shellCwd = getCwd();
+    const target =
+      shellCwd && shellCwd !== getOriginalCwd()
+        ? shellCwd
+        : sessionCwd || shellCwd;
+    return { target, allowMissingFile: false };
   }
   return undefined;
 }
@@ -371,8 +406,6 @@ export class DaemonSessionAccessPlugin implements AppPlugin {
 
   private async checkPreToolUse(input: AccessHookInput) {
     if (!this.connection || !this.host?.isTrustedParent()) return undefined;
-    // Subagents keep their own permission checks.
-    if (input.agent_id) return undefined;
     const toolName = input.tool_name;
     const toolUseId = input.tool_use_id;
     if (!toolName || !toolUseId) return undefined;
@@ -402,7 +435,7 @@ export class DaemonSessionAccessPlugin implements AppPlugin {
       });
       return {
         decision: 'ask' as const,
-        reason: `Symlink resolves outside allowed workspace: ${extracted.target}`,
+        reason: `Symlink resolves outside allowed workspace: ${displayPath(extracted.target)}`,
       };
     }
 
@@ -428,7 +461,7 @@ export class DaemonSessionAccessPlugin implements AppPlugin {
       decision: 'ask' as const,
       reason: scope
         ? `External access requires confirmation: ${scope.root}`
-        : `External access requires confirmation: ${extracted.target}`,
+        : `External access requires confirmation: ${displayPath(extracted.target)}`,
     };
   }
 

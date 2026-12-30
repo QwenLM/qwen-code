@@ -573,22 +573,6 @@ export class QwenAcpServer extends AcpServer {
         const skillResult =
           await this.options.skillHookTrust?.interceptPermission(request, send);
         if (skillResult !== undefined) return skillResult;
-        const liveConfig = this.getLiveSessionConfig(request.sessionId);
-        if (
-          liveConfig?.isPlanMode?.() === true &&
-          request.options.some(
-            (option) =>
-              option.optionId === 'proceed_once_and_switch_to_default',
-          )
-        ) {
-          return send({
-            ...request,
-            options: request.options.filter(
-              (option) =>
-                option.optionId !== 'proceed_once_and_switch_to_default',
-            ),
-          });
-        }
         return send(request);
       },
     });
