@@ -254,7 +254,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     ]);
   });
   afterEach(async () => {
-    vi.useRealTimers();
     await fsp.rm(tmpRoot, { recursive: true, force: true });
   });
   function buildApp(options?: {
@@ -1462,10 +1461,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     );
   });
   it('settles per_run run history atomically and survives runtime close after admission', async () => {
-    vi.useFakeTimers({
-      toFake: ['Date'],
-      now: new Date(2026, 5, 15, 12, 0).getTime(),
-    });
     const { guard, close, reopen } = makeGenerationGuard();
     const { app, primaryBridgeHarness } = buildApp({
       generationGuard: guard,
