@@ -13,7 +13,6 @@ import {
   ScrollContext,
   type ScrollActions,
 } from '../contexts/ScrollContext.js';
-import { UpdateNotification } from '../components/UpdateNotification.js';
 import { DialogManager } from '../components/DialogManager.js';
 import { Composer } from '../components/Composer.js';
 import { ExitWarning } from '../components/ExitWarning.js';
@@ -187,9 +186,6 @@ export const DefaultAppLayout: React.FC = () => {
         <>
           {/* Agent view: chat history + agent-specific composer */}
           <AgentChatView agentId={activeView} />
-          {!uiState.dialogsVisible && uiState.updateInfo && (
-            <UpdateNotification message={uiState.updateInfo.message} />
-          )}
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
             flexDirection="column"
@@ -227,9 +223,6 @@ export const DefaultAppLayout: React.FC = () => {
             footerRef={footerRef}
             scrollActionsRef={scrollActionsRef}
           />
-          {!uiState.dialogsVisible && uiState.updateInfo && (
-            <UpdateNotification message={uiState.updateInfo.message} />
-          )}
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
             flexDirection="column"

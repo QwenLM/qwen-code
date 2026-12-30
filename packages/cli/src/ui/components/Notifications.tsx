@@ -11,6 +11,7 @@ import { useUIState } from '../contexts/UIStateContext.js';
 import { theme } from '../semantic-colors.js';
 import { StreamingState } from '../types.js';
 import { MouseTarget } from './shared/MouseTarget.js';
+import { UpdateNotification } from './UpdateNotification.js';
 import { summarizeStartupWarning } from '../utils/system-notice.js';
 
 function WarningNoticeRow({ warning }: { warning: string }) {
@@ -75,10 +76,12 @@ function WarningNoticeRow({ warning }: { warning: string }) {
 
 export const Notifications = () => {
   const { startupWarnings } = useAppContext();
-  const { initError, streamingState } = useUIState();
+  const { initError, streamingState, updateInfo, dialogsVisible } =
+    useUIState();
   const [initDismissed, setInitDismissed] = useState(false);
 
   const showStartupWarnings = startupWarnings.length > 0;
+  const showUpdateNotice = !dialogsVisible && Boolean(updateInfo);
   const showInitError =
     Boolean(initError) &&
     !initDismissed &&
@@ -92,6 +95,9 @@ export const Notifications = () => {
             <WarningNoticeRow key={index} warning={warning} />
           ))}
         </Box>
+      )}
+      {showUpdateNotice && updateInfo && (
+        <UpdateNotification message={updateInfo.message} />
       )}
       {showInitError && (
         <Box flexDirection="row" paddingLeft={2} paddingRight={2}>

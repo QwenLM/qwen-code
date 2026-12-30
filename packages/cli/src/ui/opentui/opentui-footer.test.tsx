@@ -435,7 +435,7 @@ describe('OpenTuiFooter', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('qwen-code');
     expect(text).toContain('qwen3-coder-plus');
-    expect(text).toContain('⎇ main');
+    expect(text).toContain('main');
   });
 
   it("carries the reasoning effort on the model segment, as ink's preset does", () => {

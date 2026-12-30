@@ -1984,11 +1984,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             settings={settings}
             onModelClick={() => setDialog({ dialog: 'model', mode: 'primary' })}
           />
-          {renderMain?.(
-            { owner: foregroundShell ?? null, focused: shellFocused },
-            activeToolCall?.callId,
-            onSubmit,
-          )}
           {!dialog &&
           !activeModal &&
           !activeToolCall &&
@@ -2000,6 +1995,11 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               onRunUpdate={() => onSubmit('/update')}
             />
           ) : null}
+          {renderMain?.(
+            { owner: foregroundShell ?? null, focused: shellFocused },
+            activeToolCall?.callId,
+            onSubmit,
+          )}
           {noticeText ? <text>{noticeText}</text> : null}
         </scrollbox>
         {/* The chrome below the scroll region must be locked against shrinking:

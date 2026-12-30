@@ -614,14 +614,13 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
     }
 
     if (activeTab !== 'settings') {
+      // The Stats tab embeds OpenTuiStatsDialog whose own handlers drive
+      // ↑/↓ scrolling (returning to tabs at scrollTop === 0), Tab and Esc.
+      if (activeTab === 'stats') return;
       if (name === 'up') {
         setFocusZone('tabs');
         return;
       }
-      // The Stats tab embeds OpenTuiStatsDialog whose own handlers drive
-      // Tab and Esc (Esc defocuses to the tab bar via onClose) — don't
-      // double-handle them here.
-      if (activeTab === 'stats') return;
       if (name === 'escape') onSelect(undefined, selectedScope);
       return;
     }
@@ -926,6 +925,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           }
           isFocused={focusZone === 'list'}
           onClose={() => setFocusZone('tabs')}
+          onReturnToTabs={() => setFocusZone('tabs')}
         />
       ) : mode === 'scope' ? (
         <box flexDirection="column">

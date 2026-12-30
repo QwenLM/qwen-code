@@ -209,12 +209,13 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   isPending,
   availableTerminalHeight,
   contentWidth,
-  textColor = theme.text.primary,
+  textColor: explicitTextColor,
   sourceCopyIndexOffsets,
   sourceCopyText,
   showSourceCopyHints = true,
   enforceHeightBudget = false,
 }) => {
+  const textColor = explicitTextColor ?? theme.text.primary;
   const { renderMode } = useRenderMode();
   const showLineNumbers =
     React.useContext(SettingsContext)?.merged.ui?.showLineNumbers ?? true;
@@ -589,7 +590,7 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
         break;
       case 'heading': {
         const headingColor =
-          textColor ??
+          explicitTextColor ??
           (activeTheme.name === 'NoColor'
             ? undefined
             : activeTheme.type === 'light'
@@ -598,14 +599,14 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
                 : block.level === 2
                   ? '#1D4ED8'
                   : block.level === 3
-                    ? '#5B21B6'
+                    ? '#27272A'
                     : theme.text.secondary
               : block.level === 1
                 ? '#A5B4FC'
                 : block.level === 2
-                  ? '#82AAFF'
+                  ? '#93C5FD'
                   : block.level === 3
-                    ? '#C4B5FD'
+                    ? '#E4E4E7'
                     : theme.text.secondary);
         addContentBlock(
           <Box key={key}>

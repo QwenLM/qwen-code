@@ -805,15 +805,15 @@ export function SettingsDialog({
 
       // Status / Stats tabs render their own data view.
       if (activeTab !== 'settings') {
-        if (name === 'up') {
-          // Climb back to the tab bar from any data view.
-          setFocusZone('tabs');
+        // The Stats tab embeds StatsDialog, which handles ↑/↓ scrolling (and
+        // returns to tabs via onReturnToTabs when already at scrollTop === 0)
+        // plus Tab/Esc/r/←→ itself while focused.
+        if (activeTab === 'stats') {
           return;
         }
-        // The Stats tab embeds StatsDialog, which handles Tab/Esc/r/←→ itself
-        // while focused; don't double-handle those keys here. (Its Escape is
-        // wired to defocus to the tab bar rather than close — see onClose below.)
-        if (activeTab === 'stats') {
+        if (name === 'up') {
+          // Climb back to the tab bar from the Status view.
+          setFocusZone('tabs');
           return;
         }
         // Status tab: `r` retry is handled ahead of the tab-bar early return
@@ -1322,6 +1322,7 @@ export function SettingsDialog({
             <StatsDialog
               embedded
               onClose={() => setFocusZone('tabs')}
+              onReturnToTabs={() => setFocusZone('tabs')}
               isFocused={focusZone === 'list'}
               // Outer Box: border (2) + padding (2) = 4 columns of chrome.
               width={width ? width - 4 : undefined}

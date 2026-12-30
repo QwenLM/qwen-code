@@ -7,12 +7,15 @@
 import type React from 'react';
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { Box, Text } from 'ink';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { theme } from '../semantic-colors.js';
 import { themeManager } from '../themes/theme-manager.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { MouseTarget } from './shared/MouseTarget.js';
-import { ScrollableList } from './shared/ScrollableList.js';
+import {
+  ScrollableList,
+  type ScrollableListRef,
+} from './shared/ScrollableList.js';
 import { useSubscriptionUsage } from '../hooks/use-subscription-usage.js';
 import { loadStatsData, type StatsData } from '../utils/statsDataService.js';
 import {
@@ -158,6 +161,8 @@ interface StatsDialogProps {
    * only reacts to keys while that tab's content is focused.
    */
   isFocused?: boolean;
+  /** Called when pressing ↑ at the top of the scrollable body in embedded mode. */
+  onReturnToTabs?: () => void;
   /** Omit outer border when embedded inside SettingsDialog. */
   embedded?: boolean;
   /**
@@ -169,6 +174,7 @@ interface StatsDialogProps {
 
 export const StatsDialog: React.FC<StatsDialogProps> = ({
   onClose,
+  onReturnToTabs,
   width,
   isFocused = true,
   embedded = false,
@@ -177,6 +183,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   const bounds = useDialogSize();
   const availableHeight =
     requestedHeight ?? (bounds.isDialog ? bounds.rows : undefined);
+  const scrollRef = useRef<ScrollableListRef<StatsTab>>(null);
   const [selectedTab, setActiveTab] = useState<StatsTab>('session');
   const [rangeIndex, setRangeIndex] = useState(0);
   const [chartMonthOffset, setChartMonthOffset] = useState(0);
@@ -245,6 +252,19 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
         onClose();
         return;
       }
+      if (key.name === 'down' || key.name === 'j') {
+        scrollRef.current?.scrollBy(1);
+        return;
+      }
+      if (key.name === 'up' || key.name === 'k') {
+        const scrollTop = scrollRef.current?.getScrollState().scrollTop ?? 0;
+        if (scrollTop > 0) {
+          scrollRef.current?.scrollBy(-1);
+        } else if (key.name === 'up') {
+          onReturnToTabs?.();
+        }
+        return;
+      }
       if (key.name === 'tab') {
         handleTabChange(key.shift ? -1 : 1);
         return;
@@ -278,13 +298,14 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
     { isActive: isFocused },
   );
 
+  const scrollHint = availableHeight != null ? '↑↓ scroll · ' : '';
   const hintText = !isFocused
     ? ''
     : !hasRange
-      ? 'tab \xB7 esc'
+      ? `${scrollHint}tab · esc`
       : activeTab === 'activity' && range === 'all'
-        ? 'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc'
-        : 'tab \xB7 r dates \xB7 esc';
+        ? `${scrollHint}tab · r dates · ←→ month · esc`
+        : `${scrollHint}tab · r dates · esc`;
 
   const chromeRows =
     (embedded ? 0 : 4) +
@@ -394,7 +415,9 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
       >
         {bodyMaxHeight != null ? (
           <ScrollableList
+            ref={scrollRef}
             hasFocus={isFocused}
+            showScrollbar={true}
             data={[activeTab]}
             containerHeight={bodyMaxHeight}
             estimatedItemHeight={() => 24}

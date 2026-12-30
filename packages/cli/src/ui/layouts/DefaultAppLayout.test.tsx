@@ -401,10 +401,9 @@ describe('DefaultAppLayout', () => {
     });
     const output = lastFrame() ?? '';
 
-    expect(output).toContain('UpdateNotification: Update successful!');
-    expect(output.indexOf('UpdateNotification')).toBeLessThan(
-      output.indexOf('Composer'),
-    );
+    expect(output).not.toContain('UpdateNotification: Update successful!');
+    expect(output).toContain('MainContent');
+    expect(output).toContain('Composer');
   });
 
   it('does not render sticky todo list when dialogs are visible', () => {
@@ -654,9 +653,8 @@ describe('DefaultAppLayout', () => {
     });
     const output = lastFrame() ?? '';
 
-    expect(output).toContain('UpdateNotification: Update successful!');
-    expect(output.indexOf('UpdateNotification')).toBeLessThan(
-      output.indexOf('AgentComposer'),
-    );
+    expect(output).not.toContain('UpdateNotification: Update successful!');
+    expect(output).toContain('AgentChatView');
+    expect(output).toContain('AgentComposer');
   });
 });

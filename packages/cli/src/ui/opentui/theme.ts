@@ -160,8 +160,8 @@ export function markdownMarkupTokens(
   const link = mode === 'light' ? '#6351D4' : '#8B7CF6';
   const inlineCode = mode === 'light' ? '#0E7490' : '#7CC4FA';
   const h1 = mode === 'light' ? '#3B4FC4' : '#A5B4FC';
-  const h2 = mode === 'light' ? '#1D4ED8' : '#82AAFF';
-  const h3 = mode === 'light' ? '#5B21B6' : '#C4B5FD';
+  const h2 = mode === 'light' ? '#1D4ED8' : '#93C5FD';
+  const h3 = mode === 'light' ? '#27272A' : '#E4E4E7';
   return {
     'markup.heading': { fg: h1, bold: true },
     'markup.heading.1': { fg: h1, bold: true },

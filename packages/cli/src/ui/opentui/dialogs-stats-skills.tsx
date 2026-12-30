@@ -26,6 +26,7 @@ import {
   useKeyboard,
   useTerminalDimensions,
 } from '@opentui/react';
+import type { ScrollBoxRenderable } from '@opentui/core';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
@@ -115,6 +116,8 @@ const SectionTitle = ({ children }: { children?: ReactNode }) => (
 export function OpenTuiStatsDialog(props: {
   config: Config | null | undefined;
   onClose: () => void;
+  /** Called when pressing ↑ at the top of the scrollable body in embedded mode. */
+  onReturnToTabs?: () => void;
   /** Embedded hosts pass false while their own focus zone owns the keys. */
   isFocused?: boolean;
   /** Omit outer border when embedded inside SettingsDialog. */
@@ -126,6 +129,7 @@ export function OpenTuiStatsDialog(props: {
   const {
     config,
     onClose,
+    onReturnToTabs,
     isFocused = true,
     embedded = false,
     availableHeight,
@@ -143,9 +147,11 @@ export function OpenTuiStatsDialog(props: {
   // the cycle must read where the previous key of the burst landed.
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  const scrollRef = useRef<ScrollBoxRenderable | null>(null);
   const setTab = (next: StatsTab) => {
     tabRef.current = next;
     setTabState(next);
+    scrollRef.current?.scrollTo(0);
   };
   // Re-render on every telemetry update so stats stay live while the dialog
   // is open (ink re-renders via SessionStatsProvider's update event).
@@ -161,6 +167,19 @@ export function OpenTuiStatsDialog(props: {
   useKeyboard((key) => {
     if (!isFocused) return;
     const original = toOriginalKey(key);
+    if (original.name === 'down' || original.name === 'j') {
+      scrollRef.current?.scrollBy(1);
+      return;
+    }
+    if (original.name === 'up' || original.name === 'k') {
+      const top = scrollRef.current?.scrollTop ?? 0;
+      if (top > 0) {
+        scrollRef.current?.scrollBy(-1);
+      } else if (original.name === 'up') {
+        onReturnToTabs?.();
+      }
+      return;
+    }
     if (original.name === 'tab') {
       const order = tabs.map((t) => t.tab);
       const idx = order.indexOf(tabRef.current);
@@ -250,10 +269,14 @@ export function OpenTuiStatsDialog(props: {
         })}
       </box>
       <box height={1} />
-      <box
+      <scrollbox
+        ref={(el) => {
+          scrollRef.current = el as ScrollBoxRenderable | null;
+        }}
         flexDirection="column"
+        flexShrink={1}
         maxHeight={bodyMaxHeight}
-        overflow={bodyMaxHeight != null ? 'hidden' : undefined}
+        focusable={false}
       >
         {tab === 'usage' ? (
           <box flexDirection="column" paddingLeft={1}>
@@ -452,10 +475,12 @@ export function OpenTuiStatsDialog(props: {
             )}
           </box>
         )}
-      </box>
+      </scrollbox>
 
       <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
-        <text fg={C.dim}>{'tab · esc'}</text>
+        <text fg={C.dim}>
+          {bodyMaxHeight != null ? '↑↓ scroll · tab · esc' : 'tab · esc'}
+        </text>
       </box>
     </>
   );
