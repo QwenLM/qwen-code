@@ -732,6 +732,9 @@ export async function runAcpToolBatch(
           durationMs,
           message: response.responseParts,
           resultDisplay: response.resultDisplay,
+          ...(response.skillActivation && {
+            skillActivation: response.skillActivation,
+          }),
           error: response.error,
           success: status === 'success',
           artifacts: response.artifacts,
@@ -981,6 +984,9 @@ export async function runAcpToolBatch(
               callId: result.request.callId,
               status,
               resultDisplay: response.resultDisplay,
+              ...(response.skillActivation && {
+                skillActivation: response.skillActivation,
+              }),
               persistedOutputFiles: response.persistedOutputFiles,
               artifacts: response.artifacts,
               error: response.error,

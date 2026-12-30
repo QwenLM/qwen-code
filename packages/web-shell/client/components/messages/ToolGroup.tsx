@@ -1054,12 +1054,12 @@ function toolCallLabel(tool: ACPToolCall, t: ReturnType<typeof useI18n>['t']) {
   if (!isSkillToolName(tool.toolName)) return name;
   if (tool.wasCancelled) return `${name} · ${t('shell.result.cancelled')}`;
   if (tool.status === 'failed') return `${name} · ${t('tool.status.failed')}`;
-  const activation = tool.skillActivation;
   if (
     import.meta.env.MODE !== 'transcript' &&
     tool.status === 'completed' &&
-    activation?.kind
+    tool.skillActivation?.kind
   ) {
+    const activation = tool.skillActivation;
     if (activation.kind === 'query') return t('tool.skill.query');
     return [
       name,
@@ -1180,7 +1180,8 @@ function SingleToolSummary({
         {!info.hideDisplayName && (
           <span
             className={styles.lineName}
-            data-skill-activation={tool.skillActivation?.kind}
+            {...(import.meta.env.MODE !== 'transcript' &&
+              tool.skillActivation && { 'data-skill-activation': true })}
           >
             {info.displayName}
           </span>
@@ -2128,7 +2129,8 @@ export const ToolLine = memo(function ToolLine({
           {!mcpSummary && (
             <span
               className={styles.lineName}
-              data-skill-activation={tool.skillActivation?.kind}
+              {...(import.meta.env.MODE !== 'transcript' &&
+                tool.skillActivation && { 'data-skill-activation': true })}
             >
               {displayName}
             </span>

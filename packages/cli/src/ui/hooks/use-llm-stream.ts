@@ -6106,6 +6106,9 @@ export const useLlmStream = (
                   callId: entry.callId,
                   status,
                   resultDisplay: response.resultDisplay,
+                  ...(response.skillActivation && {
+                    skillActivation: response.skillActivation,
+                  }),
                   persistedOutputFiles: entry.persistedOutputFiles,
                   artifacts: entry.artifacts,
                   error: response.error,
@@ -6727,6 +6730,9 @@ export const useLlmStream = (
             callId: request.callId,
             status,
             resultDisplay: response.resultDisplay,
+            ...(response.skillActivation && {
+              skillActivation: response.skillActivation,
+            }),
             persistedOutputFiles:
               finalizedResponses[index].persistedOutputFiles,
             artifacts: finalizedResponses[index].artifacts,

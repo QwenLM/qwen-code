@@ -799,6 +799,9 @@ export async function runToolBatch(
           callId: request.callId,
           status,
           resultDisplay: response.resultDisplay,
+          ...(response.skillActivation && {
+            skillActivation: response.skillActivation,
+          }),
           persistedOutputFiles: finalized[index].persistedOutputFiles,
           artifacts: finalized[index].artifacts,
           error: response.error,
