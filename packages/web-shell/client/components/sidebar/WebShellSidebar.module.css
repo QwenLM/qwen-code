@@ -2044,6 +2044,9 @@ button.livePendingSession:hover {
   padding-block-end: 6px;
 }
 
+/* Only the watch trigger is a Radix PopoverTrigger, which always emits
+   aria-expanded (including when closed). That button already renders the
+   Watch status, so hide the sibling summary while the trigger exists. */
 .sessionDetailsPrRow:has([data-autofix-pr-state][aria-expanded])
   [data-web-shell-pr-watch-summary] {
   display: none;

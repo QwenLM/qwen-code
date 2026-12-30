@@ -1456,9 +1456,12 @@ export function SessionDetailsTooltip({
       } else if (
         sidebarRow &&
         activeElement?.matches(':focus-visible') &&
-        activeElement.closest('[data-web-shell-pr-badge]')
+        activeElement.closest('[data-web-shell-pr-badge]') &&
+        anchor?.ownerDocument.querySelector(
+          '[data-web-shell-session-details-content][data-state="open"]',
+        )
       ) {
-        // A keyboard-focused row badge owns its preview; do not cover it.
+        // A keyboard-focused badge only owns an open preview; do not cover it.
         return;
       }
       dismissPrBadgeTooltips();

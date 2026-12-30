@@ -173,6 +173,19 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(badgeA);
+
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Row B"]'),
+      ).not.toBeNull();
+      expect(rowADialog()).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
