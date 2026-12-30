@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  readFile,
+  readdir,
+  rename,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -163,7 +170,19 @@ test('concurrent slots keep distinct resources when both register before Docker 
       },
     },
   );
-  await manager.start();
+  let timedOut = false;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    manager.stop();
+    registered.resolve();
+    running.resolve();
+  }, 5_000);
+  try {
+    await manager.start();
+  } finally {
+    clearTimeout(watchdog);
+  }
+  assert.ok(!timedOut, 'both slots must register and start within 5 seconds');
   const ids = [];
   for (const slot of [1, 2]) {
     const id = (
@@ -171,10 +190,21 @@ test('concurrent slots keep distinct resources when both register before Docker 
     ).trim();
     assert.ok(id);
     ids.push(id);
+    const network = (
+      await f.command('docker', [
+        'network',
+        'ls',
+        '--filter',
+        `label=qwen.slot=${slot}`,
+      ])
+    ).trim();
+    assert.ok(network);
+    assert.equal(f.containerNetwork(id), network);
   }
   assert.notEqual(ids[0], ids[1]);
   assert.equal(f.networkIds().length, 2);
   assert.equal(f.runnerList().length, 2);
+  assert.equal(new Set(f.runnerList().map((runner) => runner.name)).size, 2);
   f.setFailRemove(false);
   await createManager(f.config, f).start({ cleanupOnly: true });
   assert.deepEqual(f.runnerList(), []);
@@ -230,6 +260,33 @@ test('a replacement pairing retries cleanup of its predecessor before taking ove
   assert.equal(f.calls.filter((c) => c.args[0] === 'ps').length, 1);
 });
 
+test('a replacement pairing retains then expires only its own predecessor diagnostics', async (t) => {
+  const f = await leaveFleetSlot(t);
+  f.setFailRemove(false);
+  const path = join(f.config.stateDir, 'fleet-pool.json');
+  const { repo, poolId } = JSON.parse(await readFile(path, 'utf8'));
+  await writeFile(path, JSON.stringify({ repo, poolId }));
+  const recover = (fleetNodeId) =>
+    createManager(f.config, { ...f, fleetNodeId }).start({
+      cleanupOnly: true,
+    });
+  await recover('b');
+  await recover('c');
+  const logs = await readdir(f.config.logDir);
+  assert.equal(logs.length, 2);
+  const orphan = `qwen-${poolId}-1-orphan-container.log`;
+  await writeFile(join(f.config.logDir, orphan), 'predecessor');
+  const foreign = `ecs-qwen-fleet-${'f'.repeat(32)}-1-orphan-other.log`;
+  await writeFile(join(f.config.logDir, foreign), 'another pool');
+  const past = new Date(Date.now() - 8 * 86400000);
+  for (const name of [...logs, orphan, foreign]) {
+    await utimes(join(f.config.logDir, name), past, past);
+  }
+  await recover('c');
+  assert.deepEqual(await readdir(f.config.logDir), [foreign]);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).retiredPools, []);
+});
+
 test('a new pairing can find predecessor resources even after loss of the slot file', async (t) => {
   const f = await leaveFleetSlot(t);
   f.setFailRemove(false);
@@ -241,6 +298,26 @@ test('a new pairing can find predecessor resources even after loss of the slot f
   assert.deepEqual(f.runnerList(), []);
   assert.deepEqual(f.networkIds(), []);
   assert.equal(await f.command('docker', ['ps']), '');
+});
+
+test('retired pool metadata cannot select a standalone pool for log pruning', async (t) => {
+  const f = await managerFixture(t);
+  const path = join(f.config.stateDir, 'fleet-pool.json');
+  await writeFile(
+    path,
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: `fleet-${'a'.repeat(32)}`,
+      retiredPools: [f.config.poolId],
+    }),
+  );
+  await assert.rejects(
+    createManager(f.config, { ...f, fleetNodeId: 'b' }).start({
+      cleanupOnly: true,
+    }),
+    /Invalid fleet pool state/,
+  );
+  assert.deepEqual(f.calls, []);
 });
 
 test('a malformed predecessor cannot select a standalone pool for cleanup', async (t) => {

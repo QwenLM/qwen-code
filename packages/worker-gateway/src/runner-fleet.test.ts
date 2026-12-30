@@ -197,7 +197,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         .status,
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
-    expect((await a.report(body)).json).toEqual({ enabled: true });
+    for (const state of ['running', 'draining', 'stopped']) {
+      expect((await reportRunner({ state })).json).toEqual({ enabled: true });
+      expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    }
     expect(
       (await reportRunner({ labels: [...body.runner.labels].reverse() })).json,
     ).toEqual({ enabled: true });
@@ -210,7 +213,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       enabled: false,
     });
     expect((await update(enable)).status).toBe(409);
-    await a.report(body);
+    expect((await a.report(body)).json).toEqual({ enabled: false });
     expect(
       (
         await update({

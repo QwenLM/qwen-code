@@ -810,26 +810,36 @@ export function createManager(config, dependencies = {}) {
     return listing;
   }
 
+  let retiredPools = new Set();
   async function pruneLogs() {
     const files = [];
     for (const entry of await readdir(logDir, { withFileTypes: true })) {
+      const name = entry.name.replace(/^ecs-/, '');
+      const pool =
+        /^qwen-(fleet-[0-9a-f]{32})-\d+-(?:orphan|[0-9a-f-]{36})-/.exec(
+          name,
+        )?.[1];
       if (
         !entry.isFile() ||
-        !entry.name.replace(/^ecs-/, '').startsWith(`qwen-${config.poolId}-`) ||
+        (!name.startsWith(`qwen-${config.poolId}-`) &&
+          !retiredPools.has(pool)) ||
         !/\.(log|tar)$/.test(entry.name)
       )
         continue;
       const path = join(logDir, entry.name);
       const info = await lstat(path);
-      files.push({ path, size: info.size, time: info.mtimeMs });
+      files.push({ path, size: info.size, time: info.mtimeMs, pool });
     }
     files.sort((a, b) => b.time - a.time);
+    const retained = new Set();
     let size = 0;
     for (const file of files) {
       size += file.size;
       if (file.time < Date.now() - 7 * 86400000 || size > 100 * 1024 * 1024)
         await rm(file.path, { force: true });
+      else if (retiredPools.has(file.pool)) retained.add(file.pool);
     }
+    return retained;
   }
 
   async function cleanup(slot, state) {
@@ -1717,31 +1727,56 @@ export function createManager(config, dependencies = {}) {
       } catch {
         throw new Error('Invalid fleet pool state');
       }
+      const isFleetPool = (id) =>
+        typeof id === 'string' && /^fleet-[0-9a-f]{32}$/.test(id);
       if (
         typeof previous?.repo !== 'string' ||
-        typeof previous.poolId !== 'string' ||
-        !/^fleet-[0-9a-f]{32}$/.test(previous.poolId)
+        !isFleetPool(previous.poolId) ||
+        (previous.retiredPools !== undefined &&
+          (!Array.isArray(previous.retiredPools) ||
+            !previous.retiredPools.every(isFleetPool)))
       )
         throw new Error('Invalid fleet pool state');
       const { repo, poolId } = previous;
+      retiredPools = new Set(previous.retiredPools);
+      const changed =
+        poolId !== config.poolId ||
+        repo.toLowerCase() !== config.repo.toLowerCase();
+      if (changed) {
+        // Only this locked state directory can identify a predecessor. Keep
+        // that identity on disk until all its slots have been retired.
+        const current = config;
+        try {
+          config = { ...current, repo, poolId };
+          validate(config);
+          await runSlots(true);
+        } finally {
+          config = current;
+        }
+        retiredPools.add(poolId);
+        retiredPools.delete(config.poolId);
+      }
+      // A shared log directory may also hold diagnostics from unrelated pools.
+      if (retiredPools.size) {
+        await assertStillOwner();
+        try {
+          retiredPools = await pruneLogs();
+        } catch {
+          log('could not prune retired runner diagnostics');
+        }
+      }
       if (
-        poolId === config.poolId &&
-        repo.toLowerCase() === config.repo.toLowerCase()
+        !changed &&
+        retiredPools.size === (previous.retiredPools?.length ?? 0)
       )
         return;
-      // Only this locked state directory can identify a predecessor. Keep
-      // that identity on disk until all its slots have been retired.
-      const current = config;
-      try {
-        config = { ...current, repo, poolId };
-        validate(config);
-        await runSlots(true);
-      } finally {
-        config = current;
-      }
     }
     await assertStillOwner();
-    await writeState(path, { repo: config.repo, poolId: config.poolId });
+    await writeState(path, {
+      repo: config.repo,
+      poolId: config.poolId,
+      retiredPools: [...retiredPools],
+    });
   }
 
   async function start(options = {}) {
