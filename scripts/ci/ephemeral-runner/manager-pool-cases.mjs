@@ -93,6 +93,25 @@ test('rejects a runner list without total_count', async (t) => {
   );
 });
 
+test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
+  for (const [instance, expected] of [
+    [name, name],
+    [`ecs-${name}`, `ecs-${name}`],
+    [name.slice(0, -1), 'qwen-trial-1-orphan'],
+    [`${name}a`, 'qwen-trial-1-orphan'],
+  ]) {
+    const f = await fixture(t);
+    const id = f.addOrphanContainer({
+      'qwen.pool': f.config.poolId,
+      'qwen.slot': '1',
+      'qwen.instance': instance,
+    });
+    await createManager(f.config, f).cleanup(1);
+    const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
+    assert.equal(await readFile(file, 'utf8'), 'runner log');
+  }
+});
+
 test('a deterministic JIT rejection stays recoverable after failed cleanup', async (t) => {
   const f = await fixture(t);
   let rejectJit = true;
