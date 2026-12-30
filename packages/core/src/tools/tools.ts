@@ -1327,6 +1327,8 @@ export interface ToolInfoConfirmationDetails {
 }
 
 export interface AutoModeFallbackConfirmation {
+  /** Plan may use Auto for review, but approval must not leave Plan. */
+  inPlan?: true;
   reason:
     | 'classifier_blocked_retry'
     | 'classifier_unavailable'
@@ -1350,7 +1352,7 @@ export type ToolCallConfirmationDetails = (
   | ToolPlanConfirmationDetails
   | ToolAskUserQuestionConfirmationDetails
 ) & {
-  /** 本次人工确认可单独保存精确的 Hook 授权，不生成通用 Skill 规则。 */
+  /** Allow saving this exact hook approval without creating a general skill rule. */
   canTrustSkillHooks?: boolean;
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;

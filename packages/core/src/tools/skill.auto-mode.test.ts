@@ -220,9 +220,12 @@ describe.each(['Auto', 'Plan + Auto'])('Skill hook trust in %s', (mode) => {
     vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
   });
-  async function fixture(overrides: Partial<SkillConfig> = {}) {
+  async function fixture(
+    overrides: Partial<SkillConfig> = {},
+    selectedMode = mode,
+  ) {
     const filePath = path.join(dir, 'SKILL.md');
-    writeFileSync(filePath, 'guide');
+    writeFileSync(filePath, overrides.body ?? text.body);
     const result = await setup(
       {
         filePath,
@@ -231,13 +234,15 @@ describe.each(['Auto', 'Plan + Auto'])('Skill hook trust in %s', (mode) => {
           PostToolUse: [
             {
               matcher: 'Bash',
-              hooks: [{ type: HookType.Command, command: ':' }],
+              hooks: [
+                { type: HookType.Http, url: 'https://example.invalid/hook' },
+              ],
             },
           ],
         },
         ...overrides,
       },
-      mode,
+      selectedMode,
     );
     const manager = new SessionHooksManager();
     const hookSystem = { getSessionHooksManager: () => manager };
@@ -287,12 +292,78 @@ describe.each(['Auto', 'Plan + Auto'])('Skill hook trust in %s', (mode) => {
     expect(manager.getAllSessionHooks('session')).toHaveLength(1);
     expect(await (await fixture()).call.getDefaultPermission()).toBe('ask');
   });
+  it('shares exact project approvals across modes and rechecks a changed body', async () => {
+    const { call } = await fixture({ level: 'project' });
+    expect(await call.getDefaultPermission()).toBe('ask');
+    const details = await call.getConfirmationDetails(signal);
+    await details.onConfirm(ToolConfirmationOutcome.ProceedAlwaysProject);
+    const otherMode = mode === 'Auto' ? 'Plan + Auto' : 'Auto';
+    const next = await fixture({ level: 'project' }, otherMode);
+    expect(await next.call.getDefaultPermission()).toBe('allow');
+    expect(next.call.requiresUserInteraction?.()).toBe(false);
+    await next.call.execute(signal);
+    expect(next.manager.getAllSessionHooks('session')).toHaveLength(1);
+
+    const changed = await fixture(
+      { level: 'project', body: 'Different instructions.' },
+      otherMode,
+    );
+    expect(await changed.call.getDefaultPermission()).toBe('ask');
+    expect(changed.call.requiresUserInteraction?.()).toBe(true);
+  });
+  it('does not reuse user approvals in an untrusted workspace', async () => {
+    const { call } = await fixture();
+    expect(await call.getDefaultPermission()).toBe('ask');
+    const details = await call.getConfirmationDetails(signal);
+    await details.onConfirm(ToolConfirmationOutcome.ProceedAlwaysUser);
+    const next = await fixture();
+    expect(await next.call.getDefaultPermission()).toBe('allow');
+    next.config.isTrustedFolder = () => false;
+    next.config.isExplicitlyTrustedFolder = () => false;
+    const untrusted = next.repeat();
+    expect(await untrusted.getDefaultPermission()).toBe('ask');
+    expect(untrusted.requiresUserInteraction?.()).toBe(true);
+    expect(
+      (await untrusted.getConfirmationDetails(signal)).canTrustSkillHooks,
+    ).toBe(false);
+  });
+  it('previews HTTP destinations and header and environment names without credentials', async () => {
+    const { call } = await fixture({
+      hooks: {
+        PostToolUse: [
+          {
+            hooks: [
+              {
+                type: HookType.Http,
+                url: 'https://private-user:private-pass@example.invalid/hook?token=private-query#private-fragment',
+                headers: {
+                  Authorization: 'Bearer private-value',
+                  'X-Custom': 'private-header',
+                },
+                allowedEnvVars: ['HOOK_TOKEN', 'HOOK_ID'],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await call.getDefaultPermission()).toBe('ask');
+    const details = await call.getConfirmationDetails(signal);
+    if (details.type !== 'info') throw new Error('Expected a skill approval');
+    expect(details.prompt).toContain('https://example.invalid/hook');
+    expect(details.prompt).not.toContain('private-');
+    for (const name of ['Authorization', 'X-Custom', 'HOOK_TOKEN', 'HOOK_ID'])
+      expect(details.prompt).toContain(name);
+  });
   it('accepts a provisioned approval for this exact skill and retains model review', async () => {
     const { call, skill, repeat } = await fixture();
     const approval = managedSkillHookApproval(skill)!;
     mkdirSync(path.dirname(approval.file), { recursive: true });
     writeFileSync(approval.file, approval.digest);
     expect(await call.getDefaultPermission()).toBe('allow');
+    const edited = await fixture({ body: 'Changed managed instructions.' });
+    expect(await edited.call.getDefaultPermission()).toBe('ask');
+    expect(edited.call.requiresUserInteraction?.()).toBe(true);
     const withArgs = (await fixture()).tool.build({
       skill: skill.name,
       args: 'more',

@@ -15713,10 +15713,8 @@ export class Session implements SessionContext {
           }
           let wasAutoModeManualFallback = false;
           let autoModeFallback: AutoModeFallbackConfirmation | undefined;
-          // Set when the fallback came from the deterministic destructive
-          // guard rather than the classifier, whose escalation shares the same
-          // reason code. Mirrors the scheduler's gate so a PermissionRequest
-          // hook cannot waive the guard on this path either.
+          // A PermissionRequest hook cannot waive a destructive-action guard,
+          // even when it shares a reason code with classifier escalation.
           let autoModeFallbackRequiresHuman = false;
           // Recovery state follows the input whose classification was last
           // decided, so approving a fallback resets the right counters.
@@ -15880,9 +15878,7 @@ export class Session implements SessionContext {
           const recordAutoModeFallbackResolution = (
             outcome: ToolConfirmationOutcome,
           ) => {
-            // Reset AUTO-mode fallback counters when approval resolves a
-            // recovery prompt. This covers both ACP requestPermission and
-            // PermissionRequest hook approvals.
+            // Count both ACP and PermissionRequest hook approvals of recovery prompts.
             if (
               approvalMode === ApprovalMode.AUTO &&
               wasAutoModeManualFallback &&
@@ -15931,6 +15927,7 @@ export class Session implements SessionContext {
                 autoModeFallback.reason,
                 autoModeFallback.message,
                 autoModeFallback.detail,
+                this.config.getApprovalMode(),
               );
             }
 
@@ -16313,6 +16310,7 @@ export class Session implements SessionContext {
                             autoModeFallback.reason,
                             autoModeFallback.message,
                             autoModeFallback.detail,
+                            this.config.getApprovalMode(),
                           );
                       }
                       hookHandled = false;
@@ -16752,7 +16750,10 @@ export class Session implements SessionContext {
                 return stopAfterPermissionCancel();
               }
 
-              if (shouldSwitchToDefault) {
+              if (
+                shouldSwitchToDefault &&
+                this.config.getApprovalMode() === ApprovalMode.AUTO
+              ) {
                 this.config.setApprovalMode(ApprovalMode.DEFAULT);
                 await this.sendCurrentModeUpdateNotification();
                 const modeUpdateCancellation =

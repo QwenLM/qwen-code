@@ -718,7 +718,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
         skill.output = expectedOutput;
       }
-      // 旧记录没有绑定脚本内容。在 Auto 中只恢复正文，不能由相同正文推导脚本授权。
+      // Legacy records lack a script digest. In Auto, only restore the instructions.
       const hasHooks = !!Object.keys(skill.config.hooks ?? {}).length;
       const pin =
         rearm && hasHooks && typeof approvedEffects === 'string'
@@ -1203,7 +1203,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         this.config.isWorkspaceAgentSession() ||
         !canApplySkillSideEffects(snapshot, this.config)
       ) {
-        // 关闭期间只批准正文，后续开启 Hook 也不能补注册。
+        // Loading text while hooks are disabled must never arm a later registration.
         if (skill.allowedTools?.length) return 'ask';
         delete snapshot.hooks;
         this.checkedSkill = snapshot;

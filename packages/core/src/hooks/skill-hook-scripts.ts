@@ -22,14 +22,14 @@ type Skill = Pick<SkillConfig, 'hooks' | 'skillRoot'>;
 const MAX_SCRIPT_BYTES = 1024 * 1024;
 const MAX_SCRIPTS = 32;
 
-// null 表示空操作。无法确定入口脚本的命令只允许单次确认。
+// null denotes a no-op. An unresolved entry script permits one-time consent only.
 function scriptPath(
   hook: CommandHookConfig,
   root: string | undefined,
 ): string | null | undefined {
   const { command, args } = hook;
   if (args !== undefined) {
-    // 直接执行时不展开 Skill 根变量，项目变量则依赖触发事件时的工作目录。
+    // Direct execution skips skill root expansion. Project variables depend on the working directory at dispatch.
     const interpreter = /^(node|python3?|bash|sh)$/.test(command);
     if (!interpreter && args.length) return;
     const file = interpreter ? args[0] : command;
@@ -38,7 +38,7 @@ function scriptPath(
   if (process.platform === 'win32' || hook.shell === 'powershell') return;
   if (command === ':' || command === 'true') return null;
 
-  // 只接受字面路径和已知解释器。未加引号的根目录不能引发分词或通配。
+  // Require literal paths and known interpreters. Reject unquoted roots that can split or expand as globs.
   const match =
     /^(?:(node|python3?|bash|sh)[ \t]+)?("[^"]+"|'[^']+'|[^ \t"']+)((?:[ \t]+[\w.@=+-]+)*)$/.exec(
       command,
@@ -84,7 +84,7 @@ function digestScripts(skill: Skill): string | undefined {
           const stat = fstatSync(fd);
           if (!stat.isFile() || stat.size > remaining) return;
           remaining -= stat.size;
-          // 多读一字节，确保文件增长也不会突破总量限制。
+          // Read one extra byte to detect growth beyond the remaining budget.
           const bytes = Buffer.alloc(stat.size + 1);
           if (readSync(fd, bytes, 0, bytes.length, 0) !== stat.size) return;
           const content = bytes.subarray(0, stat.size);
@@ -101,7 +101,7 @@ function digestScripts(skill: Skill): string | undefined {
   }
 }
 
-/** 调用方另行校验 Hook 定义，此处只固定入口文件的实际路径与内容。 */
+/** Pin resolved entry paths and contents. The caller checks the hook definition. */
 export function snapshotSkillHookScripts(
   skill: Skill,
 ): { digest: string; unchanged: () => boolean } | undefined {

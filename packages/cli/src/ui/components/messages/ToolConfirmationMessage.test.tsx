@@ -462,6 +462,35 @@ describe('ToolConfirmationMessage', () => {
     );
   });
 
+  it.each([
+    { reason: 'classifier_unavailable', compactMode: false },
+    { reason: 'consecutive_unavailable', compactMode: true },
+  ] as const)('keeps Plan active for $reason', ({ reason, compactMode }) => {
+    const { lastFrame } = renderWithProviders(
+      <ToolConfirmationMessage
+        confirmationDetails={{
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          hideAlwaysAllow: true,
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+          onConfirm: vi.fn(),
+        }}
+        compactMode={compactMode}
+        config={mockConfig}
+        availableTerminalHeight={20}
+        contentWidth={120}
+      />,
+    );
+    expect(lastFrame()).toContain('Yes, allow once');
+    expect(lastFrame()).not.toContain('Switch to Default Mode');
+  });
+
   it('renders blocked retry guidance without offering a mode switch', () => {
     const confirmationDetails: ToolCallConfirmationDetails = {
       type: 'exec',

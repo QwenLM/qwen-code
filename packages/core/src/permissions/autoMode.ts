@@ -858,7 +858,9 @@ export function decorateAutoModeFallbackConfirmation(
   reason: AutoModeFallbackConfirmation['reason'],
   message: string,
   detail?: string,
+  sessionMode?: ApprovalMode,
 ): ToolCallConfirmationDetails {
+  const inPlan = sessionMode === ApprovalMode.PLAN;
   return {
     ...confirmation,
     ...(confirmation.type === 'ask_user_question'
@@ -866,7 +868,11 @@ export function decorateAutoModeFallbackConfirmation(
       : { hideAlwaysAllow: true }),
     autoModeFallback: {
       reason,
-      message,
+      message:
+        inPlan && reason === 'classifier_unavailable'
+          ? formatAutoModeMessage(reason, detail, inPlan)
+          : message,
+      ...(inPlan && { inPlan: true }),
       ...(detail && { detail }),
     },
   } as ToolCallConfirmationDetails;

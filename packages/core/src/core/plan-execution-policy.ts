@@ -15,6 +15,16 @@ export function getPlanExecutionPolicy(config: Config): ApprovalMode {
   );
 }
 
+/** Recovery counters belong to the session, including Auto reviews in Plan. */
+export function usesAutoExecutionPolicy(config: Config): boolean {
+  const mode = config.getApprovalMode();
+  return (
+    mode === ApprovalMode.AUTO ||
+    (mode === ApprovalMode.PLAN &&
+      getPlanExecutionPolicy(config) === ApprovalMode.AUTO)
+  );
+}
+
 export function canUsePlanFullAccess(
   config: Config,
   toolName: string,

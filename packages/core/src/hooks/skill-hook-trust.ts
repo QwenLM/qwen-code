@@ -64,6 +64,7 @@ function snapshot(skill: SkillConfig) {
         source,
         realpathSync.native(skill.filePath),
         skill.skillRoot && realpathSync.native(skill.skillRoot),
+        skill.body,
         skill.hooks,
         skill.allowedTools,
         scripts.digest,
@@ -83,7 +84,8 @@ function snapshot(skill: SkillConfig) {
   return { pin, file };
 }
 
-// 安装器在校验发布物后显式写入，不能从仓库内的 frontmatter 推断受管身份。
+// Only the installer can provision trust after verifying the distribution.
+// Repository frontmatter cannot declare a skill managed.
 export function managedSkillHookApproval(skill: SkillConfig) {
   if (!Object.keys(skill.hooks ?? {}).length || skill.allowedTools?.length)
     return;
@@ -92,7 +94,7 @@ export function managedSkillHookApproval(skill: SkillConfig) {
   return { file: state.file('managed'), digest: state.pin.digest };
 }
 
-// 授权只来自用户目录中的精确记录。工作区规则、安装位置和同名 Skill 都不能代替确认。
+// Neither workspace rules nor a matching name or location establish trust.
 export function reviewSkillHooks(config: Config, skill: SkillConfig) {
   const state = snapshot(skill);
   if (!state) return;
@@ -114,7 +116,7 @@ export function reviewSkillHooks(config: Config, skill: SkillConfig) {
       (projectScope && matches(file(projectScope), pin.digest))
     )
       return true;
-    // 单次授权仅在原注册仍完整存在时复用。once 已消费或手动卸载后必须重新确认。
+    // A one-time grant lasts only while the full registration remains live.
     const registered = config
       .getHookSystem()
       ?.getSessionHooksManager()
@@ -149,9 +151,22 @@ export function describeSkillHooks(skill: SkillConfig): string {
       for (const hook of group.hooks) {
         let action: string = hook.type;
         if (hook.type === HookType.Command) action = formatCommandHook(hook);
-        if (hook.type === HookType.Http && URL.canParse(hook.url)) {
-          const url = new URL(hook.url);
-          action = url.origin + url.pathname;
+        if (hook.type === HookType.Http) {
+          // Never preview credentials, query strings, or resolved values.
+          const url = URL.parse(hook.url);
+          if (url && (url.protocol === 'http:' || url.protocol === 'https:'))
+            action = url.origin + url.pathname;
+          const headers = Object.keys(hook.headers ?? {}).filter((name) =>
+            /^[!#$%&'*+.^_`|~\w-]+$/.test(name),
+          );
+          const env = Array.isArray(hook.allowedEnvVars)
+            ? hook.allowedEnvVars.filter(
+                (name) =>
+                  typeof name === 'string' && /^[A-Za-z_]\w*$/.test(name),
+              )
+            : [];
+          if (headers.length) action += ` headers=${headers.join(', ')}`;
+          if (env.length) action += ` allowedEnvVars=${env.join(', ')}`;
         }
         lines.push(JSON.stringify([event, group.matcher, action]));
       }

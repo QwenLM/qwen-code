@@ -196,6 +196,7 @@ import {
   isAutoEditApproved,
   type PermissionFlowResult,
 } from './permissionFlow.js';
+import { usesAutoExecutionPolicy } from './plan-execution-policy.js';
 import {
   checkHostInputApproval,
   checkToolCallPermission,
@@ -4674,6 +4675,7 @@ export class CoreToolScheduler {
                 autoModeFallback.reason,
                 autoModeFallback.message,
                 autoModeFallback.detail,
+                this.config.getApprovalMode(),
               );
             }
 
@@ -5654,7 +5656,10 @@ export class CoreToolScheduler {
     if (!isCurrentApproval() && !isCurrentCancellation()) return;
     if (!signal.aborted) await originalOnConfirm(normalizedOutcome, payload);
     if (!isCurrentApproval() && !isCurrentCancellation()) return;
-    if (shouldSwitchToDefault) {
+    if (
+      shouldSwitchToDefault &&
+      this.config.getApprovalMode() === ApprovalMode.AUTO
+    ) {
       this.config.setApprovalMode(ApprovalMode.DEFAULT);
     }
     outcome = normalizedOutcome;
@@ -5849,19 +5854,11 @@ export class CoreToolScheduler {
     outcome: ToolConfirmationOutcome,
   ): void {
     const wasAutoModeFallback = this.autoModeFallbackCallIds.delete(callId);
-    const toolName = this.toolCalls.find(
-      (call) => call.request.callId === callId,
-    )?.request.name;
-
-    // AUTO-mode recovery: when the user manually approves a call that fell
-    // back because denialTracking was armed or the classifier was unavailable,
-    // clear the counters so subsequent calls return to classifier flow.
-    // Ordinary AUTO approvals for ask rules must not clear cumulative totals.
-    // Cancel / abort do not reset because the user declined the action.
+    // Only approval of a recovery prompt clears the session's counters.
+    // Ordinary ask rules and cancellations leave the cumulative totals intact.
     if (
-      toolName !== undefined &&
-      getToolApprovalMode(this.config, ToolNames.SHELL) === ApprovalMode.AUTO &&
       wasAutoModeFallback &&
+      usesAutoExecutionPolicy(this.config) &&
       isApproveOutcome(outcome)
     ) {
       const before = this.config.getAutoModeDenialState();
@@ -9663,19 +9660,15 @@ export class CoreToolScheduler {
                   (outcome.requiresHumanDecision === true &&
                     outcome.reason === 'safety_check'))
               ) {
-                const autoModeFallback: AutoModeFallbackConfirmation = {
-                  reason: outcome.reason,
-                  message: outcome.message,
-                  detail: outcome.detail,
-                };
                 this.setStatusInternal(
                   pendingTool.request.callId,
                   'awaiting_approval',
                   decorateAutoModeFallbackConfirmation(
                     pendingTool.confirmationDetails,
-                    autoModeFallback.reason,
-                    autoModeFallback.message,
-                    autoModeFallback.detail,
+                    outcome.reason,
+                    outcome.message,
+                    outcome.detail,
+                    this.config.getApprovalMode(),
                   ),
                 );
               }
