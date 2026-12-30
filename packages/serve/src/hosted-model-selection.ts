@@ -13,8 +13,10 @@ import {
 } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
   applyReasoningEffort,
+  clampReasoningEffort,
   getGptReasoningCapabilities,
   REASONING_EFFORT_TIERS,
+  setGeneratorReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
@@ -125,6 +127,31 @@ export function applyHostedReasoningEffort(
   if (!applyReasoningEffort(config, effort)) {
     throw new HostedReasoningEffortUnsupportedError();
   }
+}
+
+/**
+ * Puts the launching Turn's effort on the config of a child's own model, as the
+ * nearest tier that model supports. A model that supports none keeps its own
+ * setting and drops a tier inherited from the parent's model.
+ */
+export function applyNearestHostedReasoningEffort(
+  config: Config,
+  generation: ContentGeneratorConfig,
+  effort: ReasoningEffort,
+): void {
+  const supported = REASONING_EFFORT_TIERS.filter((tier) =>
+    isHostedReasoningEffortSupported(config, generation, tier),
+  );
+  if (supported.length === 0) {
+    if (generation.reasoning === config.getContentGeneratorConfig().reasoning)
+      setGeneratorReasoningEffort(generation, undefined);
+    return;
+  }
+  clearReasoningRequestOverrides(generation, config);
+  setGeneratorReasoningEffort(
+    generation,
+    clampReasoningEffort(effort, supported),
+  );
 }
 
 export interface HostedModelSelection {

@@ -10,29 +10,32 @@ import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
-  isStackDeliveryPr,
   type SessionCard,
 } from './overview-model';
+import { isDelivery, stackDeliveryUrl } from '../sidebar/session-stack';
 import { supervisorNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
 
-function deliveryLabels(card: SessionCard) {
-  const numbers = new Set<number>();
-  const repeated = new Set<number>();
-  const bindings = [];
-  for (const pr of card.prs ?? []) {
-    if (!isStackDeliveryPr(pr)) continue;
-    const parsed = parseGitHubPrUrl(pr.url);
-    if (!parsed || parsed.number !== pr.number) continue;
-    if (numbers.has(pr.number)) repeated.add(pr.number);
-    numbers.add(pr.number);
-    bindings.push({ pr, repo: parsed.repoSlug });
-  }
-  return bindings.map(({ pr, repo }) => ({
-    pr,
-    label: `${repeated.has(pr.number) ? repo : ''}#${pr.number}`,
-  }));
+function groupDeliveries(members: readonly SessionCard[]) {
+  const repositories = new Map<number, Set<string>>();
+  const rows = members.map((card) =>
+    (card.prs ?? []).flatMap((pr) => {
+      if (!isDelivery(pr)) return [];
+      const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
+      if (!parsed || parsed.number !== pr.number) return [];
+      const repos = repositories.get(pr.number) ?? new Set<string>();
+      repos.add(parsed.repoSlug.toLowerCase());
+      repositories.set(pr.number, repos);
+      return [{ pr, repo: parsed.repoSlug }];
+    }),
+  );
+  return rows.map((bindings) =>
+    bindings.map(({ pr, repo }) => ({
+      pr,
+      label: `${repositories.get(pr.number)!.size > 1 ? repo : ''}#${pr.number}`,
+    })),
+  );
 }
 
 export function OverviewStackGroup({
@@ -73,6 +76,7 @@ export function OverviewStackGroup({
     }
 )) {
   if (!members.length) return null;
+  const deliveries = groupDeliveries(members);
   const index = indexSessionCardsBySessionId(members);
   const names = supervisorNames(
     new Map(members.map((card) => [getSessionIdentity(card), card])),
@@ -129,7 +133,7 @@ export function OverviewStackGroup({
         {t('sessionsOverview.stackGroupCount', { count: members.length })}
       </h3>
       <ul className="divide-y divide-border">
-        {members.map((card) => {
+        {members.map((card, row) => {
           const summary = dependencies?.(card);
           const name = displayName(card);
           return (
@@ -148,7 +152,7 @@ export function OverviewStackGroup({
                 ) : (
                   <bdi className="font-medium">{name}</bdi>
                 )}
-                {deliveryLabels(card).map(({ pr, label }) =>
+                {deliveries[row]!.map(({ pr, label }) =>
                   onOpenPr ? (
                     <Button
                       type="button"
