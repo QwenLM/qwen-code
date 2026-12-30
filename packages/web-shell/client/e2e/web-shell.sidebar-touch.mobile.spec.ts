@@ -4,6 +4,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/touch-sidebar-workspace';
 
@@ -182,8 +183,8 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(targetRow).toBeVisible();
 
   // Recent sessions row also converges to a single More button on touch.
-  const recentRow = sidebar
-    .getByTestId('recent-sessions')
+  const recent = await openRecentActivity(page);
+  const recentRow = recent
     .locator('[class*="sessionRow"]')
     .filter({ hasText: 'Long title for touch sidebar actions testing' });
   await expect(

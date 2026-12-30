@@ -3,6 +3,7 @@ import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
+import { openRecentActivity } from './utils/sidebar';
 import {
   FIXED_CAPTURE_TIME,
   gotoSession,
@@ -76,7 +77,7 @@ async function closeMenuWithEscape(menu: Locator) {
   await menu.press('Escape');
 }
 
-test('Compact drawer truncates long worktree names beside the PR @smoke', async ({
+test('Compact drawer prioritizes PR signals and truncates long worktree names without a PR @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 350, height: 812 });
@@ -97,6 +98,12 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
     branch: 'feature/'.repeat(30),
   };
   scenario.sessions.push({
+    sessionId: 'density-worktree-only',
+    workspaceCwd: session.workspaceCwd,
+    displayName: 'Worktree only',
+    worktree: session.worktree,
+  });
+  scenario.sessions.push({
     sessionId: 'density-approval-child',
     workspaceCwd: session.workspaceCwd,
     createdAt: FIXED_CAPTURE_TIME.toISOString(),
@@ -112,7 +119,9 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
   );
   await gotoSession(page, scenario, daemon, 'dark');
   await page.getByRole('button', { name: 'Toggle menu' }).tap();
-  const meta = page.locator('[data-web-shell-session-secondary-meta]:visible');
+  const meta = page
+    .locator('[data-web-shell-session-secondary-meta]:visible')
+    .filter({ has: page.locator('[data-web-shell-pr-badge]') });
   await expect(meta).toHaveCount(1);
   await expect(meta.locator('[data-web-shell-pr-badge]')).toBeVisible();
   const ciPending = meta.locator('[data-pr-signal="ci_pending"]');
@@ -121,7 +130,12 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
   const threads = meta.locator('[data-pr-signal="unresolved_threads"]');
   await expect(threads).toBeVisible();
   await expect(threads).toContainText('3');
-  const text = meta.locator('[data-web-shell-session-worktree] > span');
+  await expect(meta.locator('[data-web-shell-session-worktree]')).toHaveCount(
+    0,
+  );
+  const text = page
+    .getByRole('button', { name: /Worktree only/ })
+    .locator('[data-web-shell-session-worktree] > span');
   await expect(text).toBeVisible();
   await expect(text).toHaveCSS('text-overflow', 'ellipsis');
   expect(await text.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
@@ -566,7 +580,8 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       ...embeddedMetadata,
       sessionId: 'embedded-loading-only-density',
       displayName: 'Loading only',
-      sourceId: '',
+      sourceType: 'default',
+      sourceId: 'scheduled_task_run:loading',
       hasActivePrompt: true,
       isWaitingForUserQuestion: false,
       isWaitingForPermission: false,
@@ -652,36 +667,26 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     await expect(crowdedRow.locator('[class*="sessionLoading"]')).toHaveCount(
       0,
     );
-    const scheduledMarker = crowdedRow.locator(
-      '[data-web-shell-scheduled-task-session]',
-    );
+    await expect(
+      crowdedRow.locator('[data-web-shell-scheduled-task-session]'),
+    ).toHaveCount(0);
     const scheduledDot = crowdedRow.locator('[data-web-shell-session-running]');
     const scheduledTitle = crowdedRow.locator('[data-web-shell-session-title]');
-    await expect(scheduledMarker).toBeVisible();
     await expect(scheduledDot).toBeVisible();
-    await expect(scheduledMarker.locator('svg')).toHaveCSS('height', '14px');
-    await expect(scheduledMarker.locator('svg')).toHaveAttribute(
-      'aria-label',
-      'Scheduled Tasks',
-    );
     await crowdedRow.scrollIntoViewIfNeeded();
-    const [scheduledBox, scheduledDotBox, scheduledTitleBox] =
-      await Promise.all([
-        scheduledMarker.boundingBox(),
-        scheduledDot.boundingBox(),
-        scheduledTitle.boundingBox(),
-      ]);
-    if (!scheduledBox || !scheduledDotBox || !scheduledTitleBox)
+    const [scheduledDotBox, scheduledTitleBox] = await Promise.all([
+      scheduledDot.boundingBox(),
+      scheduledTitle.boundingBox(),
+    ]);
+    if (!scheduledDotBox || !scheduledTitleBox)
       throw new Error('The scheduled row is not laid out.');
     await testInfo.attach('embedded-scheduled-geometry', {
       body: JSON.stringify({
-        scheduledBox,
         scheduledDotBox,
         scheduledTitleBox,
       }),
       contentType: 'application/json',
     });
-    expect(scheduledBox.height).toBeCloseTo(20, 1);
     expect(scheduledDotBox.y + scheduledDotBox.height / 2).toBeCloseTo(
       scheduledTitleBox.y + scheduledTitleBox.height / 2,
       2,
@@ -714,7 +719,7 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       contentType: 'application/json',
     });
     expectWrappedMetadataLayout(
-      [scheduledBox, scheduledTitleBox, crowdedPrBox, goalBox, attentionBox],
+      [scheduledTitleBox, crowdedPrBox, goalBox, attentionBox],
       crowdedRowBox,
       crowdedMoreBox,
       'embedded-crowded-density',
@@ -881,6 +886,15 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       'button[data-web-shell-pr-badge]',
     );
     const loneLoadingGoal = loadingOnlyRow.getByTestId('session-goal-marker');
+    const scheduledMarker = loadingOnlyRow.locator(
+      '[data-web-shell-scheduled-task-session]',
+    );
+    await expect(scheduledMarker).toBeVisible();
+    await expect(scheduledMarker.locator('svg')).toHaveCSS('height', '14px');
+    await expect(scheduledMarker.locator('svg')).toHaveAttribute(
+      'aria-label',
+      'Scheduled Tasks',
+    );
     await expect(loneLoadingPr).toHaveText('#52484 +1');
     await expect(loneLoadingGoal).toBeVisible();
     const [
@@ -888,12 +902,14 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       loadingOnlyTitle,
       loneLoadingPrBox,
       loneLoadingGoalBox,
+      scheduledBox,
       loneLoadingMoreBox,
     ] = await Promise.all([
       loadingOnlyRow.boundingBox(),
       loadingOnlyRow.locator('[data-web-shell-session-title]').boundingBox(),
       loneLoadingPr.boundingBox(),
       loneLoadingGoal.boundingBox(),
+      scheduledMarker.boundingBox(),
       loadingOnlyRow
         .getByRole('button', { name: 'More actions', exact: true })
         .boundingBox(),
@@ -903,11 +919,13 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       !loadingOnlyTitle ||
       !loneLoadingPrBox ||
       !loneLoadingGoalBox ||
+      !scheduledBox ||
       !loneLoadingMoreBox
     )
       throw new Error('The loading-only row is not fully laid out.');
+    expect(scheduledBox.height).toBeCloseTo(20, 1);
     expectWrappedMetadataLayout(
-      [loadingOnlyTitle, loneLoadingPrBox, loneLoadingGoalBox],
+      [loadingOnlyTitle, loneLoadingPrBox, loneLoadingGoalBox, scheduledBox],
       loadingOnlyBox,
       loneLoadingMoreBox,
       'embedded-loading-only-density',
@@ -1119,8 +1137,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus', asyn
       name: 'Workspace sidebar',
     });
     await expect(sidebar).toBeVisible();
-    const recent = sidebar.getByTestId('recent-sessions');
-    await expect(recent).toBeVisible();
+    const recent = await openRecentActivity(page);
     await recent
       .getByRole('button', { name: 'Show 1 more', exact: true })
       .click();

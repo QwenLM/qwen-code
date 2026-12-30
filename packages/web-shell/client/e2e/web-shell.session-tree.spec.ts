@@ -98,7 +98,10 @@ test('renders collapsed child status, aligned branches, 5th-root expansion and t
   await page.goto('/?language=en-US&instanceId=host&instanceType=dsw');
 
   const row = (name: string) =>
-    page.locator('[class*="sessionRow"]').filter({ hasText: name }).first();
+    page
+      .locator('[data-sidebar-workspace] [class*="sessionRow"]')
+      .filter({ hasText: name })
+      .first();
 
   await expect(row('Release Coordination')).toBeVisible();
   await expect(row('Fifth Root Parent')).toBeVisible();
@@ -107,7 +110,10 @@ test('renders collapsed child status, aligned branches, 5th-root expansion and t
   const firstBadge = row('Release Coordination').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(firstBadge).toHaveText('1/2');
+  await expect(firstBadge).toHaveText('1·2');
+  await expect(firstBadge).toHaveAccessibleName(
+    '2 sub-sessions · Waiting for approval: 1',
+  );
   await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
   await expect(page.locator('[data-activity-attention]')).toBeVisible();
 

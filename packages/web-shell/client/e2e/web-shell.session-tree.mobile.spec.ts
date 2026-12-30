@@ -85,7 +85,10 @@ test('enlarges session tree touch toggle, indents children, and shows mobile par
   const badge = row('Mobile Parent Task').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(badge).toHaveText('1/2');
+  await expect(badge).toHaveText('1·2');
+  await expect(badge).toHaveAccessibleName(
+    '2 sub-sessions · User input needed: 1',
+  );
   await expect(badge).toHaveAttribute('data-child-status', 'input');
 
   // Touch drawer inline toggle pill must provide a comfortable hit target.

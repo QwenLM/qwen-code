@@ -4,6 +4,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/continuation-primary';
 
@@ -13,12 +14,6 @@ const workspaceCwd = '/tmp/continuation-primary';
 function treeBadge(page: Page) {
   return page
     .locator(`[data-sidebar-workspace="${workspaceCwd}"]`)
-    .locator('[data-web-shell-session-continuation]');
-}
-
-function recentBadge(page: Page) {
-  return page
-    .getByTestId('recent-sessions')
     .locator('[data-web-shell-session-continuation]');
 }
 
@@ -128,7 +123,10 @@ test('sidebar marks a cold interrupted session and hides the badge while it runs
     'aria-label',
     'Continue execution needed',
   );
-  await expect(recentBadge(page)).toBeVisible();
+  const recent = await openRecentActivity(page);
+  await expect(
+    recent.locator('[data-web-shell-session-continuation]'),
+  ).toBeVisible();
 
   // A live-state tick showing the prompt running hides the tree badge.
   await installLiveStateOverride(page, { hasActivePrompt: true });
@@ -192,7 +190,9 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId: scenario.sessionId, replayedCount: 0 }),
   );
-  await expect(recentBadge(page)).toBeVisible();
+  const recent = await openRecentActivity(page);
+  const badge = recent.locator('[data-web-shell-session-continuation]');
+  await expect(badge).toBeVisible();
 
   // The server stops reporting the flag (the continuation settled and the
   // ledger's last terminal is now completed). The Recent region re-reads raw
@@ -208,5 +208,5 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
       }),
     });
   });
-  await expect(recentBadge(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(badge).toHaveCount(0, { timeout: 15_000 });
 });
