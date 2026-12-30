@@ -201,6 +201,7 @@ import {
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useComposerCommands } from './hooks/useComposerCommands';
+import { computePrependSkillTransaction } from './components/composer/prependSkillInvocation';
 import {
   availableSessionSkillInfos,
   availableSkillInfos,
@@ -12096,19 +12097,6 @@ export function App({
     settingsAvailable,
     workspaceContextActive,
   ]);
-  const handleUseSkill = useCallback(
-    (name: string) => {
-      closePanel();
-      expandMobileComposerIfCollapsed();
-      window.setTimeout(() => {
-        promptLinkAttribution.clear();
-        editorRef.current?.replaceReplyQuotes?.([]);
-        editorRef.current?.setText(`/${name} `);
-        editorRef.current?.focus();
-      }, 0);
-    },
-    [closePanel, expandMobileComposerIfCollapsed, promptLinkAttribution],
-  );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
   // position:absolute overlay that would otherwise cover the former — so opening
@@ -12265,6 +12253,59 @@ export function App({
       showChat();
     }
   }, [closePanel, showChat]);
+  const skillComposerBlocked =
+    managedMode ||
+    composerShellMode ||
+    sessionWriteBlocked ||
+    !!sidebarSwitchingSessionId ||
+    !!connection.missingSession;
+  const skillComposer = {
+    workspaceCwd: skillComposerBlocked ? undefined : composerWorkspaceCwd,
+    activity: toolActivityMessages,
+  };
+  const pendingSkill = useRef<{
+    name: string;
+    scope: string;
+    sessionId?: string;
+    client: typeof workspace.client;
+  } | null>(null);
+  const handleUseSkill = (name: string) => {
+    pendingSkill.current = {
+      name,
+      scope: composerMenuScopeKey,
+      sessionId: connection.sessionId,
+      client: workspace.client,
+    };
+    returnToChat();
+    expandMobileComposerIfCollapsed();
+  };
+  useEffect(() => {
+    const pending = pendingSkill.current;
+    if (!pending) return;
+    pendingSkill.current = null;
+    const editor = editorRef.current;
+    if (
+      !chatActive ||
+      !editor ||
+      skillComposerBlocked ||
+      pending.sessionId !== connection.sessionId ||
+      pending.scope !== composerMenuScopeKey ||
+      pending.client !== workspace.client
+    )
+      return;
+    const spec = computePrependSkillTransaction(
+      editor.getText(),
+      `/${pending.name}`,
+    );
+    if (spec) editor.insertText(spec.changes.insert, { position: 'start' });
+    editor.focus();
+  }, [
+    chatActive,
+    composerMenuScopeKey,
+    connection.sessionId,
+    skillComposerBlocked,
+    workspace.client,
+  ]);
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
@@ -28915,7 +28956,11 @@ export function App({
         ) : null;
       case 'skills':
         return (
-          <SkillsManagerPage onClose={closePanel} onUseSkill={handleUseSkill} />
+          <SkillsManagerPage
+            onClose={closePanel}
+            onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
+          />
         );
       case 'agents':
         return (
@@ -28948,6 +28993,7 @@ export function App({
           <PluginManagerPage
             onClose={returnToChat}
             onUseSkill={handleUseSkill}
+            skillComposer={skillComposer}
             showBackButton={!navigationRailVisible}
             initialFocusRef={focusRefs.pluginTabRef}
             initialTab={pluginInitialTab}
