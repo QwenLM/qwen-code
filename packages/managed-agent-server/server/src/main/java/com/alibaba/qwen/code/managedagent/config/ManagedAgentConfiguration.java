@@ -89,6 +89,7 @@ import java.util.Optional;
     ManagedMemoryConfiguration.class,
     ManagedGitHubPrConfiguration.class,
     ManagedLocalGitConfiguration.class,
+    ManagedGitCloneConfiguration.class,
     ManagedWorkspaceGitConfiguration.class
 })
 @ComponentScan(
