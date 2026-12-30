@@ -1185,7 +1185,11 @@ describe('MemoryPressureMonitor', () => {
 
       await checkAt(monitor, 11 * GB); // 11/16 = 0.6875 >= 0.65: hard pressure
 
-      expect(setHistory).toHaveBeenCalled();
+      expect(setHistory).toHaveBeenCalledWith(
+        expect.any(Array),
+        ['call_1', 'goal-end'],
+        { reconcileSkills: true },
+      );
       expect(clearCache).toHaveBeenCalled();
       const compacted = setHistory.mock.calls[0][0] as Content[];
       expect(setHistory.mock.calls[0][1]).toEqual(['call_1', 'goal-end']);

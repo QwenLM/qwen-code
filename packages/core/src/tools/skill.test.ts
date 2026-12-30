@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { logSkillLaunch, recordSkillInvocation } from '../telemetry/index.js';
 import { SkillTool, type SkillParams } from './skill.js';
-import type { Content, PartListUnion } from '@google/genai';
+import type { Content } from '@google/genai';
 import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
@@ -38,10 +38,7 @@ type SkillToolWithProtectedMethods = SkillTool & {
     execute: (
       signal?: AbortSignal,
       updateOutput?: (output: ToolResultDisplay) => void,
-    ) => Promise<{
-      llmContent: PartListUnion;
-      returnDisplay: ToolResultDisplay;
-    }>;
+    ) => Promise<ToolResult>;
     getDescription: () => string;
     setPromptId: (promptId: string) => void;
   };
@@ -1509,6 +1506,39 @@ describe('SkillTool', () => {
         caches([gatedSkill]);
       });
 
+      it('keeps only complete paired bodies through compression without rearming effects', async () => {
+        const body = bodyOf(gatedSkill);
+        await restore(resumedHistory(gatedSkill));
+        vi.clearAllMocks();
+        skillTool.reconcileLoadedSkills(resumedHistory(gatedSkill));
+        expectLoadedNames(gatedSkill.name);
+        skillTool.reconcileLoadedSkills([
+          content('user', { text: body }),
+          ...skillPair('old', gatedSkill.name, `${body}\nRemoved paragraph`),
+          ...skillPair('repeat', gatedSkill.name, 'already loaded'),
+        ]);
+        expectLoadedNames();
+        expectLoadedContents();
+        expectNoSideEffects();
+      });
+
+      it('does not approve changed declarations from a full body', async () => {
+        loads(gatedSkill);
+        const result = await execResult(gatedSkill.name);
+        const history = recorded('full', result);
+        vi.clearAllMocks();
+        await restore(history);
+        expect(registerSkillHooks).toHaveBeenCalledOnce();
+        caches([{ ...gatedSkill, allowedTools: ['Write'] }]);
+        vi.clearAllMocks();
+        await restore(history);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
+        expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+          notReapplied('its hooks or allowedTools changed'),
+        );
+      });
+
       it('re-applies side effects for each restored Skill', async () => {
         await restore(resumedHistory(gatedSkill));
 
@@ -1519,22 +1549,22 @@ describe('SkillTool', () => {
         });
       });
 
+      const recorded = (id: string, result: ToolResult): Content[] => [
+        content(
+          'model',
+          fnCall(ToolNames.SKILL, { skill: gatedSkill.name }, id),
+        ),
+        content(
+          'user',
+          ...convertToFunctionResponse(
+            ToolNames.SKILL,
+            id,
+            result.llmContent,
+            result,
+          ),
+        ),
+      ];
       it('restores only effects approved after a one-shot text-only load', async () => {
-        const recorded = (id: string, result: ToolResult): Content[] => [
-          content(
-            'model',
-            fnCall(ToolNames.SKILL, { skill: gatedSkill.name }, id),
-          ),
-          content(
-            'user',
-            ...convertToFunctionResponse(
-              ToolNames.SKILL,
-              id,
-              result.llmContent,
-              result,
-            ),
-          ),
-        ];
         const resume = (history: Content[]) => {
           const messages: ChatRecord[] = history.map((message, index) => ({
             uuid: `message-${index}`,

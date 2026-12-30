@@ -157,6 +157,7 @@ import {
   renderAvailableSkillsBlock,
   sessionSkillManager,
   SKILL_RESTORE_EFFECTS_METADATA,
+  SKILL_BODY_LENGTH_METADATA,
   SKILLS_ACTIVATED_OPENER,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
@@ -1071,6 +1072,7 @@ export function convertToFunctionResponse(
     | 'persistedOutputFiles'
     | 'fallbackPersistedOutputFiles'
     | 'skillRestoreEffects'
+    | 'skillBodyLength'
   >,
   config?: Pick<Config, 'getChatCompression'>,
 ): Part[] {
@@ -1107,6 +1109,9 @@ export function convertToFunctionResponse(
             partMetadata: {
               ...part.partMetadata,
               [SKILL_RESTORE_EFFECTS_METADATA]: skillRestoreEffects,
+              ...(producerResult?.skillBodyLength !== undefined && {
+                [SKILL_BODY_LENGTH_METADATA]: producerResult.skillBodyLength,
+              }),
             },
           })),
       {
@@ -7971,6 +7976,7 @@ export class CoreToolScheduler {
             fallbackPersistedOutputFiles:
               toolResult.fallbackPersistedOutputFiles,
             skillRestoreEffects: toolResult.skillRestoreEffects,
+            skillBodyLength: toolResult.skillBodyLength,
           },
         );
         const processedImages = await this.processToolResultImages(

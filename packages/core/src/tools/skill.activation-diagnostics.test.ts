@@ -8,7 +8,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { SkillManager } from '../skills/skill-manager.js';
-import type { SkillConfig } from '../skills/types.js';
+import { SkillError, type SkillConfig } from '../skills/types.js';
+import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import { appendAdditionalContext } from '../core/toolHookTriggers.js';
+import { content, fnCall } from '../test-utils/model-fixtures.js';
+import { ToolNames } from './tool-names.js';
 import { recordSkillInvocation } from '../telemetry/index.js';
 import { partToString } from '../utils/partUtils.js';
 import { SkillTool, type SkillParams } from './skill.js';
@@ -116,6 +120,7 @@ beforeEach(() => {
     mcpServerDisabled: false,
   };
   manager = {
+    refreshCache: vi.fn(),
     listSkills: vi.fn(async () => state.skills),
     getCachedSkills: vi.fn(() => state.skills),
     isSkillActive: vi.fn(() => true),
@@ -158,6 +163,149 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllMocks();
 });
+
+it('checks the body even before the refresh listener catches up', async () => {
+  const skill = makeSkill({ name: 'code-review' });
+  const tool = await createTool([skill], skill);
+  await run(tool, skill.name);
+  state.loaded = { ...skill, body: 'Revised.' };
+  expect(partToString((await run(tool, skill.name)).llmContent)).toContain(
+    'Revised.',
+  );
+  expect(partToString((await run(tool, skill.name)).llmContent)).toBe(
+    'Skill "code-review" is already loaded in context.',
+  );
+});
+
+it('reloads explicitly without a command fallback or bypassing paths', async () => {
+  const skill = makeSkill({ name: 'code-review' });
+  const tool = await createTool([skill], skill);
+  state.executor = vi.fn();
+  const params = { skill: skill.name, reload: true };
+  await run(tool, skill.name);
+  expect(partToString((await run(tool, params)).llmContent)).toContain(
+    'Base directory',
+  );
+  expect(manager.refreshCache).toHaveBeenCalledTimes(1);
+  vi.mocked(manager.isSkillActive).mockReturnValue(false);
+  const gated = await run(tool, params);
+  expect(gated.isError).toBe(true);
+  expect(gated.llmContent).toContain('paths:');
+  state.loaded = null;
+  vi.mocked(manager.getParseErrors).mockReturnValue(
+    new Map([
+      [skill.filePath, new SkillError('bad frontmatter', 'PARSE_ERROR')],
+    ]),
+  );
+  vi.mocked(recordSkillInvocation).mockClear();
+  const missing = await run(tool, params);
+  expect(missing.isError).toBe(true);
+  expect(missing.llmContent).toContain(`Parse error at ${skill.filePath}`);
+  expect(recordSkillInvocation).toHaveBeenCalledWith(config, {
+    skillName: skill.name,
+    success: false,
+  });
+  expect(state.executor).not.toHaveBeenCalled();
+  expect(tool.validateToolParams({ query: '*', reload: true })).toBeTruthy();
+  expect(tool.validateToolParams({ query: '*', reload: false })).toBeNull();
+});
+
+it.each(['string', 'parts', 'hook', 'mcp'])(
+  'restores a complete body with %s context without replaying effects on compression',
+  async (kind) => {
+    const skill = makeSkill({
+      name: 'gated',
+      body: 'PRIVATE\n\nBODY',
+      allowedTools: ['Edit'],
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Shell',
+            hooks: [{ type: 'command', command: './gate.sh' }],
+          },
+        ],
+      } as SkillConfig['hooks'],
+      mcpServers: kind === 'mcp' ? ['demo'] : undefined,
+    });
+    state.hookSystem = { getSessionHooksManager: () => ({}) };
+    const tool = await createTool([skill], skill);
+    const result = await run(tool, skill.name);
+    const body = partToString(result.llmContent);
+    const output = appendAdditionalContext(
+      kind === 'string' ? body : result.llmContent,
+      kind === 'hook'
+        ? 'plain hook text'
+        : '<system-reminder>context</system-reminder>',
+    );
+    const history = [
+      content('model', fnCall(ToolNames.SKILL, { skill: skill.name }, 'id')),
+      content(
+        'user',
+        ...convertToFunctionResponse(ToolNames.SKILL, 'id', output, result),
+      ),
+    ];
+    state.mcpServers = { demo: {} };
+    vi.clearAllMocks();
+    await tool.restoreLoadedSkillsFromHistory(history);
+    expect(tool.getLoadedSkillNames()).toEqual(new Set([skill.name]));
+    tool.reconcileLoadedSkills(history);
+    expect(tool.getLoadedSkillNames()).toEqual(new Set([skill.name]));
+    expect(registerSkillHooks).toHaveBeenCalledOnce();
+    expect(addSessionAllowRule).toHaveBeenCalledExactlyOnceWith('Edit', {
+      trustGated: false,
+    });
+    state.skills = [{ ...skill, body: 'PRIVATE' }];
+    vi.clearAllMocks();
+    await tool.restoreLoadedSkillsFromHistory(history);
+    expect(tool.getLoadedSkillNames().size).toBe(0);
+    expect(registerSkillHooks).not.toHaveBeenCalled();
+    expect(addSessionAllowRule).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['\nold skill body', '\n\nold skill body', '\n\n<system-reminder>cut'])(
+  'rejects arbitrary stale suffix %s',
+  async (suffix) => {
+    const skill = makeSkill({ name: 'code-review' });
+    const tool = await createTool([skill], skill);
+    const body = partToString((await run(tool, skill.name)).llmContent);
+    await tool.restoreLoadedSkillsFromHistory([
+      content('model', fnCall(ToolNames.SKILL, { skill: skill.name }, 'id')),
+      content(
+        'user',
+        ...convertToFunctionResponse(ToolNames.SKILL, 'id', body + suffix),
+      ),
+    ]);
+    expect(tool.getLoadedSkillNames()).toEqual(new Set());
+    expect(tool.getLoadedSkillContents()).toEqual(new Set());
+  },
+);
+
+it.each(['\n', '\n\n'])(
+  'recognizes legacy reminder separators %j',
+  async (separator) => {
+    const skill = makeSkill({ name: 'legacy', allowedTools: ['Edit'] });
+    const tool = await createTool([skill], skill);
+    const body = partToString((await run(tool, skill.name)).llmContent);
+    const result = convertToFunctionResponse(
+      ToolNames.SKILL,
+      'id',
+      `${body}${separator}<system-reminder>note</system-reminder>`,
+    );
+    const history = [
+      content('model', fnCall(ToolNames.SKILL, { skill: skill.name }, 'id')),
+      content('user', ...result),
+    ];
+    vi.clearAllMocks();
+    await tool.restoreLoadedSkillsFromHistory(history);
+    expect(tool.getLoadedSkillNames()).toEqual(new Set([skill.name]));
+    expect(addSessionAllowRule).toHaveBeenCalledOnce();
+    result[0]!.partMetadata = { skillBodyLength: body.length };
+    vi.clearAllMocks();
+    await tool.restoreLoadedSkillsFromHistory(history);
+    expect(addSessionAllowRule).not.toHaveBeenCalled();
+  },
+);
 
 it('reports only kind for commands and queries and omits failures', async () => {
   const skill = makeSkill({ name: 'visible-skill', level: 'user' });

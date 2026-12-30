@@ -1460,6 +1460,34 @@ describe('SkillManager', () => {
       expect(manager.isSkillActive(tsx)).toBe(true);
     });
 
+    it.each(['filePath', 'level'] as const)(
+      'drops activation when only the previous %s differs',
+      async (field) => {
+        await loadConditionalFixture();
+        await manager.matchAndActivateByPath('/test/project/src/App.tsx');
+        expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(true);
+        const old = manager
+          .getCachedSkills()!
+          .find((s) => s.name === 'tsx-helper')!;
+        const previous = { ...old };
+        if (field === 'filePath') previous.filePath += '.old';
+        else previous.level = old.level === 'user' ? 'project' : 'user';
+        vi.spyOn(manager, 'getCachedSkills').mockReturnValueOnce([previous]);
+        await manager.refreshCache({ preserveActivations: true });
+        expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(false);
+      },
+    );
+
+    it('preserves activations only while the source and paths still match', async () => {
+      await loadConditionalFixture();
+      await manager.matchAndActivateByPath('/test/project/src/App.tsx');
+      await manager.refreshCache({ preserveActivations: true });
+      expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(true);
+      mockOneSkill('tsx-helper', fm(TSX_FM.replace('src/', 'other/')));
+      await manager.refreshCache({ preserveActivations: true });
+      expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(false);
+    });
+
     it('does not re-notify listeners on subsequent matches of the same skill', async () => {
       await loadConditionalFixture();
 

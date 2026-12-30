@@ -864,9 +864,8 @@ describe('LlmChat', async () => {
   });
 
   describe('history-rewrite loaded-skill tracking', () => {
-    // Destructive rewrites (compaction, truncation, orphan stripping) clear
-    // the SkillTool's loaded-skill tracking so an evicted body never stays
-    // stuck behind the dedup guard; the cost is at most one duplicate body.
+    // Destructive rewrites clear the SkillTool's loaded-skill tracking unless
+    // committed compression history can prove a complete body was retained.
     const wireSkillTracker = () => {
       const skillTool = { clearLoadedSkills: vi.fn() };
       vi.mocked(mockConfig.getToolRegistry).mockReturnValue({
@@ -875,6 +874,20 @@ describe('LlmChat', async () => {
       return skillTool;
     };
 
+    it('reconciles the committed history only for compression', async () => {
+      const skill = Object.assign(wireSkillTracker(), {
+        reconcileLoadedSkills: vi.fn(),
+      });
+      mockCompressOnce(compressed(100_000, 30_000, [userText('summary')]));
+      await chat.tryCompress('skill-retention', true);
+      expect(skill.reconcileLoadedSkills).toHaveBeenCalledWith(
+        chat.getHistory(),
+      );
+      expect(skill.clearLoadedSkills).not.toHaveBeenCalled();
+      chat.setHistory([]);
+      expect(skill.clearLoadedSkills).toHaveBeenCalledOnce();
+    });
+
     it.each<[string, () => unknown, boolean]>([
       [
         'setHistory clears tracking on wholesale replacement',
@@ -882,7 +895,7 @@ describe('LlmChat', async () => {
         true,
       ],
       [
-        'tryCompress clears tracking through its setHistory',
+        'tryCompress clears tracking when reconciliation is unavailable',
         () => {
           mockCompressOnce(compressed(100_000, 30_000, [userText('summary')]));
           return chat.tryCompress('prompt-skill-clear', true);
