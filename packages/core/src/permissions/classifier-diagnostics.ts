@@ -1078,7 +1078,7 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     return (
       trimmed
         .replace(/[?#].*$/, '')
-        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1')
+        .replace(/^([a-z0-9][a-z0-9+.-]*:\/\/|\/\/+)[^/@]*@/i, '$1')
         .replace(/^[^/?#]*@/, '')
         .replace(/\/+$/, '') || undefined
     );

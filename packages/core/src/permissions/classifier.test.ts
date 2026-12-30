@@ -699,6 +699,7 @@ describe('classifier configuration', () => {
     'qwen\nflash',
     '__proto__',
     'openai:qwen\u0007flash',
+    'openai:qwen-max\0https://example.com/v\u0007',
     'fast\0https://example.com',
     'inherit\0https://example.com',
   ])('rejects invalid stage selector %j at runtime', (selector) => {

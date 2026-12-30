@@ -257,6 +257,26 @@ describe('diagnoseAutoModeConfig', () => {
     expect(JSON.stringify(report)).not.toContain('sekret');
   });
 
+  it.each([
+    '//user:sekret@host/v1',
+    '//user:sekret@host',
+    '///user:sekret@host/v1',
+    '123://user:sekret@host/v1',
+  ])('sanitizes non-parsing userinfo baseUrl shape %s', (shape) => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        baseUrl: shape,
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: { stage1Model: `openai:qwen-turbo\0${shape}` },
+        },
+      }),
+    );
+
+    expect(JSON.stringify(report)).not.toContain('sekret');
+    expect(report.stages.stage1.baseUrl).not.toContain('sekret');
+  });
+
   it('warns when stage 1 resolves to the main model so timeout fallback is disabled', () => {
     const config = makeMockConfig({
       model: 'qwen-max',
