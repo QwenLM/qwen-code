@@ -22,6 +22,7 @@ vi.mock('../utils/debugLogger.js', () => ({
 
 import {
   classifyAction,
+  resolveClassifierStageModel,
   sanitizeClassifierReason,
   STAGE1_TIMEOUT_MS,
   STAGE2_TIMEOUT_MS,
@@ -692,6 +693,27 @@ describe('classifier configuration', () => {
     expect(debugLoggerMock.warn).toHaveBeenCalledWith(
       expect.stringContaining('stage2Model "openai:" is invalid'),
     );
+  });
+
+  it.each([
+    'qwen\nflash',
+    '__proto__',
+    'openai:qwen\u0007flash',
+    'fast\0https://example.com',
+    'inherit\0https://example.com',
+  ])('rejects invalid stage selector %j at runtime', (selector) => {
+    const resolved = resolveClassifierStageModel(
+      'stage1Model',
+      makeConfig({ classifier: { stage1Model: selector } }),
+      { logWarnings: false },
+    );
+
+    expect(resolved).toMatchObject({
+      overrideIssue: 'invalid',
+      effectiveModel: 'qwen-turbo-test',
+      source: 'fastModel',
+    });
+    expect(resolved.sideQueryModel).toBeUndefined();
   });
 
   it('aligns result.model with wire-resolved model reported via onResponse', async () => {

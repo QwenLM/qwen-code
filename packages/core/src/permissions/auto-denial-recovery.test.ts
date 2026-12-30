@@ -378,6 +378,12 @@ describe('applyAutoModeDecision structured denial recovery integration', () => {
         allowExactRetry: false,
         repeatedBlock: false,
       });
+      expect(first.outcome.errorMessage).toContain(
+        'Denial category: destructive_guard\nNext action: ask_user_approval',
+      );
+      expect(first.outcome.errorMessage).not.toContain(
+        'retry the same tool call',
+      );
     }
 
     const second = applyDecision(
@@ -393,6 +399,9 @@ describe('applyAutoModeDecision structured denial recovery integration', () => {
         allowExactRetry: false,
         repeatedBlock: true,
       });
+      expect(second.outcome.errorMessage).toContain(
+        'Denial category: destructive_guard (repeated block: 2 consecutive denials)\nNext action: stop_and_wait_for_user',
+      );
     }
 
     const third = applyDecision(
