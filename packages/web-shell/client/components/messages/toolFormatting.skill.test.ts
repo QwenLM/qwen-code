@@ -49,6 +49,13 @@ it.each([
   'secret value',
   'token value',
   'Bearer abc',
+  'authorization Basic YWJjZGVm',
+  'Authorization: Basic YWJjZGVm',
+  'credential hunter2',
+  'passwd hunter2',
+  'cookie session abc',
+  'private key abc123',
+  '-----BEGIN RSA PRIVATE KEY-----',
   'api key',
   'api-key',
   'api_key',
@@ -72,6 +79,7 @@ it.each([
   'Task-based workflow',
   'Risk-based review',
   'Delegated to command: review',
+  'Basic workflow notes',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
@@ -109,6 +117,41 @@ it('normalizes Unicode composition when screening echoes', () => {
       rawOutput: 'Café',
     }),
   ).toBe('');
+});
+
+it('screens compatibility-form echoes', () => {
+  for (const [query, rawOutput] of [
+    ['Cafe', 'Ｃａｆｅ'],
+    ['office', 'oﬃce'],
+  ]) {
+    expect(getToolResultSummary({ ...call, args: { query }, rawOutput })).toBe(
+      '',
+    );
+  }
+});
+
+it('screens four-character echoes and malformed non-string outputs', () => {
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { query: 'diff' },
+      rawOutput: 'Please review the diff now',
+    }),
+  ).toBe('');
+  expect(
+    getToolResultSummary({
+      ...call,
+      args: { query: 'abc' },
+      rawOutput: 'Run abc now',
+    }),
+  ).toBe('Run abc now');
+  for (const rawOutput of [undefined, null, 42, {}, []]) {
+    const malformed = { ...call, rawOutput } as unknown as ACPToolCall;
+    expect(getToolResultSummary(malformed)).toBe('');
+    expect(
+      getToolSummaryDescription({ ...malformed, args: { skill: 'review' } }),
+    ).toBe('review');
+  }
 });
 
 it.each(['args', 'query'])(
