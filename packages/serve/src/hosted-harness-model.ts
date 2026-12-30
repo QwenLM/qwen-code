@@ -20,6 +20,7 @@ import {
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import {
   applyHostedReasoningEffort,
+  applyNearestHostedReasoningEffort,
   HostedReasoningEffortUnsupportedError,
   isHostedReasoningEffortSupported,
   type HostedModelSelection,
@@ -1200,6 +1201,18 @@ async function runPreparedHostedHarnessTextTurn(
           `${selected.authType}:${selected.id}${selected.registryBaseUrl ? `\0${selected.registryBaseUrl}` : ''}`,
           { failClosed: true },
         );
+      // A fallback route was pinned as the parent's request used it. An agent
+      // that names a model was pinned with the effort applied.
+      if (
+        requestedReasoningEffort !== undefined &&
+        llmPreparedProviderPin(resolved.contentGeneratorConfig) !==
+          route.providerPin
+      )
+        applyNearestHostedReasoningEffort(
+          config,
+          resolved.contentGeneratorConfig,
+          requestedReasoningEffort,
+        );
       if (
         llmPreparedProviderPin(resolved.contentGeneratorConfig) !==
         route.providerPin
@@ -1295,8 +1308,17 @@ async function runPreparedHostedHarnessTextTurn(
         const resolved = await config
           .getBaseLlmClient()
           .resolveForModel(selector, { failClosed: true });
-        const selected = resolved.contentGeneratorConfig;
+        // The resolved config is cached for this Turn's own requests.
+        const selected = { ...resolved.contentGeneratorConfig };
         if (!selected.authType) throw new HostedModelUnavailableError();
+        const inherits =
+          llmPreparedProviderPin(selected) === llmPreparedProviderPin(active);
+        if (!inherits && requestedReasoningEffort !== undefined)
+          applyNearestHostedReasoningEffort(
+            config,
+            selected,
+            requestedReasoningEffort,
+          );
         return {
           modelId: resolved.model,
           route: {
@@ -1305,10 +1327,7 @@ async function runPreparedHostedHarnessTextTurn(
               .update(selected.baseUrl ?? '')
               .digest('hex'),
             providerPin: llmPreparedProviderPin(selected),
-            ...(llmPreparedProviderPin(selected) !==
-            llmPreparedProviderPin(active)
-              ? { origin }
-              : {}),
+            ...(inherits ? {} : { origin }),
           },
         };
       });
