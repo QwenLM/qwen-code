@@ -29,6 +29,7 @@ import { READ_ALOUD_MESSAGES_JA } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -67,6 +68,7 @@ import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-m
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_JA } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -3842,11 +3844,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -5310,11 +5312,6 @@ ${v.url}`
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
   'environment.artifacts': 'アーティファクト',
-  'artifactList.search': 'タイトル、名前、パスで検索',
-  'artifactList.deliverables': '成果物',
-  'artifactList.references': '参考資料',
-  'artifactList.earlier': '以前',
-  'artifactList.noMatches': '一致する成果物はありません',
   'environment.artifactsEmpty':
     'このセッションで生成されたアーティファクトがここに表示されます。',
   'rightPanel.attachmentLoadFailed': (v) =>
@@ -6499,6 +6496,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REGISTRATION_MESSAGES_JA,
   ...ARTIFACT_LIBRARY_MESSAGES_JA,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+  ...ARTIFACT_LIST_MESSAGES_JA,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   ...MANAGED_DELIVERABLES_MESSAGES_JA,
   ...MANAGED_MCP_MESSAGES_JA,
@@ -6546,6 +6544,7 @@ ${v?.facts ?? ''}`,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
   ...TEAM_PANEL_MESSAGES_JA,
+  ...SWARM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

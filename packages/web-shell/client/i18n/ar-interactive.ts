@@ -3291,11 +3291,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -4483,11 +4483,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sources.unavailable': 'لم يعد هذا المرجع متاحًا في مساحة العمل هذه.',
   'environment.attachments': 'المرفقات',
   'environment.artifacts': 'المخرجات',
-  'artifactList.search': 'البحث بالعنوان أو الاسم أو المسار',
-  'artifactList.deliverables': 'التسليمات',
-  'artifactList.references': 'المراجع',
-  'artifactList.earlier': 'سابقًا',
-  'artifactList.noMatches': 'لا توجد مخرجات مطابقة',
   'environment.artifactsEmpty': 'ستظهر المخرجات المولّدة في هذه الجلسة هنا.',
   'rightPanel.attachmentLoadFailed': (v) =>
     `فشل تحميل المرفق: ${v?.['error'] ?? 'خطأ غير معروف'}`,

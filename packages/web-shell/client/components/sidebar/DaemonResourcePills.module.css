@@ -116,7 +116,39 @@
   outline-offset: 1px;
 }
 
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar {
+  flex: none;
+  gap: 3px;
+  padding-inline: 4px;
+  scroll-padding-inline: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar::-webkit-scrollbar {
+  display: none;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar
+  .pill {
+  flex: 0 0 auto;
+  padding-inline: 2px;
+  font-size: var(--web-shell-text-2xs, 0.6875rem);
+}
+
 @media (pointer: coarse) {
+  :global([data-web-shell-home-column])
+    :global([data-web-shell-unified-footer])
+    .groupSidebar {
+    padding-block: 0;
+  }
+
   .pill {
     min-height: 32px;
   }

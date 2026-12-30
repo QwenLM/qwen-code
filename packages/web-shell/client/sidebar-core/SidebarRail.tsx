@@ -106,10 +106,11 @@ export interface SidebarRailProps {
   aboveFooter?: ReactNode;
   expandedFooter?: ExpandedSidebarFooter;
   theme?: WebShellTheme;
+  disconnected?: boolean;
   statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
   /** Custom content for the single collapsed bottom-left menu trigger. */
   railFooterSlot?: ReactNode;
-  /** Compact vertical resource headroom block rendered above the collapsed bottom trigger. */
+  /** Resource shortcut above Settings in the desktop rail. */
   collapsedHeadroom?: ReactNode;
   settingsActive: boolean;
   home: SidebarRailHome;
@@ -336,6 +337,7 @@ export function SidebarRail({
   aboveFooter,
   expandedFooter,
   theme = WebShellThemeId.Dark,
+  disconnected,
   statusLevel = 'normal',
   railFooterSlot,
   collapsedHeadroom,
@@ -360,7 +362,7 @@ export function SidebarRail({
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
   const hasRailControls =
-    !expandedFooter && (Boolean(collapsedHeadroom) || settingsVisible);
+    Boolean(collapsedHeadroom) || (!expandedFooter && settingsVisible);
   const settings = settingsVisible && (
     <button
       type="button"
@@ -613,7 +615,7 @@ export function SidebarRail({
             data-web-shell-rail-headroom={collapsedHeadroom ? '' : undefined}
           >
             {collapsedHeadroom}
-            {settings}
+            {!expandedFooter && settings}
           </div>
         )}
       </nav>
@@ -621,6 +623,8 @@ export function SidebarRail({
         above={aboveFooter}
         expanded={expandedFooter}
         theme={theme}
+        mobileOpen={mobileOpen}
+        disconnected={disconnected}
         railFooterSlot={railFooterSlot}
         statusLevel={statusLevel}
         showStatusRing={!(collapsedHeadroom && statusLevel !== 'normal')}
@@ -648,12 +652,15 @@ export function SidebarRail({
         sideOffset={8}
         className="pointer-events-none w-auto bg-black px-3 py-1.5 text-xs text-white duration-0 data-open:animate-none data-closed:animate-none"
         onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
         onFocusOutside={(event) => {
-          if (event.detail.originalEvent.composedPath()[0] === navigationHint) {
+          // Radix sees Tab between virtual anchors as leaving the previous hint.
+          const path = event.detail.originalEvent.composedPath();
+          const rail = primaryRef.current?.parentElement;
+          if ((rail && path.includes(rail)) || path[0] === navigationHint) {
             event.preventDefault();
           }
         }}
+        onCloseAutoFocus={(event) => event.preventDefault()}
       >
         {hintLabel}
       </PopoverContent>

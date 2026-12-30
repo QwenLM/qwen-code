@@ -10,12 +10,34 @@ import { ArtifactIcon } from './ArtifactIcon';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactsListPanel.module.css';
 
+export type ArtifactListRoleFilter = 'all' | 'deliverable' | 'reference';
+
+export interface ArtifactsListFilterState {
+  search: string;
+  role: ArtifactListRoleFilter;
+}
+
 interface ArtifactsListPanelProps {
   artifacts: readonly WebShellSessionArtifact[];
   sessionId?: string;
   currentTurnId?: string;
   loading?: boolean;
+  filterState?: ArtifactsListFilterState;
+  onFilterStateChange?: (state: ArtifactsListFilterState) => void;
   onOpenArtifact?: (artifactId: string) => void;
+}
+
+export function useArtifactsListFilter(scopeKey: string) {
+  const [stored, setStored] = useState<
+    ArtifactsListFilterState & { key: string }
+  >({ key: '', search: '', role: 'all' });
+  const filterState: ArtifactsListFilterState =
+    stored.key === scopeKey
+      ? { search: stored.search, role: stored.role }
+      : { search: '', role: 'all' };
+  const onFilterStateChange = (next: ArtifactsListFilterState) =>
+    setStored({ key: scopeKey, ...next });
+  return { filterState, onFilterStateChange };
 }
 
 /**
@@ -32,11 +54,29 @@ function SessionList({
   sessionId,
   currentTurnId,
   loading = false,
+  filterState,
+  onFilterStateChange,
   onOpenArtifact,
 }: ArtifactsListPanelProps) {
   const { t, language } = useI18n();
-  const [search, setSearch] = useState('');
-  const [role, setRole] = useState('all');
+  const [localSearch, setLocalSearch] = useState('');
+  const [localRole, setLocalRole] = useState<ArtifactListRoleFilter>('all');
+  const search = filterState ? filterState.search : localSearch;
+  const role = filterState ? filterState.role : localRole;
+  const setSearch = (nextSearch: string) => {
+    if (filterState && onFilterStateChange) {
+      onFilterStateChange({ search: nextSearch, role });
+      return;
+    }
+    setLocalSearch(nextSearch);
+  };
+  const setRole = (nextRole: ArtifactListRoleFilter) => {
+    if (filterState && onFilterStateChange) {
+      onFilterStateChange({ search, role: nextRole });
+      return;
+    }
+    setLocalRole(nextRole);
+  };
   const { artifact: host } = useWebShellCustomization();
 
   if (loading) {
@@ -70,6 +110,7 @@ function SessionList({
     dateStyle: 'short',
     timeStyle: 'short',
   });
+  const normalizedCurrentTurnId = currentTurnId?.trim();
   const rows = artifacts.map((artifact) => {
     const context = {
       turnId: artifact.turnId,
@@ -83,11 +124,11 @@ function SessionList({
           .map((entry) => entry.turnId.trim())
       : [artifact.turnId?.trim()];
     const current =
-      currentTurnId &&
+      normalizedCurrentTurnId &&
       turnIds.length &&
       turnIds.every(Boolean) &&
       context.sourceSessionId === sessionId
-        ? turnIds.includes(currentTurnId)
+        ? turnIds.includes(normalizedCurrentTurnId)
         : undefined;
     const timestamp = Date.parse(artifact.updatedAt);
     return {
@@ -112,7 +153,7 @@ function SessionList({
             value?.toLowerCase().includes(query),
           )),
     )
-    .sort((a, b) => b.updated - a.updated);
+    .sort((a, b) => (a.updated === b.updated ? 0 : b.updated - a.updated));
 
   function renderRow({
     artifact,
@@ -161,9 +202,11 @@ function SessionList({
             <span className={styles.artifactFileName}>{name}</span>
             <span className={styles.metadata}>
               {badge && <span data-testid="artifact-list-badge">{badge}</span>}
-              {artifact.sizeBytes !== undefined && (
-                <span>{formatArtifactSize(artifact.sizeBytes)}</span>
-              )}
+              {typeof artifact.sizeBytes === 'number' &&
+                Number.isFinite(artifact.sizeBytes) &&
+                artifact.sizeBytes >= 0 && (
+                  <span>{formatArtifactSize(artifact.sizeBytes)}</span>
+                )}
               {Number.isFinite(updated) && (
                 <time dateTime={artifact.updatedAt}>
                   <span className="sr-only">
@@ -195,11 +238,7 @@ function SessionList({
     if (!items.length) return null;
     return (
       <>
-        {label && (
-          <h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">
-            {label}
-          </h3>
-        )}
+        {label && <h3 className={styles.groupHeading}>{label}</h3>}
         <ul className={styles.files} aria-label={label}>
           {items.map(renderRow)}
         </ul>
@@ -250,7 +289,7 @@ function SessionList({
           <>
             {renderGroup(
               visible.filter((row) => row.current),
-              t('queue.thisTurn'),
+              t('artifactList.thisTurn'),
             )}
             {renderGroup(
               visible.filter((row) => !row.current),

@@ -470,6 +470,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/context-compression-ux-messages.ts',
       './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],
@@ -656,6 +660,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',

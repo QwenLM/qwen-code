@@ -118,6 +118,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -14677,42 +14678,56 @@ export function createSessionControlPlane(
         const bound = metadata.pr;
         const existing = entry.prs ?? [];
         const latest = existing[existing.length - 1];
+        // Re-binding a number refreshes it and moves it to latest; an
+        // omitted state preserves the known one (mirrors the sidecar) —
+        // only for the same PR: a different repository's same-numbered
+        // PR is a different PR and must not inherit its state.
+        const boundIdentity =
+          canonicalDependencyBindingUrl(bound.url) ??
+          canonicalSessionPrUrl(bound.url);
+        const known = existing.find(
+          (p) =>
+            p.number === bound.number &&
+            (canonicalDependencyBindingUrl(p.url) ??
+              canonicalSessionPrUrl(p.url)) === boundIdentity,
+        );
+        const source = resolveMetadataPrSource(known?.source, bound.source);
+        const role = (bound.role ?? known?.role) as SessionPrInfo['role'];
+        const delivery =
+          (source === 'create' || source === 'worktree') &&
+          role !== 'review' &&
+          role !== 'verify';
+        const dependsOnPrs = delivery ? known?.dependsOnPrs : undefined;
+        const dependsOnPrsUpdatedAt = delivery
+          ? known?.dependsOnPrsUpdatedAt
+          : undefined;
+        const effectiveUrl = dependsOnPrs && known ? known.url : bound.url;
+        const effectiveState = bound.state ?? known?.state;
         if (
           latest?.number === bound.number &&
-          latest.url === bound.url &&
-          // A re-bind carrying a new state is a change: the live entry,
-          // the metadata event, and the catalog revision must all see it.
-          (bound.state === undefined || bound.state === latest.state) &&
-          (bound.role === undefined || bound.role === latest.role)
+          (canonicalDependencyBindingUrl(latest.url) ??
+            canonicalSessionPrUrl(latest.url)) === boundIdentity &&
+          latest.url === effectiveUrl &&
+          // A re-bind carrying a new state, role, or source is a change:
+          // the live entry, the metadata event, and the catalog revision
+          // must all see it. Prefer the effective persisted values over
+          // raw inputs.
+          latest.source === source &&
+          latest.state === effectiveState &&
+          latest.role === role
         ) {
           // Same binding repeated — no change, no event.
         } else {
-          // Re-binding a number refreshes it and moves it to latest; an
-          // omitted state preserves the known one (mirrors the sidecar) —
-          // only for the same PR: a different repository's same-numbered
-          // PR is a different PR and must not inherit its state.
-          const known = existing.find(
-            (p) =>
-              p.number === bound.number &&
-              canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(bound.url),
-          );
           entry.prs = [
             ...existing.filter((p) => p.number !== bound.number),
             {
               number: bound.number,
-              url: bound.url,
-              source: resolveMetadataPrSource(known?.source, bound.source),
-              ...((bound.state ?? known?.state)
-                ? {
-                    state: (bound.state ??
-                      known?.state) as SessionPrInfo['state'],
-                  }
-                : {}),
-              ...((bound.role ?? known?.role)
-                ? {
-                    role: (bound.role ?? known?.role) as SessionPrInfo['role'],
-                  }
-                : {}),
+              url: effectiveUrl,
+              source,
+              ...(effectiveState ? { state: effectiveState } : {}),
+              ...(role ? { role } : {}),
+              ...(dependsOnPrs ? { dependsOnPrs } : {}),
+              ...(dependsOnPrsUpdatedAt ? { dependsOnPrsUpdatedAt } : {}),
               // The issue and activity snapshots are daemon-derived, never client-bound.
               ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
@@ -14820,6 +14835,11 @@ export function createSessionControlPlane(
         right: SessionPrInfo['activity'],
       ): boolean =>
         JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+      const sameDependencies = (
+        left: SessionPrInfo['dependsOnPrs'],
+        right: SessionPrInfo['dependsOnPrs'],
+      ): boolean =>
+        JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
       const unchanged =
         current.length === next.length &&
         current.every(
@@ -14828,7 +14848,9 @@ export function createSessionControlPlane(
             p.url === next[index]!.url &&
             p.state === next[index]!.state &&
             sameActivity(p.activity, next[index]!.activity) &&
-            sameIssueList(p.issues, next[index]!.issues),
+            sameIssueList(p.issues, next[index]!.issues) &&
+            sameDependencies(p.dependsOnPrs, next[index]!.dependsOnPrs) &&
+            p.dependsOnPrsUpdatedAt === next[index]!.dependsOnPrsUpdatedAt,
         );
       entry.prs = next;
       recordSessionPrWrite(entry, 'persisted');

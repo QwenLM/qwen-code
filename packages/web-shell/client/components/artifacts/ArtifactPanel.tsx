@@ -195,13 +195,21 @@ import {
 } from '../workflow/SessionWorkflowInspector';
 import { TeamPanelTabHost, TeamPanelTabIcon } from '../team/TeamPanelTabHost';
 import type { TeamPanelTabData } from '../team/team-tab-persistence';
+import {
+  SwarmPanelTabHost,
+  SwarmPanelTabIcon,
+} from '../swarm/SwarmPanelTabHost';
+import type { SwarmPanelTabData } from '../swarm/swarm-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+} from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
@@ -486,6 +494,7 @@ export type ArtifactPanelTab =
       sessionId?: string;
     }
   | TeamPanelTabData
+  | SwarmPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -977,6 +986,11 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const artifactsTabScopeKey =
+    activeTab?.kind === 'artifacts'
+      ? `${workspaceCwd ?? ''}:${activeTab.id}`
+      : '';
+  const artifactListFilterProps = useArtifactsListFilter(artifactsTabScopeKey);
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1115,6 +1129,8 @@ export function ArtifactPanel({
       <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'team' ? (
       <TeamPanelTabIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'swarm' ? (
+      <SwarmPanelTabIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'file' ? (
       <FileTypeIcon
         name={tab.workspacePath}
@@ -1682,6 +1698,14 @@ export function ArtifactPanel({
               onOpenMemberSession={onOpenTeamMemberSession}
               onOpenMemberSubagent={onOpenNestedSubagent}
             />
+          ) : activeTab.kind === 'swarm' ? (
+            <SwarmPanelTabHost
+              key={activeTab.id}
+              tab={activeTab}
+              workspaceCwd={workspaceCwd}
+              messages={teamPanelMessages ?? []}
+              onOpenMemberSession={onOpenTeamMemberSession}
+            />
           ) : isWorkspaceScopedTab(activeTab) &&
             (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
             (activeTab.kind !== 'file' || !activeTab.previewOnly) &&
@@ -1963,7 +1987,7 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={`${workspaceCwd}:${activeTab.id}`}
+              key={artifactsTabScopeKey}
               sessionId={activeTab.sessionId}
               currentTurnId={
                 activeTab.sessionId === currentSessionId
@@ -1976,6 +2000,7 @@ export function ArtifactPanel({
                   : (sessionArtifacts ?? artifacts)
               }
               loading={loading}
+              {...artifactListFilterProps}
               onOpenArtifact={onOpenArtifact}
             />
           ) : activeTab.kind === 'pr' ? (
