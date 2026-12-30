@@ -741,7 +741,15 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
         sessions: [firstPage],
         nextCursor: 'cursor-2',
       })
-      .mockRejectedValueOnce(new Error('offline'));
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        sessions: [firstPage],
+        nextCursor: 'cursor-2',
+      })
+      .mockResolvedValueOnce({
+        sessions: [firstPage],
+        nextCursor: 'cursor-2',
+      });
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
         workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
@@ -769,7 +777,69 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(
       result.current.stackSessions?.map((session) => session.sessionId),
     ).toEqual(['sess-1']);
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(3);
+
+    rerender({ refreshNonce: 2 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      result.current.stackSessions?.map((session) => session.sessionId),
+    ).toEqual(['sess-1']);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps optimistic bindings across interrupted refreshes', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/88';
+    const existing = {
+      sessionId: 'sess-1',
+      workspaceCwd: '/repo',
+      displayName: 'Primary',
+      prs: [],
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [existing] })
+      .mockResolvedValueOnce({
+        sessions: [existing],
+        nextCursor: 'cursor-2',
+      })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        sessions: [existing],
+        nextCursor: 'cursor-2',
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      result.current.recordBoundSession(prUrl, 'sess-9');
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-9', label: 'sess-9' },
+    ]);
+    for (const refreshNonce of [1, 2]) {
+      rerender({ refreshNonce });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+        { sessionId: 'sess-9', label: 'sess-9' },
+      ]);
+    }
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(5);
   });
 
   it('aborts an in-flight session page request on unmount', async () => {

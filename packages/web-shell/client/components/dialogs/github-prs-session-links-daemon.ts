@@ -134,6 +134,7 @@ export function useWorkspacePrSessionLinks(
             const seenCursors = new Set<string>();
             let cursor: string | undefined;
             let complete = true;
+            let interrupted = false;
             for (;;) {
               if (cancelled) return { ok: false as const, value: null };
               let page;
@@ -182,6 +183,7 @@ export function useWorkspacePrSessionLinks(
               if (!nextCursor) break;
               if (seenCursors.has(nextCursor)) {
                 complete = false;
+                interrupted = true;
                 break;
               }
               seenCursors.add(nextCursor);
@@ -189,7 +191,11 @@ export function useWorkspacePrSessionLinks(
             }
             return {
               ok: true as const,
-              value: { sessions: [...sessions.values()], complete },
+              value: {
+                sessions: [...sessions.values()],
+                complete,
+                ...(interrupted ? { interrupted: true } : {}),
+              },
             };
           })()
         : typeof ws.listWorkspaceSessions === 'function'
@@ -258,7 +264,7 @@ export function useWorkspacePrSessionLinks(
             .get(entry.key)
             ?.some((item) => item.sessionId === entry.sessionId);
           if (confirmed) continue;
-          if (entry.fresh) {
+          if (entry.fresh || preserveSessionState) {
             appendUniqueSession(finalLinks, entry.key, {
               sessionId: entry.sessionId,
               label: shortSessionLabel(
@@ -266,7 +272,9 @@ export function useWorkspacePrSessionLinks(
                 titles.get(entry.sessionId),
               ),
             });
-            retainedOptimistic.push({ ...entry, fresh: false });
+            retainedOptimistic.push(
+              preserveSessionState ? entry : { ...entry, fresh: false },
+            );
           }
         }
         optimisticBoundSessionsRef.current.entries = retainedOptimistic;

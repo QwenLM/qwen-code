@@ -220,6 +220,7 @@ interface StackEdge {
 }
 
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  if (typeof url !== 'string') return '';
   const match =
     /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
       url.trim(),
@@ -255,10 +256,15 @@ function isBranchName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function trimmedBranch(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return isBranchName(trimmed) ? trimmed : undefined;
+}
+
 function activeExplicitDeclaration(session: DaemonSessionSummary): {
   active: boolean;
-  usable: boolean;
-  prs: DaemonSessionPrInfo[];
+  validPrs: DaemonSessionPrInfo[];
 } {
   const prs = (session.prs ?? []).filter(
     (pr) =>
@@ -266,9 +272,11 @@ function activeExplicitDeclaration(session: DaemonSessionSummary): {
       (pr.state === undefined || pr.state === 'open') &&
       (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
   );
-  if (prs.length === 0) return { active: false, usable: false, prs: [] };
-  const usable = prs.every((pr) => exactDeclaredDependency(pr) !== undefined);
-  return { active: true, usable, prs };
+  if (prs.length === 0) return { active: false, validPrs: [] };
+  return {
+    active: true,
+    validPrs: prs.filter((pr) => exactDeclaredDependency(pr) !== undefined),
+  };
 }
 
 /**
@@ -286,18 +294,18 @@ function shortBranchName(value: string): string {
  * Both spellings name the same thing, so one index covers every pairing.
  */
 function sessionBranchName(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.branch?.trim();
-  if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.name?.trim();
-  return isBranchName(branch) ? branch : undefined;
+  return (
+    trimmedBranch(session.worktree?.branch) ??
+    trimmedBranch(session.branch?.name)
+  );
 }
 
 /** The branch a session was cut from, worktree isolation or plain branch. */
 function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.baseBranch?.trim();
-  if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.baseBranch?.trim();
-  return isBranchName(branch) ? branch : undefined;
+  return (
+    trimmedBranch(session.worktree?.baseBranch) ??
+    trimmedBranch(session.branch?.baseBranch)
+  );
 }
 
 /**
@@ -315,8 +323,8 @@ function latestPrBaseRef(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const base = pr.baseRefName?.trim();
-    if (!isBranchName(base)) continue;
+    const base = trimmedBranch(pr.baseRefName);
+    if (!base) continue;
     const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
@@ -447,8 +455,8 @@ export function collectStackCandidates(
     }
     for (const pr of session.prs ?? []) {
       if (!isDelivery(pr)) continue;
-      const head = pr.headRefName?.trim();
-      if (!isBranchName(head)) continue;
+      const head = trimmedBranch(pr.headRefName);
+      if (!head) continue;
       const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
@@ -505,9 +513,7 @@ export function collectStackCandidates(
       }
     }
     const declaringPrs = declaration.active
-      ? declaration.usable
-        ? declaration.prs
-        : []
+      ? declaration.validPrs
       : (session.prs ?? []);
     for (const pr of declaringPrs) {
       if (!isDelivery(pr) || !session.workspaceCwd) continue;

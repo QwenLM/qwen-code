@@ -836,6 +836,32 @@ describe('PR layer diff', () => {
     expect(root.querySelectorAll('a')).toHaveLength(1);
   });
 
+  it('rejects malformed branch metadata without throwing', () => {
+    const malformedUp = {
+      ...up,
+      prs: up.prs!.map((bound) => ({
+        ...bound,
+        headRefName: 42 as never,
+      })),
+    };
+    const exactView = () =>
+      detail([malformedUp, { ...down, prs: [delivery] }])?.querySelectorAll(
+        'a',
+      );
+    expect(exactView).not.toThrow();
+    expect(exactView()).toHaveLength(1);
+    expect(detail([malformedUp, down])?.querySelectorAll('a')).toHaveLength(1);
+
+    const malformedDown = {
+      ...down,
+      prs: [{ ...delivery, baseRefName: {} as never }],
+    };
+    expect(() =>
+      detail([up, malformedDown])?.querySelectorAll('a'),
+    ).not.toThrow();
+    expect(detail([up, malformedDown])?.querySelectorAll('a')).toHaveLength(1);
+  });
+
   it('keeps comparisons for draft PRs and draft bindings', () => {
     const draftUp = {
       ...up,

@@ -7,8 +7,10 @@
 import type {
   DaemonGitHubPrDecision,
   DaemonGitHubPullRequest,
+  DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { isDaemonSessionPrInfo } from '@qwen-code/sdk-protocol/session-pr';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
@@ -22,6 +24,7 @@ import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import styles from './GitHubPrDetailView.module.css';
 
 function identity(pr: { number: number; url: string }) {
+  if (typeof pr?.url !== 'string' || typeof pr?.number !== 'number') return;
   const parsed = parseGitHubPrUrl(pr.url);
   if (
     !parsed ||
@@ -33,22 +36,33 @@ function identity(pr: { number: number; url: string }) {
   return parsed;
 }
 
-function fullSha(value?: string) {
-  return value && /^[a-f0-9]{40}$/i.test(value) && !/^0+$/.test(value)
+function fullSha(value?: unknown) {
+  return typeof value === 'string' &&
+    /^[a-f0-9]{40}$/i.test(value) &&
+    !/^0+$/.test(value)
     ? value.toLowerCase()
     : undefined;
 }
 
-function staleSha(value?: string) {
-  const trimmed = value?.trim();
+function staleSha(value?: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
   return trimmed && /^[a-f0-9]{7,64}$/i.test(trimmed) && !/^0+$/.test(trimmed)
     ? trimmed.toLowerCase()
     : undefined;
 }
 
-function branchName(value?: string) {
-  const trimmed = value?.trim();
+function branchName(value?: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
   return trimmed ? trimmed.replace(/^origin\//, '') : undefined;
+}
+
+function hasValidBindingShape(pr: DaemonSessionPrInfo) {
+  const state: unknown = pr.state;
+  return isDaemonSessionPrInfo(
+    state === 'draft' ? { ...pr, state: 'open' } : pr,
+  );
 }
 
 function isTrunkBranch(value?: string) {
@@ -134,11 +148,12 @@ function resolveLayer(
   let stale = false;
   if (exact) {
     const declared = exactDeclaredDependency(down);
-    if (!declared) return null;
+    if (!declared || !hasValidBindingShape(down)) return null;
     const key = declared.refKey;
     const owners = bindings.filter((b) => b.key === key);
     if (owners.length !== 1) return null;
     up = owners[0]!.bound;
+    if (!hasValidBindingShape(up)) return null;
     const visited = new Set<string>();
     const visiting = new Set<string>();
     const hasCycle = (current: string): boolean => {

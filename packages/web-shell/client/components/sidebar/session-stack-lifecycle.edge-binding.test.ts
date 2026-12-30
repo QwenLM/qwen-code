@@ -1201,6 +1201,72 @@ describe('explicit PR dependency', () => {
     ).toEqual(['up']);
   });
 
+  it('does not let a clear marker veto a valid sibling PR declaration', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/down-2',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('treats conflicting snapshots of the same upstream PR as ambiguous', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const alias = {
+      ...upstreamPr,
+      url: `${upstreamPr.url}?view=1`,
+      state: 'open' as const,
+    };
+    for (const prs of [
+      [upstreamPr, alias],
+      [alias, upstreamPr],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        prs: [
+          pr(21, {
+            source: 'create',
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          }),
+        ],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+      expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    }
+  });
+
   it('drops branch-derived stack edges after an active PR clear marker', () => {
     const upstreamPr = pr(11, {
       source: 'create',

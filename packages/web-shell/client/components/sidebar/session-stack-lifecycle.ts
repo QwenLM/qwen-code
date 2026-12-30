@@ -90,8 +90,9 @@ function shortBranchName(value: string): string {
   return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+function nonEmpty(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
 }
 
@@ -137,8 +138,9 @@ function baseCommit(session: StackSession): string | undefined {
   );
 }
 
-function normalizeSha(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().toLowerCase();
+function normalizeSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
   return trimmed && SHA_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
@@ -179,7 +181,7 @@ function matchingUpstreamPr(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const head = pr.headRefName?.trim();
+    const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (prRepoKey(pr) !== targetRepo) continue;
@@ -245,7 +247,7 @@ function bindingForBranch(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const head = pr.headRefName?.trim();
+    const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
   }
@@ -264,7 +266,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    if (!pr.baseRefName?.trim()) continue;
+    if (!nonEmpty(pr.baseRefName)) continue;
     if (!prRepoKey(pr)) return undefined;
     return pr;
   }
@@ -302,18 +304,17 @@ function explicitPrDependency(
   const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
   const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
-  const refs: string[] = [];
-  const validDeclaring: StackPrInfo[] = [];
+  const validEntries: Array<{ pr: StackPrInfo; refKey: string }> = [];
   for (const declaringPr of declaring) {
     const declared = exactDeclaredDependency(declaringPr);
-    if (!declared) {
-      if (hasActiveDeclaration) return null;
-      continue;
-    }
-    refs.push(declared.refKey);
-    validDeclaring.push(declaringPr);
+    if (declared)
+      validEntries.push({ pr: declaringPr, refKey: declared.refKey });
   }
-  if (refs.length === 0) return hasActiveDeclaration ? null : undefined;
+  if (validEntries.length === 0) {
+    return hasActiveDeclaration ? null : undefined;
+  }
+  const refs = validEntries.map((entry) => entry.refKey);
+  const validDeclaring = validEntries.map((entry) => entry.pr);
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
     const owners = new Map<string, StackSession>();
@@ -338,14 +339,26 @@ function explicitPrDependency(
     [...validDeclaring].reverse().find(isActivePr) ??
     validDeclaring[validDeclaring.length - 1]!;
   const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, StackPrInfo>();
   for (const upstream of candidates) {
     for (const pr of deliveryPrs(upstream)) {
       const identity = prBindingIdentity(pr);
       if (identity?.url !== refUrl) continue;
       const key = `${upstream.sessionId}\u0000${identity.url}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const existing = seen.get(key);
+      if (existing) {
+        if (
+          existing.state === pr.state &&
+          existing.headRefName === pr.headRefName &&
+          existing.baseRefName === pr.baseRefName &&
+          existing.activity?.headSha === pr.activity?.headSha
+        ) {
+          continue;
+        }
+        matches.push({ upstream, matchedPr: pr });
+        continue;
+      }
+      seen.set(key, pr);
       matches.push({ upstream, matchedPr: pr });
     }
   }
@@ -391,7 +404,7 @@ function resolveUpstreamEdge(
   target: StackSession,
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
-  const targetBase = targetPr?.baseRefName?.trim();
+  const targetBase = nonEmpty(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = sessions.filter(
     (session) =>
@@ -553,8 +566,8 @@ export function deriveStackLifecycle(
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
-  const downstreamBase = targetPr?.baseRefName?.trim();
-  const upstreamHead = upstreamPr?.headRefName?.trim();
+  const downstreamBase = nonEmpty(targetPr?.baseRefName);
+  const upstreamHead = nonEmpty(upstreamPr?.headRefName);
   // An absent upstream head removes this evidence tier; it must not make the
   // request permanent. A merged binding never re-enters the refresh sweep, so
   // its head ref can stay absent forever.
@@ -679,7 +692,7 @@ function refToken(value: string | undefined): string {
  * reads `origin/origin/main`.
  */
 function branchRefToken(value: string | undefined): string {
-  const trimmed = value?.trim();
+  const trimmed = nonEmpty(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
