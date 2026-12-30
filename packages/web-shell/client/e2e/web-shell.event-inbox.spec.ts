@@ -678,7 +678,7 @@ for (const width of [390, 1360]) {
       });
       await Promise.all([
         homeDialog,
-        page.getByRole('button', { name: 'Home', exact: true }).click(),
+        page.getByRole('button', { name: /^Home(?::|$)/ }).click(),
       ]);
       await expect(instructions).toHaveValue('refresh draft');
     }
