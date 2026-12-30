@@ -85,7 +85,11 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
-import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
+import {
+  countUserTurns,
+  getLatestPromptId,
+  getLatestUserBlock,
+} from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import {
   useFillFollowup,
@@ -28366,8 +28370,7 @@ export function App({
     subscribeStore,
     () =>
       needsArtifactTurnId
-        ? getLatestUserBlock(store.getSnapshot().blocks)?.promptId?.trim() ||
-          undefined
+        ? getLatestPromptId(store.getSnapshot().blocks)
         : undefined,
     () => undefined,
   );
