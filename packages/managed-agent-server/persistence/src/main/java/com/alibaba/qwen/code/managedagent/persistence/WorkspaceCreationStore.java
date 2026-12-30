@@ -317,6 +317,10 @@ public class WorkspaceCreationStore {
                         + " AND (x.storage_id = w.storage_id OR x.workspace_id = w.workspace_id)"
                         + " AND (x.binding_state NOT IN ('RELEASED','FAILED')"
                         + " OR (x.binding_state = 'FAILED' AND x.is_provision_seeded = TRUE)))"
+                        + " OR EXISTS (SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON b.binding_id = e.binding_id"
+                        + " WHERE b.tenant_id = w.tenant_id AND (b.storage_id = w.storage_id"
+                        + " OR (b.storage_id IS NULL AND b.workspace_id = w.workspace_id))"
+                        + " AND e.execution_state NOT IN ('SETTLED','ABANDONED'))"
                         + " OR EXISTS (SELECT 1 FROM ma_runtime_session x WHERE x.execution_storage_id = s.physical_id"
                         + " OR (x.tenant_id = w.tenant_id AND x.workspace_id = w.workspace_id"
                         + " AND (x.session_state NOT IN ('RELEASED','FAILED') OR x.mount_operation_id IS NOT NULL)))"
@@ -455,6 +459,9 @@ public class WorkspaceCreationStore {
         refuse("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?)"
                 + " AND (binding_state NOT IN ('RELEASED', 'FAILED') OR (binding_state = 'FAILED' AND is_provision_seeded = TRUE))",
                 tenant, storage, workspace);
+        refuse("SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON b.binding_id = e.binding_id"
+                + " WHERE b.tenant_id = ? AND (b.storage_id = ? OR (b.storage_id IS NULL AND b.workspace_id = ?))"
+                + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED')", tenant, storage, workspace);
         refuse("SELECT 1 FROM ma_runtime_session WHERE execution_storage_id = ? OR (tenant_id = ? AND workspace_id = ?"
                 + " AND (session_state NOT IN ('RELEASED', 'FAILED') OR mount_operation_id IS NOT NULL))", physical, tenant, workspace);
     }

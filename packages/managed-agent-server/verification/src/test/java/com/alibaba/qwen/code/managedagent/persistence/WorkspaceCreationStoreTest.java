@@ -31,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -289,6 +290,28 @@ class WorkspaceCreationStoreTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
         jdbc.update("UPDATE ma_storage_owner SET member_count = 0");
+        jdbc.update("INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id, workspace_id,"
+                + " workspace_generation, canonical_cwd, capability_digest, isolation_class,"
+                + " provisioner_kind, runtime_generation, binding_state, provision_seed_ciphertext,"
+                + " runtime_credential_ciphertext, attestation_generation, is_drain_requested,"
+                + " operation_generation, observation_generation, record_version, last_active_at)"
+                + " VALUES ('tool-binding', ?, ?, 'tenant', ?, 1, '/tmp/ws', ?, 'SESSION', 'local-process',"
+                + " 1, 'RELEASED', ?, ?, 1, 0, 1, 0, 1, 1)",
+                "req-tool".getBytes(StandardCharsets.UTF_8), "scope-tool".getBytes(StandardCharsets.UTF_8), id,
+                "cap-tool".getBytes(StandardCharsets.UTF_8), "seed".getBytes(StandardCharsets.UTF_8),
+                "cred".getBytes(StandardCharsets.UTF_8));
+        jdbc.update("INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id,"
+                + " runtime_generation, harness_session_id, runtime_session_id, turn_id, tool_call_id,"
+                + " request_digest, reference_json, execution_state, last_sequence, is_cancel_requested,"
+                + " dispatch_generation, record_version) VALUES ('exec-open', 'idem-open', 'tool-binding',"
+                + " 1, 'live', 'rt-open', 'turn-1', 'cmd-1', 'sha256:digest', '{}', 'EXECUTING', 0, 0, 0, 0)");
+        var executing = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(executing.remove()).isFalse();
+        assertThat(executing.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_tool_execution SET execution_state = 'SETTLED' WHERE execution_call_id = 'exec-open'");
         var idle = creation.actions("tenant", "actor", List.of(id)).get(id);
         assertThat(idle.remove()).isTrue();
         assertThat(idle.blocked()).isFalse();
