@@ -81,6 +81,24 @@ export function resolveEnvVarsInString(
 
 export const HOOK_ORIGINAL_VALUES = '__qwenOriginalValues';
 
+export function getHookUrlTemplatePrefix(url: string): string | undefined {
+  return /^(?:https?:\/\/\$\{\w+\}(?::\$\{\w+\})?@|\$(?:\{\w+\}|\w+)(?=[/?#]))/i.exec(
+    url,
+  )?.[0];
+}
+
+export function getHookResolvedUrlPrefixLength(
+  value: unknown,
+): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const originals = (value as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+  if (typeof originals !== 'object' || originals === null) return undefined;
+  const length = (originals as Record<string, unknown>)[
+    'resolvedUrlPrefixLength'
+  ];
+  return typeof length === 'number' ? length : undefined;
+}
+
 /**
  * Internal, display-only metadata produced by the settings resolver. Callers
  * must not trust it until untrusted input has removed this field.
@@ -256,6 +274,7 @@ function resolveEnvVarsInObjectInternal<T>(
         typeof raw['type'] === 'string'
           ? resolveEnvVarsInString(raw['type'], customEnv, options)
           : undefined;
+      const originals: Record<string, string | string[] | number> = {};
       for (const [type, field, displayField] of [
         ['http', 'url', 'urlForDisplay'],
         ['prompt', 'prompt', 'promptForDisplay'],
@@ -267,7 +286,19 @@ function resolveEnvVarsInObjectInternal<T>(
         if (typeof literal !== 'string') continue;
         const resolved = resolveEnvVarsInString(literal, customEnv, options);
         hook[field] = resolved;
-        if (resolved !== literal) hook[displayField] = literal;
+        if (resolved === literal) continue;
+        hook[displayField] = literal;
+        if (type === 'http') {
+          const prefix = getHookUrlTemplatePrefix(literal);
+          if (prefix !== undefined) {
+            const expandedPrefix = resolveEnvVarsInString(
+              prefix,
+              customEnv,
+              options,
+            );
+            originals['resolvedUrlPrefixLength'] = expandedPrefix.length;
+          }
+        }
       }
       const isHook = ['command', 'http', 'prompt', 'function'].includes(
         resolvedType ?? '',
@@ -277,7 +308,6 @@ function resolveEnvVarsInObjectInternal<T>(
       // to reach the nested hooks regardless of that key.
       const isDefinition = Array.isArray(raw['hooks']);
       if (isHook || isDefinition) {
-        const originals: Record<string, string | string[]> = {};
         for (const [field, resolved] of Object.entries(
           newObj as Record<string, unknown>,
         )) {
