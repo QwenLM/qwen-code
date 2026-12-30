@@ -277,6 +277,7 @@ export interface InputPromptProps {
   onRewind?: () => void;
   approvalMode?: ApprovalMode;
   placeholder?: string;
+  topLeftReceipt?: string | null;
   topRightLabel?: string;
   focus?: boolean;
   /** Reports the double-Esc armed state (the footer hint). */
@@ -328,6 +329,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     onCancelCommand,
     approvalMode,
     placeholder = DEFAULT_PLACEHOLDER,
+    topLeftReceipt,
     topRightLabel,
     focus = true,
     onEscapeArmedChange,
@@ -2199,7 +2201,17 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const labelWidth = renderedLabel
     ? getCachedStringWidth(renderedLabel) + 4
     : 0;
-  const dashLine = '─'.repeat(Math.max(0, columns - labelWidth));
+  const receiptMaxBudget = Math.max(0, columns - labelWidth - 8);
+  const renderedReceipt =
+    !shellModeActive && topLeftReceipt && receiptMaxBudget >= 6
+      ? truncateToWidth(sanitizeTerminalLine(topLeftReceipt), receiptMaxBudget)
+      : '';
+  const receiptTotalWidth = renderedReceipt
+    ? 6 + getCachedStringWidth(renderedReceipt)
+    : 0;
+  const dashLine = '─'.repeat(
+    Math.max(0, columns - labelWidth - receiptTotalWidth),
+  );
   const topBorderLine = renderedLabel
     ? `${dashLine} ${renderedLabel} ──`
     : dashLine;
@@ -2286,7 +2298,18 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         screenReader={props.screenReader}
       />
       <text fg={borderColor}>
-        {props.screenReader ? renderedLabel : topBorderLine}
+        {props.screenReader ? (
+          renderedLabel
+        ) : renderedReceipt ? (
+          <>
+            {'── '}
+            <span fg={C.green}>✓</span>{' '}
+            <span fg={C.dim}>{renderedReceipt}</span>
+            {` ${topBorderLine}`}
+          </>
+        ) : (
+          topBorderLine
+        )}
       </text>
       <box
         flexDirection="row"

@@ -183,6 +183,8 @@ export interface InputPromptProps {
   clipboardUnavailableShownRef?: React.MutableRefObject<boolean>;
   /** Session-scoped so the microphone notice survives InputPrompt remounts. */
   voiceMicWarnedStatusRef?: React.MutableRefObject<MicrophonePermission | null>;
+  /** Compact telemetry receipt for the last settled turn, embedded in the top bezel. */
+  turnReceipt?: string | null;
 }
 
 // Re-export from shared utils for backwards compatibility
@@ -220,6 +222,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   onPromptSuggestionDismiss,
   clipboardUnavailableShownRef: sessionClipboardUnavailableShownRef,
   voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
+  turnReceipt,
 }) => {
   const isShellFocused = useShellFocusState();
   const uiState = useUIState();
@@ -2495,6 +2498,9 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         prefix={prefixNode}
         prefixWidth={prefixWidth}
         borderColor={borderColor}
+        topLeftLabel={!shellModeActive ? (turnReceipt ?? undefined) : undefined}
+        topLeftPrefix={!shellModeActive && turnReceipt ? '✓' : undefined}
+        topLeftPrefixColor={theme.status.success}
         topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
         bottomRightLabel={
           isVpMode && !shellModeActive

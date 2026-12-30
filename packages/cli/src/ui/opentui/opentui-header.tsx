@@ -13,8 +13,8 @@
  * gracefully stacking on narrow terminals.
  */
 
-import { useMemo, useState } from 'react';
-import { useTerminalDimensions } from '@opentui/react';
+import { useEffect, useMemo, useState } from 'react';
+import { useKeyboard, useTerminalDimensions } from '@opentui/react';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { findProviderByCredentials } from '@qwen-code/qwen-code-core/providers/all-providers.js';
 import { resolveMetadataKey } from '@qwen-code/qwen-code-core/providers/provider-config.js';
@@ -36,6 +36,14 @@ import {
   resolveCustomBanner,
 } from '../utils/customBanner.js';
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
+import {
+  computeHairlineReveal,
+  computeSpecularLogoRowColors,
+  ENTRANCE_FRAME_MS,
+  ENTRANCE_STEPS,
+  markLaunchEntrancePlayed,
+  shouldPlayLaunchEntrance,
+} from '../utils/launch-entrance.js';
 
 const META_LABEL_WIDTH = 9;
 
@@ -78,17 +86,35 @@ function lineRamp(stops: string[], steps: number): string[] {
 }
 
 /** ASCII logo with the active theme's horizontal gradient (ink `ui.gradient`). */
-function GradientLogo({ logo }: { logo: string }) {
+function GradientLogo({
+  logo,
+  entranceProgress = 1,
+}: {
+  logo: string;
+  entranceProgress?: number;
+}) {
   const stops = GRADIENT;
   const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
+  const isLight = Boolean(C.bg);
   return (
     <box flexDirection="column" flexShrink={0}>
       {lines.map((line, li) => {
         const chars = [...line];
+        const specular =
+          entranceProgress < 1 && stops.length >= 2
+            ? computeSpecularLogoRowColors(
+                stops,
+                chars.length,
+                li,
+                entranceProgress,
+                isLight,
+              )
+            : null;
         const ramp =
-          stops.length >= 2
+          specular ??
+          (stops.length >= 2
             ? lineRamp(stops, Math.max(chars.length, stops.length))
-            : [];
+            : []);
         return (
           <box key={li} flexDirection="row">
             {chars.map((ch, ci) => (
@@ -101,6 +127,14 @@ function GradientLogo({ logo }: { logo: string }) {
       })}
     </box>
   );
+}
+
+/** Mounted only during the ~300ms launch sweep so any keypress skips it with 0ms lag. */
+function EntranceSkipListener({ onSkip }: { onSkip: () => void }) {
+  useKeyboard(() => {
+    onSkip();
+  });
+  return null;
 }
 
 export interface OpenTuiBannerProps {
@@ -121,6 +155,31 @@ export function OpenTuiBanner({
   const [modelHovered, setModelHovered] = useState(false);
   const [contextHovered, setContextHovered] = useState(false);
   const [contextExpanded, setContextExpanded] = useState(false);
+  const [entranceStep, setEntranceStep] = useState<number>(() =>
+    shouldPlayLaunchEntrance({
+      screenReader: config.getScreenReader(),
+      noColor: C.text === '',
+    })
+      ? 0
+      : ENTRANCE_STEPS,
+  );
+  const isAnimatingEntrance = entranceStep < ENTRANCE_STEPS;
+  const entranceProgress = Math.min(1, entranceStep / ENTRANCE_STEPS);
+
+  useEffect(() => {
+    if (!isAnimatingEntrance) return;
+    markLaunchEntrancePlayed();
+    const timer = setInterval(() => {
+      setEntranceStep((step) => {
+        if (step + 1 >= ENTRANCE_STEPS) {
+          clearInterval(timer);
+          return ENTRANCE_STEPS;
+        }
+        return step + 1;
+      });
+    }, ENTRANCE_FRAME_MS);
+    return () => clearInterval(timer);
+  }, [isAnimatingEntrance]);
 
   const showBanner =
     !config.getScreenReader() && !settings.merged.ui?.hideBanner;
@@ -276,7 +335,15 @@ export function OpenTuiBanner({
         <text fg={C.secondary ?? C.dim}>{custom.subtitle}</text>
       ) : null}
       {dividerWidth > 0 ? (
-        <text fg={C.borderDefault}>{'─'.repeat(dividerWidth)}</text>
+        <text fg={C.borderDefault}>
+          {(() => {
+            const { drawn, trail } = computeHairlineReveal(
+              dividerWidth,
+              entranceProgress,
+            );
+            return `${'─'.repeat(drawn)}${trail > 0 ? ' '.repeat(trail) : ''}`;
+          })()}
+        </text>
       ) : null}
       <box flexDirection="row">
         <box width={META_LABEL_WIDTH} flexShrink={0}>
@@ -364,7 +431,12 @@ export function OpenTuiBanner({
         marginBottom={1}
         flexShrink={0}
       >
-        <GradientLogo logo={displayLogo} />
+        {isAnimatingEntrance ? (
+          <EntranceSkipListener
+            onSkip={() => setEntranceStep(ENTRANCE_STEPS)}
+          />
+        ) : null}
+        <GradientLogo logo={displayLogo} entranceProgress={entranceProgress} />
         <box width={logoGap} flexShrink={0} />
         {infoBlock}
       </box>
@@ -379,9 +451,15 @@ export function OpenTuiBanner({
       marginBottom={1}
       flexShrink={0}
     >
+      {isAnimatingEntrance ? (
+        <EntranceSkipListener onSkip={() => setEntranceStep(ENTRANCE_STEPS)} />
+      ) : null}
       {showStackedLogo ? (
         <box marginBottom={1}>
-          <GradientLogo logo={displayLogo} />
+          <GradientLogo
+            logo={displayLogo}
+            entranceProgress={entranceProgress}
+          />
         </box>
       ) : null}
       {infoBlock}

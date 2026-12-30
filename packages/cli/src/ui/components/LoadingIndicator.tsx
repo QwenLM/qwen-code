@@ -132,6 +132,13 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
         <Box>
           <Box marginRight={1}>
             <RespondingSpinner
+              phase={
+                streamingState === StreamingState.WaitingForConfirmation
+                  ? 'waiting'
+                  : isReceivingContent
+                    ? 'streaming'
+                    : 'thinking'
+              }
               nonRespondingDisplay={
                 streamingState === StreamingState.WaitingForConfirmation
                   ? WAITING_SPINNER_FRAME

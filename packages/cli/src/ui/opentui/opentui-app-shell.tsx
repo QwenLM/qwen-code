@@ -142,6 +142,7 @@ import { OpenTuiFooter, OpenTuiLoadingIndicator } from './opentui-footer.js';
 import { OpenTuiQueuedMessageDisplay } from './queued-message.js';
 import { OpenTuiModBand } from './mod-band.js';
 import { useModBand } from '../hooks/use-mod-band.js';
+import { useTurnReceipt } from '../hooks/use-turn-receipt.js';
 import { modBandMaxRows } from '../utils/mod-band-tree.js';
 import {
   OpenTuiActionConfirmation,
@@ -461,6 +462,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const { width: terminalWidth, height: terminalHeight } =
     useTerminalDimensions();
   const modBand = useModBand(config);
+  const turnReceipt = useTurnReceipt(Boolean(streaming), config);
   const toggleShellMode = useCallback(
     () => setShellModeActive((active) => !active),
     [],
@@ -2185,6 +2187,9 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                       addItem: (item, at) => host.addItem(item, at),
                     }}
                     preferredEditor={settings.merged.general?.preferredEditor}
+                    topLeftReceipt={
+                      !props.screenReader && !dialog ? turnReceipt : null
+                    }
                     topRightLabel={host.sessionName ?? undefined}
                     userMessages={userMessages}
                     config={config}

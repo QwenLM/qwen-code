@@ -47,6 +47,10 @@ import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { formatExecutionSandbox } from '../utils/execution-sandbox-display.js';
 import { C } from './theme.js';
+import {
+  getWorkingPulseColor,
+  type WorkingPhase,
+} from '../utils/working-cadence.js';
 import { statusLineStyledText } from './status-line-text.js';
 
 /** One coloured run of the footer's bottom hint row. */
@@ -81,16 +85,26 @@ function approvalModeColor(mode: ApprovalMode): string {
  * while responding and draws one static frame while a call is parked on a
  * confirmation, so that row emits no bytes at all until the user answers.
  */
-function Spinner({ waiting }: { waiting: boolean }) {
+function Spinner({
+  waiting,
+  phase,
+}: {
+  waiting: boolean;
+  phase: WorkingPhase;
+}) {
   const [frame, setFrame] = useState(0);
   useEffect(() => {
     if (waiting) return;
     const spin = setInterval(() => setFrame((f) => f + 1), SPINNER_INTERVAL_MS);
     return () => clearInterval(spin);
   }, [waiting]);
+  const pulseColor = getWorkingPulseColor(frame, phase, {
+    isLight: Boolean(C.bg),
+    noColor: C.text === '',
+  });
   return (
     <box width={2}>
-      <text fg={C.dim}>
+      <text fg={pulseColor ?? C.dim}>
         {waiting
           ? WAITING_SPINNER_FRAME
           : SPINNER_FRAMES[frame % SPINNER_FRAMES.length]}
@@ -181,10 +195,15 @@ export function OpenTuiLoadingIndicator({
       : phraseText
         ? `${phraseText} ${suffix}`
         : suffix;
+  const phase: WorkingPhase = waiting
+    ? 'waiting'
+    : isReceivingContent
+      ? 'streaming'
+      : 'thinking';
   return (
     <box paddingLeft={2} flexDirection={isNarrow ? 'column' : 'row'}>
       <box flexDirection="row">
-        <Spinner waiting={waiting} />
+        <Spinner waiting={waiting} phase={phase} />
         <text fg={C.dim}>{lineText}</text>
       </box>
       {stackSuffix && suffix ? <text fg={C.dim}>{suffix}</text> : null}
