@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
 import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Expected;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitCloneChannel;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import org.junit.jupiter.api.Test;
@@ -98,6 +99,38 @@ class CloneAuthorizationTest {
         assertThat(connect(settings, launcher, (inventory, revoke) -> null, feed)).isNull();
         verifyNoInteractions(feed);
         assertThat(events).isEmpty();
+    }
+
+    @Test
+    void brokerAndProvisionerMustMatch() {
+        var config = new CloneAuthorizationConfiguration();
+        settings.getRuntimeBroker().setEnabled(false);
+        assertThat(config.cloneAuthorization(settings, launcher, fence, manager)).isNull();
+        settings.getRuntimeBroker().setEnabled(true);
+        settings.getRuntimeBroker().setProvisioner("ssh");
+        assertThat(config.cloneAuthorization(settings, launcher, fence, manager)).isNull();
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void reentrantCloseReleasesEachHandleOnce() {
+        int[] closes = new int[2];
+        CloneAuthorization[] holder = new CloneAuthorization[1];
+        RestartFence countedFence = (inventory, revoke) -> () -> closes[1]++;
+        AuthenticatedManager reentrantManager = (binding, update, revoke) -> {
+            update.accept(proof(1));
+            return () -> {
+                closes[0]++;
+                holder[0].close();
+            };
+        };
+        var authorization = connect(settings, launcher, countedFence, reentrantManager);
+        assertThat(authorization).isNotNull();
+        holder[0] = authorization;
+        authorization.close();
+        authorization.close();
+        assertThat(closes).containsExactly(1, 1);
+        assertThat(live(authorization)).isFalse();
     }
 
     @Test
@@ -250,13 +283,21 @@ class CloneAuthorizationTest {
             factory.registerSingleton("journal", mock(WorkspaceGitJournal.class));
             context.registerBean(ProtectedLauncher.class, () -> launcher);
             context.registerBean(RestartFence.class, () -> fence);
-            context.registerBean(AuthenticatedManager.class, () -> manager);
+            AuthenticatedManager observed = (binding, update, revoke) -> {
+                var handle = manager.subscribe(binding, update, revoke);
+                return () -> {
+                    var instance = (CloneAuthorization) factory.getSingleton("cloneAuthorization");
+                    events.add(live(instance) ? "still live" : "revoked");
+                    handle.close();
+                };
+            };
+            context.registerBean(AuthenticatedManager.class, () -> observed);
             context.register(CloneAuthorizationConfiguration.class, ManagedGitCloneConfiguration.class);
             context.refresh();
             active = context.getBean(CloneAuthorization.class);
             assertThat(active).isNotNull();
             assertThat(live(active)).isFalse();
-            assertThat(context.getBeanFactory().getBean("workspaceGitCloneChannel")).isNull();
+            assertThat(context.getBeanProvider(WorkspaceGitCloneChannel.class).getIfAvailable()).isNull();
             assertThat(events).containsExactly("acquire", "subscribe", "revoked", "unsubscribe", "release");
             renew.accept(proof(2));
             assertThat(live(active)).isFalse();

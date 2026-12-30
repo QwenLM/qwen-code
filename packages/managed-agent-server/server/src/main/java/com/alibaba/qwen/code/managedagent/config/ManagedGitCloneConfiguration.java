@@ -52,7 +52,7 @@ public class ManagedGitCloneConfiguration {
             ready = candidate != null && authorization.matches(candidate.supervisor());
             return ready ? candidate : null;
         } catch (IOException | RuntimeException | AssertionError | LinkageError unavailable) {
-            LOG.warn("Clone grant disabled by configuration or isolation validation");
+            LOG.warn("Clone grant disabled by configuration or isolation validation", unavailable);
             return null;
         } finally {
             if (!ready) {

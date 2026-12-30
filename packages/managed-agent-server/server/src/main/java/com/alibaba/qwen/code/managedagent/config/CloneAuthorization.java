@@ -70,10 +70,12 @@ final class CloneAuthorization implements CloneEgress, CloneCapacity, AutoClosea
     @Override
     public synchronized void close() {
         lease.revoke();
-        release(subscription);
+        AutoCloseable subscribed = subscription;
+        AutoCloseable owned = ownership;
         subscription = null;
-        release(ownership);
         ownership = null;
+        release(subscribed);
+        release(owned);
     }
 
     private static void release(AutoCloseable handle) {

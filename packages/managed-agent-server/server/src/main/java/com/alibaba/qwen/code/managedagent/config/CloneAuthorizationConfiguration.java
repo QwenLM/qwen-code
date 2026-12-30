@@ -4,12 +4,16 @@ import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Binding;
 import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
 import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Expected;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.lang.Nullable;
 
 import java.util.function.Consumer;
 
 public class CloneAuthorizationConfiguration {
+    private static final Logger LOG = LoggerFactory.getLogger(CloneAuthorizationConfiguration.class);
+
     record Inventory(Binding binding, Expected partition) {
     }
 
@@ -50,6 +54,7 @@ public class CloneAuthorizationConfiguration {
             var authorization = new CloneAuthorization(settings, inventory);
             return authorization.start(fence, manager) ? authorization : null;
         } catch (RuntimeException | AssertionError | LinkageError unavailable) {
+            LOG.warn("Clone authorization startup failed ({})", unavailable.getClass().getSimpleName());
             return null;
         }
     }
