@@ -432,6 +432,47 @@ for (const anchorSlot of [1, 2])
     });
   });
 
+test('cross-window rate-limited JIT keeps a rejected anchor without immediate list', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = { left: 5, resetAt: 1_005_000, resetSynthetic: false };
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  let lists = 0;
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        advance(6000);
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), {
+          status: 503,
+          remaining: 0,
+          retry: 60,
+          reset: 1005,
+        });
+      }
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        lists++;
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cycle(1),
+    (error) => error.status === 503 && error.message.includes('HTTP 503'),
+  );
+  assert.equal(lists, 0);
+  assert.ok(quota.generation >= 1);
+  const saved = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(saved.rejected, true);
+  assert.equal(saved.uncertain, true);
+});
+
 test('a cleanup rollover at fifty seconds adopts the fresh remaining budget', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);

@@ -1436,34 +1436,36 @@ export function createManager(config, dependencies = {}) {
             `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
           );
         }
-        try {
-          await cleanup(slot, { ...state, uncertain: false });
-        } catch (cleanupError) {
-          if (cleanupError?.ownershipLost) {
-            if (!rejectedSaved) await markOwnershipLostRejected(slot, state);
-            throw cleanupError;
-          }
-          if (!rejectedSaved) {
-            try {
-              if ((await ownedSlotName(slot)) === state.name)
-                await save(slot, state);
-            } catch (caught) {
-              knownRejected.set(slot, state.name);
-              log(
-                `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
-              );
+        if (!rateLimited || error.retryAt !== undefined) {
+          try {
+            await cleanup(slot, { ...state, uncertain: false });
+          } catch (cleanupError) {
+            if (cleanupError?.ownershipLost) {
+              if (!rejectedSaved) await markOwnershipLostRejected(slot, state);
+              throw cleanupError;
             }
+            if (!rejectedSaved) {
+              try {
+                if ((await ownedSlotName(slot)) === state.name)
+                  await save(slot, state);
+              } catch (caught) {
+                knownRejected.set(slot, state.name);
+                log(
+                  `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
+                );
+              }
+            }
+            if (cleanupError?.shutdownInterrupted) throw cleanupError;
+            const failure = new Error(cleanupError.message, { cause: error });
+            failure.status = cleanupError.status;
+            if (cleanupError.limitMessage) failure.limitMessage = true;
+            if (cleanupError.remaining !== undefined)
+              failure.remaining = cleanupError.remaining;
+            if (cleanupError.retryAt !== undefined)
+              failure.retryAt = cleanupError.retryAt;
+            if (cleanupError.quotaPaused) failure.quotaPaused = true;
+            throw failure;
           }
-          if (cleanupError?.shutdownInterrupted) throw cleanupError;
-          const failure = new Error(cleanupError.message, { cause: error });
-          failure.status = cleanupError.status;
-          if (cleanupError.limitMessage) failure.limitMessage = true;
-          if (cleanupError.remaining !== undefined)
-            failure.remaining = cleanupError.remaining;
-          if (cleanupError.retryAt !== undefined)
-            failure.retryAt = cleanupError.retryAt;
-          if (cleanupError.quotaPaused) failure.quotaPaused = true;
-          throw failure;
         }
       } else {
         await cleanup(slot, state);
@@ -1744,6 +1746,13 @@ export function createManager(config, dependencies = {}) {
                   );
                 }
                 if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                else if (
+                  refusal.status === 429 ||
+                  refusal.limitMessage ||
+                  refusal.remaining === 0 ||
+                  refusal.retry > 0
+                )
+                  nextDrainCheck = Date.now() + backoffDelay(1, true);
                 else if (refusal.status === 403)
                   nextDrainCheck = Date.now() + backoffDelay(1, false);
               }

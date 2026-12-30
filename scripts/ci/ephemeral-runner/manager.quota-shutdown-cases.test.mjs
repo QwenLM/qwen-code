@@ -338,6 +338,7 @@ for (const [label, props] of [
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
     const advance = (ms) => t.mock.timers.tick(ms);
     const slot = join(f.config.stateDir, 'slot-1.json');
+    let lists = 0;
     const manager = createManager(f.config, {
       ...f,
       async command(program, args, options) {
@@ -352,13 +353,15 @@ for (const [label, props] of [
           program === 'gh' &&
           args.some((arg) => arg.includes('/actions/runners?'))
         )
-          throw Object.assign(new Error('GitHub budget paused'), {
-            retryAt: 1_060_000,
-          });
+          lists++;
         return f.command(program, args, options);
       },
     });
-    await assert.rejects(manager.cycle(1), /budget paused/);
+    await assert.rejects(
+      manager.cycle(1),
+      (error) => error.status === 503 && error.message.includes('HTTP 503'),
+    );
+    assert.equal(lists, 0);
     const saved = JSON.parse(await readFile(slot, 'utf8'));
     assert.equal(saved.rejected, true);
     assert.equal(saved.uncertain, true);

@@ -23,6 +23,7 @@ import './manager.quota-review-cases.test.mjs';
 import './manager.quota-shutdown-cases.test.mjs';
 import './manager.quota-reset-cases.test.mjs';
 import './manager.quota-round2-cases.test.mjs';
+import './manager.drain-cases.test.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -2407,38 +2408,6 @@ test('a rate-limited retirement backs off instead of polling every five seconds'
   // (15-30 s), plus the fresh two-poll idle window, so it cannot come back at
   // the five-second poll cadence.
   assert.equal(deleteTimes[1] - deleteTimes[0], 20_000);
-});
-
-test('a retirement Retry-After refusal retries at its exact deadline', async (t) => {
-  const { f, clock } = await drainHarness(t);
-  f.config.drainTimeoutSeconds = 600;
-  t.mock.method(Math, 'random', () => 0);
-  const deleteTimes = [];
-  let manager;
-  const command = (program, args, options) => {
-    if (program === 'docker' && args[0] === 'start') manager.stop();
-    if (program === 'docker' && args[0] === 'wait')
-      return new Promise(() => {});
-    if (program === 'docker' && args[0] === 'top') return '';
-    if (program === 'gh' && args.includes('DELETE')) {
-      deleteTimes.push(clock.now);
-      if (deleteTimes.length === 1)
-        throw Object.assign(new Error('refused'), {
-          status: 429,
-          retry: 60,
-        });
-    }
-    return f.command(program, args, options);
-  };
-  manager = createManager(f.config, {
-    command,
-    sleep: async (ms) => {
-      clock.now += ms;
-    },
-  });
-  await manager.start();
-  assert.equal(deleteTimes.length, 2);
-  assert.equal(deleteTimes[1] - deleteTimes[0], 65_000);
 });
 
 test('a permission-only retirement uses the ordinary backoff ladder', async (t) => {
