@@ -364,6 +364,7 @@ export function InboxScheduler({
   const [notice, setNotice] = useState('');
   const saveError =
     notice === 'saveInvalid' ||
+    notice === 'saveForbidden' ||
     notice === 'saveUnavailable' ||
     notice === 'saveUnconfirmed';
   const [listError, setListError] = useState<ListError | null>(null);
@@ -945,13 +946,10 @@ export function InboxScheduler({
           if (tab !== 'settings') throw error;
           const code = errorStatus(error);
           if (code !== 409) {
-            setNotice(
-              code === 400
-                ? 'saveInvalid'
-                : code === 503
-                  ? 'saveUnavailable'
-                  : 'saveUnconfirmed',
-            );
+            if (code === 400) setNotice('saveInvalid');
+            else if (code === 403) setNotice('saveForbidden');
+            else if (code === 503) setNotice('saveUnavailable');
+            else setNotice('saveUnconfirmed');
             return;
           }
           if (window.confirm(label('confirmConflict'))) {

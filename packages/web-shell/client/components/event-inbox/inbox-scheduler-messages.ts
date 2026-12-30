@@ -431,6 +431,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'الإعدادات غير صالحة. صحّح المسودة ثم احفظها مجددًا.',
       '設定が無効です。下書きを修正して再度保存してください。',
     ],
+    saveForbidden: [
+      'Save denied. Your draft is intact. Check workspace permissions.',
+      '保存被拒绝。草稿已保留，请检查工作区权限。',
+      '儲存遭拒。草稿已保留，請檢查工作區權限。',
+      'Сохранение запрещено. Черновик не потерян. Проверьте права доступа к рабочей области.',
+      'رُفض الحفظ. مسودتك ما زالت هنا. تحقق من أذونات مساحة العمل.',
+      '保存が拒否されました。下書きは残っています。ワークスペースの権限を確認してください。',
+    ],
     saveUnavailable: [
       'Service temporarily unavailable. Your draft is intact. Select “Save settings” to retry.',
       '服务暂时不可用。草稿已保留，点击“保存设置”重试。',

@@ -15,4 +15,4 @@ The picker conflates empty and filtered lists. Pool order and maintenance routin
 
 ## Acceptance and limits
 
-Verify empty/search states, guarded navigation, reordering and disabling, 400/503/network/409 recovery and selected/paused/legacy cases. Check keyboard access and wrapping at 390 and 1360 px in dark and light themes. Conflict merging, predictive previews and per-attempt history are separate work. No open API decisions.
+Verify empty/search states, guarded navigation, reordering and disabling, 400/403/503/network/409 recovery and selected/paused/legacy cases. Check keyboard access and wrapping at 390 and 1360 px in dark and light themes. Conflict merging, predictive previews and per-attempt history are separate work. No open API decisions.
