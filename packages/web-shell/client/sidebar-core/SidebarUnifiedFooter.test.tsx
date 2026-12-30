@@ -151,6 +151,23 @@ describe('SidebarUnifiedFooter', () => {
     ).toBeNull();
   });
 
+  it('exposes disconnected status in an expanded static dock without settings', () => {
+    mount({
+      moreVisible: false,
+      disconnected: true,
+      statusLevel: 'normal',
+      expanded: { versionLabel: 'v0.14.2' },
+    });
+    const staticLabel = host!.querySelector(`.${styles.unifiedPrimaryStatic}`)!;
+    expect(staticLabel.querySelector('.sr-only')?.textContent).toBe(
+      'Disconnected',
+    );
+    expect(staticLabel.querySelector('[data-level="critical"]')).not.toBeNull();
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
   it('shows disconnected status on an expanded dock and custom rail trigger', () => {
     mount({
       moreVisible: true,

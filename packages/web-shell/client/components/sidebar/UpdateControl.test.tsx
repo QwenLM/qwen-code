@@ -506,6 +506,49 @@ describe('UpdateControl', () => {
     ).toBe(false);
   });
 
+  it.each(['installing', 'up-to-date'] as const)(
+    'hides the retry entry after a give-up settles to %s',
+    async (settledState) => {
+      client.daemonUpdateStatus.mockResolvedValue(ready);
+      let bump: () => void = () => {};
+      function Harness() {
+        const [tick, setTick] = useState(0);
+        bump = () => setTick((n) => n + 1);
+        return (
+          <I18nProvider language="en">
+            <UpdateControl
+              client={client}
+              collapsed={false}
+              currentVersion="0.24.4"
+              onError={onError}
+              onRestarted={onRestarted}
+              refreshTrigger={tick}
+            />
+          </I18nProvider>
+        );
+      }
+      const container = mountReact(<Harness />);
+      await flushReact();
+      client.daemonUpdateStatus.mockResolvedValue(restarting);
+      await act(async () =>
+        getByRole(container, 'button', { name: 'Update' }).click(),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(20 * 60_000));
+      expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+      client.daemonUpdateStatus.mockResolvedValue({
+        ...ready,
+        state: settledState,
+        canInstall: false,
+      });
+      await act(async () => bump());
+      await flushReact();
+      expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
+      expect(
+        queryByRole(container, 'button', { name: 'Restarting…' }),
+      ).toBeNull();
+    },
+  );
+
   it('keeps a retryable entry when retrying after giving up fails', async () => {
     client.daemonUpdateStatus.mockResolvedValue(ready);
     const container = render();

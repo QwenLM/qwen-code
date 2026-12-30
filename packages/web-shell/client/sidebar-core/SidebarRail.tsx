@@ -42,6 +42,12 @@ import {
   DrawerTitle,
 } from '../components/ui/drawer';
 
+const MORE_TRIGGER_SELECTOR = '[data-web-shell-rail-more-trigger]';
+const MORE_PANEL_SELECTOR =
+  '[data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]';
+const MORE_SELECTOR = `${MORE_TRIGGER_SELECTOR}, ${MORE_PANEL_SELECTOR}`;
+const OVERFLOW_PILL_SELECTOR = '[data-web-shell-rail-overflow-pill]';
+
 export interface SidebarPrimaryNavProps {
   entries: readonly SidebarNavEntry[];
   collapsed: boolean;
@@ -470,11 +476,6 @@ export function SidebarRail({
   const moreOpenRef = useRef(moreOpen);
   moreOpenRef.current = moreOpen;
   useEffect(() => {
-    const triggerSelector = '[data-web-shell-rail-more-trigger]';
-    const panelSelector =
-      '[data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]';
-    const moreSelector = `${triggerSelector}, ${panelSelector}`;
-    const overflowSelector = '[data-web-shell-rail-overflow-pill]';
     const findTarget = (event: Event, selector: string): Element | null => {
       const path =
         typeof event.composedPath === 'function'
@@ -491,9 +492,9 @@ export function SidebarRail({
         ?.parentElement ?? primaryRef.current?.parentElement;
     const handleFocusIn = (event: FocusEvent) => {
       const railRoot = currentRailRoot();
-      const trigger = findTarget(event, triggerSelector);
-      const panel = findTarget(event, panelSelector);
-      const overflow = findTarget(event, overflowSelector);
+      const trigger = findTarget(event, MORE_TRIGGER_SELECTOR);
+      const panel = findTarget(event, MORE_PANEL_SELECTOR);
+      const overflow = findTarget(event, OVERFLOW_PILL_SELECTOR);
       focusOnOverflowRef.current = Boolean(
         overflow && (!railRoot || railRoot.contains(overflow)),
       );
@@ -503,7 +504,7 @@ export function SidebarRail({
       );
     };
     const handlePointerDown = (event: PointerEvent) => {
-      if (!findTarget(event, `${moreSelector}, ${overflowSelector}`)) {
+      if (!findTarget(event, `${MORE_SELECTOR}, ${OVERFLOW_PILL_SELECTOR}`)) {
         focusInMoreRef.current = false;
         focusOnOverflowRef.current = false;
       }
@@ -548,11 +549,9 @@ export function SidebarRail({
       active === document.documentElement ||
       Boolean(active.shadowRoot && !active.shadowRoot.activeElement);
     if (!focusLost && active) {
-      const trigger = active.closest('[data-web-shell-rail-more-trigger]');
-      const panel = active.closest(
-        '[data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]',
-      );
-      const overflow = active.closest('[data-web-shell-rail-overflow-pill]');
+      const trigger = active.closest(MORE_TRIGGER_SELECTOR);
+      const panel = active.closest(MORE_PANEL_SELECTOR);
+      const overflow = active.closest(OVERFLOW_PILL_SELECTOR);
       focusOnOverflowRef.current = Boolean(
         overflow && (!railRoot || railRoot.contains(overflow)),
       );
@@ -568,9 +567,7 @@ export function SidebarRail({
     focusOnOverflowRef.current = false;
     const fallback =
       (finalMoreVisible
-        ? railRoot?.querySelector<HTMLElement>(
-            '[data-web-shell-rail-more-trigger]',
-          )
+        ? railRoot?.querySelector<HTMLElement>(MORE_TRIGGER_SELECTOR)
         : null) ??
       railRoot?.querySelector<HTMLElement>(
         '[data-web-shell-settings-shortcut]',
@@ -578,9 +575,7 @@ export function SidebarRail({
       primaryRef.current?.querySelector<HTMLElement>(
         '[data-web-shell-home-trigger]',
       ) ??
-      railRoot?.querySelector<HTMLElement>(
-        '[data-web-shell-rail-overflow-pill]',
-      );
+      railRoot?.querySelector<HTMLElement>(OVERFLOW_PILL_SELECTOR);
     fallback?.focus({ preventScroll: true });
   });
   useEffect(() => {
