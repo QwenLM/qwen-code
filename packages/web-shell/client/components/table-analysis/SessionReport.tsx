@@ -18,6 +18,7 @@ import {
 } from '../ui/dialog';
 import { chartMessages } from './messages';
 import { reportMessages } from './report-messages';
+import { ReportPublication } from './ReportPublication';
 import {
   reportLabels,
   type Block,
@@ -122,7 +123,9 @@ export default function SessionReport({
   const { signal } = controller;
   const [saved, setSaved] = useState<Draft>();
   const [draft, setDraft] = useState<ReportDocumentV1>();
-  const [busy, setBusy] = useState<'get' | 'put' | 'delete' | 'preview'>();
+  const [busy, setBusy] = useState<
+    'get' | 'put' | 'delete' | 'preview' | 'prepare' | 'publish'
+  >();
   const [error, setError] = useState<
     'failed' | 'conflict' | 'limit' | ReturnType<typeof firstOversizedCell>
   >();
@@ -419,6 +422,26 @@ export default function SessionReport({
                 title={m.preview}
                 srcDoc={html}
                 className="h-[50dvh] w-full rounded-md border"
+              />
+            )}
+            {saved.document && !dirty && (
+              <ReportPublication
+                key={saved.revision}
+                target={target}
+                revision={saved.revision}
+                blocks={draft.blocks}
+                signal={signal}
+                paused={
+                  paused ||
+                  !!error ||
+                  (!!busy && busy !== 'prepare' && busy !== 'publish')
+                }
+                busy={
+                  busy === 'prepare' || busy === 'publish' ? busy : undefined
+                }
+                setBusy={setBusy}
+                showPreview={setHtml}
+                onFailure={failure}
               />
             )}
             <fieldset
