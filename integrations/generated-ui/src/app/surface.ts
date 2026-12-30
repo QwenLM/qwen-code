@@ -191,7 +191,8 @@ export class ViewSurface {
       if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
     const refit = () => this.fit();
-    const motionEvents = [
+    const layoutEvents = [
+      'scrollend',
       'transitionend',
       'transitioncancel',
       'animationend',
@@ -207,7 +208,17 @@ export class ViewSurface {
         });
       }
     };
-    const checkTabVisibility = () => settle();
+    const checkTabVisibility = (event: Event) => {
+      // A group hidden at mount has no active tabs for settleTabs to inspect.
+      if (
+        event.type === 'animationend' &&
+        doc.body.querySelector('.gu-tabs > div:first-child:not([role=tablist])')
+      ) {
+        this.fit();
+      } else {
+        settle();
+      }
+    };
     let focusRecovery: ReturnType<typeof setTimeout> | undefined;
     const clearFocusRecovery = () => clearTimeout(focusRecovery);
     const recoverTabFocus = (event: FocusEvent) => {
@@ -231,7 +242,7 @@ export class ViewSurface {
     doc.body.addEventListener('toggle', refit, true);
     doc.body.addEventListener('focusin', clearFocusRecovery);
     doc.body.addEventListener('focusout', recoverTabFocus);
-    for (const type of motionEvents) {
+    for (const type of layoutEvents) {
       doc.addEventListener(type, checkTabVisibility);
     }
     const navigate = (event: Event) => {
@@ -279,7 +290,7 @@ export class ViewSurface {
       doc.body.removeEventListener('keydown', navigate);
       doc.body.removeEventListener('focusin', clearFocusRecovery);
       doc.body.removeEventListener('focusout', recoverTabFocus);
-      for (const type of motionEvents) {
+      for (const type of layoutEvents) {
         doc.removeEventListener(type, checkTabVisibility);
       }
     };

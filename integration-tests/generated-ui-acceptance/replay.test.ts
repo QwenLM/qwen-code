@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { build } from 'esbuild';
 import { chromium, errors } from 'playwright';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import {
   runActivityForm,
   runBillSplitter,
@@ -544,50 +544,139 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     600_000,
   );
 
-  it('releases touch focus when the tab bar is skipped at a narrow width', async () => {
+  async function openDiagram(
+    css: string,
+    width = 760,
+    labels = ['Paths', 'Timeouts'],
+  ) {
+    const html =
+      '<div class="gu-tabs"><div id="bar">' +
+      labels.map((label) => `<button>${label}</button>`).join('') +
+      '</div>' +
+      labels
+        .map(
+          (label) => `<section id="${label.toLowerCase()}">${label}</section>`,
+        )
+        .join('') +
+      '</div>';
     const { outputFiles } = await build({
       stdin: {
         resolveDir: path.resolve(import.meta.dirname, '../..'),
         contents: `import { ViewSurface } from './integrations/generated-ui/src/app/surface.ts';
           const surface = new ViewSurface(document.querySelector('iframe'), () => {}, () => {});
-          void surface.mount(
-            '<div class="gu-tabs"><div id="bar"><button>Paths</button><button>Timeouts</button></div>' +
-            '<section id="paths">Paths</section><section id="timeouts">Timeouts</section></div>',
-            '@media (max-width: 420px) { #bar { content-visibility: hidden } }',
-          );`,
+          void surface.mount(${JSON.stringify(html)}, ${JSON.stringify(css)});`,
       },
       bundle: true,
       platform: 'browser',
       write: false,
     });
     const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage({ hasTouch: true });
-      await page.setContent(
-        '<iframe style="width:760px;height:100px;border:0;display:block"></iframe>',
-      );
-      await page.addScriptTag({ content: outputFiles[0].text });
-      const view = page.frameLocator('iframe');
-      const timeouts = view.getByRole('tab', { name: 'Timeouts' });
-      await timeouts.tap();
+    onTestFinished(() => browser.close());
+    const page = await browser.newPage({ hasTouch: true });
+    await page.setContent(
+      `<iframe style="width:${width}px;height:100px;border:0;display:block"></iframe>`,
+    );
+    await page.addScriptTag({ content: outputFiles[0].text });
+    const view = page.frameLocator('iframe');
+    await view.locator('#bar').waitFor({ state: 'attached' });
+    return { page, view };
+  }
+
+  it('keeps clipped topics accessible without keyboard scrolling', async () => {
+    const { page, view } = await openDiagram(
+      '#bar {overflow:hidden;flex-wrap:nowrap} #bar button {flex:none;width:120px}',
+      308,
+      ['Paths', 'Retries', 'Workers', 'Limits', 'Delivery'],
+    );
+    const bar = view.locator('#bar');
+    expect(await bar.evaluate((el) => getComputedStyle(el).overflowX)).toBe(
+      'auto',
+    );
+    const box = (await bar.boundingBox())!;
+    const input = await page.context().newCDPSession(page);
+    await input.send('Input.synthesizeScrollGesture', {
+      x: Math.round(box.x + box.width - 15),
+      y: Math.round(box.y + box.height / 2),
+      xDistance: -600,
+      yDistance: 0,
+      gestureSourceType: 'touch',
+    });
+    await expect
+      .poll(() => bar.evaluate((el) => el.scrollLeft))
+      .toBeGreaterThan(300);
+    await view.getByRole('tab', { name: 'Delivery' }).tap();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Delivery',
+    ]);
+  }, 30_000);
+
+  it('keeps tabs clickable after scrolling a tall frame', async () => {
+    const { view } = await openDiagram(
+      'html{overflow-x:hidden} body::before{content:"";display:block;height:5000px}',
+    );
+    const tab = view.getByRole('tab', { name: 'Timeouts' });
+    await tab.scrollIntoViewIfNeeded();
+    expect(
+      await tab.evaluate((el) => el.ownerDocument.defaultView!.scrollY),
+    ).toBeGreaterThan(0);
+    await tab.click();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+  }, 30_000);
+
+  it.each([
+    '#bar{position:relative} #bar::after{content:"";position:absolute;inset:0}',
+    'body::before{content:"";display:block;height:5000px} #bar{position:relative} #bar::after{content:"";position:absolute;inset:0}',
+    '#bar{clip-path:inset(50% 0)}',
+    '#bar{width:145px;overflow:clip;flex-wrap:nowrap;transform:scale(.5)} #bar button{flex:none;width:160px}',
+  ])(
+    'expands topics when the browser cannot hit the tabs with %s',
+    async (css) => {
+      const { view } = await openDiagram(css);
+      await view.locator('#bar').scrollIntoViewIfNeeded();
       await expect
-        .poll(() => timeouts.evaluate((tab) => tab.matches(':focus')))
-        .toBe(true);
-      await view.locator('section#timeouts:visible').waitFor();
-      await page.locator('iframe').evaluate((frame) => {
-        (frame as HTMLIFrameElement).style.width = '380px';
-      });
-      await expect
-        .poll(() =>
-          view
-            .locator('section:visible')
-            .evaluateAll((panels) => panels.map((panel) => panel.id)),
-        )
-        .toEqual(['paths', 'timeouts']);
-      expect(await view.getByRole('tab').count()).toBe(0);
-    } finally {
-      await browser.close();
-    }
+        .poll(() => view.locator('section:visible').allTextContents())
+        .toEqual(['Paths', 'Timeouts']);
+    },
+    30_000,
+  );
+
+  it('enables diagram tabs after an entrance animation', async () => {
+    const { view } = await openDiagram(
+      '@keyframes fade{from{opacity:0}} .gu-tabs{animation:fade 180ms 60ms both}',
+    );
+    await expect
+      .poll(() => view.getByRole('tab').count(), { timeout: 2000 })
+      .toBe(2);
+    await view.getByRole('tab', { name: 'Timeouts' }).tap();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+  }, 30_000);
+
+  it('releases touch focus when the tab bar is skipped at a narrow width', async () => {
+    const { page, view } = await openDiagram(
+      '@media (max-width: 420px) { #bar { content-visibility: hidden } }',
+    );
+    const timeouts = view.getByRole('tab', { name: 'Timeouts' });
+    await timeouts.tap();
+    await expect
+      .poll(() => timeouts.evaluate((tab) => tab.matches(':focus')))
+      .toBe(true);
+    await view.locator('section#timeouts:visible').waitFor();
+    await page.locator('iframe').evaluate((frame) => {
+      (frame as HTMLIFrameElement).style.width = '380px';
+    });
+    await expect
+      .poll(() =>
+        view
+          .locator('section:visible')
+          .evaluateAll((panels) => panels.map((panel) => panel.id)),
+      )
+      .toEqual(['paths', 'timeouts']);
+    expect(await view.getByRole('tab').count()).toBe(0);
+    expect(await view.locator('#bar button:focus').count()).toBe(0);
   }, 30_000);
 
   it.each(['resize', 'redraw'])(
