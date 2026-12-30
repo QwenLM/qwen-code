@@ -47,6 +47,39 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """;
 
+    private static boolean personalFiles(JdbcExternalWorkspaceOwnership.Owner owner, RuntimeBindingRecord binding) {
+        var scope = binding.getRequest().getScope();
+        return !owner.fenced() && !owner.registration().ephemeral() && owner.registration().ownerSelfRecovery()
+                && "local-user".equals(owner.registration().privateOwnerActorId()) && "session".equals(scope.getIsolationClass())
+                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest());
+    }
+
+    static boolean drainingWaiter(Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
+            RuntimeBindingRecord binding) throws SQLException {
+        return !owner.empty() && !binding.getBindingId().equals(owner.bindingId()) && binding.isDrainRequested()
+                && binding.getState() == RuntimeBindingRecord.State.DRAINING && personalFiles(owner, binding)
+                && releasedWaiter(connection, binding);
+    }
+
+    // A waiter never acquired the mount. A tool row would require the original holder's ACK path.
+    private static boolean releasedWaiter(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                SELECT COUNT(*) FROM ma_runtime_session r WHERE r.binding_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM ma_tool_execution e WHERE e.binding_id = r.binding_id)
+                HAVING COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN r.runtime_generation = ? AND r.tenant_id = ?
+                  AND r.harness_session_id = ? AND r.session_state = 'RELEASED' AND r.execution_storage_id IS NULL
+                  AND r.is_rewind_pending = 0 THEN 1 ELSE 0 END)
+                """)) {
+            JdbcRepositorySupport.setIdentity(statement, 1, binding.getBindingId());
+            statement.setLong(2, binding.getGeneration());
+            JdbcRepositorySupport.setIdentity(statement, 3, binding.getRequest().getScope().getTenantId());
+            JdbcRepositorySupport.setIdentity(statement, 4, binding.getRequest().getIsolationKey());
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
         if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED
@@ -57,16 +90,18 @@ final class IdleBindingCheck {
             return false;
         }
         if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
-            if (connection.getAutoCommit() || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest())) {
+            if (connection.getAutoCommit()) {
                 return false;
             }
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            if (owner.fenced() || owner.registration().ephemeral() || !owner.registration().ownerSelfRecovery()
-                    || !"local-user".equals(owner.registration().privateOwnerActorId())
-                    || !binding.getBindingId().equals(owner.bindingId()) || !JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, binding)) {
+            if (!personalFiles(owner, binding)) {
                 return false;
             }
-            JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
+            if (binding.getBindingId().equals(owner.bindingId())) {
+                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
+            } else if (!releasedWaiter(connection, binding)) {
+                return false;
+            }
         } else if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())) {
             return false;
         }

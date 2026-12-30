@@ -706,6 +706,9 @@ public final class JdbcExternalWorkspaceOwnership {
     }
 
     public static void requireDrainMembers(Connection connection, Owner owner, RuntimeBindingRecord binding) throws SQLException {
+        if (IdleBindingCheck.drainingWaiter(connection, owner, binding)) {
+            return;
+        }
         boolean shared = HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
         // A shared holder row carries no Session id, so hasHolder's shared-key
         // proof is the whole holder check; only a sole owner has a holder Session

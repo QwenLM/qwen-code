@@ -974,11 +974,41 @@ class ExternalWorkspaceOwnershipTest {
         assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 
-    @Test
-    void cancelledWaiterReleasesOnlyItsOwnNonmemberSession() throws Exception {
-        ownership.claim(context, session, binding, bindings);
-        ownership.release(context, session, binding, bindings);
+    @org.junit.jupiter.api.Tag("personal-files")
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shutdownRetiresOnlyTheReleasedWaiterWithCommittedProof(boolean otherHolder) throws Exception {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user'");
+        if (otherHolder) {
+            ownership.claim(context, session, binding, bindings);
+            ownership.release(context, session, binding, bindings);
+            prepareWaiter();
+            jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'waiter'");
+        }
         var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        session = bindings.completeSessionRelease(sessions, session);
+        binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
+        var intent = binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE binding_id = ?", owner.get("physical_id"), binding.getBindingId());
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE binding_id = ?", binding.getBindingId());
+        binding = bindings.beginIdleDrain(binding, intent);
+        assertThat(binding).isNotNull();
+        assertThat(ownership.canStopExternalDrained(binding, bindings)).isTrue();
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, session, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        assertThatThrownBy(() -> ownership.releaseStopped(context, session, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        var receipt = new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now());
+        binding = bindings.compareAndSet(binding, binding.withDrainReceipt(receipt));
+        ownership.releaseStopped(context, session, binding, bindings);
+        binding = bindings.compareAndSet(binding, binding.withState(RuntimeBindingRecord.State.RELEASED, binding.getLease(), Instant.now()));
+        assertThat(bindings.findById(binding.getBindingId()).getDrainReceipt()).isEqualTo(receipt);
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
+
+    private void prepareWaiter() throws Exception {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
@@ -986,6 +1016,14 @@ class ExternalWorkspaceOwnershipTest {
                 WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
                 WorkspaceExecutionProfile.POLICY_REF, "hosted-workspace-external-files/1");
         prepareBinding("session", "waiter", "waiting-turn");
+    }
+
+    @Test
+    void cancelledWaiterReleasesOnlyItsOwnNonmemberSession() throws Exception {
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        prepareWaiter();
         assertThatThrownBy(() -> ownership.claim(context, session, binding, bindings))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
         session = bindings.beginSessionRelease(sessions, executions, session);

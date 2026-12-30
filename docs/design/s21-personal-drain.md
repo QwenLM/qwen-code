@@ -14,4 +14,10 @@ The parent checks the authenticated `/internal/managed-ops/v1/status` response o
 
 ## Acceptance
 
-Compare direct close with restart after read_file. Require a committed receipt, released binding and successful close after restart. Reject mismatched, active and non-holder candidates. Check the original waiter regression independently.
+Compare direct close with restart after read_file. Require a committed receipt, released binding and successful close after restart. Reject mismatched and active candidates. Check the original waiter regression independently.
+
+## S2.2: cancelled waiters
+
+A released Runtime Session may leave a reusable READY binding while the Worker lives. Normal shutdown closes the runtime, so a surviving RUNNING lease is not reuse. A files-only waiter may drain before or after the holder if it has at least one Runtime Session, all belong to this generation and session and are released without membership or rewind, and there are no tool rows. Recheck before stopping and retiring alongside another holder. Never grant ACK rights or change that holder. Require the original attested stop and committed receipt; neither 404 nor GONE suffices.
+
+Read in A, restart without closing A, close A, finish B, cancel C while waiting, then restart again. Expect A closed, B/C ready, all three bindings released with receipts, no RUNNING leases, members or holder. Test both retirement orders and refusal without proof.
