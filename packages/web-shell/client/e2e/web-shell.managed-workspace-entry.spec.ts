@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -45,6 +45,8 @@ async function installManagedBoot(
 async function openManagedHome(
   page: Page,
   workspaceCreation: boolean,
+  workspaces: { workspaceId: string; displayName: string }[] = [],
+  language = 'en',
   localOps = false,
 ) {
   await installManagedBoot(page, false, localOps);
@@ -53,9 +55,14 @@ async function openManagedHome(
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
-          data: [],
+          data: workspaces,
           hasMore: false,
-          capabilities: { workspaceBinding: true, workspaceCreation },
+          capabilities: {
+            workspaceBinding: true,
+            workspaceCreation,
+            workspaceArtifactLibrary: true,
+            githubPrCiPreview: 1,
+          },
         },
       });
     if (path.endsWith('/user-messages/query'))
@@ -64,8 +71,77 @@ async function openManagedHome(
       json: { data: [], hasMore: false, supported: false },
     });
   });
-  await page.goto('/?managed=1');
+  await page.goto(`/?managed=1&lang=${language}`);
 }
+
+const mixedWorkspaces = [
+  { workspaceId: 'alpha', displayName: 'alpha' },
+  { workspaceId: 'beta', displayName: 'beta' },
+  { workspaceId: 'pw_1234567890abcdef', displayName: 'project' },
+];
+
+async function expectNameFits(row: Locator, name: string) {
+  const label = row.getByText(name, { exact: true });
+  await expect(label).toBeVisible();
+  const overflow = await label.evaluate(
+    (el) => el.scrollWidth - el.clientWidth,
+  );
+  expect(overflow, name).toBeLessThanOrEqual(0);
+}
+
+test.describe('mixed workspace names on touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 820 } });
+
+  test('keeps names readable beside both badges and workspace actions @smoke', async ({
+    page,
+  }) => {
+    await openManagedHome(page, true, mixedWorkspaces);
+    await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    for (const name of ['alpha', 'beta']) {
+      const row = page.locator(`aside [data-managed-workspace="${name}"]`);
+      await expect(row.getByText('Managed', { exact: true })).toBeVisible();
+      await expect(row.getByText('This machine')).toBeVisible();
+      const actions = row.locator('[data-workspace-actions] button');
+      await expect(actions).toHaveCount(4);
+      await expectNameFits(row, name);
+    }
+  });
+});
+
+test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true, mixedWorkspaces, 'ru');
+  const row = page.locator('aside [data-managed-workspace="alpha"]');
+  const badge = row.getByTestId('managed-workspace-execution-badge');
+  const actions = row.locator('[data-workspace-actions]');
+  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(badge).toBeVisible();
+  const height = await row.evaluate((el) => el.clientHeight);
+  await row.getByText('alpha', { exact: true }).hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expectNameFits(badge, 'Этот компьютер');
+  const label = await badge.boundingBox();
+  expect(label!.x + label!.width).toBeLessThanOrEqual(
+    (await actions.boundingBox())!.x,
+  );
+  expect(await row.evaluate((el) => el.clientHeight)).toBe(height);
+});
+
+test('keeps mixed workspace names readable in the Russian filter @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true, mixedWorkspaces, 'ru');
+  await page.getByRole('button', { name: 'Рабочие области' }).hover();
+  await page.getByRole('button', { name: 'Параметры отображения' }).click();
+  await page.getByRole('menuitem', { name: /^Рабочая область/ }).hover();
+  for (const name of ['alpha', 'beta']) {
+    const row = page.getByRole('menuitemradio', {
+      name: `${name} · Управляемый · Этот компьютер`,
+    });
+    await expectNameFits(row, name);
+  }
+});
 
 async function openManagedSession(page: Page) {
   await installManagedBoot(page, true);
@@ -130,7 +206,7 @@ for (const managedOnly of [false, true]) {
       await page.setViewportSize({ width: 390, height: 844 });
       await openManagedSession(page);
       await page.locator('button[aria-controls][aria-label="Expand"]').click();
-    } else await openManagedHome(page, true, true);
+    } else await openManagedHome(page, true, [], 'en', true);
     let fail = false;
     await page.route('**/managed/local/ops/status', (route) =>
       fail
