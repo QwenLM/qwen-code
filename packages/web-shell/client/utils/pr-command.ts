@@ -142,6 +142,7 @@ export function canonicalPrUrl(
  * fallback keeps such a URL's query, fragment and whitespace.
  */
 export function canonicalSessionPrUrl(url: string): string {
+  if (typeof url !== 'string') return '';
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`
@@ -161,6 +162,7 @@ export function canonicalSessionPrUrl(url: string): string {
  * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
  */
 export function canonicalDependencyBindingUrl(url: string): string | undefined {
+  if (typeof url !== 'string') return undefined;
   let parsed: URL;
   try {
     parsed = new URL(url);

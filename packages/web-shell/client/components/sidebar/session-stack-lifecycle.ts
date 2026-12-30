@@ -201,7 +201,12 @@ interface UpstreamEdge {
 }
 
 function isStackSession(value: unknown): value is StackSession {
-  return Boolean(value && typeof value === 'object');
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { sessionId?: unknown }).sessionId === 'string',
+  );
 }
 
 function sessionPrs(session: StackSession): readonly StackPrInfo[] {

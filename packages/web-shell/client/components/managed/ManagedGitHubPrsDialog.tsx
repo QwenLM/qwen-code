@@ -60,12 +60,17 @@ export function ManagedGitHubPrsDialog({
     for (const session of sessions) {
       if (
         session.workspace?.workspaceId !== workspaceId ||
-        !session.prs?.length
+        !Array.isArray(session.prs) ||
+        !session.prs.length
       )
         continue;
       for (const pr of session.prs) {
-        if (!pr.url) continue;
-        appendUniqueSession(map, canonicalSessionPrBindingUrl(pr.url), {
+        if (!pr || typeof pr !== 'object' || typeof pr.url !== 'string') {
+          continue;
+        }
+        const key = canonicalSessionPrBindingUrl(pr.url);
+        if (!key) continue;
+        appendUniqueSession(map, key, {
           sessionId: session.sessionId,
           label: session.title || session.sessionId,
         });
