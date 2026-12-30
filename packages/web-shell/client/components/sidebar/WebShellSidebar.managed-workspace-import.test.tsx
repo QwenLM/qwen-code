@@ -278,15 +278,7 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(toggle?.getAttribute('aria-expanded')).toBe(String(!collapsed));
   });
 
-  it('expands the list when a managed group is picked while collapsed', async () => {
-    connection.capabilities = {
-      ...capabilities,
-      workspaces: [
-        ...capabilities.workspaces,
-        { id: 'second', cwd: '/tmp/second', primary: false, trusted: true },
-      ],
-    };
-    workspace.capabilities = connection.capabilities;
+  it('offers the filter with one local project and expands a managed selection', async () => {
     window.localStorage.setItem(
       'qwen.web-shell.sidebar.workspace-expanded:projects',
       'false',
@@ -306,6 +298,7 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     const display = container.querySelector<HTMLElement>(
       'button[aria-label="Display options"]',
     )!;
+    expect(display).not.toBeNull();
     await act(async () => click(display));
     const workspaceTrigger = Array.from(
       document.querySelectorAll<HTMLElement>('[role="menuitem"]'),

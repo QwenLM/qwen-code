@@ -16,6 +16,7 @@ import {
   SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { cn } from '../../lib/utils';
 import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
@@ -517,17 +518,25 @@ function ManagedWorkspaceGroup({
                       <FolderIcon size={14} strokeWidth={1.4} />
                     )}
                   </span>
-                  <span className={sectionStyles.headerContent}>
+                  <span
+                    className={cn(
+                      sectionStyles.headerContent,
+                      mixed && 'flex-wrap',
+                    )}
+                  >
                     <span className={sectionStyles.name} title={labelTitle}>
                       {label}
                     </span>
                     {mixed && (
-                      <span className={sectionStyles.badge}>
+                      <span
+                        className={`${sectionStyles.badge} max-w-full truncate`}
+                      >
                         {t('managed.managedMode')}
                       </span>
                     )}
                     {showExecutionBadge && (
                       <PersonalWorkerWorkspaceBadge
+                        className={mixed ? 'max-w-full' : undefined}
                         workspaceLabel={label}
                         meta={workerMeta}
                         cwdRelative={cwdRelative}

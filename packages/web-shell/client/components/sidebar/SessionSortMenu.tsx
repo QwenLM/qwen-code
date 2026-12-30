@@ -274,11 +274,11 @@ export function SessionSortMenu({
             ? 'local'
             : undefined,
       content: (
-        <>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           {/* A managed row keeps its richer description on the row, so the
               label must not shadow it with the bare name. */}
           <span
-            className="min-w-0 flex-1 truncate"
+            className="min-w-0 flex-auto truncate"
             title={local ? name : undefined}
           >
             {name}
@@ -289,11 +289,14 @@ export function SessionSortMenu({
             </span>
           )}
           {!local && row.executionLabel && (
-            <WorkspaceExecutionPill remote={Boolean(row.remoteWorker)}>
+            <WorkspaceExecutionPill
+              className="max-w-full"
+              remote={Boolean(row.remoteWorker)}
+            >
               {row.executionLabel}
             </WorkspaceExecutionPill>
           )}
-        </>
+        </span>
       ),
     };
   });
@@ -456,9 +459,7 @@ export function SessionSortMenu({
                   aria-label={option.ariaLabel}
                   data-workspace-execution={option.execution}
                 >
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                    {option.content}
-                  </span>
+                  {option.content}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

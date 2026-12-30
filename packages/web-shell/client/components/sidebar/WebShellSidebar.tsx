@@ -2882,12 +2882,12 @@ export function WebShellSidebar({
   // Only the rendered list is reordered: the derived cwd lists above feed
   // order-sensitive catalog query keys, so reordering them would re-subscribe
   // every secondary workspace's session catalog.
-  const showManagedHost =
-    Boolean(managedWorkspaces) && !channelView && !liveView;
+  const showManagedHost = Boolean(managedWorkspaces) && !sectionView;
+  const managedOptions = managedSidebarSnapshot?.workspaces;
   const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
   const workspaceView = mixedWorkspaceView(
     projectWorkspaces,
-    dualSource ? (managedSidebarSnapshot?.workspaces ?? []) : undefined,
+    dualSource ? (managedOptions ?? []) : undefined,
     workspaceOrder,
     workspaceFilter,
   );
@@ -8791,7 +8791,7 @@ export function WebShellSidebar({
     activityDateGroupingSupported ||
     sessionSortSupported ||
     standaloneSessionsVisible ||
-    sidebarWorkspaces.length > 1 ||
+    sidebarWorkspaces.length + (managedOptions?.length ?? 0) > 1 ||
     workspaceFilter !== 'all';
   const sessionActionControlsVisible =
     !hideSessionActionControls &&
@@ -10459,7 +10459,7 @@ export function WebShellSidebar({
                         onGroupChange={changeSessionGroupBy}
                         groupEnabled={activityDateGroupingSupported}
                         workspaces={sidebarWorkspaces}
-                        managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                        managedWorkspaces={managedOptions}
                         managedSourcePresent={dualSource}
                         workspaceOrder={workspaceOrder}
                         sortEnabled={sessionSortSupported}
@@ -10789,7 +10789,7 @@ export function WebShellSidebar({
                           onGroupChange={changeSessionGroupBy}
                           groupEnabled={activityDateGroupingSupported}
                           workspaces={sidebarWorkspaces}
-                          managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                          managedWorkspaces={managedOptions}
                           managedSourcePresent={dualSource}
                           workspaceOrder={workspaceOrder}
                           sortEnabled={sessionSortSupported}
