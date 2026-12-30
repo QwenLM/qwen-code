@@ -187,9 +187,36 @@ export interface CompiledCatalogSourceBaseline {
   readonly mutationEpoch: number;
   readonly watchedStamps: ReadonlyArray<readonly [string, string]>;
   readonly versionsDir: string;
+  readonly ignoredPrimaryDirs?: readonly string[];
+  readonly ignoredVersionedSlots?: readonly string[];
 }
 
 export type ExtensionSourceBaseline = string | CompiledCatalogSourceBaseline;
+
+const EXT_DIR_TOKEN_RE = /^ext:(.+):[^:]+:[^:]+$/;
+const VER_DIR_TOKEN_RE = /^ver:(.+):[^:]+:[^:]+$/;
+
+function isIgnoredCatalogDirEntry(
+  part: string,
+  baseline: CompiledCatalogSourceBaseline,
+): boolean {
+  if (
+    part === 'dir:-' ||
+    part === 'manifest:-' ||
+    part === 'manifest:untrusted'
+  ) {
+    return true;
+  }
+  const extMatch = EXT_DIR_TOKEN_RE.exec(part);
+  if (extMatch) {
+    return Boolean(baseline.ignoredPrimaryDirs?.includes(extMatch[1]!));
+  }
+  const verMatch = VER_DIR_TOKEN_RE.exec(part);
+  if (verMatch) {
+    return Boolean(baseline.ignoredVersionedSlots?.includes(verMatch[1]!));
+  }
+  return false;
+}
 
 export function isExtensionSourcesUnchanged(
   baseline: ExtensionSourceBaseline | undefined,
@@ -210,7 +237,8 @@ export function isExtensionSourcesUnchanged(
     sep === -1
       ? currentSourceFingerprint
       : currentSourceFingerprint.slice(0, sep);
-  if (dir !== 'dir:-' && dir !== 'manifest:-' && dir !== 'manifest:untrusted') {
+  const parts = dir.split('|');
+  if (!parts.every((part) => isIgnoredCatalogDirEntry(part, baseline))) {
     return false;
   }
   if (dir === 'dir:-') {
@@ -240,6 +268,8 @@ export interface ExtensionManagerCacheSnapshot {
   readonly workspaceManifest: WorkspaceExtensionsManifest | null;
   readonly compiledCatalog?: {
     readonly rev: string;
+    readonly ignoredPrimaryDirs?: readonly string[];
+    readonly ignoredVersionedSlots?: readonly string[];
   };
 }
 
@@ -1249,6 +1279,20 @@ export function hydrateExtensionManagerFromCacheSnapshot(
           versionsDir:
             target.versionsDir ??
             path.join(path.dirname(target.configDir), 'extension-versions'),
+          ...(snapshot.compiledCatalog.ignoredPrimaryDirs
+            ? {
+                ignoredPrimaryDirs: [
+                  ...snapshot.compiledCatalog.ignoredPrimaryDirs,
+                ],
+              }
+            : {}),
+          ...(snapshot.compiledCatalog.ignoredVersionedSlots
+            ? {
+                ignoredVersionedSlots: [
+                  ...snapshot.compiledCatalog.ignoredVersionedSlots,
+                ],
+              }
+            : {}),
         }
       : snapshot.lastSourceFingerprint,
   });

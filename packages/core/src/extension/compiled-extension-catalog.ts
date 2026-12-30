@@ -26,11 +26,13 @@ import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import { isPathWithin } from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames as ctxFiles } from './context-files.js';
 import { filterExtensionMcpServers as filterMcp } from './extension-manager-helpers.js';
+import { canonicalizeWorkspacePath } from './extension-store.js';
 import type { Extension, ExtensionConfig } from './extensionManager.js';
 import {
   resolveExtensionConfigLocale as resolveLoc,
   type RawExtensionConfig,
 } from './i18n.js';
+import { Override } from './override.js';
 import { parseSkillStates } from './skill-states.js';
 import {
   EXTENSIONS_CONFIG_FILENAME as MFT_FILE,
@@ -495,19 +497,219 @@ function validMft(p: Rec): void {
   if (s !== undefined && !isRecArr(s)) fail(E.schema, 'settings');
   if (!opt(cf) && !isStrArr(cf)) fail(E.schema, 'ctx');
 }
-function watchStore(file: string, key?: string): string | undefined {
+const FOLD_WS_CASE =
+  process.platform === 'win32' || process.platform === 'darwin';
+const normWsCmp = (p: string): string => (FOLD_WS_CASE ? p.toLowerCase() : p);
+function normRulePath(p: string): string {
+  let n = p.replace(/\\/g, '/');
+  if (!n.startsWith('/')) n = `/${n}`;
+  if (!n.endsWith('/')) n = `${n}/`;
+  return n;
+}
+function ruleMatchesWorkspace(
+  rule: string,
+  candidates: readonly string[],
+): boolean {
+  const ov = Override.fromFileRule(rule);
+  if (candidates.some((c) => ov.matchesPath(c))) return true;
+  if (!FOLD_WS_CASE) return false;
+  const lowerOv = Override.fromFileRule(rule.toLowerCase());
+  return candidates.some((c) => lowerOv.matchesPath(c.toLowerCase()));
+}
+function matchesWorkspaceKey(
+  key: string,
+  wsDir: string,
+  canonicalWs: string,
+): boolean {
+  const resolvedKey = normWsCmp(path.resolve(key));
+  const canonicalKey = normWsCmp(canonicalizeWorkspacePath(key));
+  const targetResolved = normWsCmp(wsDir);
+  const targetCanonical = normWsCmp(canonicalWs);
+  return (
+    resolvedKey === targetResolved ||
+    resolvedKey === targetCanonical ||
+    canonicalKey === targetResolved ||
+    canonicalKey === targetCanonical
+  );
+}
+function enablementEntryConflicts(
+  name: string,
+  config: unknown,
+  candidates: readonly string[],
+  pinnedNames: ReadonlySet<string>,
+): boolean {
+  if (!isRec(config) || !isStrArr(config['overrides'])) return true;
+  if (pinnedNames.has(name.toLowerCase())) return true;
+  let enabled = true;
+  for (const rule of config['overrides']) {
+    if (ruleMatchesWorkspace(rule, candidates)) {
+      enabled = !Override.fromFileRule(rule).isDisable;
+    }
+  }
+  return enabled;
+}
+function policyConflictsWithWorkspace(
+  policy: unknown,
+  wsDir: string,
+  canonicalWs: string,
+  candidates: readonly string[],
+  pinnedNames: ReadonlySet<string>,
+  versioned: boolean,
+): boolean {
+  if (!isRec(policy)) return true;
+  const name = policy['name'];
+  const def = policy['defaultActivation'];
+  const wsOverrides = policy['workspaceOverrides'];
+  if (
+    typeof name !== 'string' ||
+    !name ||
+    (def !== 'enabled' && def !== 'disabled') ||
+    !isRec(wsOverrides)
+  ) {
+    return true;
+  }
+  if (
+    versioned &&
+    (typeof policy['versionSlot'] !== 'string' || !policy['versionSlot'])
+  ) {
+    return true;
+  }
+  for (const activation of Object.values(wsOverrides)) {
+    if (
+      activation !== 'enabled' &&
+      activation !== 'disabled' &&
+      activation !== 'inherit'
+    ) {
+      return true;
+    }
+  }
+  const skillOverrides = policy['skillWorkspaceOverrides'];
+  if (skillOverrides !== undefined && !isRec(skillOverrides)) return true;
+  const legacyRules = policy['legacyPathRules'];
+  if (legacyRules !== undefined && !isStrArr(legacyRules)) return true;
+  if (def === 'enabled') return true;
+  if (!versioned && pinnedNames.has(name.toLowerCase())) return true;
+  if (
+    Object.keys(wsOverrides).some((k) =>
+      matchesWorkspaceKey(k, wsDir, canonicalWs),
+    )
+  ) {
+    return true;
+  }
+  if (
+    skillOverrides &&
+    Object.keys(skillOverrides).some((k) =>
+      matchesWorkspaceKey(k, wsDir, canonicalWs),
+    )
+  ) {
+    return true;
+  }
+  if (legacyRules?.some((rule) => ruleMatchesWorkspace(rule, candidates))) {
+    return true;
+  }
+  return false;
+}
+function watchEnablement(
+  file: string,
+  candidates: readonly string[],
+  pinnedNames: ReadonlySet<string>,
+): string | undefined {
   try {
-    const { text, stamp } = readFd(file, 65536, false);
+    const { text, stamp } = readFd(file, MIB, false);
     const raw = parseObj(text, 'store');
-    const empty = (v: unknown) => isRec(v) && !Object.keys(v).length;
-    const extras =
-      key !== 'extensions' ||
-      (['versionedExtensions', 'legacyProjectionRemainder'] as const).every(
-        (k) => raw[k] === undefined || empty(raw[k]),
-      );
-    return empty(key ? raw[key] : raw) && extras ? `f:${stamp}` : undefined;
+    for (const [name, config] of Object.entries(raw)) {
+      if (enablementEntryConflicts(name, config, candidates, pinnedNames)) {
+        return undefined;
+      }
+    }
+    return `f:${stamp}`;
   } catch (e) {
     return isMiss((e as { cause?: unknown })?.cause) ? 'missing' : undefined;
+  }
+}
+function watchStateStore(
+  file: string,
+  wsDir: string,
+  canonicalWs: string,
+  candidates: readonly string[],
+  pinnedNames: ReadonlySet<string>,
+):
+  | {
+      stamp: string;
+      ignoredPrimaryDirs: string[];
+      ignoredVersionedSlots: string[];
+    }
+  | undefined {
+  const ignoredPrimaryDirs: string[] = [];
+  const ignoredVersionedSlots: string[] = [];
+  try {
+    const { text, stamp } = readFd(file, MIB, false);
+    const raw = parseObj(text, 'store');
+    if (raw['version'] !== undefined && raw['version'] !== 2) return undefined;
+    const exts = raw['extensions'];
+    if (!isRec(exts)) return undefined;
+    for (const policy of Object.values(exts)) {
+      if (
+        policyConflictsWithWorkspace(
+          policy,
+          wsDir,
+          canonicalWs,
+          candidates,
+          pinnedNames,
+          false,
+        )
+      ) {
+        return undefined;
+      }
+      const p = policy as Rec;
+      const artDir = p['artifactDirectory'];
+      if (artDir !== undefined && (typeof artDir !== 'string' || !artDir)) {
+        return undefined;
+      }
+      ignoredPrimaryDirs.push(
+        typeof artDir === 'string' ? artDir : (p['name'] as string),
+      );
+    }
+    const verExts = raw['versionedExtensions'];
+    if (verExts !== undefined) {
+      if (!isRec(verExts)) return undefined;
+      for (const policy of Object.values(verExts)) {
+        if (
+          policyConflictsWithWorkspace(
+            policy,
+            wsDir,
+            canonicalWs,
+            candidates,
+            pinnedNames,
+            true,
+          )
+        ) {
+          return undefined;
+        }
+        const p = policy as Rec;
+        ignoredVersionedSlots.push(
+          `${p['name'] as string}/${p['versionSlot'] as string}`,
+        );
+      }
+    }
+    const remainder = raw['legacyProjectionRemainder'];
+    if (remainder !== undefined) {
+      if (!isRec(remainder)) return undefined;
+      for (const [name, config] of Object.entries(remainder)) {
+        if (enablementEntryConflicts(name, config, candidates, pinnedNames)) {
+          return undefined;
+        }
+      }
+    }
+    return {
+      stamp: `f:${stamp}`,
+      ignoredPrimaryDirs,
+      ignoredVersionedSlots,
+    };
+  } catch (e) {
+    return isMiss((e as { cause?: unknown })?.cause)
+      ? { stamp: 'missing', ignoredPrimaryDirs, ignoredVersionedSlots }
+      : undefined;
   }
 }
 function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
@@ -733,9 +935,17 @@ export class SharedCompiledExtensionCatalog {
     const qDir = Storage.getGlobalQwenDir();
     const enF = path.join(cfgDir, 'extension-enablement.json');
     const stF = path.resolve(qDir, 'extension-store', 'state.json');
-    const [enW, stW] = [watchStore(enF), watchStore(stF, 'extensions')];
-    if (!enW || !stW) return null;
-    watched.push([enF, enW], [stF, stW]);
+    const canonicalWs = canonicalizeWorkspacePath(wsDir);
+    const candidates = [normRulePath(wsDir), normRulePath(canonicalWs)];
+    const pinnedNames = new Set(matched.map((e) => e.name.toLowerCase()));
+    const [enW, stRes] = [
+      watchEnablement(enF, candidates, pinnedNames),
+      watchStateStore(stF, wsDir, canonicalWs, candidates, pinnedNames),
+    ];
+    if (!enW || !stRes) {
+      return null;
+    }
+    watched.push([enF, enW], [stF, stRes.stamp]);
     const mft = trusted ? wsMftPath(wsDir) : null;
     if (mft && statWatch(mft) !== 'missing') return null;
     if (mft) watched.push([mft, 'missing']);
@@ -761,7 +971,15 @@ export class SharedCompiledExtensionCatalog {
         extensions: Object.fromEntries(exts),
       },
       workspaceManifest: null,
-      compiledCatalog: { rev },
+      compiledCatalog: {
+        rev,
+        ...(stRes.ignoredPrimaryDirs.length > 0
+          ? { ignoredPrimaryDirs: stRes.ignoredPrimaryDirs }
+          : {}),
+        ...(stRes.ignoredVersionedSlots.length > 0
+          ? { ignoredVersionedSlots: stRes.ignoredVersionedSlots }
+          : {}),
+      },
     };
   }
 }
