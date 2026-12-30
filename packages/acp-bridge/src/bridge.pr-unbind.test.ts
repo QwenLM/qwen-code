@@ -101,7 +101,7 @@ describe('AcpSessionBridge PR unbind', () => {
     void capturedConn!.extNotification('qwen/notify/session/pr-binding', {
       v: 1,
       sessionId: session.sessionId,
-      pr: { number: 102, url: url2 },
+      pr: { number: 102, url: `${url2}/files` },
       action: 'unbind',
     });
     await new Promise((r) => setTimeout(r, 30));

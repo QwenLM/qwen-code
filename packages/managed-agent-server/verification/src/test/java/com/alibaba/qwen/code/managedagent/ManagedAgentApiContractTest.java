@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
@@ -578,6 +579,63 @@ class ManagedAgentApiContractTest {
         run.put("state", "bogus");
         assertThat(CONTRACT.validate("/components/schemas/PublicAutomationRun", run))
                 .isNotEmpty();
+    }
+
+    @Test
+    void previewSummaryCacheSchemaFieldsBoundsAndCapabilityArePinned() {
+        String preview = "/components/schemas/WebShellPrPreview";
+        assertThat(CONTRACT.node(preview + "/properties/fromCache/type").asText())
+                .isEqualTo("boolean");
+        JsonNode cachedAt = CONTRACT.node(preview + "/properties/cachedAt");
+        assertThat(cachedAt.path("type").asText()).isEqualTo("integer");
+        assertThat(cachedAt.path("format").asText()).isEqualTo("int64");
+        assertThat(cachedAt.path("minimum").isNumber()).isTrue();
+        assertThat(cachedAt.path("minimum").asLong()).isEqualTo(1L);
+        assertOptionalProperties(CONTRACT.node(preview), "fromCache", "cachedAt");
+
+        String summaryRequest = "/components/schemas/WebShellPrPreviewRequest";
+        assertThat(CONTRACT.node(summaryRequest + "/properties/summaryCacheMode/enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of("prefer", "refresh")));
+        assertStringBounds(summaryRequest, "workspaceId", 128);
+        assertStringBounds(summaryRequest, "cwdRelative", 1024);
+        assertStringBounds(summaryRequest, "clientId", 256);
+        assertOptionalProperties(CONTRACT.node(summaryRequest), "summaryCacheMode");
+
+        String checksRequest = "/components/schemas/WebShellPrPreviewChecksRequest";
+        assertStringBounds(checksRequest, "workspaceId", 128);
+        assertStringBounds(checksRequest, "cwdRelative", 1024);
+        assertStringBounds(checksRequest, "clientId", 256);
+        assertStringBounds(checksRequest, "previewId", null);
+        assertThat(CONTRACT.node(checksRequest + "/properties").has("summaryCacheMode"))
+                .isFalse();
+
+        String capabilities = "/components/schemas/WebShellWorkspacePage"
+                + "/properties/capabilities";
+        JsonNode cacheCapability = CONTRACT.node(
+                capabilities + "/properties/githubPrPreviewCache");
+        assertThat(cacheCapability.path("type").asText()).isEqualTo("integer");
+        assertThat(cacheCapability.path("enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of(1)));
+        assertOptionalProperties(CONTRACT.node(capabilities), "githubPrPreviewCache");
+    }
+
+    private void assertStringBounds(String schema, String property, Integer maxLength) {
+        JsonNode node = CONTRACT.node(schema + "/properties/" + property);
+        assertThat(node.path("minLength").asLong()).isEqualTo(1L);
+        if (maxLength == null) {
+            assertThat(node.path("maxLength").isMissingNode()).isTrue();
+        } else {
+            assertThat(node.path("maxLength").asLong()).isEqualTo(maxLength.longValue());
+        }
+    }
+
+    private void assertOptionalProperties(JsonNode schema, String... properties) {
+        for (String property : properties) {
+            assertThat(schema.path("properties").has(property)).isTrue();
+            for (JsonNode requiredName : schema.path("required")) {
+                assertThat(requiredName.asText()).isNotEqualTo(property);
+            }
+        }
     }
 
     @Test
@@ -3985,6 +4043,12 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void webShellGitOperationsEnumMatchesProviderAllowlist() {
+        assertThat(CONTRACT.node("/components/schemas/WebShellGitOperations/items/enum"))
+                .extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
+    }
+
+    @Test
     void openApiDocumentFitsGitHubInlineContentLimit() throws Exception {
         try (InputStream input = OpenApiContract.class.getResourceAsStream("/" + OpenApiContract.RESOURCE)) {
             assertThat(input).isNotNull();
@@ -4897,11 +4961,13 @@ class ManagedAgentApiContractTest {
     }
 
     private Set<String> jsonProperties(Class<?> type) {
-        return objectMapper.getSerializationConfig()
+        Set<String> names = new TreeSet<>();
+        for (Object property : objectMapper.getSerializationConfig()
                 .introspect(objectMapper.constructType(type))
-                .findProperties().stream()
-                .map(BeanPropertyDefinition::getName)
-                .collect(Collectors.toCollection(TreeSet::new));
+                .findProperties()) {
+            names.add(((BeanPropertyDefinition) property).getName());
+        }
+        return names;
     }
 
     private JsonNode json(String content) throws IOException {

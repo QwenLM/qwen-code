@@ -28,6 +28,17 @@ const SCRIPT_PATH = path.resolve(
   '../managed-local-dev.mjs',
 );
 
+it('preserves Windows path separators in Maven repository arguments', () => {
+  const repo = String.raw`C:\work\repo`;
+  for (const value of [repo, `"${repo}"`]) {
+    expect(
+      resolveMavenLocalRepository({
+        env: { MAVEN_ARGS: `-Dmaven.repo.local=${value}` },
+      }),
+    ).toBe(path.resolve(repo));
+  }
+});
+
 describe.skipIf(process.platform === 'win32')(
   'managed-local-dev hardening regressions',
   () => {
@@ -38,6 +49,12 @@ describe.skipIf(process.platform === 'win32')(
         fs.mkdtempSync(path.join(os.tmpdir(), 'managed-local-dev-harden-')),
       );
     });
+
+    function createWebShell(repoRoot) {
+      const dir = path.join(repoRoot, 'dist', 'web-shell');
+      fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.html'), '<html/>');
+    }
 
     afterEach(() => {
       fs.rmSync(root, { recursive: true, force: true });
@@ -324,6 +341,75 @@ describe.skipIf(process.platform === 'win32')(
         }),
       ).toBe(path.join(root, 'repo', '.m2-local'));
 
+      // Ambiguous/unbalanced quotes must fail closed instead of fabricating a
+      // path: apostrophes, embedded quotes, and unclosed quotes all throw.
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: "-Dmaven.repo.local=/data/it's-m2" },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_OPTS: "-Dmaven.repo.local=/data/it's-m2" },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: '-Dmaven.repo.local=/data/my"m2"' },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: '-Dmaven.repo.local="/tmp/C:\\m2 -Xmx4g' },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      const quotedApostropheRepo = path.join(root, "it's-m2");
+      expect(
+        resolveMavenLocalRepository({
+          env: {
+            MAVEN_ARGS: `-Dmaven.repo.local="${quotedApostropheRepo}"`,
+          },
+          homeDir,
+        }),
+      ).toBe(quotedApostropheRepo);
+
+      const explicitSettings = path.join(root, 'explicit-settings.xml');
+      fs.writeFileSync(
+        explicitSettings,
+        `<settings><!-- <localRepository>/commented-out</localRepository> --><localRepository>\${user.home}/from-settings</localRepository></settings>`,
+      );
+      const envSettings = path.join(root, 'env-settings.xml');
+      fs.writeFileSync(
+        envSettings,
+        `<settings><localRepository>\${env.CUSTOM_M2}</localRepository></settings>`,
+      );
+      const envRepo = path.join(root, 'env-m2');
+      expect(
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: `-s ${explicitSettings}` },
+          homeDir,
+        }),
+      ).toBe(path.join(homeDir, 'from-settings'));
+      expect(
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: `--settings=${explicitSettings}` },
+          homeDir,
+        }),
+      ).toBe(path.join(homeDir, 'from-settings'));
+      expect(
+        resolveMavenLocalRepository({
+          env: {
+            MAVEN_ARGS: `--settings ${envSettings}`,
+            CUSTOM_M2: envRepo,
+          },
+          homeDir,
+        }),
+      ).toBe(envRepo);
+
       // End-to-end 2nd run reuse when MAVEN_ARGS overrides repo local (Verify F7 / R1-6)
       const repoRoot = path.join(root, 'repo');
       const jdk21 = createFakeJdk(path.join(homeDir, 'opt'), 'jdk-21', '21');
@@ -355,6 +441,7 @@ describe.skipIf(process.platform === 'win32')(
         '<project><parent><version>3.5.16</version></parent><version>0.1.0-alpha</version></project>',
       );
       const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'ok');
       const future = new Date(Date.now() + 10_000);
       fs.utimesSync(cliEntry, future, future);
@@ -365,8 +452,12 @@ describe.skipIf(process.platform === 'win32')(
       ]);
       const runCommand = vi.fn((cmd, args) => {
         if (cmd === 'mvn' && args.includes('install')) {
+          const repoArg = args.find((arg) =>
+            arg.startsWith('-Dmaven.repo.local='),
+          );
+          const repoDir = repoArg.slice('-Dmaven.repo.local='.length);
           const jar = path.join(
-            customRepo,
+            repoDir,
             'com',
             'alibaba',
             'qwencode-sdk',
@@ -404,19 +495,25 @@ describe.skipIf(process.platform === 'win32')(
         SPRING_PROFILES_ACTIVE: 'cloud',
         OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
       });
-      await runManagedLocalDev(['--dry-run'], {
-        repoRoot,
-        env,
-        homeDir,
-        platform: 'linux',
-        arch: 'x64',
-        nodeVersion: '22.23.4',
-        isBun: false,
-        runCommand,
-        log: () => {},
-        writeStdout: () => {},
-      });
+      const runDryRun = () =>
+        runManagedLocalDev(['--dry-run'], {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          log: () => {},
+          writeStdout: () => {},
+        });
+      await runDryRun();
       expect(runCommand).toHaveBeenCalledTimes(2);
+      for (const [, args] of runCommand.mock.calls) {
+        expect(args).toContain(`-Dmaven.repo.local=${customRepo}`);
+        expect(args).toContain('clean');
+      }
       expect(runCommand.mock.calls[1][1]).toContain('-Pmanaged-local-aot');
       const serverBuildEnv = runCommand.mock.calls[1][2].env;
       expect(
@@ -433,18 +530,44 @@ describe.skipIf(process.platform === 'win32')(
       expect(serverBuildEnv._JAVA_OPTIONS).toBeUndefined();
 
       runCommand.mockClear();
-      await runManagedLocalDev(['--dry-run'], {
-        repoRoot,
-        env,
-        homeDir,
-        platform: 'linux',
-        arch: 'x64',
-        nodeVersion: '22.23.4',
-        isBun: false,
-        runCommand,
-        log: () => {},
-        writeStdout: () => {},
-      });
+      await runDryRun();
+      expect(runCommand).not.toHaveBeenCalled();
+
+      const overrideRepo = path.join(homeDir, 'override-m2');
+      env.QWEN_MANAGED_MAVEN_REPO_LOCAL = '~/override-m2';
+      runCommand.mockClear();
+      await runDryRun();
+      expect(runCommand).toHaveBeenCalledTimes(2);
+      for (const [, args] of runCommand.mock.calls) {
+        expect(args).toContain(`-Dmaven.repo.local=${overrideRepo}`);
+      }
+      const sdkStamp = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            repoRoot,
+            '.qwen',
+            'managed-local-dev',
+            'sdk-java-stamp.json',
+          ),
+          'utf8',
+        ),
+      );
+      expect(sdkStamp.m2RepoDir).toBe(overrideRepo);
+      expect(
+        fs.existsSync(
+          path.join(
+            overrideRepo,
+            'com',
+            'alibaba',
+            'qwencode-sdk',
+            '0.1.0-alpha',
+            'qwencode-sdk-0.1.0-alpha.jar',
+          ),
+        ),
+      ).toBe(true);
+
+      runCommand.mockClear();
+      await runDryRun();
       expect(runCommand).not.toHaveBeenCalled();
     });
 
@@ -604,7 +727,7 @@ describe.skipIf(process.platform === 'win32')(
         path.join(repoRoot, 'packages', 'serve', 'package.json'),
         JSON.stringify({ name: '@qwen-code/serve', version: '0.30.0' }),
       );
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const base = Date.now();
       const t1 = new Date(base + 10_000);

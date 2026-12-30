@@ -54,7 +54,7 @@ import {
   type WorkerGatewayNode,
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
-import { FleetResources } from './FleetResources';
+import { FleetActivity, FleetResources } from './FleetResources';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
@@ -72,6 +72,12 @@ export interface RemoteComputeNodesCardProps {
 }
 
 type NodeDisplayState = 'ONLINE' | 'DRAINING' | 'OFFLINE' | 'REVOKED';
+
+function encodeHostLabel(nodeId: string): string {
+  return Array.from(nodeId, (char) => char.codePointAt(0)!.toString(16)).join(
+    '-',
+  );
+}
 
 function resolveNodeDisplayState(node: WorkerGatewayNode): NodeDisplayState {
   if (node.status === 'REVOKED') return 'REVOKED';
@@ -325,6 +331,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 ) {
   const copy = useComputeNodesMessages();
   const fleetHostId = useId();
+  const hostLabelId = (nodeId: string) =>
+    `${fleetHostId}-${encodeHostLabel(nodeId)}`;
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible || fleetOnly ? true : null,
   );
@@ -372,15 +380,58 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     useState<PlacementPreviewResponse | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const foregroundRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
   const mutationVersionRef = useRef(0);
   const diagnosticsLoadedRef = useRef(false);
+  const clockRef = useRef<{
+    perf: number;
+    wall: number;
+    now: number;
+    debt: number;
+  } | null>(null);
+  const monotonicNow = useCallback(() => {
+    const perf = performance.now();
+    const wall = Date.now();
+    if (!clockRef.current) {
+      clockRef.current = { perf, wall, now: perf, debt: 0 };
+      return perf;
+    }
+    const clock = clockRef.current;
+    const perfAdvance = Math.max(0, perf - clock.perf);
+    const wallDelta = wall - clock.wall;
+    let wallAdvance = 0;
+    if (wallDelta > perfAdvance) {
+      const excess = wallDelta - perfAdvance;
+      const absorbed = Math.min(clock.debt, excess);
+      clock.debt -= absorbed;
+      wallAdvance = excess - absorbed;
+    } else if (wallDelta < perfAdvance) {
+      clock.debt += perfAdvance - wallDelta;
+    }
+    clock.now += perfAdvance + wallAdvance;
+    clock.perf = perf;
+    clock.wall = wall;
+    return clock.now;
+  }, []);
   const reportExpiriesRef = useRef(new Map<string, number>());
+  const getReportDeadline = useCallback(
+    (node: WorkerGatewayNode) => {
+      const expiries = reportExpiriesRef.current;
+      let deadline = expiries.get(node.nodeId);
+      if (deadline === undefined) {
+        deadline = monotonicNow() + (node.fleet?.remainingMs ?? 30_000);
+        expiries.set(node.nodeId, deadline);
+      }
+      return deadline;
+    },
+    [monotonicNow],
+  );
   const pruneExpiredReports = useCallback(
     (list: readonly WorkerGatewayNode[]) => {
-      const now = Date.now();
+      const now = monotonicNow();
       let updated: WorkerGatewayNode[] | undefined;
       list.forEach((node, index) => {
         if (!node.fleet?.report) return;
@@ -391,7 +442,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       });
       return updated ?? list;
     },
-    [],
+    [monotonicNow],
   );
 
   const timedRequest = useCallback(
@@ -421,12 +472,16 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const loadData = useCallback(
     async (background?: AbortController) => {
-      const started = Date.now();
+      if (background && foregroundRef.current) return;
+      const started = monotonicNow();
       const mutationVersion = mutationVersionRef.current;
       const controller = background ?? new AbortController();
       if (!background) {
         abortRef.current?.abort();
-        abortRef.current = controller;
+        foregroundRef.current = controller;
+      }
+      abortRef.current = controller;
+      if (!background) {
         setLoading(true);
         setError(null);
         setLoadError(null);
@@ -437,6 +492,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           controller.signal,
         );
         if (
+          abortRef.current !== controller ||
           controller.signal.aborted ||
           mutationVersionRef.current !== mutationVersion
         )
@@ -497,6 +553,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         }
       } catch (failure) {
         if (
+          abortRef.current !== controller ||
           controller.signal.aborted ||
           mutationVersionRef.current !== mutationVersion
         )
@@ -536,10 +593,23 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setSupported(false);
         }
       } finally {
-        if (!background && !controller.signal.aborted) setLoading(false);
+        if (!background) {
+          if (foregroundRef.current === controller)
+            foregroundRef.current = null;
+          if (abortRef.current === controller && !controller.signal.aborted)
+            setLoading(false);
+        }
       }
     },
-    [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports, timedRequest],
+    [
+      client,
+      copy,
+      alwaysVisible,
+      fleetOnly,
+      monotonicNow,
+      pruneExpiredReports,
+      timedRequest,
+    ],
   );
 
   const refresh = useCallback(() => {
@@ -597,20 +667,34 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     let next = Infinity;
     for (const node of nodes) {
       if (node.fleet?.report) {
-        next = Math.min(next, reportExpiriesRef.current.get(node.nodeId) ?? 0);
+        next = Math.min(next, getReportDeadline(node));
       }
     }
     if (!Number.isFinite(next)) return;
+    let timer: number | undefined;
     const expire = () => {
       setNodes((current) => pruneExpiredReports(current));
     };
-    const timer = window.setTimeout(expire, Math.max(0, next - Date.now()));
+    const arm = (delay: number) => {
+      timer = window.setTimeout(
+        () => {
+          const remaining = next - monotonicNow();
+          if (remaining > 0) {
+            arm(Math.max(1, Math.ceil(remaining)));
+            return;
+          }
+          expire();
+        },
+        Math.max(0, Math.ceil(delay)),
+      );
+    };
+    arm(next - monotonicNow());
     document.addEventListener('visibilitychange', expire);
     return () => {
-      window.clearTimeout(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', expire);
     };
-  }, [nodes, pruneExpiredReports]);
+  }, [nodes, getReportDeadline, monotonicNow, pruneExpiredReports]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -624,7 +708,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   );
 
   const updateSingleNode = useCallback(
-    (updated: WorkerGatewayNode, observedAt = Date.now()) => {
+    (updated: WorkerGatewayNode, observedAt = monotonicNow()) => {
       if (updated.fleet?.report) {
         reportExpiriesRef.current.set(
           updated.nodeId,
@@ -640,11 +724,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       notifyPersonalWorkerCatalogRefresh();
     },
-    [pruneExpiredReports],
+    [monotonicNow, pruneExpiredReports],
   );
 
   const handleProbe = async (nodeId: string) => {
-    const started = Date.now();
+    const started = monotonicNow();
     markAction(nodeId, 'probe');
     setError(null);
     setNotice(null);
@@ -666,7 +750,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   };
 
   const handleToggleDrain = async (node: WorkerGatewayNode) => {
-    const started = Date.now();
+    const started = monotonicNow();
     const isDraining = node.draining === true;
     const actionKind = isDraining ? 'enable' : 'drain';
     markAction(node.nodeId, actionKind);
@@ -796,7 +880,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const { pending, error: runnerError } =
       runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
-    const hostLabelId = `${fleetHostId}-${node.nodeId}`;
+    const describedBy = hostLabelId(node.nodeId);
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
@@ -808,7 +892,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
-            aria-describedby={hostLabelId}
+            aria-describedby={describedBy}
             disabled={
               !!pending ||
               busyActions.has(node.nodeId) ||
@@ -830,6 +914,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
             <FleetResources hosts={[node]} />
+            <FleetActivity
+              fleet={fleet}
+              deadline={getReportDeadline(node)}
+              clock={monotonicNow}
+            />
           </>
         )}
       </div>
@@ -845,7 +934,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       <div ref={ref}>
         <Card size="sm">
           <CardHeader className="flex items-center justify-between">
-            <CardTitle>GitHub Actions</CardTitle>
+            <CardTitle>{copy.fleetTitle}</CardTitle>
             <Button
               type="button"
               size="sm"
@@ -861,10 +950,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             {summary}
             {hosts.map((node) => (
               <div key={node.nodeId}>
-                <p
-                  id={`${fleetHostId}-${node.nodeId}`}
-                  className="text-sm break-all"
-                >
+                <p id={hostLabelId(node.nodeId)} className="text-sm break-all">
                   {node.displayName} · {node.nodeId}
                 </p>
                 {renderFleet(node)}
@@ -973,7 +1059,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div
-                        id={`${fleetHostId}-${node.nodeId}`}
+                        id={hostLabelId(node.nodeId)}
                         className="flex flex-wrap items-center gap-1.5"
                       >
                         <span className="max-w-full truncate text-xs font-medium text-foreground">

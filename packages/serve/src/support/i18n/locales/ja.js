@@ -930,13 +930,13 @@ export default {
     '一致するマネージド自動メモリエントリなし: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub プルリクエストをこのセッションにバインド',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.':
     'このセッションにバインドされた PR はありません。',
   'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1985,6 +1985,9 @@ export default {
     'このワークスペースで有効な拡張機能はありません。すべてのインストール済みバージョンを見るには --all を使用してください。',
   'Removes unreferenced versioned extensions.':
     '参照されていないバージョン付き拡張機能を削除します。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'ローカル拡張機能の Mod を確認し、Qwen Code で動作する部分を一覧表示します。',
+  'The directory of the extension.': '拡張機能のディレクトリ。',
   'Show what would be pruned without modifying disk or store state.':
     'ディスクやストアの状態を変更せずに削除対象を表示します。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -3282,4 +3285,18 @@ export default {
     'メモリは参考用のコンテキストであり、強制ルールではありません。必ず適用するルールには /permissions を使用してください。',
   'advisory context only; use /permissions for enforced rules':
     '参考用コンテキストのみ。強制ルールには /permissions を使用',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 依存関係を設定しました: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR 依存関係をクリアしました: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依存関係は GitHub の HTTPS pull request URL のみサポートされています。',
+  'A PR cannot depend on itself.': 'PR は自身に依存できません。',
+  'Cannot set a dependency on a review or verify PR.':
+    'レビューまたは検証 PR には依存関係を設定できません。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} に複数のバインディングが一致するため、依存先を選択できません。',
+  'Failed to update PR dependency: {{message}}':
+    'PR 依存関係の更新に失敗しました: {{message}}',
+  'Failed to update PR dependency.': 'PR 依存関係の更新に失敗しました。',
 };
