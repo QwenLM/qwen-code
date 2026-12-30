@@ -9,10 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
+  DaemonSessionLiveState,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
+import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-model';
 
 const harness = vi.hoisted(() => {
   const cancelMock = vi.fn(async () => {});
@@ -25,10 +27,18 @@ const harness = vi.hoisted(() => {
   >(() => undefined);
   const unsubscribeMock = vi.fn();
   const subscriptions: Array<{ cwd: string; listener: () => void }> = [];
+  const liveSubscriptions: Array<{ cwd: string; listener: () => void }> = [];
   const subscribeWorkspacePages = vi.fn((cwd: string, listener: () => void) => {
     subscriptions.push({ cwd, listener });
     return unsubscribeMock;
   });
+  const subscribeLiveSessions = vi.fn((cwd: string, listener: () => void) => {
+    liveSubscriptions.push({ cwd, listener });
+    return unsubscribeMock;
+  });
+  const getLiveSession = vi.fn<
+    (cwd: string, sessionId: string) => DaemonSessionLiveState | undefined
+  >(() => undefined);
   const toastMock = vi.fn();
   const client = { cancel: cancelMock };
   const workspaceValue = { client };
@@ -41,7 +51,10 @@ const harness = vi.hoisted(() => {
     getTasksMock,
     peekSessionSummary,
     subscribeWorkspacePages,
+    subscribeLiveSessions,
+    getLiveSession,
     subscriptions,
+    liveSubscriptions,
     unsubscribeMock,
     toastMock,
     workspaceValue,
@@ -61,6 +74,8 @@ vi.mock('../session-catalog/session-catalog-store', () => ({
   getSessionCatalogStore: () => ({
     peekSessionSummary: harness.peekSessionSummary,
     subscribeWorkspacePages: harness.subscribeWorkspacePages,
+    subscribeLiveSessions: harness.subscribeLiveSessions,
+    getLiveSession: harness.getLiveSession,
   }),
 }));
 
@@ -78,7 +93,10 @@ beforeEach(() => {
   harness.getTasksMock.mockReset();
   harness.peekSessionSummary.mockReset();
   harness.subscribeWorkspacePages.mockClear();
+  harness.subscribeLiveSessions.mockClear();
+  harness.getLiveSession.mockReset().mockReturnValue(undefined);
   harness.subscriptions.length = 0;
+  harness.liveSubscriptions.length = 0;
   harness.unsubscribeMock.mockClear();
   harness.toastMock.mockClear();
   container = document.createElement('div');
@@ -116,6 +134,20 @@ const remoteTask: DaemonSessionSubSessionTaskStatus = {
   runtimeMs: 50,
   byPerson: false,
 };
+
+function makeLive(
+  sessionId: string,
+  overrides: Partial<DaemonSessionLiveState> = {},
+): DaemonSessionLiveState {
+  return {
+    sessionId,
+    clientCount: 1,
+    hasActivePrompt: true,
+    isWaitingForPermission: false,
+    isWaitingForUserQuestion: false,
+    ...overrides,
+  };
+}
 
 function makeProbe(
   ref: { current?: ReturnType<typeof useEnvironmentSubSessions> },
@@ -311,8 +343,9 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     });
 
     expect(
-      ref.current!.props.subSessionCatalogSummaries.get('child-local')?.branch
-        ?.name,
+      ref.current!.props.subSessionCatalogSummaries.get(
+        subSessionSummaryKey('child-local', '/work/qwen-code'),
+      )?.branch?.name,
     ).toBe('feat/fleet');
     expect(
       ref.current!.props.subSessionCatalogSummaries.has('child-remote'),
@@ -324,7 +357,11 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       harness.peekSessionSummary.mock.calls.map(([sessionId]) => sessionId),
     ).not.toContain('child-remote');
     expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
+    expect(harness.subscribeLiveSessions).toHaveBeenCalledTimes(1);
     expect(harness.subscribeWorkspacePages.mock.calls[0]?.[0]).toBe(
+      '/work/qwen-code',
+    );
+    expect(harness.subscribeLiveSessions.mock.calls[0]?.[0]).toBe(
       '/work/qwen-code',
     );
     expect(
@@ -345,8 +382,9 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       harness.subscriptions[0]!.listener();
     });
     expect(
-      ref.current!.props.subSessionCatalogSummaries.get('child-local')?.branch
-        ?.name,
+      ref.current!.props.subSessionCatalogSummaries.get(
+        subSessionSummaryKey('child-local', '/work/qwen-code'),
+      )?.branch?.name,
     ).toBe('feat/updated');
     expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
 
@@ -389,7 +427,7 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
 
     act(() => root!.unmount());
     root = null;
-    expect(harness.unsubscribeMock).toHaveBeenCalledTimes(1);
+    expect(harness.unsubscribeMock).toHaveBeenCalledTimes(2);
   });
 
   it('routes fleet row opens through the preserving opener for local and remote launches', async () => {
@@ -444,6 +482,564 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     const options = openRemote.mock.calls[0]?.[2] as { beforeOpen: () => void };
     options.beforeOpen();
     expect(preserveRef.current).toBe(true);
+  });
+
+  it('keeps duplicate session ids workspace-scoped and refreshes live wait reasons', async () => {
+    const start = Date.now() - 10_000;
+    const taskA = {
+      ...localTask,
+      id: 'sub-a',
+      sessionId: 'shared',
+      workspaceCwd: '/work/a',
+      startTime: start,
+      waitingForInput: true,
+    };
+    const taskB = {
+      ...localTask,
+      id: 'sub-b',
+      sessionId: 'shared',
+      workspaceCwd: '/work/b',
+      startTime: start,
+      waitingForInput: true,
+    };
+    const taskC = {
+      ...localTask,
+      id: 'sub-c',
+      sessionId: 'offpage',
+      workspaceCwd: '/work/c',
+      startTime: start,
+      waitingForInput: true,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [taskA, taskB, taskC],
+    });
+    const liveByCwd = new Map<string, DaemonSessionLiveState>([
+      [
+        '/work/a',
+        makeLive('shared', {
+          isWaitingForPermission: true,
+          recencyAt: new Date(start + 100).toISOString(),
+        }),
+      ],
+      [
+        '/work/b',
+        makeLive('shared', {
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 250).toISOString(),
+        }),
+      ],
+      [
+        '/work/c',
+        makeLive('offpage', {
+          isWaitingForPermission: true,
+          recencyAt: new Date(start + 300).toISOString(),
+        }),
+      ],
+    ]);
+    const summaryFor = (
+      workspaceCwd: string,
+      branch: string,
+      pr: number,
+      recencyAt: number,
+      flags: Partial<
+        Pick<
+          DaemonSessionSummary,
+          'isWaitingForPermission' | 'isWaitingForUserQuestion'
+        >
+      > = {},
+    ): DaemonSessionSummary => ({
+      sessionId: 'shared',
+      workspaceCwd,
+      branch: { name: branch },
+      worktree: {
+        path: `${workspaceCwd}/wt`,
+        branch,
+        slug: `${workspaceCwd.split('/').pop()}-wt`,
+      },
+      prs: [
+        {
+          number: pr,
+          url: `https://github.com/org/repo/pull/${pr}`,
+          state: 'open',
+        },
+      ],
+      recencyAt: new Date(recencyAt).toISOString(),
+      ...flags,
+    });
+    let summaryA = summaryFor('/work/a', 'feat/a', 11, start + 150, {
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    let summaryB = summaryFor('/work/b', 'feat/b', 22, start + 200);
+    harness.peekSessionSummary.mockImplementation((sessionId, cwd) => {
+      if (sessionId !== 'shared') return undefined;
+      if (cwd === '/work/a') return summaryA;
+      if (cwd === '/work/b') return summaryB;
+      return undefined;
+    });
+    harness.getLiveSession.mockImplementation((cwd, sessionId) => {
+      const live = liveByCwd.get(cwd);
+      return live?.sessionId === sessionId ? live : undefined;
+    });
+
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+
+    const keyA = subSessionSummaryKey('shared', '/work/a');
+    const keyB = subSessionSummaryKey('shared', '/work/b');
+    const keyC = subSessionSummaryKey('offpage', '/work/c');
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    expect(summaries.size).toBe(3);
+    expect(summaries.get(keyA)?.branch?.name).toBe('feat/a');
+    expect(summaries.get(keyA)?.recencyAt).toBe(
+      new Date(start + 150).toISOString(),
+    );
+    expect(summaries.get(keyA)?.isWaitingForPermission).toBe(false);
+    expect(summaries.get(keyA)?.isWaitingForUserQuestion).toBe(false);
+    expect(summaries.get(keyB)?.branch?.name).toBe('feat/b');
+    expect(summaries.get(keyB)?.recencyAt).toBe(
+      new Date(start + 250).toISOString(),
+    );
+    expect(summaries.get(keyB)?.isWaitingForUserQuestion).toBe(true);
+    expect(summaries.get(keyC)).toMatchObject({
+      sessionId: 'offpage',
+      workspaceCwd: '/work/c',
+      recencyAt: new Date(start + 300).toISOString(),
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+    expect(summaries.get(keyC)?.branch).toBeUndefined();
+    expect(
+      harness.subscribeLiveSessions.mock.calls.map(([cwd]) => cwd).sort(),
+    ).toEqual(['/work/a', '/work/b', '/work/c']);
+
+    const beforeEquivalentRefresh =
+      ref.current!.props.subSessionCatalogSummaries;
+    summaryA = summaryFor('/work/a', 'feat/a', 11, start + 150, {
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    summaryB = summaryFor('/work/b', 'feat/b', 22, start + 200);
+    await act(async () => {
+      for (const subscription of harness.subscriptions.filter(
+        ({ cwd }) => cwd === '/work/a',
+      )) {
+        subscription.listener();
+      }
+    });
+    expect(ref.current!.props.subSessionCatalogSummaries).toBe(
+      beforeEquivalentRefresh,
+    );
+
+    const nextRecency = new Date(start + 400).toISOString();
+    liveByCwd.set(
+      '/work/a',
+      makeLive('shared', {
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: true,
+        recencyAt: nextRecency,
+      }),
+    );
+    await act(async () => {
+      for (const subscription of harness.liveSubscriptions.filter(
+        ({ cwd }) => cwd === '/work/a',
+      )) {
+        subscription.listener();
+      }
+      summaryA = summaryFor('/work/a', 'feat/a', 11, start + 400, {
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: true,
+      });
+      await Promise.resolve();
+    });
+    const updatedA = ref.current!.props.subSessionCatalogSummaries.get(keyA);
+    expect(updatedA?.recencyAt).toBe(nextRecency);
+    expect(updatedA?.isWaitingForPermission).toBe(false);
+    expect(updatedA?.isWaitingForUserQuestion).toBe(true);
+    expect(updatedA?.branch?.name).toBe('feat/a');
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get(keyB)
+        ?.isWaitingForUserQuestion,
+    ).toBe(true);
+  });
+
+  it('fills missing catalog recency and wait flags from live state', async () => {
+    const start = Date.now() - 10_000;
+    const task = {
+      ...localTask,
+      id: 'live-only',
+      sessionId: 'live-only',
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task],
+    });
+    harness.peekSessionSummary.mockReturnValue({
+      sessionId: 'live-only',
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: 'feat/live-only' },
+    });
+    const recencyAt = new Date(start + 500).toISOString();
+    harness.getLiveSession.mockReturnValue(
+      makeLive('live-only', {
+        isWaitingForUserQuestion: true,
+        recencyAt,
+      }),
+    );
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get(
+        subSessionSummaryKey('live-only', '/work/qwen-code'),
+      ),
+    ).toMatchObject({
+      branch: { name: 'feat/live-only' },
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+    });
+  });
+
+  it('rebuilds summaries when only live wait flags change', async () => {
+    const start = Date.now() - 10_000;
+    const task = {
+      ...localTask,
+      id: 'flags-only',
+      sessionId: 'flags-only',
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task],
+    });
+    const recencyAt = new Date(start + 100).toISOString();
+    const catalogSummary: DaemonSessionSummary = {
+      sessionId: 'flags-only',
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: 'feat/flags' },
+      worktree: {
+        path: '/work/qwen-code/wt',
+        branch: 'feat/flags',
+        slug: 'wt-flags',
+      },
+      prs: [
+        {
+          number: 7,
+          url: 'https://github.com/org/repo/pull/7',
+          state: 'open',
+        },
+      ],
+      recencyAt,
+    };
+    harness.peekSessionSummary.mockReturnValue(catalogSummary);
+    const liveByCwd = new Map<string, DaemonSessionLiveState>([
+      ['/work/qwen-code', makeLive('flags-only', { recencyAt })],
+    ]);
+    harness.getLiveSession.mockImplementation((cwd, sessionId) => {
+      const live = liveByCwd.get(cwd);
+      return live?.sessionId === sessionId ? live : undefined;
+    });
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const key = subSessionSummaryKey('flags-only', '/work/qwen-code');
+    const firstMap = ref.current!.props.subSessionCatalogSummaries;
+    expect(firstMap.get(key)).toMatchObject({
+      recencyAt,
+      branch: { name: 'feat/flags' },
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+
+    const applyLiveFlags = async (
+      flags: Partial<
+        Pick<
+          DaemonSessionLiveState,
+          'isWaitingForPermission' | 'isWaitingForUserQuestion'
+        >
+      >,
+    ) => {
+      liveByCwd.set(
+        '/work/qwen-code',
+        makeLive('flags-only', { recencyAt, ...flags }),
+      );
+      await act(async () => {
+        for (const subscription of harness.liveSubscriptions.filter(
+          ({ cwd }) => cwd === '/work/qwen-code',
+        )) {
+          subscription.listener();
+        }
+        await Promise.resolve();
+      });
+      return ref.current!.props.subSessionCatalogSummaries.get(key);
+    };
+
+    const questionOnly = await applyLiveFlags({
+      isWaitingForUserQuestion: true,
+    });
+    expect(questionOnly).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      branch: { name: 'feat/flags' },
+      worktree: { slug: 'wt-flags' },
+    });
+    expect(questionOnly?.prs?.[0]?.number).toBe(7);
+    expect(ref.current!.props.subSessionCatalogSummaries).not.toBe(firstMap);
+
+    const cleared = await applyLiveFlags({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    expect(cleared).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+
+    const permissionOnly = await applyLiveFlags({
+      isWaitingForPermission: true,
+    });
+    expect(permissionOnly).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+
+    const clearedAgain = await applyLiveFlags({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    expect(clearedAgain).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+  });
+
+  it('falls back to the base workspace for a local task with no workspaceCwd', async () => {
+    const fallbackTask = {
+      ...localTask,
+      id: 'sub-fallback',
+      sessionId: 'fallback-session',
+      workspaceCwd: '',
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [fallbackTask],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId, cwd) =>
+      sessionId === 'fallback-session' && cwd === '/work/qwen-code'
+        ? {
+            sessionId: 'fallback-session',
+            workspaceCwd: '/work/qwen-code',
+            branch: { name: 'feat/fallback' },
+          }
+        : undefined,
+    );
+    harness.getLiveSession.mockImplementation((cwd, sessionId) =>
+      cwd === '/work/qwen-code' && sessionId === 'fallback-session'
+        ? makeLive('fallback-session', { isWaitingForPermission: true })
+        : undefined,
+    );
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const key = subSessionSummaryKey('fallback-session', '/work/qwen-code');
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get(key),
+    ).toMatchObject({
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: 'feat/fallback' },
+      isWaitingForPermission: true,
+    });
+    expect(harness.subscribeWorkspacePages).toHaveBeenCalledWith(
+      '/work/qwen-code',
+      expect.any(Function),
+    );
+    expect(harness.subscribeLiveSessions).toHaveBeenCalledWith(
+      '/work/qwen-code',
+      expect.any(Function),
+    );
+  });
+
+  it('fills missing live fields while preserving defined summary flags and rejecting foreign summaries', async () => {
+    const start = Date.now() - 10_000;
+    const makeTask = (id: string) => ({
+      ...localTask,
+      id,
+      sessionId: id,
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    });
+    const recencyFlags = makeTask('recency-flags');
+    const oneFlag = makeTask('one-flag');
+    const foreign = makeTask('foreign');
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [recencyFlags, oneFlag, foreign],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId) => {
+      if (sessionId === 'recency-flags') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/qwen-code',
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 100).toISOString(),
+        };
+      }
+      if (sessionId === 'one-flag') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/qwen-code',
+          isWaitingForPermission: false,
+          recencyAt: new Date(start + 100).toISOString(),
+        };
+      }
+      if (sessionId === 'foreign') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/other',
+          branch: { name: 'wrong-workspace' },
+          isWaitingForPermission: true,
+        };
+      }
+      return undefined;
+    });
+    harness.getLiveSession.mockImplementation((cwd, sessionId) => {
+      if (cwd !== '/work/qwen-code') return undefined;
+      if (sessionId === 'recency-flags') {
+        return makeLive(sessionId, {
+          isWaitingForPermission: true,
+          isWaitingForUserQuestion: false,
+          recencyAt: new Date(start + 250).toISOString(),
+        });
+      }
+      if (sessionId === 'one-flag') {
+        return makeLive(sessionId, {
+          isWaitingForPermission: true,
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 200).toISOString(),
+        });
+      }
+      if (sessionId === 'foreign') {
+        return makeLive(sessionId, {
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 300).toISOString(),
+        });
+      }
+      return undefined;
+    });
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    const key = (id: string) => subSessionSummaryKey(id, '/work/qwen-code');
+    expect(summaries.get(key('recency-flags'))).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 250).toISOString(),
+    });
+    expect(summaries.get(key('one-flag'))).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 200).toISOString(),
+    });
+    expect(summaries.get(key('foreign'))).toMatchObject({
+      workspaceCwd: '/work/qwen-code',
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 300).toISOString(),
+    });
+    expect(summaries.get(key('foreign'))?.branch).toBeUndefined();
+  });
+
+  it('replaces resolved summary keys at the same map size', async () => {
+    const taskA = {
+      ...localTask,
+      id: 'child-a',
+      sessionId: 'child-a',
+    };
+    const taskB = {
+      ...localTask,
+      id: 'child-b',
+      sessionId: 'child-b',
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [taskA],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId) => ({
+      sessionId,
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: `feat/${sessionId}` },
+    }));
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const keyA = subSessionSummaryKey('child-a', '/work/qwen-code');
+    expect(ref.current!.props.subSessionCatalogSummaries.has(keyA)).toBe(true);
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [taskB],
+    });
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe refreshKey={1} />
+        </I18nProvider>,
+      );
+    });
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    const keyB = subSessionSummaryKey('child-b', '/work/qwen-code');
+    expect(summaries.size).toBe(1);
+    expect(summaries.has(keyA)).toBe(false);
+    expect(summaries.get(keyB)?.branch?.name).toBe('feat/child-b');
   });
 
   it('surfaces in-flight cancel state, coalesces concurrent clicks, re-reads tasks after cancel, and toasts failures', async () => {
