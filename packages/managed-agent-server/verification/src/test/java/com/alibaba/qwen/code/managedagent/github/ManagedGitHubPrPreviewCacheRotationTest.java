@@ -9,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialSt
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -255,10 +257,13 @@ class ManagedGitHubPrPreviewCacheRotationTest {
         assertThat(service.epochBucketCount()).isZero();
     }
 
-    @Test
-    void preferStaleCredentialCleanupDiscardsEarlierPendingSummaryBeforeLivePreview() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"prefer", "refresh"})
+    void staleHandleCleanupKeepsEarlierSummaryBoundToCurrentCredential(String mode) throws Exception {
         var cred1 = new PreviewScope("rev-1", GIT_A, "1:hash1");
         var cred2 = new PreviewScope("rev-1", GIT_A, "2:hash2");
+        when(credentials.workspaceToken(any(), any())).thenAnswer(
+                call -> new WorkspaceToken("token", currentScope.get().credentialGeneration()));
         currentScope.set(cred1);
         service.read("t", "actorA", negotiated("ws", ".", "tab-seed", "prefer"), false);
         assertThat(service.activeHandles()).isOne();
@@ -267,9 +272,6 @@ class ManagedGitHubPrPreviewCacheRotationTest {
         var earlyEntered = new CountDownLatch(1);
         var releaseEarly = new CountDownLatch(1);
         var earlyReleaseOk = new AtomicBoolean();
-        var preferLiveEntered = new CountDownLatch(1);
-        var releasePreferLive = new CountDownLatch(1);
-        var preferLiveReleaseOk = new AtomicBoolean();
         doAnswer(call -> {
             String actor = call.getArgument(1);
             if ("actorEarly".equals(actor)) {
@@ -277,39 +279,72 @@ class ManagedGitHubPrPreviewCacheRotationTest {
                 earlyReleaseOk.set(releaseEarly.await(5, TimeUnit.SECONDS));
                 return summaryResult(cred2, "repo-1", "owner/repo", "PUBLIC", "EarlyCred2");
             }
-            preferLiveEntered.countDown();
-            preferLiveReleaseOk.set(releasePreferLive.await(5, TimeUnit.SECONDS));
-            return summaryResult(cred2, "repo-1", "owner/repo", "PUBLIC", "PreferCred2");
+            return summaryResult(cred2, "repo-1", "owner/repo", "PUBLIC", "LaterCred2");
         }).when(executor).preview(any(), any(), any(), any(), any(), any());
 
-        var observer = cache.captureEpoch("t", "observer", "ws");
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Map<String, Object>> earlyFuture = pool.submit(
                     () -> service.read("t", "actorEarly", negotiated("ws", "sub", "tab-early", "refresh"), false));
-            Future<Map<String, Object>> preferFuture = null;
-            Throwable earlyFailure;
             try {
                 assertThat(earlyEntered.await(5, TimeUnit.SECONDS)).isTrue();
-                preferFuture = pool.submit(
-                        () -> service.read("t", "actorA", negotiated("ws", ".", "tab-prefer", "prefer"), false));
-                assertThat(preferLiveEntered.await(5, TimeUnit.SECONDS)).isTrue();
-                // Prefer's tryServeCachedSummary cleanup already ran; prefer has not reached summary() yet.
-                assertThat(service.activeHandles()).isZero();
-                releaseEarly.countDown();
-                earlyFailure = failureOf(earlyFuture);
-                assertThat(earlyReleaseOk).isTrue();
+                var later = service.read("t", "actorA", negotiated("ws", ".", "tab-later", mode), false);
+                assertThat(later).containsEntry("fromCache", false);
+                assertThat(service.activeHandles()).isOne();
             } finally {
                 releaseEarly.countDown();
             }
-            releasePreferLive.countDown();
-            var preferResult = preferFuture.get(5, TimeUnit.SECONDS);
-            assertThat(preferLiveReleaseOk).isTrue();
-            assertThat(preferResult).containsEntry("fromCache", false);
-            assertUnavailable(earlyFailure);
-            assertThat(service.epochBucketCount()).isZero();
-        } finally {
-            releasePreferLive.countDown();
-            cache.releaseTicket(observer);
+            assertThat(earlyFuture.get(5, TimeUnit.SECONDS)).containsEntry("fromCache", false);
+            assertThat(earlyReleaseOk).isTrue();
+            assertThat(service.activeHandles()).isEqualTo(2);
+            assertThat(service.cacheSize()).isEqualTo(2);
+        }
+        assertThat(service.epochBucketCount()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rotationDoesNotHideAConcurrentRevisionChange(boolean revisionChanged) throws Exception {
+        when(credentials.workspaceToken(any(), any())).thenAnswer(
+                call -> new WorkspaceToken("token", currentScope.get().credentialGeneration()));
+        service.read("t", "actorA", negotiated("ws", ".", "seed", "prefer"), false);
+        var rotated = new PreviewScope("rev-1", GIT_A, "2:hash2");
+        currentScope.set(rotated);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var released = new AtomicBoolean();
+        doAnswer(call -> {
+            entered.countDown();
+            released.set(release.await(5, TimeUnit.SECONDS));
+            return summaryResult(rotated, "repo-1", "owner/repo", "PUBLIC", "Early");
+        }).doAnswer(call -> summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Later"))
+                .doThrow(new ManagedAgentException(503, "workspace_files_busy", "Busy"))
+                .when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var early = pool.submit(() -> service.read("t", "actorA", negotiated("ws", ".", "early", "refresh"), false));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                if (revisionChanged) {
+                    currentScope.set(new PreviewScope("rev-2", GIT_A, "2:hash2"));
+                }
+                // A legacy read leaves no cached replacement, and a transient detail error removes its handle.
+                var later = service.read("t", "actorA", legacySummary("ws", ".", "later"), false);
+                var checks = detail("ws", ".", "later", later.get("previewId"));
+                assertThatThrownBy(() -> service.read("t", "actorA", checks, true))
+                        .satisfies(ManagedGitHubPrPreviewCacheRotationTest::assertUnavailable);
+                assertThat(service.activeHandles()).isZero();
+                assertThat(service.cacheSize()).isZero();
+            } finally {
+                release.countDown();
+            }
+            if (revisionChanged) {
+                assertUnavailable(failureOf(early));
+                assertThat(service.cacheSize()).isZero();
+                assertThat(service.activeHandles()).isZero();
+            } else {
+                assertThat(early.get(5, TimeUnit.SECONDS)).containsEntry("fromCache", false);
+            }
+            assertThat(released).isTrue();
         }
         assertThat(service.epochBucketCount()).isZero();
     }
@@ -549,6 +584,42 @@ class ManagedGitHubPrPreviewCacheRotationTest {
             releaseR2.countDown();
             cache.releaseTicket(observer);
         }
+        assertThat(service.epochBucketCount()).isZero();
+    }
+
+    @Test
+    void lateScopeChangeRevokesTheOriginalSummaryBehindASharedCacheHit() throws Exception {
+        when(credentials.workspaceToken(any(), any())).thenReturn(new WorkspaceToken("tok-1", "1:hash1"));
+        service.read("t", "actorA", negotiated("ws", ".", "seed", "prefer"), false);
+        var hit = service.read("t", "actorA", negotiated("ws", ".", "hit", "prefer"), false);
+        assertThat(hit).containsEntry("fromCache", true);
+        var checks = detail("ws", ".", "hit", hit.get("previewId"));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var released = new AtomicBoolean();
+        doAnswer(call -> {
+            entered.countDown();
+            released.set(release.await(5, TimeUnit.SECONDS));
+            throw new PreviewScopeChangedException(currentScope.get(), false);
+        }).doThrow(new ManagedAgentException(503, "workspace_files_busy", "Busy"))
+                .when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var delayed = pool.submit(() -> service.read("t", "actorA", checks, true));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> service.read("t", "actorA", checks, true)).satisfies(
+                        ManagedGitHubPrPreviewCacheRotationTest::assertUnavailable);
+                assertThat(service.activeHandles()).isOne();
+                assertThat(service.cacheSize()).isOne();
+            } finally {
+                release.countDown();
+            }
+            assertUnavailable(failureOf(delayed));
+            assertThat(released).isTrue();
+        }
+        assertThat(service.activeHandles()).isZero();
+        assertThat(service.cacheSize()).isZero();
         assertThat(service.epochBucketCount()).isZero();
     }
 
@@ -883,6 +954,42 @@ class ManagedGitHubPrPreviewCacheRotationTest {
             rawCache.releaseTicket(t1);
         }
         assertThat(rawCache.epochBucketCount()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void tokenStoreReadsShareTheRequestDeadline(boolean duringCleanup) throws Exception {
+        long nearDeadline = TimeUnit.MILLISECONDS.toNanos(29_750);
+        var interrupted = new CountDownLatch(1);
+        if (duringCleanup) {
+            service.read("t", "actorA", negotiated("ws", ".", "seed", "prefer"), false);
+            doAnswer(call -> {
+                clock.set(nearDeadline);
+                throw new PreviewScopeChangedException(currentScope.get(), false);
+            }).when(executor).preview(any(), any(), any(), any(), any(), any());
+        } else {
+            service = new ManagedGitHubPrPreview(true, true, executor, credentials,
+                    () -> clock.getAndSet(nearDeadline), cache);
+        }
+        var initial = new AtomicBoolean(duringCleanup);
+        when(credentials.workspaceToken(any(), any())).thenAnswer(call -> {
+            if (initial.getAndSet(false)) {
+                return new WorkspaceToken("tok-1", "1:hash1");
+            }
+            try {
+                new CountDownLatch(1).await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException cancelled) {
+                interrupted.countDown();
+                throw cancelled;
+            }
+            return null;
+        });
+        assertThatThrownBy(() -> service.read("t", "actorA", negotiated("ws", ".", "tab", "refresh"), false))
+                .satisfies(ManagedGitHubPrPreviewCacheRotationTest::assertUnavailable);
+        assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(service.activeHandles()).isZero();
+        assertThat(service.cacheSize()).isZero();
+        assertThat(service.epochBucketCount()).isZero();
     }
 
     @Test
