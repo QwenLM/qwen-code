@@ -45,6 +45,7 @@ import {
   type SessionToolRegistry,
 } from './session-mcp-view.js';
 import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { McpDirectClient } from './mcp-tool.js';
 import type { ToolRegistry } from './tool-registry.js';
@@ -1069,6 +1070,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
       true,
     );
 
@@ -1231,6 +1233,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
       true,
     );
     const entryRef: { current: PoolEntry | undefined } = {

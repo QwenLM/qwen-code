@@ -59,8 +59,15 @@ class ManagedMcpSettingsProjection {
         JsonNode previous = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
         if (ManagedConfigInstall.isPackageConfig(settings)) {
             sessions.requireConfigurationCommit(tenantId, workspaceId, sessionId, settings);
+            JsonNode active = ManagedConfigInstall.isPackageConfig(previous)
+                    && "failed".equals(previous.path("phase").asText())
+                    ? ManagedConfigStore.findActivePredecessor(previous, predecessor -> {
+                        StoredResource prior = resources.apply(predecessor.path("resourceId").asText());
+                        JdbcManagedExtensionRecordStore.requireReference(prior, predecessor);
+                        return JdbcManagedExtensionRecordStore.readBody(prior);
+                    }) : previous;
             try {
-                ManagedConfigInstall.successor(previous, settings);
+                ManagedConfigInstall.successor(previous, settings, active);
             } catch (InvalidRecordException error) {
                 throw JdbcManagedExtensionRecordStore.rejected(error.getMessage());
             }

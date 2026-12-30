@@ -7486,12 +7486,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(assistantActions(c, 'a1')).toBe('true');
   });
 
-  it.each([
-    [true, true],
-    [false, false],
-  ])(
-    'keeps the card of a turn another session started, and the answer before it, in view: from a session %s',
-    (fromSession, visible) => {
+  it.each([true, false])(
+    'keeps the answer before a background turn, and shows the card only for another session: from a session %s',
+    (fromSession) => {
       const backgroundTurn = {
         turnId: 'turn-b',
         taskId: 'kid',
@@ -7522,11 +7519,43 @@ describe('MessageList — turn collapse (DOM)', () => {
         { ...asstMsg('a1'), backgroundTurn },
       ]);
       expect(isCollapsed(c, 'g1')).toBe(true);
-      expect(has(c, 'card')).toBe(visible);
-      expect(has(c, 'a0')).toBe(visible);
+      expect(has(c, 'card')).toBe(fromSession);
+      expect(has(c, 'a0')).toBe(true);
       expect(has(c, 'a1')).toBe(true);
     },
   );
+
+  it('keeps the main answer above the latest same-session background update', () => {
+    const bgMarker = (id: string, taskId: string): SystemMessage => ({
+      id,
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: taskId,
+      data: { backgroundTask: { kind: 'agent', taskId, status: 'completed' } },
+    });
+    const c = mount([
+      userMsg('u1'),
+      toolMsg('g1'),
+      asstMsg('main-answer', 'Main answer'),
+      bgMarker('m1', 'a1'),
+      asstMsg('s1', '2/5 completed'),
+      bgMarker('m2', 'a2'),
+      asstMsg('s2', '3/5 completed'),
+    ]);
+    expect([isCollapsed(c, 'g1'), has(c, 'main-answer'), has(c, 's2')]).toEqual(
+      [true, true, true],
+    );
+    expect([has(c, 'm1'), has(c, 's1'), has(c, 'm2')]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    click(toggle(c, 'u1'));
+    expect([isCollapsed(c, 'g1'), has(c, 'main-answer'), has(c, 's1')]).toEqual(
+      [false, true, true],
+    );
+  });
 
   it.each(['none', 'before', 'between'])('keeps relays (%s)', (ordinary) => {
     const replyCard = (id: string, crossSession = true): SystemMessage => {

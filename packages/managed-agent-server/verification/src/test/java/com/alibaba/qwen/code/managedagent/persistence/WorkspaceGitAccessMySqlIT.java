@@ -59,8 +59,9 @@ class WorkspaceGitAccessMySqlIT extends WorkspaceGitAccessTest {
             });
             boolean waitingOnWorktree = false;
             for (int attempt = 0; attempt < 100; attempt++) {
-                Integer waits = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.innodb_trx"
-                        + " WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%ma_session_worktree%'", Integer.class);
+                Integer waits = jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_locks"
+                        + " WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'ma_session_worktree'"
+                        + " AND LOCK_STATUS = 'WAITING'", Integer.class);
                 if (waits != null && waits > 0) {
                     waitingOnWorktree = true;
                     break;
@@ -102,8 +103,9 @@ class WorkspaceGitAccessMySqlIT extends WorkspaceGitAccessTest {
             });
             boolean waitingOnWorkspace = false;
             for (int attempt = 0; attempt < 100; attempt++) {
-                Integer waits = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.innodb_trx"
-                        + " WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%ma_workspace%'", Integer.class);
+                Integer waits = jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_locks"
+                        + " WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'ma_workspace'"
+                        + " AND LOCK_STATUS = 'WAITING'", Integer.class);
                 if (waits != null && waits > 0) {
                     waitingOnWorkspace = true;
                     break;

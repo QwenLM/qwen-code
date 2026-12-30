@@ -9,7 +9,7 @@ import {
   beginPendingEffortTimelineChange,
   beginPendingModelTimelineChange,
 } from './pending-timeline-change.js';
-import { hasTablePreview } from '../../utils/table-preview.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -144,6 +144,7 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
+import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -646,8 +647,8 @@ export function createDaemonSessionActions({
     // Workspace history stores plain text, so it cannot restore snapshot chips.
     if (
       options?.suppressInputHistory ||
-      hasTablePreview(text) ||
-      hasTablePreview(options?.submittedPrompt ?? '') ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
       options?.inputAnnotations?.some(
         (annotation) => annotation?.reference?.kind === 'table-selection',
       )
@@ -4782,6 +4783,7 @@ export function createDaemonSessionActions({
 
     ...createGoalStageSessionActions(sessionRef),
     ...createTeamSessionActions(sessionRef),
+    ...createSwarmSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
