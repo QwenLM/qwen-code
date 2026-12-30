@@ -358,13 +358,69 @@ describe('curator command', () => {
       },
     } as unknown as CommandContext;
     mocks.getStatus.mockResolvedValue({
-      active: [],
+      active: [
+        {
+          directoryName: 'auto-skill-active',
+          skillName: 'active',
+          state: 'active',
+          lastActivityAt: '2026-01-01T00:00:00.000Z',
+          useCount: 1,
+          pinned: false,
+        },
+      ],
       stale: [],
-      archived: [],
+      archived: [
+        {
+          directoryName: 'auto-skill-archived',
+          skillName: 'archived',
+          state: 'archived',
+          lastActivityAt: '2026-01-01T00:00:00.000Z',
+          useCount: 0,
+          pinned: false,
+        },
+      ],
     });
+    mocks.run.mockResolvedValue({
+      dryRun: false,
+      checked: 1,
+      seeded: [],
+      markedStale: [],
+      reactivated: [],
+      archived: [],
+      skippedCollisions: [],
+      skippedErrors: [],
+    });
+
+    const runSub = curatorCommand.subCommands!.find((c) => c.name === 'run')!;
+    const pinSub = curatorCommand.subCommands!.find((c) => c.name === 'pin')!;
+    const restoreSub = curatorCommand.subCommands!.find(
+      (c) => c.name === 'restore',
+    )!;
 
     const result = await curatorCommand.action!(subdirContext, '');
     expect(result).toMatchObject({ type: 'message', messageType: 'info' });
     expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
+
+    await runSub.action!(subdirContext, '');
+    expect(mocks.run).toHaveBeenCalledWith(workspaceRoot, { dryRun: false });
+
+    await pinSub.action!(subdirContext, 'auto-skill-active');
+    expect(mocks.setPinned).toHaveBeenCalledWith(
+      workspaceRoot,
+      'auto-skill-active',
+      true,
+    );
+    expect(await pinSub.completion!(subdirContext, 'auto-')).toEqual([
+      'auto-skill-active',
+    ]);
+
+    await restoreSub.action!(subdirContext, 'auto-skill-archived');
+    expect(mocks.restore).toHaveBeenCalledWith(
+      workspaceRoot,
+      'auto-skill-archived',
+    );
+    expect(await restoreSub.completion!(subdirContext, 'auto-')).toEqual([
+      'auto-skill-archived',
+    ]);
   });
 });

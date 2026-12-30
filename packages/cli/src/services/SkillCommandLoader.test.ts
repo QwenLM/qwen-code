@@ -892,5 +892,39 @@ describe('SkillCommandLoader', () => {
       expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
       expect(mockAddSessionHook).not.toHaveBeenCalled();
     });
+
+    it('records auto-skill command usage under the workspace storage root for subdirectory sessions', async () => {
+      const workspaceRoot = join(tmpdir(), 'skill-cmd-loader-ws');
+      const sessionSubdir = join(workspaceRoot, 'sessions', 's1');
+      const skillFile = join(
+        workspaceRoot,
+        '.qwen',
+        'skills',
+        'auto-skill-demo',
+        'SKILL.md',
+      );
+      const subdirConfig = {
+        getProjectRoot: () => sessionSubdir,
+        getTargetDir: () => sessionSubdir,
+        storage: { getProjectRoot: () => workspaceRoot },
+      } as unknown as Config;
+
+      await recordAutoSkillCommandUsage(subdirConfig, {
+        name: 'demo',
+        description: 'Demo auto-skill',
+        kind: CommandKind.FILE,
+        skillDetail: {
+          name: 'demo',
+          level: 'project',
+          filePath: skillFile,
+        },
+      });
+
+      expect(recordAutoSkillUsageMock).toHaveBeenCalledWith(workspaceRoot, {
+        name: 'demo',
+        level: 'project',
+        filePath: skillFile,
+      });
+    });
   });
 });

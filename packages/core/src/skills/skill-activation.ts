@@ -159,25 +159,31 @@ export class SkillActivationRegistry {
       ? filePath
       : path.resolve(this.projectRoot, filePath);
 
-    const relativePaths: string[] = [];
-    const seenRelPaths = new Set<string>();
-    const roots =
-      this.additionalMatchRoots.length > 0
-        ? [this.projectRoot, ...this.additionalMatchRoots]
-        : [this.projectRoot];
-    for (const root of roots) {
-      const candidates = await resolveSymlinkAwareRelativePaths(
-        absoluteFilePath,
-        root,
-      );
-      for (const rel of candidates) {
-        if (!seenRelPaths.has(rel)) {
-          seenRelPaths.add(rel);
-          relativePaths.push(rel);
+    const sessionRelativePaths = await resolveSymlinkAwareRelativePaths(
+      absoluteFilePath,
+      this.projectRoot,
+    );
+    let projectRelativePaths = sessionRelativePaths;
+    if (this.additionalMatchRoots.length > 0) {
+      const seenRelPaths = new Set<string>(sessionRelativePaths);
+      const extraRelPaths: string[] = [];
+      for (const root of this.additionalMatchRoots) {
+        const candidates = await resolveSymlinkAwareRelativePaths(
+          absoluteFilePath,
+          root,
+        );
+        for (const rel of candidates) {
+          if (!seenRelPaths.has(rel)) {
+            seenRelPaths.add(rel);
+            extraRelPaths.push(rel);
+          }
         }
       }
+      if (extraRelPaths.length > 0) {
+        projectRelativePaths = [...sessionRelativePaths, ...extraRelPaths];
+      }
     }
-    if (relativePaths.length === 0) {
+    if (projectRelativePaths.length === 0) {
       debugLogger.debug(
         `Skipping ${filePath}: outside project root or cross-drive`,
       );
@@ -187,11 +193,16 @@ export class SkillActivationRegistry {
     const newlyActivated: string[] = [];
     for (const { skill, matchers } of this.compiled) {
       if (this.activated.has(skill.name)) continue;
-      if (relativePaths.some((relPath) => matchers.some((m) => m(relPath)))) {
+      // Only project-level skills were discovered from the workspace anchor;
+      // user, extension, and bundled skills stay scoped to the session root.
+      const candidates =
+        skill.level === 'project' ? projectRelativePaths : sessionRelativePaths;
+      if (candidates.length === 0) continue;
+      if (candidates.some((relPath) => matchers.some((m) => m(relPath)))) {
         this.activated.add(skill.name);
         newlyActivated.push(skill.name);
         debugLogger.info(
-          `Activated skill "${skill.name}" via path "${relativePaths.join(' or ')}"`,
+          `Activated skill "${skill.name}" via path "${candidates.join(' or ')}"`,
         );
       }
     }

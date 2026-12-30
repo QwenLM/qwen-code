@@ -14,7 +14,11 @@ import {
   acceptPendingSkill,
   stageSkillDirs,
 } from '../memory/pending-skills.js';
-import { recordAutoSkillUsage } from './skill-curator.js';
+import { SkillTool } from '../tools/skill.js';
+import {
+  getAutoSkillCuratorStatus,
+  recordAutoSkillUsage,
+} from './skill-curator.js';
 import { SkillManager } from './skill-manager.js';
 import {
   getPendingSkillsRoot,
@@ -136,6 +140,12 @@ describe('SkillManager workspace project root anchoring', () => {
       'user-cwd-glob',
       'paths:\n  - "src/**/*.ts"\n',
     );
+    await writeSkill(
+      fakeHome,
+      '.qwen',
+      'user-outside-session-glob',
+      'paths:\n  - "other-dir/**/*.ts"\n',
+    );
     await writeSkill(sessionSubdir, '.qwen', 'subdir-only-skill');
 
     const config = new Config({
@@ -188,10 +198,28 @@ describe('SkillManager workspace project root anchoring', () => {
     ]);
 
     // Touching a workspace-level file outside the session subdirectory still
-    // activates workspace-scoped `paths:` globs.
+    // activates workspace-scoped project `paths:` globs, but must NOT activate
+    // user-level skills whose globs are scoped to the session working dir.
     expect(await manager.matchAndActivateByPath(workspaceSharedFile)).toEqual([
       'workspace-shared-glob',
     ]);
+    expect(await manager.matchAndActivateByPath(workspaceSecretFile)).toEqual([
+      'secret-only-glob',
+    ]);
+
+    // Project watchers anchor on the workspace root's `.qwen/skills` dir rather
+    // than the session subdirectory.
+    const watchedPaths: string[] = [];
+    const watchingManager = new SkillManager(config, (targetPath) => {
+      watchedPaths.push(targetPath);
+      return { release: vi.fn() };
+    });
+    await watchingManager.startWatching();
+    expect(watchedPaths).toContain(path.join(workspaceRoot, '.qwen', 'skills'));
+    expect(watchedPaths).not.toContain(
+      path.join(sessionSubdir, '.qwen', 'skills'),
+    );
+    watchingManager.stopWatching();
   });
 
   it('keeps git worktree sessions anchored to their own worktree root for both default and custom worktree.root', async () => {
@@ -250,6 +278,74 @@ describe('SkillManager workspace project root anchoring', () => {
         (s) => s.name,
       ),
     ).toEqual(['custom-branch-skill']);
+
+    // A session inside a subdirectory of a worktree anchors to the worktree
+    // root (not the nested subdir and not the main checkout), on both read and
+    // write paths.
+    const worktreeSubdir = path.join(defaultWorktree, 'packages', 'app');
+    await fs.mkdir(worktreeSubdir, { recursive: true });
+    const wtSubdirConfig = new Config({
+      sessionId: 'skill-wt-subdir-test',
+      targetDir: worktreeSubdir,
+      storageTargetDir: repoRoot,
+      cwd: worktreeSubdir,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+      enableAutoSkill: true,
+      disabledSkillLevels: ['user', 'extension', 'bundled'],
+    });
+    const wtSubdirManager = new SkillManager(wtSubdirConfig);
+    expect(resolveSkillProjectRoot(wtSubdirConfig)).toBe(defaultWorktree);
+    expect(
+      (await wtSubdirManager.listSkills({ level: 'project' })).map(
+        (s) => s.name,
+      ),
+    ).toEqual(['branch-only-skill']);
+    expect(
+      isConfigProjectSkillPath(
+        path.join(
+          defaultWorktree,
+          '.qwen',
+          'skills',
+          'branch-only-skill',
+          'SKILL.md',
+        ),
+        wtSubdirConfig,
+      ),
+    ).toBe(true);
+    expect(
+      isConfigProjectSkillPath(
+        path.join(
+          repoRoot,
+          '.qwen',
+          'skills',
+          'main-checkout-skill',
+          'SKILL.md',
+        ),
+        wtSubdirConfig,
+      ),
+    ).toBe(false);
+
+    const wtClient = new LlmClient(wtSubdirConfig);
+    vi.spyOn(wtSubdirConfig, 'getManagedAutoMemoryEnabled').mockReturnValue(
+      false,
+    );
+    const wtScheduleSpy = vi
+      .spyOn(wtSubdirConfig.getMemoryManager(), 'scheduleSkillReview')
+      .mockReturnValue({ status: 'skipped', skippedReason: 'below_threshold' });
+    vi.spyOn(
+      wtClient as unknown as { getHistoryShallow: () => unknown[] },
+      'getHistoryShallow',
+    ).mockReturnValue([]);
+    (
+      wtClient as unknown as {
+        runManagedAutoMemoryBackgroundTasks: (t: SendMessageType) => void;
+      }
+    ).runManagedAutoMemoryBackgroundTasks(SendMessageType.UserQuery);
+    expect(wtScheduleSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: defaultWorktree }),
+    );
   });
 
   it('unifies write-side auto-skill staging, acceptance, usage recording, and path detection with SkillManager discovery', async () => {
@@ -317,6 +413,23 @@ describe('SkillManager workspace project root anchoring', () => {
     expect(listed.map((s) => s.name)).toEqual(['promoted-auto']);
 
     expect(await recordAutoSkillUsage(skillProjectRoot, listed[0])).toBe(true);
+
+    // Invoking the discovered auto-skill through SkillTool records usage under
+    // the workspace root rather than the session subdirectory.
+    vi.spyOn(config, 'getSkillManager').mockReturnValue(manager);
+    const skillTool = new SkillTool(config);
+    await skillTool.refreshSkills();
+    const invocation = skillTool.build({ skill: 'promoted-auto' });
+    await invocation.execute(new AbortController().signal);
+    await vi.waitFor(async () => {
+      const workspaceStatus = await getAutoSkillCuratorStatus(workspaceRoot);
+      expect(
+        workspaceStatus.active.find((e) => e.skillName === 'promoted-auto')
+          ?.useCount,
+      ).toBe(2);
+    });
+    const subdirStatus = await getAutoSkillCuratorStatus(sessionSubdir);
+    expect(subdirStatus.active).toEqual([]);
 
     // LlmClient skill-review scheduling and modified-skill detection must also
     // resolve against the workspace skill project root.
@@ -429,6 +542,68 @@ describe('SkillManager workspace project root anchoring', () => {
     const loadSpy = vi.spyOn(homeManager, 'loadSkillsFromDir');
     expect(await homeManager.listSkills({ level: 'project' })).toEqual([]);
     expect(loadSpy).not.toHaveBeenCalled();
+
+    // When storageTargetDir is the parent of a custom QWEN_HOME (distinct from
+    // os.homedir()), project skills still stay scoped to the working directory
+    // and global skills are not duplicated at project level.
+    const otherHome = path.join(root, 'unrelated-home');
+    const customGlobalParent = path.join(root, 'custom-global-parent');
+    const customProjectDir = path.join(customGlobalParent, 'projects', 'bar');
+    await fs.mkdir(otherHome, { recursive: true });
+    await fs.mkdir(customProjectDir, { recursive: true });
+    vi.mocked(os.homedir).mockReturnValue(otherHome);
+    vi.stubEnv('QWEN_HOME', path.join(customGlobalParent, '.qwen'));
+    await writeSkill(customGlobalParent, '.qwen', 'global-only-skill');
+    await writeSkill(customProjectDir, '.qwen', 'bar-project-skill');
+
+    const customGlobalConfig = new Config({
+      sessionId: 'skill-custom-qwen-home-test',
+      targetDir: customProjectDir,
+      storageTargetDir: customGlobalParent,
+      cwd: customProjectDir,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+      disabledSkillLevels: ['extension', 'bundled'],
+    });
+    const customGlobalManager = new SkillManager(customGlobalConfig);
+    expect(resolveSkillProjectRoot(customGlobalConfig)).toBe(customProjectDir);
+    expect(
+      (await customGlobalManager.listSkills({ level: 'project' })).map(
+        (s) => s.name,
+      ),
+    ).toEqual(['bar-project-skill']);
+    expect(
+      (await customGlobalManager.listSkills({ level: 'user' })).map(
+        (s) => s.name,
+      ),
+    ).toEqual(['global-only-skill']);
+  });
+
+  it('keeps working-directory project skills when targetDir lies outside storageTargetDir', async () => {
+    const root = await makeTempDir('qwen-skill-outside-storage-');
+    const storageRoot = path.join(root, 'storage-root');
+    const outsideTarget = path.join(root, 'other-project');
+    await fs.mkdir(storageRoot, { recursive: true });
+    await fs.mkdir(outsideTarget, { recursive: true });
+    await writeSkill(storageRoot, '.qwen', 'storage-only-skill');
+    await writeSkill(outsideTarget, '.qwen', 'outside-project-skill');
+
+    const config = new Config({
+      sessionId: 'skill-outside-storage-test',
+      targetDir: outsideTarget,
+      storageTargetDir: storageRoot,
+      cwd: outsideTarget,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+      disabledSkillLevels: ['user', 'extension', 'bundled'],
+    });
+    const manager = new SkillManager(config);
+    expect(resolveSkillProjectRoot(config)).toBe(outsideTarget);
+    expect(
+      (await manager.listSkills({ level: 'project' })).map((s) => s.name),
+    ).toEqual(['outside-project-skill']);
   });
 
   it('continues using targetDir when storageTargetDir is not set', async () => {

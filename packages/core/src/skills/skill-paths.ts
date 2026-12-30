@@ -10,7 +10,7 @@ import * as fs from 'node:fs/promises';
 import { QWEN_DIR, Storage } from '../config/storage.js';
 import {
   DEFAULT_WORKTREE_ROOT,
-  isPathInsideWorktreeRoot,
+  extractWorktreeFromPath,
 } from '../utils/worktree-root.js';
 
 export const PROJECT_SKILLS_RELATIVE_DIR = path.join('.qwen', 'skills');
@@ -51,24 +51,34 @@ function isStrictlyWithinDir(candidate: string, root: string): boolean {
   );
 }
 
-function isInsideConfiguredOrDefaultWorktree(
+function extractWorktreeRootIfInside(
   candidate: string,
   anchor: string,
   configuredWorktreeRoot?: string,
-): boolean {
-  if (isPathInsideWorktreeRoot(candidate, DEFAULT_WORKTREE_ROOT, anchor)) {
-    return true;
+): string | null {
+  const defaultMatch = extractWorktreeFromPath(
+    candidate,
+    DEFAULT_WORKTREE_ROOT,
+    anchor,
+  );
+  if (defaultMatch) {
+    return defaultMatch.worktreePath;
   }
   if (configuredWorktreeRoot) {
     try {
-      if (isPathInsideWorktreeRoot(candidate, configuredWorktreeRoot, anchor)) {
-        return true;
+      const configuredMatch = extractWorktreeFromPath(
+        candidate,
+        configuredWorktreeRoot,
+        anchor,
+      );
+      if (configuredMatch) {
+        return configuredMatch.worktreePath;
       }
     } catch {
       // Ignore invalid worktree.root values in defensive/test configs.
     }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -78,21 +88,22 @@ function isInsideConfiguredOrDefaultWorktree(
  *
  * When a session runs inside a workspace subdirectory (`targetDir` strictly
  * inside `storage.getProjectRoot()`), anchors project skills to the workspace
- * storage root. Falls back to `config.getProjectRoot()` when:
+ * storage root — or, when inside a git worktree checkout under the default or
+ * configured worktree root, to that worktree's root so branch-local skills
+ * remain isolated from the main checkout even from nested worktree
+ * subdirectories. Falls back to `config.getProjectRoot()` when:
  * - `storage` has no distinct workspace root (or matches `targetDir`),
  * - `storageRoot` is the user's home directory or global `.qwen` parent (whose
  *   skills belong to user scope rather than hiding the working directory's
- *   project skills),
- * - `sessionRoot` is outside `storageRoot`, or
- * - `sessionRoot` is a git worktree checkout under the default or configured
- *   worktree root (a worktree carries its own branch's skills).
+ *   project skills), or
+ * - `sessionRoot` is outside `storageRoot`.
  */
 export function resolveSkillProjectRoot(
   config: SkillProjectRootConfig,
 ): string {
   const sessionRoot = config.getProjectRoot();
   const storageRoot = config.storage?.getProjectRoot?.();
-  if (!storageRoot) {
+  if (!sessionRoot || !storageRoot) {
     return sessionRoot;
   }
   const targetDir = config.getTargetDir?.() ?? sessionRoot;
@@ -116,14 +127,13 @@ export function resolveSkillProjectRoot(
   if (!isStrictlyWithinDir(sessionRoot, storageRoot)) {
     return sessionRoot;
   }
-  if (
-    isInsideConfiguredOrDefaultWorktree(
-      sessionRoot,
-      storageRoot,
-      config.getWorktreeRoot?.(),
-    )
-  ) {
-    return sessionRoot;
+  const worktreePath = extractWorktreeRootIfInside(
+    sessionRoot,
+    storageRoot,
+    config.getWorktreeRoot?.(),
+  );
+  if (worktreePath) {
+    return worktreePath;
   }
   return storageRoot;
 }
