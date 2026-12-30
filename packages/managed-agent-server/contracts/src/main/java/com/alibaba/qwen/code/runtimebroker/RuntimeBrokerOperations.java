@@ -65,6 +65,11 @@ public interface RuntimeBrokerOperations {
     public CompletionStage<RuntimeBindingRecord> warm(
             String harnessSessionId);
 
+    /** Whether this Session already holds a recently confirmed live binding. */
+    default boolean isWarm(String harnessSessionId) {
+        return false;
+    }
+
     /**
      * Provisions or confirms a shared external Workspace Runtime without an
      * owning Harness Session, reusing the exact Workspace-isolated binding

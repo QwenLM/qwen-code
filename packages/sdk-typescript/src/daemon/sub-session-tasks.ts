@@ -47,8 +47,9 @@ export interface DaemonSessionSubSessionTaskStatus {
   workspaceId?: string;
   workspaceGeneration?: string;
   /**
-   * Contact with the target was lost (linked daemon or local event stream),
-   * so the final status is unknown.
+   * Contact with the target was lost (linked daemon, local event stream, or a
+   * first-turn observation timeout/incomplete stream/subscription failure), so
+   * the final status is unknown.
    */
   lostContact?: boolean;
 }

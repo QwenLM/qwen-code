@@ -95,6 +95,10 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
+import {
+  resolveActiveExecutionPolicy,
+  resolveSessionExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -346,6 +350,12 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
+import {
+  materializeLazyWorktreeBeforeRelocation,
+  materializeLazyWorktreeForMcpIfNeeded,
+} from './lazy-mcp-materialization.js';
+import { isLazyMaterializationPathTrusted } from './lazy-materialization-trust.js';
+import { mergeMcpServerLayers } from './config-mcp-merge.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -387,9 +397,11 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  filterMcpServersForDiscovery,
   getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
-  isMcpServerExcludedByConfig,
+  isMcpServerDisabledForDiscovery,
+  isMcpServerPendingApprovalWith,
   syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
@@ -2870,6 +2882,9 @@ export class Config {
   private readonly preventSystemSleep: boolean;
   private readonly skipNextSpeakerCheck: boolean;
   private shellExecutionConfig: ShellExecutionConfig;
+  // cwd is mutable. A directory change must never grant new writable mounts.
+  private readonly initialShellRoot: string;
+  private shellPolicySource: ShellExecutionConfig['executionPolicy'];
   private arenaManager: ArenaManager | null = null;
   private arenaManagerChangeCallback:
     | ((manager: ArenaManager | null) => void)
@@ -3425,14 +3440,13 @@ export class Config {
       params.shouldUseNodePtyShell ?? shouldDefaultToNodePty();
     this.preventSystemSleep = params.preventSystemSleep ?? true;
     this.skipNextSpeakerCheck = params.skipNextSpeakerCheck ?? true;
+    this.initialShellRoot = this.targetDir;
     this.shellExecutionConfig = {
-      terminalWidth: params.shellExecutionConfig?.terminalWidth ?? 80,
-      terminalHeight: params.shellExecutionConfig?.terminalHeight ?? 24,
-      showColor: params.shellExecutionConfig?.showColor ?? false,
-      pager: params.shellExecutionConfig?.pager,
-      maxBufferedOutputBytes:
-        params.shellExecutionConfig?.maxBufferedOutputBytes,
+      terminalWidth: 80,
+      terminalHeight: 24,
+      showColor: false,
     };
+    this.setShellExecutionConfig(params.shellExecutionConfig ?? {});
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??
       DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD;
@@ -4140,6 +4154,21 @@ export class Config {
       !legacyBlockingMcp ||
       options?.skipMcpDiscovery === true;
 
+    if (!options?.skipMcpDiscovery) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        filterMcpServersForDiscovery(
+          this,
+          this.getMcpServers(),
+          this.mcpServers,
+          this.excludedMcpServers,
+          this.pendingMcpServers,
+        ),
+        this.bundledGeneratedUiActive,
+        Boolean(this.getMcpServerCommand()),
+        (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+      );
+    }
     recordStartupEvent('config_initialize_tool_registry_start');
     const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
@@ -8009,6 +8038,7 @@ export class Config {
       expected,
       this.explicitIncludeDirectories,
     );
+    await materializeLazyWorktreeBeforeRelocation(this, oldDir, expected);
 
     if (!opts?.skipProcessChdir) {
       process.chdir(targetPath);
@@ -8802,46 +8832,26 @@ export class Config {
    * (used to classify why a server is unavailable — see
    * {@link getMcpServerUnavailableReason}).
    */
+  private mergeMcpServers(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    includeBundledGeneratedUi = true,
+  ): Record<string, MCPServerConfig> {
+    return mergeMcpServerLayers({
+      settingsServers,
+      activeExtensions: this.getActiveExtensions(),
+      extensionRuntimeMcpServers: (extension) =>
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      runtimeMcpServers: this.runtimeMcpServers,
+      includeBundledGeneratedUi,
+      bundledGeneratedUiActive: this.bundledGeneratedUiActive,
+      bundledGeneratedUiServer: this.bundledGeneratedUi.server,
+    });
+  }
+
   private getMergedMcpServers(
     includeBundledGeneratedUi = true,
   ): Record<string, MCPServerConfig> {
-    const mcpServers = { ...(this.mcpServers || {}) };
-    const extensions = this.getActiveExtensions();
-    for (const extension of extensions) {
-      Object.entries(
-        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
-      ).forEach(([key, server]) => {
-        if (mcpServers[key]) return;
-        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
-        // manifest-supplied value so an extension cannot impersonate a loader-
-        // assigned project server and gain post-approval env expansion.
-        const extensionServer = { ...server };
-        delete extensionServer.scope;
-        mcpServers[key] = {
-          ...extensionServer,
-          extensionName: extension.config.name,
-          ...(extension.artifactGeneration !== undefined
-            ? {
-                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-              }
-            : {}),
-        };
-      });
-    }
-
-    // T2.8 — runtime layer wins over settings + extensions (shadow semantics)
-    for (const [name, cfg] of this.runtimeMcpServers) {
-      mcpServers[name] = cfg;
-    }
-
-    if (
-      includeBundledGeneratedUi &&
-      this.bundledGeneratedUiActive &&
-      this.bundledGeneratedUi.server
-    ) {
-      mcpServers[BUNDLED_GENERATED_UI_SERVER] = this.bundledGeneratedUi.server;
-    }
-    return mcpServers;
+    return this.mergeMcpServers(this.mcpServers, includeBundledGeneratedUi);
   }
 
   // A channel session the daemon creates for an IM bot comes through the
@@ -9040,6 +9050,16 @@ export class Config {
   }
 
   getMcpServers(): Record<string, MCPServerConfig> | undefined {
+    return this.getMcpServersWithSettings(
+      this.mcpServers,
+      this.allowedMcpServers,
+    );
+  }
+
+  private getMcpServersWithSettings(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+  ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
       this.shellExecutionSandbox ||
@@ -9057,18 +9077,20 @@ export class Config {
     // `--allowed-mcp-server-names` upper bound (Copilot review, PR #7827).
     let mcpServers = this.isSafeMode()
       ? { ...this.topTierMcpServers }
-      : this.getMergedMcpServers();
+      : this.mergeMcpServers(settingsServers);
 
     if (
       this.bundledGeneratedUiActive &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
+      mcpServers = { ...mcpServers };
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }
-    if (this.allowedMcpServers) {
+    if (allowedMcpServers) {
+      const allowed = allowedMcpServers;
       mcpServers = Object.fromEntries(
         Object.entries(mcpServers).filter(([key]) =>
-          matchesAnyServerPattern(key, this.allowedMcpServers),
+          matchesAnyServerPattern(key, allowed),
         ),
       );
     }
@@ -9115,25 +9137,7 @@ export class Config {
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    if (isMcpServerExcludedByConfig(this, serverName)) return true;
-    // Extension-bundled servers can be disabled individually via extension
-    // preferences. Only the extension that actually contributed the server is
-    // consulted, so a same-named server from another source (e.g. a shadowing
-    // user config) is never affected. The owner lookup mirrors the
-    // getMcpServers() merge (user/project config wins, then first active
-    // extension) without rebuilding the merged map — this predicate runs per
-    // server in discovery loops and on every resource read.
-    if (this.mcpServers?.[serverName]) return false;
-    for (const extension of this.getActiveExtensions()) {
-      if (extension.config.mcpServers?.[serverName]) {
-        return (
-          this.extensionManager
-            ?.getDisabledMcpServers(extension.config.name)
-            .includes(serverName) ?? false
-        );
-      }
-    }
-    return false;
+    return isMcpServerDisabledForDiscovery(this, serverName);
   }
 
   /**
@@ -9143,8 +9147,11 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
-    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
-    return this.pendingMcpServers?.includes(serverName) ?? false;
+    return isMcpServerPendingApprovalWith(
+      this,
+      serverName,
+      this.pendingMcpServers,
+    );
   }
 
   /**
@@ -9342,6 +9349,28 @@ export class Config {
     return getMcpServerUnavailableReason(this, serverName);
   }
 
+  /** Materialize before MCP reload so failures leave admission lists untouched. */
+  async prepareMcpServersReload(
+    servers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+    gating?: { excluded?: string[]; pending?: string[] },
+  ): Promise<void> {
+    if (!this.initialized) return;
+    await materializeLazyWorktreeForMcpIfNeeded(
+      this.getWorkingDir(),
+      filterMcpServersForDiscovery(
+        this,
+        this.getMcpServersWithSettings(servers, allowedMcpServers),
+        servers,
+        gating ? gating.excluded : this.excludedMcpServers,
+        gating ? gating.pending : this.pendingMcpServers,
+      ),
+      this.bundledGeneratedUiActive,
+      Boolean(this.getMcpServerCommand()),
+      (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+    );
+  }
+
   /**
    * Apply a new settings-layer MCP map and incrementally reconcile live
    * connections (connect added, disconnect removed, restart changed; unchanged
@@ -9367,6 +9396,7 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
+    await this.prepareMcpServersReload(servers, this.allowedMcpServers);
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));
@@ -12656,6 +12686,21 @@ export class Config {
   }
 
   setShellExecutionConfig(config: ShellExecutionConfig): void {
+    const has = (k: keyof ShellExecutionConfig) =>
+      Object.prototype.hasOwnProperty.call(config, k);
+    // A resize may spread the last snapshot back into this setter. Keep the
+    // source policy so its derived root never becomes an explicit override.
+    const source =
+      has('executionPolicy') &&
+      config.executionPolicy !== this.shellExecutionConfig.executionPolicy
+        ? config.executionPolicy
+        : this.shellPolicySource;
+    this.shellPolicySource = resolveActiveExecutionPolicy(source);
+    const root = has('sessionRoot')
+      ? config.sessionRoot
+      : this.shellExecutionConfig.sessionRoot;
+    const sessionRoot =
+      root ?? (this.shellPolicySource ? this.initialShellRoot : undefined);
     this.shellExecutionConfig = {
       terminalWidth:
         config.terminalWidth ?? this.shellExecutionConfig.terminalWidth,
@@ -12663,12 +12708,19 @@ export class Config {
         config.terminalHeight ?? this.shellExecutionConfig.terminalHeight,
       showColor: config.showColor ?? this.shellExecutionConfig.showColor,
       // pager: undefined is a valid explicit clear; ?? would preserve the old value.
-      pager: Object.prototype.hasOwnProperty.call(config, 'pager')
-        ? config.pager
-        : this.shellExecutionConfig.pager,
+      pager: has('pager') ? config.pager : this.shellExecutionConfig.pager,
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
+      ...(sessionRoot !== undefined ? { sessionRoot } : {}),
+      ...(this.shellPolicySource
+        ? {
+            executionPolicy: resolveSessionExecutionPolicy(
+              this.shellPolicySource,
+              sessionRoot,
+            ),
+          }
+        : {}),
     };
   }
   getScreenReader(): boolean {

@@ -25,10 +25,12 @@ import type {
   ShellPostPromoteSettleInfo,
 } from './shellExecutionService.js';
 import {
+  FORCE_STOP_SHELL,
   getShellAbortReasonKind,
   ShellExecutionService,
 } from './shellExecutionService.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
+import * as policy from './shell-execution-policy.js';
 import { managedShellEnvironmentContext } from '../managed-runtime/managed-shell-environment.js';
 
 const { Terminal } = pkg;
@@ -3070,6 +3072,17 @@ describe('ShellExecutionService child_process fallback', () => {
       });
     });
 
+    it('kills the process group directly at a forced stop', async () => {
+      const { result } = await simulateExecution('sleep 10', (_cp, ac) => {
+        ac.abort(FORCE_STOP_SHELL);
+        finish(null, 'SIGKILL');
+      });
+
+      expect(result.aborted).toBe(true);
+      expect(mockProcessKill).toHaveBeenCalledWith(...groupKill('SIGKILL'));
+      expect(mockProcessKill).not.toHaveBeenCalledWith(...groupKill('SIGTERM'));
+    });
+
     // Cancel on win32 and check the aborted flag. performCancelKill's taskkill
     // gets its own emitter, so its 'error' / 'exit' fire in isolation from the
     // shell child's 'error' handler.
@@ -3693,6 +3706,32 @@ describe('ShellExecutionService execution method selection', () => {
     expect(mockPtySpawn).not.toHaveBeenCalled();
     expect(mockCpSpawn).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'passes the anchored policy to the launcher (pty %s)',
+    async (usePty) => {
+      process.env = { [policy.EXECUTION_POLICY_ENABLED_ENV]: '1' };
+      const executable = '/wrapped';
+      const wrap = vi
+        .spyOn(policy, 'wrapCommandWithExecutionPolicy')
+        .mockReturnValue({ executable, args: [], env: {}, isolated: true });
+      try {
+        const config = { sessionRoot: '/session' };
+        const handle = await exec('echo test', { usePty, config });
+        expect(wrap.mock.calls[0]?.[1]?.sessionRoot).toBe('/session');
+        const spawn = usePty ? mockPtySpawn : mockCpSpawn;
+        expect(spawn.mock.calls[0][0]).toBe('/wrapped');
+        if (usePty) {
+          mockPtyProcess.onExit.mock.calls[0][0]({ exitCode: 0, signal: null });
+        } else {
+          mockChildProcess.emit('close', 0, null);
+        }
+        await handle.result;
+      } finally {
+        wrap.mockRestore();
+      }
+    },
+  );
 
   it('should use node-pty when shouldUseNodePty is true and pty is available', async () => {
     const handle = await exec('test command');

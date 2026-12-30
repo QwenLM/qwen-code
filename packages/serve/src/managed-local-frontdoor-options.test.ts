@@ -497,6 +497,44 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     ).toThrow(/--rate-limit-window-ms must be an integer >= 1000/u);
   });
 
+  it('selects managed-only for team mode and rejects conflicting options', () => {
+    validateManagedLocalFlags(['--managed', '--team']);
+    const argv = baseArgv({
+      team: true,
+      'event-ring-size': DEFAULT_RING_SIZE,
+      'event-ring-max-bytes': DEFAULT_RING_MAX_BYTES,
+      'compacted-replay-max-bytes': DEFAULT_COMPACTED_REPLAY_MAX_BYTES,
+      'memory-pressure-mode': 'observe',
+      'child-heap-mode': 'observe',
+    });
+    expect(buildManagedLocalServeOptionsFromArgv(argv)).toMatchObject({
+      team: true,
+      managedOnly: true,
+    });
+    expect(() =>
+      validateManagedLocalFlags(['--managed', '--team=oops']),
+    ).toThrow(/--team/u);
+    for (const conflict of [
+      ['--no-managed-only'],
+      ['--managed-only', 'false'],
+      ['--managed-only', 'FALSE'],
+      ['--team', 'false'],
+      ['--managed-only=false'],
+      ['--managed-only=FALSE'],
+      ['--managed-only=FaLsE', '--managed-only'],
+    ]) {
+      expect(() =>
+        validateManagedLocalFlags(['--managed', '--team', ...conflict]),
+      ).toThrow(/--team/u);
+    }
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv({
+        ...argv,
+        'reset-local-storage': true,
+      }),
+    ).toThrow(/--team/u);
+  });
+
   it('allows pure Managed flags under --managed-only and rejects legacy Local Daemon flags fail-closed', () => {
     expect(() =>
       validateManagedLocalFlags([

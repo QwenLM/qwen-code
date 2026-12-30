@@ -2998,6 +2998,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3131,6 +3135,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3266,6 +3274,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3399,6 +3411,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3534,6 +3550,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3667,6 +3687,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3802,6 +3826,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3935,6 +3963,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4070,6 +4102,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4203,6 +4239,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4338,6 +4378,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4471,6 +4515,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4606,6 +4654,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4739,6 +4791,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4874,6 +4930,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5007,6 +5067,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5142,6 +5206,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5275,6 +5343,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5410,6 +5482,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5543,6 +5619,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5678,6 +5758,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5812,6 +5896,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5945,6 +6033,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
