@@ -8,8 +8,39 @@ import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
-import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import { isDerivedConfig, validateMaxSessionTurns } from './config-derive.js';
+import {
+  SESSION_AGENT_APPROVAL_MODE_ERROR,
+  getConfigApprovalMode,
+  getConfigManualPlanExitNoticeEventState,
+  getConfigPlanExecutionMode,
+  getOwnConfigManualPlanExitNoticeCursorState,
+  setConfigApprovalMode,
+  updateConfigAutoModePermissionRules,
+  type ManualPlanExitNoticeCursorState,
+  type ManualPlanExitNoticeEventState,
+  type SetApprovalModeOptions,
+} from './config-approval-mode.js';
+export {
+  deriveApprovalModeConfig,
+  type DerivedApprovalModeConfigHooks,
+  type DerivedApprovalModeConfigOptions,
+  type DerivedApprovalModeConfigHandle,
+} from './config-approval-mode.js';
+export {
+  validateMaxSessionTurns,
+  deriveAgentConfig,
+  deriveWorktreeConfig,
+  deriveConfig,
+  createAgentRulesGetter,
+  installSessionWorkflowRevisionWriteThrough,
+  type DerivedConfigOverrides,
+  type DerivedAgentConfigOptions,
+  type DerivedAgentConfigHandle,
+  type DerivedWorktreeConfigOptions,
+} from './config-derive.js';
+import { FirstTurnYieldGate } from '../utils/first-turn-yield-gate.js';
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
@@ -190,7 +221,6 @@ import type { InstructionLoadReason } from '../hooks/types.js';
 import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
-  getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
   type PermissionRuleSettings,
@@ -316,6 +346,12 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
+import {
+  materializeLazyWorktreeBeforeRelocation,
+  materializeLazyWorktreeForMcpIfNeeded,
+} from './lazy-mcp-materialization.js';
+import { isLazyMaterializationPathTrusted } from './lazy-materialization-trust.js';
+import { mergeMcpServerLayers } from './config-mcp-merge.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -357,9 +393,11 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  filterMcpServersForDiscovery,
   getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
-  isMcpServerExcludedByConfig,
+  isMcpServerDisabledForDiscovery,
+  isMcpServerPendingApprovalWith,
   syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
@@ -668,25 +706,6 @@ export {
   type ApprovalModeValue,
   type AutoModeSettings,
 } from './approval-mode.js';
-
-/**
- * Why `Config.setApprovalMode` refuses a privileged mode in a session-agents
- * session: every write or command an agent runs there asks the person in the
- * chat session (see `Config.markSessionAgentSession`).
- */
-const SESSION_AGENT_APPROVAL_MODE_ERROR =
-  'A session agent always asks before writing or running commands; its approval mode stays "default".';
-
-type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
-
-interface ManualPlanExitNoticeEventState {
-  version: number;
-  kind: ManualPlanExitNoticeEventKind;
-}
-
-interface ManualPlanExitNoticeCursorState {
-  seenVersion: number;
-}
 
 export interface ManualPlanExitNotice {
   version: number;
@@ -1599,6 +1618,8 @@ export interface ConfigParameters {
   skipStartupContext?: boolean;
   bareMode?: boolean;
   sdkMode?: boolean;
+  /** Whether SDK initialization may replace the CLI's implicit Auto Mode. */
+  sdkMayChooseApprovalDefault?: boolean;
   sessionSubagents?: SubagentConfig[];
   channel?: string;
   /**
@@ -1869,19 +1890,6 @@ function loadMemoryPressureConfig(): MemoryPressureConfig {
   }
 
   return config;
-}
-
-/**
- * Validates the session-turn limit at config and persisted-agent boundaries.
- */
-export function validateMaxSessionTurns(value: number | undefined): number {
-  const resolved = value ?? -1;
-  if (!Number.isInteger(resolved)) {
-    throw new FatalConfigError(
-      `Invalid maxSessionTurns: must be an integer, got ${String(resolved)}`,
-    );
-  }
-  return resolved;
 }
 
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
@@ -2213,6 +2221,7 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  lightweightBootstrap?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
   /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
@@ -2355,351 +2364,6 @@ function containsErrorByIdentity(error: unknown, candidate: unknown): boolean {
       error.cause instanceof AggregateError &&
       error.cause.errors.includes(candidate))
   );
-}
-
-const DERIVED_CONFIG = Symbol('derivedConfig');
-
-function isDerivedConfig(config: Config): boolean {
-  return (
-    (config as Config & { [DERIVED_CONFIG]?: boolean })[DERIVED_CONFIG] === true
-  );
-}
-
-export type DerivedConfigOverrides = Partial<
-  Pick<
-    Config,
-    | 'getTargetDir'
-    | 'getExecutionEnvironment'
-    | 'getExecutionEnvironmentFactory'
-    | 'getCwd'
-    | 'getWorkingDir'
-    | 'getProjectRoot'
-    | 'requiresAgentToolSettlement'
-    | 'getProjectMemoryOwner'
-    | 'getPlanFilePath'
-    | 'getWorkspaceContext'
-    | 'getFileService'
-    | 'getEffectiveInputModalities'
-    | 'isOmniEnabled'
-    | 'getFileReadCache'
-    | 'getConditionalRulesRegistry'
-    | 'getFileHistoryService'
-    | 'getToolRegistry'
-    | 'getPermissionManager'
-    | 'getApprovalMode'
-    | 'getPlanExecutionMode'
-    | 'getShouldAvoidPermissionPrompts'
-    | 'getMcpServers'
-    | 'getBareMode'
-    | 'isSafeMode'
-    | 'getSandbox'
-    | 'getScreenReader'
-    | 'getModel'
-    | 'getMaxSessionTurns'
-    | 'getMaxToolCalls'
-    | 'getMaxSubagentDepth'
-    | 'getChatRecordingService'
-    | 'getTranscriptPath'
-    | 'getDisableAllHooks'
-    | 'getHookSystem'
-    | 'getMessageBus'
-    | 'getToolInvocationGuard'
-    | 'getAutoMemoryPrompt'
-    | 'getUserMemory'
-  >
->;
-
-export interface DerivedApprovalModeConfigHooks {
-  acquireAutoApprovalOverride(): boolean;
-  releaseAutoApprovalOverride(): void;
-}
-
-export interface DerivedApprovalModeConfigOptions {
-  hooks?: DerivedApprovalModeConfigHooks;
-}
-
-export interface DerivedApprovalModeConfigHandle {
-  config: Config;
-  cleanup: () => void;
-}
-
-export interface DerivedAgentConfigOptions {
-  customIgnoreFiles?: string[];
-  getPlanFilePath?: Config['getPlanFilePath'];
-}
-
-export interface DerivedAgentConfigHandle {
-  config: Config;
-  fileService: FileDiscoveryService;
-  workspaceContext: WorkspaceContext;
-}
-
-export interface DerivedWorktreeConfigOptions {
-  customIgnoreFiles?: string[];
-  inheritAgentToolSettlement?: boolean;
-}
-
-/**
- * Derives a Config with child-local approval state while preserving the
- * canonical PermissionManager's AUTO strip/restore lifecycle.
- */
-export function deriveApprovalModeConfig(
-  base: Config,
-  mode: ApprovalMode,
-  options: DerivedApprovalModeConfigOptions = {},
-): DerivedApprovalModeConfigHandle {
-  const baseApprovalMode = base.getApprovalMode();
-  const initialMode = getTrustedDerivedApprovalMode(base, mode);
-  let autoOverrideAcquired = false;
-  const autoOverrideOwner = {};
-  const acquireAutoOverride = () => {
-    if (autoOverrideAcquired) {
-      return;
-    }
-    if (options.hooks) {
-      autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
-      return;
-    }
-    base
-      .getPermissionManager?.()
-      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
-    autoOverrideAcquired = true;
-  };
-  const releaseAutoOverride = () => {
-    if (!autoOverrideAcquired) return;
-    if (options.hooks) {
-      options.hooks.releaseAutoApprovalOverride();
-    } else {
-      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
-    }
-    autoOverrideAcquired = false;
-  };
-
-  const derived = deriveConfig(base, {
-    getApprovalMode: Config.prototype.getApprovalMode,
-    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
-  });
-  const state = derived as unknown as {
-    approvalMode: ApprovalMode;
-    prePlanMode?: ApprovalMode;
-    planExecutionMode?: ApprovalMode;
-    approvalModeRevision: number;
-    manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
-    autoModeDenialState: AutoModeDenialState;
-    permissionManager: PermissionManager | null;
-  };
-  state.approvalMode = initialMode;
-  state.planExecutionMode =
-    initialMode === ApprovalMode.PLAN
-      ? getToolApprovalMode(base, ToolNames.SHELL)
-      : undefined;
-  state.prePlanMode =
-    initialMode === ApprovalMode.PLAN
-      ? baseApprovalMode === ApprovalMode.PLAN
-        ? base.getPrePlanMode()
-        : baseApprovalMode
-      : undefined;
-  state.approvalModeRevision = 0;
-  state.manualPlanExitNoticeEventState = {
-    ...((
-      base as unknown as {
-        manualPlanExitNoticeEventState?: ManualPlanExitNoticeEventState;
-      }
-    ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
-  };
-  state.autoModeDenialState = createDenialState();
-
-  Object.defineProperty(derived, 'setApprovalMode', {
-    value: (
-      nextMode: ApprovalMode,
-      setOptions?: Parameters<Config['setApprovalMode']>[1],
-    ): void => {
-      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      const hadOwnPermissionManager = Object.hasOwn(
-        derived,
-        'permissionManager',
-      );
-      const ownPermissionManager = state.permissionManager;
-      state.permissionManager = null;
-      try {
-        Config.prototype.setApprovalMode.call(derived, nextMode, setOptions);
-      } finally {
-        if (hadOwnPermissionManager) {
-          state.permissionManager = ownPermissionManager;
-        } else {
-          delete (state as Partial<typeof state>).permissionManager;
-        }
-      }
-
-      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      if (
-        beforePolicy !== ApprovalMode.AUTO &&
-        afterPolicy === ApprovalMode.AUTO
-      ) {
-        acquireAutoOverride();
-      } else if (
-        beforePolicy === ApprovalMode.AUTO &&
-        afterPolicy !== ApprovalMode.AUTO
-      ) {
-        releaseAutoOverride();
-      }
-    },
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
-    acquireAutoOverride();
-  }
-
-  return { config: derived, cleanup: releaseAutoOverride };
-}
-
-/** Track delivery per agent, following registry replacements on /memory refresh. */
-export function createAgentRulesGetter(
-  base: Config,
-  matchRoot?: string,
-): Config['getConditionalRulesRegistry'] {
-  let source: ConditionalRulesRegistry | undefined;
-  let local: ConditionalRulesRegistry | undefined;
-  return () => {
-    const current = base.getConditionalRulesRegistry();
-    if (current !== source) {
-      source = current;
-      local = current && new ConditionalRulesRegistry(current, matchRoot);
-    }
-    return local;
-  };
-}
-
-/**
- * Derives the workspace and optional approval-mode state for one agent.
- */
-export function deriveAgentConfig(
-  base: Config,
-  workingDirectory: string,
-  options: DerivedAgentConfigOptions = {},
-): DerivedAgentConfigHandle {
-  const fileService = new FileDiscoveryService(
-    workingDirectory,
-    options.customIgnoreFiles,
-  );
-  const workspaceContext = new WorkspaceContext(workingDirectory);
-  const derived = deriveConfig(base, {
-    getTargetDir: () => workingDirectory,
-    getCwd: () => workingDirectory,
-    getWorkingDir: () => workingDirectory,
-    getProjectRoot: () => workingDirectory,
-    // A teammate started in the same subdirectory keeps the discovered Git root.
-    getConditionalRulesRegistry: createAgentRulesGetter(
-      base,
-      workingDirectory === base.getTargetDir() ? undefined : workingDirectory,
-    ),
-    getPlanFilePath: options.getPlanFilePath,
-    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
-    // The in-process agent can dequeue another message as soon as a round ends.
-    requiresAgentToolSettlement: () => true,
-    getFileService: () => fileService,
-    getWorkspaceContext: () => workspaceContext,
-  });
-  const workspaceState = derived as unknown as {
-    targetDir: string;
-    cwd: string;
-    fileDiscoveryService: FileDiscoveryService;
-    workspaceContext: WorkspaceContext;
-  };
-  workspaceState.targetDir = workingDirectory;
-  workspaceState.cwd = workingDirectory;
-  workspaceState.fileDiscoveryService = fileService;
-  workspaceState.workspaceContext = workspaceContext;
-  return {
-    config: derived,
-    fileService,
-    workspaceContext,
-  };
-}
-
-/**
- * Derives a Config whose workspace-bound state resolves to one directory.
- * Public getter overrides and Config's private field reads are rebound as a
- * single operation so callers cannot accidentally mix parent and child paths.
- */
-export function deriveWorktreeConfig(
-  base: Config,
-  worktreePath: string,
-  options: DerivedWorktreeConfigOptions = {},
-): Config {
-  const fileService = new FileDiscoveryService(
-    worktreePath,
-    options.customIgnoreFiles,
-  );
-  const workspaceContext = new WorkspaceContext(worktreePath);
-  const memoryOwner = base.getProjectMemoryOwner();
-  const derived = deriveConfig(base, {
-    getTargetDir: () => worktreePath,
-    getCwd: () => worktreePath,
-    getWorkingDir: () => worktreePath,
-    getProjectRoot: () => worktreePath,
-    getConditionalRulesRegistry: createAgentRulesGetter(base, worktreePath),
-    ...(!options.inheritAgentToolSettlement && {
-      requiresAgentToolSettlement: () => true,
-    }),
-    getProjectMemoryOwner: () => memoryOwner,
-    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
-    getFileService: () => fileService,
-    getWorkspaceContext: () => workspaceContext,
-  });
-  const workspaceState = derived as unknown as {
-    targetDir: string;
-    cwd: string;
-    fileDiscoveryService: FileDiscoveryService;
-    workspaceContext: WorkspaceContext;
-  };
-  workspaceState.targetDir = worktreePath;
-  workspaceState.cwd = worktreePath;
-  workspaceState.fileDiscoveryService = fileService;
-  workspaceState.workspaceContext = workspaceContext;
-  return derived;
-}
-
-/**
- * Creates a Config overlay while keeping prototype delegation inside one
- * reviewable boundary. Callers supply only public getter overrides; Config's
- * child-local and prohibited runtime state remains enforced by its accessors.
- * Named profiles layer any private-state rebinding and cleanup contract above
- * this generic factory.
- */
-export function deriveConfig(
-  base: Config,
-  overrides: DerivedConfigOverrides = {},
-): Config {
-  const shellSandbox = base.getShellExecutionSandbox?.();
-  if (shellSandbox) {
-    for (const key of [
-      'getTargetDir',
-      'getCwd',
-      'getWorkingDir',
-      'getProjectRoot',
-    ] as const) {
-      assertShellSandboxCwd(shellSandbox, overrides[key]?.() ?? base[key]());
-    }
-  }
-  const derived = Object.create(base) as Config;
-  for (const key in overrides) {
-    if (!Object.hasOwn(overrides, key)) continue;
-    const override = overrides[key as keyof DerivedConfigOverrides];
-    if (override !== undefined) {
-      Object.defineProperty(derived, key, {
-        value: override,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-    }
-  }
-  inheritUsageHistory(base, derived);
-  return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
 const AUTOFIX_PR_PROMPT_TRIGGER =
@@ -2998,6 +2662,7 @@ export class Config {
   private memoryCorpusRevision = '';
   private memoryRecallModeInitialized = false;
   private sdkMode: boolean;
+  readonly sdkMayChooseApprovalDefault: boolean;
   private memoryFileCount: number;
   private loadedContextFilePaths: string[] = [];
   private conditionalRulesRegistry: ConditionalRulesRegistry | undefined;
@@ -3006,11 +2671,14 @@ export class Config {
   private prePlanMode?: ApprovalMode;
   private planExecutionMode?: ApprovalMode;
   private approvalModeRevision = 0;
-  private manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
+  // Storage for ./config-approval-mode.js, which reads and writes these off the
+  // instance, so they cannot be private. The initializers keep those reflective
+  // reads total: a derived Config (Object.create(base)) inherits them.
+  manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
     version: 0,
     kind: 'clear',
   };
-  private manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
+  manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
@@ -3234,6 +2902,7 @@ export class Config {
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private workspaceSessionCache?: WorkspaceSessionCache;
+  private readonly firstTurnYieldGate = new FirstTurnYieldGate();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -3515,6 +3184,8 @@ export class Config {
       (Number.isFinite(parsedEnv) && parsedEnv >= 0 ? parsedEnv : 300000); // 5 minutes default
     this.sessionSubagents = params.sessionSubagents ?? [];
     this.sdkMode = params.sdkMode ?? false;
+    this.sdkMayChooseApprovalDefault =
+      params.sdkMayChooseApprovalDefault ?? false;
     this.userMemory = params.userMemory ?? '';
     this.memoryFileCount =
       params.memoryFileCount ?? params.geminiMdFileCount ?? 0;
@@ -4301,8 +3972,9 @@ export class Config {
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
     await this.proxyDispatcherReady;
+    if (options?.deferBackgroundScans) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
-      void refreshModelCatalog();
+      this.firstTurnYieldGate.runAfterDispatch(refreshModelCatalog);
     }
     options?.signal?.throwIfAborted();
     // Omni multimodal support declares ffmpeg/ffprobe as hard runtime
@@ -4356,7 +4028,7 @@ export class Config {
         extensionManager: this.extensionManager,
         workspaceSessionCache,
         dimensions: {
-          cwd: this.getTargetDir(),
+          cwd: this.storage.getProjectRoot(),
           safeMode: this.isSafeMode(),
           bareMode: this.getBareMode(),
           runtimeBaseDir: this.getSessionRuntimeBaseDir(),
@@ -4448,7 +4120,7 @@ export class Config {
 
     options?.signal?.throwIfAborted();
 
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !options?.lightweightBootstrap) {
       recordStartupEvent('config_initialize_hierarchical_memory_start');
       await this.refreshHierarchicalMemory('session_start', options?.signal);
       recordStartupEvent('config_initialize_hierarchical_memory_end');
@@ -4476,6 +4148,21 @@ export class Config {
       !legacyBlockingMcp ||
       options?.skipMcpDiscovery === true;
 
+    if (!options?.skipMcpDiscovery) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        filterMcpServersForDiscovery(
+          this,
+          this.getMcpServers(),
+          this.mcpServers,
+          this.excludedMcpServers,
+          this.pendingMcpServers,
+        ),
+        this.bundledGeneratedUiActive,
+        Boolean(this.getMcpServerCommand()),
+        (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+      );
+    }
     recordStartupEvent('config_initialize_tool_registry_start');
     const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
@@ -4513,7 +4200,11 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace && !skipBuiltinTools) {
+    if (
+      !this.provisionalWorkspace &&
+      !skipBuiltinTools &&
+      !options?.lightweightBootstrap
+    ) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -4584,11 +4275,11 @@ export class Config {
     // directly would cause launches from a monorepo subdirectory to
     // scan `<subdir>/.qwen/worktrees/` — which never exists — and the
     // sweep would silently be a no-op forever.
-    if (options?.deferBackgroundScans) {
-      this.deferredBackgroundScans = true;
-    } else {
-      scheduleStaleAgentWorktreeSweep(this, this.debugLogger);
-    }
+    if (options?.deferBackgroundScans) this.deferredBackgroundScans = true;
+    else
+      this.firstTurnYieldGate.runAfterDispatch(() =>
+        scheduleStaleAgentWorktreeSweep(this, this.debugLogger),
+      );
   }
 
   /**
@@ -5139,6 +4830,8 @@ export class Config {
       await this.mcpDiscoveryPromise;
     }
   }
+
+  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
 
   /**
    * Returns the names of configured (non-disabled) MCP servers whose
@@ -8339,6 +8032,7 @@ export class Config {
       expected,
       this.explicitIncludeDirectories,
     );
+    await materializeLazyWorktreeBeforeRelocation(this, oldDir, expected);
 
     if (!opts?.skipProcessChdir) {
       process.chdir(targetPath);
@@ -8529,6 +8223,7 @@ export class Config {
     // installs is owned and cleaned up by that profile.
     if (isDerivedConfig(this)) return;
     this.shutdownRequested = true;
+    this.firstTurnYieldGate.dispose();
     this.workflowModeEpoch++;
     this.workflowModeContext.retire();
     this.workflowModeListeners.clear();
@@ -9131,46 +8826,26 @@ export class Config {
    * (used to classify why a server is unavailable — see
    * {@link getMcpServerUnavailableReason}).
    */
+  private mergeMcpServers(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    includeBundledGeneratedUi = true,
+  ): Record<string, MCPServerConfig> {
+    return mergeMcpServerLayers({
+      settingsServers,
+      activeExtensions: this.getActiveExtensions(),
+      extensionRuntimeMcpServers: (extension) =>
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      runtimeMcpServers: this.runtimeMcpServers,
+      includeBundledGeneratedUi,
+      bundledGeneratedUiActive: this.bundledGeneratedUiActive,
+      bundledGeneratedUiServer: this.bundledGeneratedUi.server,
+    });
+  }
+
   private getMergedMcpServers(
     includeBundledGeneratedUi = true,
   ): Record<string, MCPServerConfig> {
-    const mcpServers = { ...(this.mcpServers || {}) };
-    const extensions = this.getActiveExtensions();
-    for (const extension of extensions) {
-      Object.entries(
-        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
-      ).forEach(([key, server]) => {
-        if (mcpServers[key]) return;
-        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
-        // manifest-supplied value so an extension cannot impersonate a loader-
-        // assigned project server and gain post-approval env expansion.
-        const extensionServer = { ...server };
-        delete extensionServer.scope;
-        mcpServers[key] = {
-          ...extensionServer,
-          extensionName: extension.config.name,
-          ...(extension.artifactGeneration !== undefined
-            ? {
-                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-              }
-            : {}),
-        };
-      });
-    }
-
-    // T2.8 — runtime layer wins over settings + extensions (shadow semantics)
-    for (const [name, cfg] of this.runtimeMcpServers) {
-      mcpServers[name] = cfg;
-    }
-
-    if (
-      includeBundledGeneratedUi &&
-      this.bundledGeneratedUiActive &&
-      this.bundledGeneratedUi.server
-    ) {
-      mcpServers[BUNDLED_GENERATED_UI_SERVER] = this.bundledGeneratedUi.server;
-    }
-    return mcpServers;
+    return this.mergeMcpServers(this.mcpServers, includeBundledGeneratedUi);
   }
 
   // A channel session the daemon creates for an IM bot comes through the
@@ -9369,6 +9044,16 @@ export class Config {
   }
 
   getMcpServers(): Record<string, MCPServerConfig> | undefined {
+    return this.getMcpServersWithSettings(
+      this.mcpServers,
+      this.allowedMcpServers,
+    );
+  }
+
+  private getMcpServersWithSettings(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+  ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
       this.shellExecutionSandbox ||
@@ -9386,18 +9071,20 @@ export class Config {
     // `--allowed-mcp-server-names` upper bound (Copilot review, PR #7827).
     let mcpServers = this.isSafeMode()
       ? { ...this.topTierMcpServers }
-      : this.getMergedMcpServers();
+      : this.mergeMcpServers(settingsServers);
 
     if (
       this.bundledGeneratedUiActive &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
+      mcpServers = { ...mcpServers };
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }
-    if (this.allowedMcpServers) {
+    if (allowedMcpServers) {
+      const allowed = allowedMcpServers;
       mcpServers = Object.fromEntries(
         Object.entries(mcpServers).filter(([key]) =>
-          matchesAnyServerPattern(key, this.allowedMcpServers),
+          matchesAnyServerPattern(key, allowed),
         ),
       );
     }
@@ -9444,25 +9131,7 @@ export class Config {
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    if (isMcpServerExcludedByConfig(this, serverName)) return true;
-    // Extension-bundled servers can be disabled individually via extension
-    // preferences. Only the extension that actually contributed the server is
-    // consulted, so a same-named server from another source (e.g. a shadowing
-    // user config) is never affected. The owner lookup mirrors the
-    // getMcpServers() merge (user/project config wins, then first active
-    // extension) without rebuilding the merged map — this predicate runs per
-    // server in discovery loops and on every resource read.
-    if (this.mcpServers?.[serverName]) return false;
-    for (const extension of this.getActiveExtensions()) {
-      if (extension.config.mcpServers?.[serverName]) {
-        return (
-          this.extensionManager
-            ?.getDisabledMcpServers(extension.config.name)
-            .includes(serverName) ?? false
-        );
-      }
-    }
-    return false;
+    return isMcpServerDisabledForDiscovery(this, serverName);
   }
 
   /**
@@ -9472,8 +9141,11 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
-    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
-    return this.pendingMcpServers?.includes(serverName) ?? false;
+    return isMcpServerPendingApprovalWith(
+      this,
+      serverName,
+      this.pendingMcpServers,
+    );
   }
 
   /**
@@ -9671,6 +9343,28 @@ export class Config {
     return getMcpServerUnavailableReason(this, serverName);
   }
 
+  /** Materialize before MCP reload so failures leave admission lists untouched. */
+  async prepareMcpServersReload(
+    servers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+    gating?: { excluded?: string[]; pending?: string[] },
+  ): Promise<void> {
+    if (!this.initialized) return;
+    await materializeLazyWorktreeForMcpIfNeeded(
+      this.getWorkingDir(),
+      filterMcpServersForDiscovery(
+        this,
+        this.getMcpServersWithSettings(servers, allowedMcpServers),
+        servers,
+        gating ? gating.excluded : this.excludedMcpServers,
+        gating ? gating.pending : this.pendingMcpServers,
+      ),
+      this.bundledGeneratedUiActive,
+      Boolean(this.getMcpServerCommand()),
+      (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+    );
+  }
+
   /**
    * Apply a new settings-layer MCP map and incrementally reconcile live
    * connections (connect added, disconnect removed, restart changed; unchanged
@@ -9696,6 +9390,7 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
+    await this.prepareMcpServersReload(servers, this.allowedMcpServers);
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));
@@ -10301,7 +9996,7 @@ export class Config {
   }
 
   getApprovalMode(): ApprovalMode {
-    return this.approvalMode;
+    return getConfigApprovalMode.call(this);
   }
 
   getSessionApprovalMode(): ApprovalMode {
@@ -10346,9 +10041,7 @@ export class Config {
   }
 
   getPlanExecutionMode(): ApprovalMode | undefined {
-    return Object.hasOwn(this, 'planExecutionMode')
-      ? this.planExecutionMode
-      : undefined;
+    return getConfigPlanExecutionMode.call(this);
   }
 
   setPlanMode(enabled: boolean, executionMode: ApprovalMode): void {
@@ -10405,147 +10098,24 @@ export class Config {
     previous: ApprovalMode,
     next: ApprovalMode,
   ): void {
-    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
-      this.permissionManager?.stripDangerousRulesForAutoMode();
-    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
-      this.permissionManager?.restoreDangerousRules();
-    }
+    updateConfigAutoModePermissionRules(this, previous, next);
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeEventState',
-      ) &&
-      Object.prototype.hasOwnProperty.call(this, 'approvalMode')
-    ) {
-      const inheritedEvent = this.manualPlanExitNoticeEventState;
-      this.manualPlanExitNoticeEventState = inheritedEvent
-        ? { ...inheritedEvent }
-        : { version: 0, kind: 'clear' };
-    }
-    return this.manualPlanExitNoticeEventState;
+    return getConfigManualPlanExitNoticeEventState(this);
   }
 
   private getOwnManualPlanExitNoticeCursorState(): ManualPlanExitNoticeCursorState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeCursorState',
-      )
-    ) {
-      this.manualPlanExitNoticeCursorState = { seenVersion: 0 };
-    }
-    return this.manualPlanExitNoticeCursorState;
+    return getOwnConfigManualPlanExitNoticeCursorState(this);
   }
 
-  setApprovalMode(
-    mode: ApprovalMode,
-    options?: {
-      /** @deprecated Model origin no longer changes plan-exit approval. */
-      enteredByModel?: boolean;
-      /**
-       * Set by ExitPlanModeTool for user/leader-approved plan exits. Only the
-       * root Session Config may stamp the session-global workflow revision;
-       * derived agent configs still clear their local plan-exit notice.
-       * Every other PLAN → non-PLAN transition (Shift+Tab, /approval-mode,
-       * /plan, ACP setSessionMode, confirm-and-switch) is a manual exit the
-       * model was never told about, and queues a one-shot system reminder.
-       */
-      fromApprovedPlanExit?: boolean;
-      /** Suppress a synthetic restore exit notice without approving the plan. */
-      fromSessionRestore?: boolean;
-    },
-  ): void {
-    // Specialized execution overlays install an own method that owns
-    // child-local approval state; a bare derived Config must stay immutable.
-    if (
-      isDerivedConfig(this) &&
-      !Object.prototype.hasOwnProperty.call(this, 'setApprovalMode')
-    ) {
-      throw new Error('Derived Configs cannot change approval mode');
-    }
-    if (
-      // Optional call: per-agent configs built over a partial parent (e.g.
-      // InProcessBackend's) may not carry the method.
-      this.isSessionAgentSession?.() === true &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new Error(SESSION_AGENT_APPROVAL_MODE_ERROR);
-    }
-    if (
-      !this.isTrustedFolder() &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new TrustGateError(
-        'Cannot enable privileged approval modes in an untrusted folder.',
-      );
-    }
-    // Strip over-broad allow rules (Bash interpreter wildcards, any Agent /
-    // Skill allow) on AUTO entry; restore them on AUTO exit. Settings on
-    // disk are NEVER touched — this is a runtime-only adjustment of the
-    // active PermissionManager rule set. The PermissionManager is `null`
-    // until initialize() is called, so skip the hook on early-startup
-    // mode changes (the strip will happen via initialize for AUTO-default
-    // sessions).
-    const fromMode = this.approvalMode;
-    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
-    const nextPolicy =
-      mode === ApprovalMode.PLAN
-        ? (this.getPlanExecutionMode?.() ??
-          (fromMode === ApprovalMode.PLAN
-            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
-            : fromMode))
-        : mode;
-    Config.prototype.updateAutoModePermissionRules.call(
+  setApprovalMode(mode: ApprovalMode, options?: SetApprovalModeOptions): void {
+    setConfigApprovalMode(
       this,
-      previousPolicy,
-      nextPolicy,
+      mode,
+      options,
+      Object.getPrototypeOf(this) === Config.prototype,
     );
-    // Update all mode bookkeeping only after fallible transition work has
-    // succeeded, so callers never observe a partially applied mode change.
-    let noticeEvent =
-      Config.prototype.getManualPlanExitNoticeEventState.call(this);
-    if (!Object.prototype.hasOwnProperty.call(this, 'approvalMode')) {
-      noticeEvent = { ...noticeEvent };
-      this.manualPlanExitNoticeEventState = noticeEvent;
-    }
-    if (mode === ApprovalMode.PLAN && fromMode !== ApprovalMode.PLAN) {
-      if (!isDerivedConfig(this)) {
-        this.goalProposalApprovalController?.abort();
-      }
-      this.prePlanMode = fromMode;
-      noticeEvent.version++;
-      noticeEvent.kind = 'clear';
-    } else if (mode !== ApprovalMode.PLAN && fromMode === ApprovalMode.PLAN) {
-      this.prePlanMode = undefined;
-      noticeEvent.version++;
-      noticeEvent.kind =
-        options?.fromApprovedPlanExit || options?.fromSessionRestore
-          ? 'clear'
-          : 'manual-exit';
-      if (
-        options?.fromApprovedPlanExit &&
-        Object.getPrototypeOf(this) === Config.prototype
-      ) {
-        this.approveSessionWorkflowPlanRevision();
-      }
-    }
-    // Any deliberate mode change invalidates the AUTO denialTracking signal.
-    if (fromMode !== mode) {
-      this.autoModeDenialState = resetDenialState();
-    }
-    this.approvalMode = mode;
-    if (mode !== ApprovalMode.PLAN) this.planExecutionMode = undefined;
-    if (fromMode !== mode) {
-      this.approvalModeRevision++;
-      if (!isDerivedConfig(this)) {
-        this.notifyApprovalModeChangeListeners();
-      }
-    }
   }
 
   /**
@@ -15077,45 +14647,4 @@ export class Config {
     | undefined {
     return this.currentSessionScheduledTaskCreator;
   }
-}
-
-/**
- * Install the Session Workflow plan-revision write-through shims on a
- * prototype-wrapper Config (`Object.create(base)`).
- *
- * Plan-revision state is session-global and lives on the root Config. The
- * Config prototype methods assign `this.sessionWorkflowPlanRevision`, which
- * on a wrapper lands as an OWN property and shadows the base value — e.g. a
- * subagent's divergent todo_write clearing the approved revision only for
- * itself while the parent keeps rejecting Agent launches against a plan that
- * no longer exists. The shims forward set/clear to the wrapped Config (which
- * may itself be a write-through wrapper — the chain bottoms out at the root
- * Config); reads keep walking the prototype.
- *
- * Apply at EVERY wrapper builder — `createApprovalModeOverride` and the
- * AgentTool isolation-worktree wrapper (tools/agent/agent.ts),
- * `buildSubagentContextOverride` (subagents/subagent-manager.ts),
- * `InProcessBackend.createPerAgentConfig`, and the dir-scoped dispatch
- * wrappers + `createSchemaConfigOverride`
- * (agents/runtime/workflow-orchestrator.ts) — otherwise the un-shimmed
- * family silently diverges the session-global revision. A wrapper ABOVE a
- * shimmed one needs no shim of its own: the inner shim stays reachable
- * through the prototype chain.
- */
-export function installSessionWorkflowRevisionWriteThrough(
-  wrapper: Config,
-  base: Config,
-): void {
-  // The shims intentionally mirror Config's TS-private field name through
-  // the prototype method signatures; keep the any-cast local.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const ov = wrapper as any;
-  ov.setSessionWorkflowPlanRevision = (
-    revision: Parameters<Config['setSessionWorkflowPlanRevision']>[0],
-  ): void => {
-    base.setSessionWorkflowPlanRevision(revision);
-  };
-  ov.clearSessionWorkflowPlanRevision = (): void => {
-    base.clearSessionWorkflowPlanRevision();
-  };
 }

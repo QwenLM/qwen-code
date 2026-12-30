@@ -1023,4 +1023,49 @@ describe('Managed Hook model activation', () => {
       status: 'initial',
     });
   });
+
+  it('keeps prompt-hook started unbatched and batches output_committed inside a turn only', async () => {
+    const { session, controller } = await fixture();
+    const appendSpy = vi.spyOn(session.authority, 'appendExecutionEvent');
+
+    await controller.runTurn('turn-1', async (scope) => {
+      await scope.evaluate(
+        { ...evaluation, operationId: 'turn-hook', originTurnId: 'turn-1' },
+        async () => result,
+      );
+    });
+    expect(
+      appendSpy.mock.calls.map(([cmd, , , opts]) => ({
+        commandId: cmd.commandId,
+        batchWithNext: opts?.batchWithNext ?? false,
+      })),
+    ).toEqual([
+      { commandId: 'turn-hook:model:started', batchWithNext: false },
+      { commandId: 'turn-hook:model:output_committed', batchWithNext: true },
+    ]);
+
+    const standalone = await fixture();
+    const standaloneSpy = vi.spyOn(
+      standalone.session.authority,
+      'appendExecutionEvent',
+    );
+    await standalone.controller.runHookOperation(
+      { ...operation, operationId: 'op-hook' },
+      async (scope) => {
+        await scope.evaluate(
+          { ...evaluation, operationId: 'op-hook' },
+          async () => result,
+        );
+      },
+    );
+    expect(
+      standaloneSpy.mock.calls.map(([cmd, , , opts]) => ({
+        commandId: cmd.commandId,
+        batchWithNext: opts?.batchWithNext ?? false,
+      })),
+    ).toEqual([
+      { commandId: 'op-hook:model:started', batchWithNext: false },
+      { commandId: 'op-hook:model:output_committed', batchWithNext: false },
+    ]);
+  });
 });

@@ -179,7 +179,6 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String bodySessionId = JsonCodec.requiredString(
                         body, "harnessSessionId", "staged deliveries list request");
                 if (!harnessSessionId.equals(bodySessionId)
-                        || lifecycleAuthority(exchange) != null
                         || !Set.of("protocolVersion", "requestId", "harnessSessionId",
                                 "writerId", "writerGeneration").containsAll(body.keySet())) {
                     throw new RuntimeBrokerException(400, "runtime_request_invalid",
@@ -192,7 +191,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration must be a positive integer", false);
                 }
                 complete(exchange, service.listStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue()), entries -> {
+                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), entries -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);
                             response.put("harnessSessionId", harnessSessionId);
@@ -211,7 +210,6 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String bodySessionId = JsonCodec.requiredString(
                         body, "harnessSessionId", "staged deliveries acknowledge request");
                 if (!harnessSessionId.equals(bodySessionId)
-                        || lifecycleAuthority(exchange) != null
                         || !Set.of("protocolVersion", "requestId", "harnessSessionId", "writerId",
                                 "writerGeneration", "executionCallId", "throughSeq").containsAll(body.keySet())) {
                     throw new RuntimeBrokerException(400, "runtime_request_invalid",
@@ -229,7 +227,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration and throughSeq must be valid integers", false);
                 }
                 complete(exchange, service.acknowledgeStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue(), executionCallId, seqNumber.longValue()),
+                        harnessSessionId, writerId, genNumber.longValue(), executionCallId, seqNumber.longValue(),
+                        lifecycleAuthority(exchange)),
                         ignored -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);

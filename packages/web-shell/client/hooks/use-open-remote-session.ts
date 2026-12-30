@@ -224,12 +224,15 @@ export function useOpenSubSessionInPanel(
     sessionId: string;
     workspaceCwd: string;
     label: string;
-  }) => void,
+  }) => boolean | void,
 ) {
   return useCallback(
-    (target: SubSessionPanelTarget) => {
+    (
+      target: SubSessionPanelTarget,
+      options?: { onOpened?: () => void; isCurrent?: () => boolean },
+    ) => {
       if (target.daemonLink) {
-        openRemote({
+        const request = {
           daemonLink: target.daemonLink,
           sessionId: target.sessionId,
           workspaceCwd: target.workspaceCwd,
@@ -238,14 +241,23 @@ export function useOpenSubSessionInPanel(
             ? { workspaceGeneration: target.workspaceGeneration }
             : {}),
           label: target.label,
-        });
+        };
+        if (options) {
+          openRemote(request, false, {
+            beforeOpen: options.onOpened,
+            isCurrent: options.isCurrent,
+          });
+        } else {
+          openRemote(request);
+        }
         return;
       }
-      openLocal({
+      const opened = openLocal({
         sessionId: target.sessionId,
         workspaceCwd: target.workspaceCwd,
         label: target.label,
       });
+      if (opened !== false) options?.onOpened?.();
     },
     [openRemote, openLocal],
   );

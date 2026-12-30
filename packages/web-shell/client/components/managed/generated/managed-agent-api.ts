@@ -1010,7 +1010,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Creation without a Workspace requires a trusted actor. The new Session is private to that actor, including creation replays. Existing shared Sessions keep tenant-wide access. Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile, model and instructions for its whole life, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. Selecting a catalog model that is unlisted or unauthorized for the caller returns 400 unsupported_model, and selecting a model requiring host-model-catalog metadata on a Harness without host-model-catalog/1 returns 409 unsupported_feature. */
+        /** @description Creation without a Workspace requires a trusted actor. The new Session is private to that actor, including creation replays. Existing shared Sessions keep tenant-wide access. Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile and instructions for its whole life, and that revision's model unless a catalog model is selected, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. Selecting a catalog model that is unlisted or unauthorized for the caller returns 400 unsupported_model, and selecting a model requiring host-model-catalog metadata on a Harness without host-model-catalog/1 returns 409 unsupported_feature. */
         post: operations["webShellCreateSession"];
         delete?: never;
         options?: never;
@@ -1919,10 +1919,50 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Inspect cumulative Session worktree changes or download a snapshot patch
-         * @description Requires a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. The server supplies the original base commit. SSH is not enabled.
+         * Inspect Session changes, an index preview or repository refs
+         * @description Changes and patch require a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. Base commit and scope version are server-only. Preview and refs require independent write authorization and workspaceGitIndex or workspaceGitRefs v1 respectively; without command support deployed, preview and refs return 409 workspace_git_unsupported. No SSH or caching.
          */
         post: operations["webShellWorkspaceGitInspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/git/mutate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a conditional Workspace Git change
+         * @description Requires actor write grants, the matching preview or refs target and workspaceGitIndex or workspaceGitRefs v1. No network Git. Disabled without command support. Responses are not cacheable.
+         */
+        post: operations["webShellWorkspaceGitMutate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/git/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start, inspect, cancel or retry an anonymous public GitHub clone
+         * @description Requires actor creation rights and a deployed Worker that accepts gitClone operations (no workspaceGitClone capability is advertised). Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.
+         */
+        post: operations["webShellWorkspaceGitClone"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3971,14 +4011,14 @@ export interface components {
             confirmReattach?: boolean;
         };
         /**
-         * @description Actions the task supports now, the same for every caller. cancel: the cancel route accepts a new command for this task (since 1.40 for child_agent, 1.46 for workflow and 1.54 for background_shell and monitor, tasks of those kinds in pending, running, waiting or degraded, and since 1.57 for channel_delivery, a delivery still pending because no adapter has claimed it, each in an active Session, and since 1.65 for automation_run in pending, running, waiting or degraded in an active Session; only that occurrence is cancelled and its schedule is preserved); whether a caller may use it is an authorization check (403 on the cancel route). send_input: reserved for a later capability route. read_output: the task events route returns output events for this task to any caller that can read it. read_output does not change during the task's life, and a task without it produces no output events: its output goes only to Artifacts, so the events route never filters out events that exist.
+         * @description Actions the task supports now, the same for every caller. cancel: the cancel route accepts a new command for this task (since 1.40 for child_agent, 1.46 for workflow and 1.54 for background_shell and monitor, tasks of those kinds in pending, running, waiting or degraded, and since 1.57 for channel_delivery, a delivery still pending because no adapter has claimed it, each in an active Session, and since 1.65 for automation_run in pending, running, waiting or degraded in an active Session; only that occurrence is cancelled and its schedule is preserved, and since 1.186 for session_delegation in pending, running, waiting or degraded in an active Session); whether a caller may use it is an authorization check (403 on the cancel route). send_input: reserved for a later capability route. read_output: the task events route returns output events for this task to any caller that can read it. read_output does not change during the task's life, and a task without it produces no output events: its output goes only to Artifacts, so the events route never filters out events that exist.
          * @enum {string}
          */
         TaskActionCapability: "cancel" | "send_input" | "read_output";
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
         /** @enum {string} */
-        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery";
+        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery" | "session_delegation";
         /**
          * @description Redacted state of the Runtime that hosts the task, without binding identity or generation.
          * @enum {string}
@@ -4020,10 +4060,10 @@ export interface components {
             }[];
             turnId?: string | null;
         };
-        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
+        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. send_now asks an active Turn to interrupt an open model stream and consume queued messages immediately instead of waiting for the next safe model boundary. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
         UserMessageCommand: {
             /** @enum {string} */
-            action: "submit" | "edit" | "withdraw" | "resume";
+            action: "submit" | "edit" | "withdraw" | "resume" | "send_now";
             messageId?: string;
             expectedRevision?: number;
             input?: components["schemas"]["InputBlock"][];
@@ -4416,7 +4456,7 @@ export interface components {
             requestId?: string | null;
             idempotencyKey: string;
             agentId: string;
-            /** @description Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
+            /** @description Optional host-catalog model for a bound Session of the built-in qwen-code agent or a published AgentDefinition; it takes precedence over the model named by the definition. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
             /**
              * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
@@ -4851,6 +4891,13 @@ export interface components {
             remainingMs: number;
             /** Format: int64 */
             observedAt: number;
+            /** @description Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads. */
+            fromCache?: boolean;
+            /**
+             * Format: int64
+             * @description Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache.
+             */
+            cachedAt?: number;
             hasMore: boolean;
             rows: components["schemas"]["WebShellPrPreviewRow"][];
         };
@@ -4900,6 +4947,11 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
             clientId: string;
+            /**
+             * @description Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads.
+             * @enum {string}
+             */
+            summaryCacheMode?: "prefer" | "refresh";
         };
         WebShellPrPreviewRow: {
             number: number;
@@ -5352,6 +5404,7 @@ export interface components {
             /** @enum {string} */
             state: "preparing" | "ready" | "failed" | "blocked" | "removing" | "removed";
             revision: number;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             errorCode?: string | null;
         };
         WebShellSessionWorktreeCleanupRequest: {
@@ -5545,7 +5598,16 @@ export interface components {
              * @enum {string}
              */
             approvalMode?: "default" | "auto-edit" | "yolo";
-        } & (unknown & unknown & unknown & unknown & unknown);
+            /** @description The Workspace that a session_delegation task sends its work to: present for every such task, and absent for every other kind. */
+            targetWorkspaceId?: string;
+            /**
+             * Format: uuid
+             * @description The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace.
+             */
+            targetSessionId?: string;
+            /** @description The Turn in the target Session whose result this task returns: present exactly when the target Session is. */
+            targetTurnId?: string;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         WebShellTaskCancelRequest: {
             /** @description Trace correlation only; excluded from the request digest, so a retry with another requestId still replays. A header-safe value (1 to 128 visible ASCII characters) is echoed as X-Request-Id; any other value is replaced by a server-chosen id. */
             requestId?: string | null;
@@ -5743,6 +5805,8 @@ export interface components {
             sessionId: string;
             command: string;
         };
+        /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. */
+        WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "addRemote" | "setRemote" | "removeRemote")[];
         WebShellWorkspace: {
             workspaceId: string;
             displayName: string;
@@ -5752,6 +5816,7 @@ export interface components {
             state: "active" | "draining" | "removed";
             /** @description Persisted default working directory for new WebShell Sessions; absent means dot. */
             defaultCwdRelative?: string;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;
         };
@@ -6008,6 +6073,16 @@ export interface components {
             /** @enum {string} */
             operation: "patch";
             snapshot: string;
+        } | {
+            /** @enum {string} */
+            operation: "preview" | "refs";
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "preview" | "refs";
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
         };
         WebShellWorkspaceGitInspectResponse: {
             /** @enum {string} */
@@ -6033,6 +6108,217 @@ export interface components {
                 v: 1;
                 patch: string;
             };
+        } | {
+            /** @enum {string} */
+            operation: "preview";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                target: string;
+                head: string;
+                previewId: string;
+                files: {
+                    path: string;
+                    version: string;
+                    staged: boolean;
+                    unstaged: boolean;
+                }[];
+                stagedPatch: string;
+                identity?: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            };
+        } | {
+            /** @enum {string} */
+            operation: "refs";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                target: string;
+                head: string;
+                refsVersion: string;
+                branches: {
+                    name: string;
+                    oid: string;
+                    current: boolean;
+                    occupied: boolean;
+                    upstream?: string;
+                    ahead?: number;
+                    behind?: number;
+                }[];
+                remotes: {
+                    name: string;
+                    url?: string;
+                }[];
+            };
+        };
+        WebShellWorkspaceGitIdentity: {
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). Server-side fail-closed checks (400 invalid_request) also reject control or bidi characters, '<' or '>', and names whose first or last character is an edge quote, period, comma, colon, semicolon, angle bracket, backslash, whitespace (including Unicode space separators such as NBSP) or U+FEFF. */
+            name: string;
+            email: string;
+        };
+        WebShellWorkspaceGitMutateRequest: {
+            /** @enum {string} */
+            operation: "stage" | "unstage";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            files: {
+                /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
+                path: string;
+                version: string;
+            }[];
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "stage" | "unstage";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            files: {
+                /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
+                path: string;
+                version: string;
+            }[];
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "commit";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
+            message: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "commit";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
+            message: string;
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "createBranch" | "switchBranch";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "createBranch" | "switchBranch";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "removeRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "removeRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "addRemote" | "setRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            url: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "addRemote" | "setRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            url: string;
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        };
+        WebShellWorkspaceGitMutateResponse: {
+            /** @enum {string} */
+            operation: "stage" | "unstage" | "commit" | "createBranch" | "switchBranch" | "removeRemote" | "addRemote" | "setRemote";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                head: string;
+            };
+        };
+        WebShellWorkspaceGitCloneRequest: {
+            /** @enum {string} */
+            operation: "cloneStart";
+            requestId: string;
+            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). */
+            name: string;
+            url: string;
+        } | {
+            /** @enum {string} */
+            operation: "cloneStatus";
+            jobId: string;
+        } | {
+            /** @enum {string} */
+            operation: "cloneCancel" | "cloneRetry";
+            jobId: string;
+            requestId: string;
+        };
+        WebShellWorkspaceGitCloneResponse: {
+            /** @enum {string} */
+            operation: "cloneStart" | "cloneStatus" | "cloneCancel" | "cloneRetry";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                jobId: string;
+                /** @enum {string} */
+                state: "queued" | "running" | "cancelling" | "cancelled" | "failed" | "blocked";
+                percent?: number;
+            };
+        } | {
+            /** @enum {string} */
+            operation: "cloneStart" | "cloneStatus" | "cloneCancel" | "cloneRetry";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                jobId: string;
+                /** @enum {string} */
+                state: "succeeded";
+                percent?: number;
+                workspaceId: string;
+            };
         };
         WebShellWorkspaceGitReadRequest: ({
             sessionId: string;
@@ -6040,6 +6326,9 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
         }) & ({
+            /** @constant */
+            operation: "capabilities";
+        } | {
             /** @constant */
             operation: "status";
         } | {
@@ -6059,6 +6348,22 @@ export interface components {
             limit?: number;
         });
         WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "capabilities";
+            data: {
+                /** @constant */
+                v: 1;
+                /** @constant */
+                gitRead: true;
+                /** @description Only for a verified READY LOCAL Session worktree with independent inspect v1 support. */
+                gitInspect: boolean;
+                workspaceId: string;
+                cwdRelative: string;
+                sessionId?: string;
+                worktreeId?: string;
+                worktreeRevision?: number;
+            };
+        } | {
             /** @constant */
             operation: "status";
             data: components["schemas"]["WebShellGitStatus"];
@@ -6108,6 +6413,11 @@ export interface components {
                  * @enum {integer}
                  */
                 githubPrCiPreview?: 1;
+                /**
+                 * @description Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved.
+                 * @enum {integer}
+                 */
+                githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
             };
@@ -9728,6 +10038,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellWorkspaceGitInspectResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitMutate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitMutateRequest"];
+            };
+        };
+        responses: {
+            /** @description Complete result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitMutateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitClone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitCloneRequest"];
+            };
+        };
+        responses: {
+            /** @description Complete result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitCloneResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

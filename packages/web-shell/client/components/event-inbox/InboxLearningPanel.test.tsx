@@ -183,6 +183,22 @@ function createMockClient(
 ) {
   const inboxLearning: DaemonInboxLearningClient = {
     listInboxEpisodes: vi.fn().mockResolvedValue({ items: [sampleEpisode] }),
+    listInboxObservations: vi.fn().mockResolvedValue({
+      items: [],
+      summary: {
+        totalCount: 0,
+        withUsageCount: 0,
+        byAction: {},
+        byPrSignal: {},
+        byModel: [],
+        tokens: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        },
+      },
+    }),
     backfillInboxEpisodes: vi.fn().mockResolvedValue({
       scannedSessions: 12,
       addedEpisodes: 4,
@@ -194,6 +210,9 @@ function createMockClient(
       .mockResolvedValue({ items: [sampleExperience] }),
     upsertInboxExperience: vi.fn().mockResolvedValue(sampleExperience),
     deleteInboxExperience: vi.fn().mockResolvedValue({ deleted: true }),
+    listInboxSkills: vi.fn().mockRejectedValue({ status: 404 }),
+    installInboxSkill: vi.fn(),
+    uninstallInboxSkill: vi.fn(),
     listInboxProposals: vi
       .fn()
       .mockImplementation(async (query?: { status?: string }) => ({

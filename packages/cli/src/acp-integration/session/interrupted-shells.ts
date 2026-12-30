@@ -336,30 +336,44 @@ export async function collectInterruptedShells(
       // A rewind removes the launch from the active chain while the sidecar
       // remains on disk; do not resurrect an unrelated interrupted task.
       const receiptCalls = launchReceipts?.get(id);
+      const truncatedIds = new Set(entry.truncatedIds);
+      const hasTruncatedOwnerId =
+        truncatedIds.has('ownerAgentId') ||
+        truncatedIds.has('ownerPromptId') ||
+        truncatedIds.has('ownerCallId') ||
+        truncatedIds.has('ownerRecordUuid');
+      const hasTruncatedToolUseId = truncatedIds.has('toolUseId');
       let anchored = false;
       if (entry.ownerAgentId) {
-        // Inner shell call ids belong to the subagent. Only its root
-        // delegation can identify the launch in the main transcript.
-        const calls = entry.ownerCallId
-          ? delegations.get(entry.ownerCallId)
-          : undefined;
-        const owner = entry.ownerRecordUuid
-          ? calls?.find((call) => call.uuid === entry.ownerRecordUuid)
-          : calls?.at(-1);
-        // Cron records omit the turn id and a legacy launch context may have
-        // no prompt id. The exact assistant record UUID anchors those cases;
-        // legacy sidecars without a UUID stay turn-bound.
-        anchored =
-          owner !== undefined &&
-          (owner.promptId !== undefined && entry.ownerPromptId !== undefined
-            ? owner.promptId === entry.ownerPromptId
-            : entry.ownerRecordUuid !== undefined);
+        if (!hasTruncatedOwnerId) {
+          // Inner shell call ids belong to the subagent. Only its root
+          // delegation can identify the launch in the main transcript.
+          const calls = entry.ownerCallId
+            ? delegations.get(entry.ownerCallId)
+            : undefined;
+          const owner = entry.ownerRecordUuid
+            ? calls?.find((call) => call.uuid === entry.ownerRecordUuid)
+            : calls?.at(-1);
+          // Cron records omit the turn id and a legacy launch context may have
+          // no prompt id. The exact assistant record UUID anchors those cases;
+          // legacy sidecars without a UUID stay turn-bound.
+          anchored =
+            owner !== undefined &&
+            (owner.promptId !== undefined && entry.ownerPromptId !== undefined
+              ? owner.promptId === entry.ownerPromptId
+              : entry.ownerRecordUuid !== undefined);
+        }
       } else if (receiptCalls) {
         anchored =
-          !entry.toolUseId ||
-          receiptCalls.size === 0 ||
-          receiptCalls.has(entry.toolUseId);
-      } else if (entry.toolUseId && !resultCallIds?.has(entry.toolUseId)) {
+          !hasTruncatedToolUseId &&
+          (!entry.toolUseId ||
+            receiptCalls.size === 0 ||
+            receiptCalls.has(entry.toolUseId));
+      } else if (
+        entry.toolUseId &&
+        !hasTruncatedToolUseId &&
+        !resultCallIds?.has(entry.toolUseId)
+      ) {
         anchored = calledShellIds?.has(entry.toolUseId) ?? false;
       }
       if (!anchored) continue;
@@ -372,7 +386,7 @@ export async function collectInterruptedShells(
         taskId: id,
         kind: 'shell' as const,
         status: 'cancelled' as const,
-        ...(entry.toolUseId !== undefined
+        ...(entry.toolUseId !== undefined && !hasTruncatedToolUseId
           ? { toolUseId: entry.toolUseId }
           : {}),
         displayOnly: true as const,

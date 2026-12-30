@@ -148,6 +148,15 @@ describe('toolFormatting', () => {
       );
     });
 
+    it('escapes bidi marks while preserving joiners and zero-width formatting text', () => {
+      expect(sanitizeControlChars('a\u061cb\u200ec\u200fd')).toBe(
+        'a\\u061cb\\u200ec\\u200fd',
+      );
+      expect(sanitizeControlChars('👩\u200d💻')).toBe('👩\u200d💻');
+      expect(sanitizeControlChars('می\u200cخواهم')).toBe('می\u200cخواهم');
+      expect(sanitizeControlChars('a\u200bb\ufeffc')).toBe('a\u200bb\ufeffc');
+    });
+
     it('leaves ordinary text, tabs, and newlines untouched', () => {
       expect(sanitizeControlChars('git log --oneline')).toBe(
         'git log --oneline',
@@ -517,6 +526,28 @@ describe('toolFormatting', () => {
         }),
       ),
     ).toBe('Found 12 matches (truncated)');
+  });
+
+  it.each([
+    'Search incomplete',
+    'Error: Search incomplete',
+    'Found 1 match (incomplete)',
+    'Found 2 matches (truncated, incomplete)',
+  ])('keeps the incomplete grep summary %s above the content', (summary) => {
+    expect(
+      getToolResultSummary(
+        tool({
+          toolName: 'grep_search',
+          rawOutput: summary,
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Search coverage was partial.' },
+            },
+          ],
+        }),
+      ),
+    ).toBe(summary);
   });
 
   it('keeps empty grep_search returnDisplay summaries unchanged', () => {

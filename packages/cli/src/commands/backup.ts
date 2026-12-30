@@ -8,14 +8,20 @@ import { randomBytes } from 'node:crypto';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
-import { z } from 'zod';
-import { OssBackupStorage } from '@qwen-code/serve/backup/oss.js';
+import {
+  MAX_OSS_PREFIX_BYTES,
+  OssBackupStorage,
+  ossCredentialsSchema,
+} from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getMemoryBaseDir,
   USER_AUTO_MEMORY_DIRNAME,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import {
+  DirectoryBackupStorage,
+  repositoryRoot,
+} from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import {
@@ -27,6 +33,7 @@ import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-st
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
@@ -109,28 +116,69 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
-async function privateFile(file: string, roots: string[], oss = false) {
+async function checkPrivateAncestors(file: string, uid: number) {
+  const parent = path.dirname(file);
+  for (let dir = parent; ; dir = path.dirname(dir)) {
+    const info = await lstat(dir);
+    if (
+      !info.isDirectory() ||
+      (info.uid !== uid && info.uid !== 0) ||
+      ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+    )
+      throw new Error('Private file has an unsafe ancestor directory');
+    if (dir === path.dirname(dir)) break;
+  }
+}
+
+async function privateFile(
+  file: string,
+  roots: string[],
+  requireOwnership = false,
+) {
   await outsideRoots(file, roots);
+  const uid = requireOwnership
+    ? process.geteuid
+      ? process.geteuid()
+      : undefined
+    : undefined;
+  if (requireOwnership) {
+    if (uid === undefined)
+      throw new Error('Private file checks require a POSIX environment');
+    await checkPrivateAncestors(file, uid);
+  }
+  const leafBefore = requireOwnership ? await lstat(file) : undefined;
   const opened = await openNoFollowRegularFileForRead(file);
   if (!opened.ok)
-    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
+    throw new Error(
+      `Private file failed no-follow open (${opened.kind}): ${file}`,
+    );
   const { handle, stat } = opened;
   let bytes: Buffer | undefined;
   let closed = false;
   try {
+    if (
+      leafBefore &&
+      (leafBefore.dev !== stat.dev || leafBefore.ino !== stat.ino)
+    )
+      throw new Error('Private file identity changed before open');
+    if (requireOwnership) {
+      const leafAfter = await lstat(file);
+      if (leafAfter.dev !== stat.dev || leafAfter.ino !== stat.ino)
+        throw new Error('Private file identity changed during open');
+    }
     if (stat.nlink !== 1)
       throw new Error(
-        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+        `Private file must have exactly one link (nlink=${stat.nlink}): ${file}`,
       );
     if (stat.size > 65536)
       throw new Error(
-        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+        `Private file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
       );
     if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
       throw new Error(
-        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+        `Private file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
       );
-    if (oss && (!process.geteuid || stat.uid !== process.geteuid()))
+    if (uid !== undefined && (!process.geteuid || stat.uid !== uid))
       throw new Error();
     bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
@@ -158,7 +206,12 @@ async function privateFile(file: string, roots: string[], oss = false) {
   }
 }
 
-async function generateKey(file: string, roots: string[], key: Buffer) {
+async function generateKey(
+  file: string,
+  roots: string[],
+  key: Buffer,
+  oss: boolean,
+) {
   if (!process.geteuid)
     throw new Error('Key generation requires a POSIX environment');
   if (path.resolve(file) !== file)
@@ -166,6 +219,7 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       `Key generation requires a canonical absolute key-file path: ${file}`,
     );
   await outsideRoots(file, roots);
+  if (oss) await checkPrivateAncestors(file, process.geteuid());
   const handle = await open(file, 'wx', 0o600);
   const created = await handle.stat();
   let written = false;
@@ -253,6 +307,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string }
+  | { action: 'doctor'; from: string; restoreParent?: string }
   | {
       action: 'restore';
       from: string;
@@ -275,6 +330,11 @@ async function run(options: Options) {
   }
   let step = 'validate repository ID and target';
   try {
+    step = 'validate --key-file';
+    if (typeof keyFile !== 'string' || !keyFile) {
+      throw new Error('Pass --key-file once with a path');
+    }
+    step = 'validate repository ID and target';
     if (
       typeof repositoryId !== 'string' ||
       !/^[0-9a-f]{32}$/.test(repositoryId)
@@ -292,6 +352,67 @@ async function run(options: Options) {
       throw new Error(
         '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
       );
+    if (action === 'doctor' && options.restoreParent !== undefined) {
+      // Rejected before the verification pass, which can read gigabytes.
+      step = 'validate --restore-parent';
+      const parent = options.restoreParent;
+      if (typeof parent !== 'string')
+        throw new Error('pass --restore-parent once.');
+      // Shape before roots, but only for an argument whose form is already
+      // valid: outsideRoots names a relative or ".." argument precisely, while
+      // its own realpath would surface a bare ENOENT for a host directory that
+      // has not been created yet — the common case on a fresh restore host.
+      const shaped =
+        path.isAbsolute(parent) && !parent.split(path.sep).includes('..');
+      if (shaped) {
+        // ENOENT and ENOTDIR are shapes the operator can fix. Any other errno
+        // — an unreadable ancestor, a stale NFS handle, I/O, a name past the
+        // system limit — means the directory may well exist, so the errno is
+        // kept rather than replaced by a claim that it is missing.
+        const stat = await lstat(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!stat || (!stat.isDirectory() && !stat.isSymbolicLink()))
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+      }
+      await outsideRoots(parent, []);
+      // The directory being scanned has to be canonical too, or the scan would
+      // refuse a symlinked root and come back as a bare "incomplete". This runs
+      // after outsideRoots so a symlink in an ancestor still gets the message
+      // that names which segment resolved. lstat did not follow a symlink leaf,
+      // so realpath still has to report its non-shape errnos itself.
+      if (shaped) {
+        const resolved = await realpath(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!resolved)
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+        if (path.relative(resolved, parent))
+          throw new Error(
+            `Restore parent must be a canonical path without symlinks: ${parent}`,
+          );
+      }
+    }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
       action === 'create' && options.managedDataDir === undefined,
@@ -352,23 +473,17 @@ async function run(options: Options) {
         step = 'validate OSS credential and key file separation';
         throw new Error();
       }
-      const root = `${oss[2] ? `${oss[2]}/` : ''}qwen-code/${repositoryId}/`;
-      const blockObjectName = `${root}objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
-      if (Buffer.byteLength(blockObjectName) > 1023) {
-        step = 'validate OSS prefix length (max 906 bytes)';
+      if (Buffer.byteLength(oss[2]) > MAX_OSS_PREFIX_BYTES) {
+        step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
         throw new Error();
       }
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
       try {
-        const credentials = z
-          .object({
-            accessKeyId: z.string(),
-            accessKeySecret: z.string(),
-            securityToken: z.string(),
-          })
-          .parse(JSON.parse(bytes.toString()));
+        const credentials = ossCredentialsSchema.parse(
+          JSON.parse(bytes.toString()),
+        );
         remote = new OssBackupStorage({
           bucket: oss[1],
           prefix: oss[2],
@@ -387,6 +502,7 @@ async function run(options: Options) {
       : await privateFile(keyFile, excluded, !!oss);
     let service: BackupService;
     try {
+      if (oss) step = 'validate recovery key length (expected 32 bytes)';
       if (key.length !== 32)
         throw new Error(
           `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
@@ -394,7 +510,7 @@ async function run(options: Options) {
       if (generate) {
         step =
           'create a new private key file outside data and backup directories';
-        await generateKey(keyFile, excluded, key);
+        await generateKey(keyFile, excluded, key, !!oss);
         process.stderr.write(
           `Keep the recovery key even if initialization fails. Save a separate secure copy outside Qwen data and the backup repository before backing up. Repository ID: ${repositoryId}\n`,
         );
@@ -454,6 +570,15 @@ async function run(options: Options) {
         };
         break;
       }
+      case 'doctor':
+        step = 'check backup integrity';
+        result = await diagnoseBackup(
+          service,
+          oss ? undefined : repositoryRoot(target, repositoryId),
+          options.restoreParent,
+        );
+        if (!result.ok) process.exitCode = 1;
+        break;
       case 'list':
         step = 'list snapshots';
         result = await service.list((id) => {
@@ -511,7 +636,12 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
-    if (oss) throw new Error(`Backup failed to ${step}.`);
+    // OSS hides transport diagnostics, which is the only thing that can carry
+    // a credential or provider text. Argument validation is composed here from
+    // the operator's own flags, so hiding it leaves them with no reason at all
+    // — and the documented OSS command line is exactly that case.
+    if (oss && step !== 'validate --restore-parent')
+      throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
@@ -574,6 +704,18 @@ export const backupCommand: CommandModule = {
         'List authenticated snapshots',
         (y) => common(y).option('from', location),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'doctor',
+        'Verify snapshots and report interrupted residue, read-only (residue: Linux only)',
+        (y) =>
+          common(y).option('from', location).option('restore-parent', {
+            type: 'string',
+            requiresArg: true,
+            describe:
+              'Absolute directory that holds restore staging: the parent of a restore destination, whether --to or --managed-data-dir (Linux only)',
+          }),
+        (argv) => run({ ...argv, action: 'doctor' }),
       )
       .command(
         'restore <id>',

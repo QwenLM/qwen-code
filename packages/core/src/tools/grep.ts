@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fsPromises from 'node:fs/promises';
+import { isUtf8 } from 'node:buffer';
+import { constants } from 'node:fs';
+import fsPromises, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { globStream } from 'glob';
+import { Glob, Ignore, globStream } from 'glob';
+import { minimatch } from 'minimatch';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -16,18 +19,18 @@ import {
   resolveAndValidatePath,
   formatDisplayPath,
   resolvePath,
-  isSubpath,
   unescapePath,
 } from '../utils/paths.js';
 
-import { getMemoryBaseDir } from '../memory/paths.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { isGitRepository, NO_EXEC_CONFIG } from '../utils/gitUtils.js';
+import { isSameFileIdentity } from '../utils/no-follow-open.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import type { FileExclusions } from '../utils/ignorePatterns.js';
 import { ToolErrorType } from './tool-error.js';
-import { isCommandAvailable } from '../utils/shell-utils.js';
+import { decodeAnsiCBytes, isCommandAvailable } from '../utils/shell-utils.js';
 import { recordGrepResultFileReads } from './grepReadTracking.js';
 import {
   type CodeModeMatch,
@@ -35,6 +38,7 @@ import {
 } from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('GREP');
+const RAW_PATH_LABEL = 'File (non-UTF-8, hex):';
 
 // --- Interfaces ---
 
@@ -67,8 +71,8 @@ export interface GrepToolParams {
  * Result object for a single grep match
  */
 interface GrepMatch {
-  filePath: string;
-  absoluteFilePath: string;
+  filePath: string | Buffer;
+  absoluteFilePath?: string;
   lineNumber: number;
   line: string;
 }
@@ -76,6 +80,169 @@ interface GrepMatch {
 interface GrepSearchResult {
   matches: GrepMatch[];
   incomplete: boolean;
+}
+
+// A NUL cannot occur in a filename, so byte identities cannot collide with strings.
+function matchKey(file: string | Buffer): string {
+  return typeof file === 'string' ? file : '\0' + file.toString('hex');
+}
+
+function splitGitPaths(output: Buffer): Array<string | Buffer> {
+  if (isUtf8(output)) {
+    return output.toString('utf8').split('\0').filter(Boolean);
+  }
+
+  const entries: Array<string | Buffer> = [];
+  const seen = new Set<string>();
+  let start = 0;
+  for (
+    let end = output.indexOf(0);
+    end !== -1;
+    end = output.indexOf(0, start)
+  ) {
+    const entry = output.subarray(start, end);
+    start = end + 1;
+    if (!entry.length) continue;
+    if (isUtf8(entry)) {
+      entries.push(entry.toString('utf8'));
+    } else {
+      const key = entry.toString('hex');
+      if (!seen.has(key)) entries.push(entry);
+      seen.add(key);
+    }
+  }
+  return entries;
+}
+
+function rawAbsolutePath(cwd: string, file: Buffer): Buffer {
+  return Buffer.concat([Buffer.from(cwd + path.sep), file]);
+}
+
+async function lstatRawGitFile(absolute: Buffer, entry: Buffer) {
+  for (let i = entry.indexOf('/'); i !== -1; i = entry.indexOf('/', i + 1)) {
+    const parent = absolute.subarray(0, absolute.length - entry.length + i);
+    if (!(await fsPromises.lstat(parent)).isDirectory()) return undefined;
+  }
+  return fsPromises.lstat(absolute, { bigint: true });
+}
+
+async function isRegularGitFile(
+  cwd: string,
+  entry: string | Buffer,
+): Promise<boolean> {
+  const stat =
+    typeof entry === 'string'
+      ? await fsPromises.lstat(path.resolve(cwd, entry))
+      : await lstatRawGitFile(rawAbsolutePath(cwd, entry), entry);
+  return stat?.isFile() ?? false;
+}
+
+// A directory can change while ordinary grep batches run. On Linux, anchor
+// each lookup to the open parent so O_NOFOLLOW protects every component.
+async function openRawFile(cwd: string, file: Buffer, signal: AbortSignal) {
+  const flags =
+    constants.O_RDONLY |
+    (constants.O_NOFOLLOW ?? 0) |
+    (constants.O_NONBLOCK ?? 0);
+  // A trailing slash or /. would make the kernel follow a final symlink.
+  const root = cwd.replace(/(?:\/\.?)+$/, '') || '/';
+  if (process.platform !== 'linux') {
+    if (!(await fsPromises.lstat(root)).isDirectory()) {
+      throw new Error('Unsafe Git search root');
+    }
+    const absolute = rawAbsolutePath(root, file);
+    const before = await lstatRawGitFile(absolute, file);
+    if (!before?.isFile()) throw new Error('Unsafe Git path');
+    signal.throwIfAborted();
+
+    const handle = await fsPromises.open(absolute, flags);
+    try {
+      if (!isSameFileIdentity(before, await handle.stat({ bigint: true }))) {
+        throw new Error('Cannot verify Git file descriptor');
+      }
+      return handle;
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
+  }
+
+  const dirFlags =
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let directory = await fsPromises.open(root, dirFlags);
+  try {
+    const anchor = await fsPromises
+      .stat(`/proc/self/fd/${directory.fd}`, { bigint: true })
+      .catch(() => undefined);
+    if (
+      !anchor ||
+      !isSameFileIdentity(anchor, await directory.stat({ bigint: true }))
+    ) {
+      throw new Error('Cannot verify Git search directory descriptor');
+    }
+    let start = 0;
+    for (
+      let end = file.indexOf('/');
+      end !== -1;
+      end = file.indexOf('/', start)
+    ) {
+      signal.throwIfAborted();
+      const name = file.subarray(start, end);
+      if (!name.length || name.equals(Buffer.from('..'))) {
+        throw new Error('Invalid Git path');
+      }
+      const parent = directory;
+      directory = await fsPromises.open(
+        rawAbsolutePath(`/proc/self/fd/${parent.fd}`, name),
+        dirFlags,
+      );
+      await parent.close();
+      start = end + 1;
+    }
+    return await fsPromises.open(
+      rawAbsolutePath(`/proc/self/fd/${directory.fd}`, file.subarray(start)),
+      flags,
+    );
+  } finally {
+    await directory.close();
+  }
+}
+
+// POSIX byte paths cannot be passed through Node's string argv or glob walk.
+async function withRawFile<T>(
+  cwd: string,
+  file: Buffer,
+  signal: AbortSignal,
+  read: (handle: FileHandle) => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  const handle = await openRawFile(cwd, file, signal);
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error('Not a regular file');
+    signal.throwIfAborted();
+    return await read(handle);
+  } finally {
+    await handle.close();
+  }
+}
+
+// GNU grep matches --include against the operand and each slash-delimited
+// suffix. Use NUL (impossible in a filename) as a literal separator so
+// minimatch treats each suffix as a single segment and wildcards can cross '/'.
+function matchesGrepInclude(file: Buffer, glob: string): boolean {
+  const name = decodeAnsiCBytes(Array.from(file));
+  const pattern = glob.replaceAll('/', '\0');
+  const parts = name.split('/');
+  return parts.some((_, i) =>
+    minimatch(parts.slice(i).join('\0'), pattern, {
+      dot: true,
+      nonegate: true,
+      nocomment: true,
+      nobrace: true,
+      noext: true,
+      noglobstar: true,
+    }),
+  );
 }
 
 /**
@@ -86,7 +253,7 @@ interface GrepSearchResult {
 async function gitAwareFileList(
   cwd: string,
   signal: AbortSignal,
-): Promise<string[] | null> {
+): Promise<Array<string | Buffer> | null> {
   // An abort must not be mistaken for "no git here": null sends the search to
   // the recursive branch below, which has no abort handling at all.
   signal.throwIfAborted();
@@ -94,7 +261,7 @@ async function gitAwareFileList(
     return null;
   }
   try {
-    const output = await new Promise<string>((resolve, reject) => {
+    const output = await new Promise<Buffer>((resolve, reject) => {
       const child = spawn(
         'git',
         [
@@ -117,11 +284,11 @@ async function gitAwareFileList(
       child.on('error', reject);
       child.on('close', (code) => {
         signal.removeEventListener('abort', onAbort);
-        if (code === 0) resolve(Buffer.concat(chunks).toString('utf8'));
+        if (code === 0) resolve(Buffer.concat(chunks));
         else reject(new Error(`git ls-files exited with code ${code}`));
       });
     });
-    const entries = output.split('\0').filter(Boolean);
+    const entries = splitGitPaths(output);
     // git also lists symlinks, submodule gitlinks and index entries whose file
     // is gone. grep dereferences a symlink passed as an explicit operand, which
     // would read targets outside the search root — something neither `git grep`
@@ -129,14 +296,12 @@ async function gitAwareFileList(
     // Chunked: one lstat promise per entry over a large corpus costs more memory
     // and time than the same work in bounded batches.
     const LSTAT_BATCH = 1024;
-    const searchable: string[] = [];
+    const searchable: Array<string | Buffer> = [];
     for (let i = 0; i < entries.length; i += LSTAT_BATCH) {
       const stats = await Promise.all(
         entries.slice(i, i + LSTAT_BATCH).map(async (entry) => {
           try {
-            return (await fsPromises.lstat(path.resolve(cwd, entry))).isFile()
-              ? entry
-              : null;
+            return (await isRegularGitFile(cwd, entry)) ? entry : null;
           } catch {
             return null;
           }
@@ -158,12 +323,12 @@ async function gitAwareFileList(
  * --include still applies to explicit operands, so the glob filter holds.
  */
 async function grepOverFileList(
-  files: string[],
+  files: Array<string | Buffer>,
   cwd: string,
   pattern: string,
   glob: string | undefined,
   signal: AbortSignal,
-  parse: (output: string, basePath: string) => GrepMatch[],
+  parse: (output: string, basePath: string, rawPath?: Buffer) => GrepMatch[],
 ): Promise<GrepSearchResult> {
   const ARGV_BUDGET_BYTES = 128 * 1024;
   const STDERR_SUMMARY_BYTES = 4096;
@@ -171,18 +336,22 @@ async function grepOverFileList(
   let incomplete = false;
   let batch: string[] = [];
   let bytes = 0;
-  const flush = async () => {
-    if (batch.length === 0) return;
+  const flush = async (rawPath?: Buffer, fd?: number) => {
+    if (!rawPath && batch.length === 0) return;
     // A listener added after the abort already fired never runs, so without
     // this every batch past a cancellation would spawn unkillable.
     signal.throwIfAborted();
     const args = ['-n', '-H', '-E', '--null', '--ignore-case'];
-    if (glob) args.push(`--include=${glob}`);
+    if (glob && !rawPath) args.push(`--include=${glob}`);
     args.push('-e', pattern, '--', ...batch);
     batch = [];
     bytes = 0;
     const output = await new Promise<string>((resolve, reject) => {
-      const child = spawn('grep', args, { cwd, windowsHide: true });
+      const child = spawn('grep', args, {
+        cwd,
+        windowsHide: true,
+        stdio: [fd ?? 'pipe', 'pipe', 'pipe'],
+      });
       const onAbort = () => child.kill('SIGKILL');
       signal.addEventListener('abort', onAbort, { once: true });
       const chunks: Buffer[] = [];
@@ -191,8 +360,8 @@ async function grepOverFileList(
       // recursive branch would not tolerate is retained, bounded.
       const unexpected: Buffer[] = [];
       let unexpectedBytes = 0;
-      child.stdout.on('data', (c) => chunks.push(c));
-      child.stderr.on('data', (c: Buffer) => {
+      child.stdout?.on('data', (c: Buffer) => chunks.push(c));
+      child.stderr?.on('data', (c: Buffer) => {
         const text = c.toString('utf8');
         if (text.includes('Permission denied')) {
           incomplete = true;
@@ -229,9 +398,14 @@ async function grepOverFileList(
       });
     });
     // loop instead of spread: a single batch can exceed the argument limit
-    for (const match of parse(output, cwd)) matches.push(match);
+    for (const match of parse(output, cwd, rawPath)) matches.push(match);
   };
+  const rawFiles: Buffer[] = [];
   for (const file of files) {
+    if (Buffer.isBuffer(file)) {
+      rawFiles.push(file);
+      continue;
+    }
     const operand = file === '-' ? './-' : file;
     const size = Buffer.byteLength(operand) + 1;
     if (bytes + size > ARGV_BUDGET_BYTES && batch.length > 0) await flush();
@@ -239,6 +413,21 @@ async function grepOverFileList(
     bytes += size;
   }
   await flush();
+  for (const file of rawFiles) {
+    if (glob && !matchesGrepInclude(file, glob)) continue;
+    let opened = false;
+    try {
+      await withRawFile(cwd, file, signal, (handle) => {
+        opened = true;
+        return flush(file, handle.fd);
+      });
+    } catch (error) {
+      // Engine errors (such as an unsupported pattern) still trigger JS
+      // recovery. One unavailable file must not discard a successful batch.
+      if (signal.aborted || opened) throw error;
+      incomplete = true;
+    }
+  }
   return { matches, incomplete };
 }
 
@@ -264,18 +453,10 @@ class GrepToolInvocation extends BaseToolInvocation<
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }
-    const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
+    return getSearchDefaultPermission(
+      this.config,
+      resolvePath(this.config.getTargetDir(), this.params.path),
     );
-    if (
-      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
-      isSubpath(getMemoryBaseDir(), resolvedPath)
-    ) {
-      return 'allow';
-    }
-    return 'ask';
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
@@ -321,7 +502,9 @@ class GrepToolInvocation extends BaseToolInvocation<
         // unambiguous.
         if (searchDirs.length > 1) {
           for (const match of matches) {
-            if (!path.isAbsolute(match.filePath)) {
+            if (Buffer.isBuffer(match.filePath)) {
+              match.filePath = rawAbsolutePath(searchDir, match.filePath);
+            } else if (!path.isAbsolute(match.filePath)) {
               match.filePath = path.resolve(searchDir, match.filePath);
             }
           }
@@ -334,7 +517,7 @@ class GrepToolInvocation extends BaseToolInvocation<
       if (searchDirs.length > 1) {
         const seen = new Set<string>();
         rawMatches = rawMatches.filter((match) => {
-          const key = `${match.filePath}:${match.lineNumber}`;
+          const key = `${matchKey(match.filePath)}:${match.lineNumber}`;
           if (seen.has(key)) return false;
           seen.add(key);
           return true;
@@ -347,11 +530,16 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Check if we have any matches
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+      const incompleteSearch = searchIncomplete;
       if (rawMatches.length === 0) {
-        const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
+        const noMatchMsg = searchIncomplete
+          ? `Search did not complete for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}. Some files could not be searched.`
+          : `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
         return {
           llmContent: noMatchMsg,
-          returnDisplay: `No matches found`,
+          returnDisplay: incompleteSearch
+            ? 'Search incomplete'
+            : 'No matches found',
           ...(codeMode && {
             codeModeData: { matches: [], truncated: searchIncomplete },
           }),
@@ -379,18 +567,13 @@ class GrepToolInvocation extends BaseToolInvocation<
       const header = `Found ${totalMatches} ${matchTerm} for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}:\n---\n`;
 
       // Group matches by file
-      const matchesByFile = matchesToInclude.reduce(
-        (acc, match) => {
-          const fileKey = match.filePath;
-          if (!acc[fileKey]) {
-            acc[fileKey] = [];
-          }
-          acc[fileKey].push(match);
-          acc[fileKey].sort((a, b) => a.lineNumber - b.lineNumber);
-          return acc;
-        },
-        {} as Record<string, GrepMatch[]>,
-      );
+      const matchesByFile = new Map<string, GrepMatch[]>();
+      for (const match of matchesToInclude) {
+        const key = matchKey(match.filePath);
+        const group = matchesByFile.get(key) ?? [];
+        group.push(match);
+        matchesByFile.set(key, group);
+      }
 
       // Build grep output
       let grepOutput = '';
@@ -414,21 +597,28 @@ class GrepToolInvocation extends BaseToolInvocation<
         return true;
       };
 
-      for (const filePath in matchesByFile) {
-        if (!appendChunk(`File: ${filePath}\n`)) break;
+      for (const [key, group] of matchesByFile) {
+        const label = key.startsWith('\0')
+          ? RAW_PATH_LABEL + ' ' + key.slice(1)
+          : 'File: ' + key;
+        if (!appendChunk(label + '\n')) break;
         let stopRendering = false;
-        for (const match of matchesByFile[filePath]) {
+        for (const match of group.sort((a, b) => a.lineNumber - b.lineNumber)) {
           const trimmedLine = match.line.trim();
           if (match.absoluteFilePath) visiblePaths.add(match.absoluteFilePath);
           if (!appendChunk(`L${match.lineNumber}: ${trimmedLine}\n`)) {
             stopRendering = true;
             break;
           }
-          matches?.push({
-            path: match.absoluteFilePath,
-            line: match.lineNumber,
-            text: trimmedLine,
-          });
+          if (match.absoluteFilePath) {
+            matches?.push({
+              path: match.absoluteFilePath,
+              line: match.lineNumber,
+              text: trimmedLine,
+            });
+          } else {
+            searchIncomplete = true;
+          }
         }
         if (stopRendering || !appendChunk('---\n')) break;
       }
@@ -438,7 +628,10 @@ class GrepToolInvocation extends BaseToolInvocation<
         .split('\n')
         .filter(
           (line) =>
-            line.trim() && !line.startsWith('File:') && !line.startsWith('---'),
+            line.trim() &&
+            !line.startsWith('File:') &&
+            !line.startsWith(RAW_PATH_LABEL) &&
+            !line.startsWith('---'),
         );
       const includedLines = finalLines.length;
 
@@ -451,11 +644,19 @@ class GrepToolInvocation extends BaseToolInvocation<
         llmContent += ` [${omittedMatches} ${omittedMatches === 1 ? 'line' : 'lines'} truncated] ...`;
       }
 
-      // Build display message
-      let displayMessage = `Found ${totalMatches} ${matchTerm}`;
-      if (truncatedByLineLimit || truncatedByCharLimit) {
-        displayMessage += ` (truncated)`;
+      if (incompleteSearch) {
+        if (!llmContent.endsWith('\n---\n')) llmContent += '\n---\n';
+        llmContent +=
+          '[Search did not complete: Some files could not be searched.]';
       }
+
+      // Use the same summary qualifiers as RipGrepTool.
+      let displayMessage = `Found ${totalMatches} ${matchTerm}`;
+      const displayTags: string[] = [];
+      if (truncatedByLineLimit || truncatedByCharLimit)
+        displayTags.push('truncated');
+      if (incompleteSearch) displayTags.push('incomplete');
+      if (displayTags.length) displayMessage += ` (${displayTags.join(', ')})`;
 
       const resultFilePaths = Array.from(visiblePaths);
       await recordGrepResultFileReads(this.config, resultFilePaths);
@@ -505,7 +706,11 @@ class GrepToolInvocation extends BaseToolInvocation<
    * @param {string} basePath The absolute directory the search was run from, for relative paths.
    * @returns {GrepMatch[]} Array of match objects.
    */
-  private parseGrepOutput(output: string, basePath: string): GrepMatch[] {
+  private parseGrepOutput(
+    output: string,
+    basePath: string,
+    rawPath?: Buffer,
+  ): GrepMatch[] {
     const results: GrepMatch[] = [];
     if (!output) return results;
 
@@ -517,6 +722,14 @@ class GrepToolInvocation extends BaseToolInvocation<
       const lineNumber = parseInt(lineNumberStr, 10);
 
       if (!isNaN(lineNumber)) {
+        if (rawPath) {
+          results.push({
+            filePath: rawPath,
+            lineNumber,
+            line: lineContent.replace(/\r$/, ''),
+          });
+          return;
+        }
         const absoluteFilePath = path.resolve(basePath, filePathRaw);
         const relativeFilePath = path.relative(basePath, absoluteFilePath);
 
@@ -737,7 +950,11 @@ class GrepToolInvocation extends BaseToolInvocation<
         // path segments count: the last one is the file name.
         const scopedCorpus = corpus.filter(
           (entry) =>
-            !entry
+            !(
+              typeof entry === 'string'
+                ? entry
+                : decodeAnsiCBytes(Array.from(entry))
+            )
               .split('/')
               .slice(0, -1)
               .some((segment) => excludedDirs.has(segment)),
@@ -749,7 +966,8 @@ class GrepToolInvocation extends BaseToolInvocation<
             pattern,
             glob,
             options.signal,
-            (output, basePath) => this.parseGrepOutput(output, basePath),
+            (output, basePath, rawPath) =>
+              this.parseGrepOutput(output, basePath, rawPath),
           );
         } catch (scopedGrepError: unknown) {
           // Recover into the JavaScript strategy, not into the recursive grep
@@ -856,9 +1074,10 @@ class GrepToolInvocation extends BaseToolInvocation<
       );
       strategyUsed = 'javascript fallback';
       const globPattern = glob ? glob : '**/*';
-      const ignorePatterns = this.fileExclusions.getGlobExcludes();
+      const ignorePatterns = globExcludes;
+      const jsCorpus =
+        corpus ?? (await gitAwareFileList(absolutePath, options.signal));
 
-      const jsCorpus = await gitAwareFileList(absolutePath, options.signal);
       // Where the filesystem folds case, git reports the index spelling while
       // the walk below reports the on-disk one, and `--others` lists only the
       // first because git treats them as one file — so a case-only rename git
@@ -870,53 +1089,125 @@ class GrepToolInvocation extends BaseToolInvocation<
         const resolved = path.resolve(absolutePath, file);
         return foldsCase ? resolved.toLowerCase() : resolved;
       };
-      const allowedFiles = jsCorpus
-        ? new Set(jsCorpus.map(corpusIdentity))
-        : null;
+      const allowedFiles = jsCorpus ? new Set<string>() : null;
+      const rawFiles: Buffer[] = [];
+      if (jsCorpus && allowedFiles) {
+        for (const file of jsCorpus) {
+          if (typeof file === 'string') allowedFiles.add(corpusIdentity(file));
+          else rawFiles.push(file);
+        }
+      }
 
-      const filesIterator = globStream(globPattern, {
+      const globOptions = {
         cwd: absolutePath,
         dot: true,
         ignore: ignorePatterns,
         absolute: true,
         nodir: true,
         signal: options.signal,
-      });
+      };
+      const rawGlob = rawFiles.length
+        ? new Glob(globPattern, globOptions)
+        : null;
+      const filesIterator =
+        rawGlob?.stream() ?? globStream(globPattern, globOptions);
 
       const regex = new RegExp(pattern, 'i');
       const allMatches: GrepMatch[] = [];
       let incomplete = false;
 
-      for await (const filePath of filesIterator) {
-        if (allowedFiles && !allowedFiles.has(corpusIdentity(filePath))) {
-          continue;
-        }
-        const fileAbsolutePath = filePath as string;
+      const searchFile = async (file: string | Buffer) => {
         try {
-          const content = await fsPromises.readFile(fileAbsolutePath, 'utf8');
+          const content =
+            typeof file === 'string'
+              ? await fsPromises.readFile(file, 'utf8')
+              : await withRawFile(
+                  absolutePath,
+                  file,
+                  options.signal,
+                  (handle) =>
+                    handle.readFile({
+                      encoding: 'utf8',
+                      signal: options.signal,
+                    }),
+                );
           const lines = content.split(/\r?\n/);
           lines.forEach((line, index) => {
             if (regex.test(line)) {
               allMatches.push({
                 filePath:
-                  path.relative(absolutePath, fileAbsolutePath) ||
-                  path.basename(fileAbsolutePath),
-                absoluteFilePath: fileAbsolutePath,
+                  typeof file === 'string'
+                    ? path.relative(absolutePath, file) || path.basename(file)
+                    : file,
+                absoluteFilePath: typeof file === 'string' ? file : undefined,
                 lineNumber: index + 1,
                 line,
               });
             }
           });
         } catch (readError: unknown) {
-          // Ignore errors like permission denied or file gone during read
-          if (!isNodeError(readError) || readError.code !== 'ENOENT') {
+          options.signal.throwIfAborted();
+          // A vanished ordinary file is already outside the current search.
+          // A failed raw-byte read leaves coverage of the Git listing incomplete.
+          if (
+            Buffer.isBuffer(file) ||
+            !isNodeError(readError) ||
+            readError.code !== 'ENOENT'
+          ) {
             incomplete = true;
             debugLogger.debug(
-              `GrepLogic: Could not read/process ${fileAbsolutePath}: ${getErrorMessage(
+              `GrepLogic: Could not read/process ${matchKey(file)}: ${getErrorMessage(
                 readError,
               )}`,
             );
           }
+        }
+      };
+
+      // glob can emit a real U+FFFD name again for each invalid byte alias.
+      const seenPaths = rawFiles.length ? new Set<string>() : undefined;
+      for await (const filePath of filesIterator) {
+        if (allowedFiles && !allowedFiles.has(corpusIdentity(filePath))) {
+          continue;
+        }
+        if (seenPaths?.has(filePath)) continue;
+        seenPaths?.add(filePath);
+        await searchFile(filePath);
+      }
+      if (rawGlob) {
+        const cwd = rawGlob.scurry.cwd;
+        const filePatterns = rawGlob.patterns
+          .map((pattern) => pattern.globString())
+          .filter((pattern) => !pattern.endsWith('/'));
+        // The walk can step through parents for patterns that still contain
+        // ".." after normalization. A matcher on one file cannot certify them.
+        const directPatterns = filePatterns.filter(
+          (pattern) => !pattern.split('/').includes('..'),
+        );
+        // Glob has already expanded braces. A remaining brace can be literal.
+        const include = new Ignore(
+          directPatterns,
+          { ...rawGlob, nobrace: true },
+          cwd,
+        );
+        const exclude = new Ignore(ignorePatterns, rawGlob, cwd);
+        const hasParentTraversal =
+          directPatterns.length !== filePatterns.length;
+        for (const file of rawFiles) {
+          const entry = cwd.resolve(decodeAnsiCBytes(Array.from(file)));
+          if (exclude.ignored(entry)) continue;
+          // Ignore also tests with a trailing slash. That match by itself
+          // cannot tell whether the walk would reach this regular file.
+          const matchesFile =
+            include.relative.some((pattern) =>
+              pattern.match(entry.relative()),
+            ) ||
+            include.absolute.some((pattern) => pattern.match(entry.fullpath()));
+          if (!matchesFile) {
+            incomplete ||= hasParentTraversal || include.ignored(entry);
+            continue;
+          }
+          await searchFile(file);
         }
       }
 

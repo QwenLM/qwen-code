@@ -66,10 +66,12 @@ final class RuntimeExecutionState {
             } catch (IllegalArgumentException exception) {
                 throw conflict("runtime_execution_conflict", "execution identity is already in use", exception);
             }
-        } else if (record.sameRequest(candidate) && dispatch
-                && (record.getState() == ToolExecutionRecord.State.PREPARED
-                        || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
-            transport.requireExecutionAdmission(context.lease(), context.session());
+        } else if (record.sameRequest(candidate) && !record.isTerminal()) {
+            record = bindingRepository.admitExecution(sessionRepository, executionRepository, candidate);
+            if (dispatch && (record.getState() == ToolExecutionRecord.State.PREPARED
+                    || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
+                transport.requireExecutionAdmission(context.lease(), context.session());
+            }
         }
         if (!record.sameRequest(candidate)) {
             throw conflict("runtime_idempotency_conflict", "idempotency key belongs to another request");
@@ -88,7 +90,7 @@ final class RuntimeExecutionState {
         }
     }
 
-    void settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
+    boolean settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
         String executionCallId = original.getExecutionCallId();
         long dispatchGeneration = original.getDispatchGeneration();
         ToolExecutionRecord current = executionRepository
@@ -99,7 +101,7 @@ final class RuntimeExecutionState {
                             == ToolExecutionRecord.State.UNKNOWN
                     || !ownsDispatch(current, dispatchGeneration)
                     || !current.sameIdentity(original) || !current.sameAuthorization(original)) {
-                return;
+                return false;
             }
             ToolExecutionRecord replacement = current.withResult(result,
                     current.getLastSequence(), clock.instant());
@@ -107,7 +109,7 @@ final class RuntimeExecutionState {
                     current, replacement, brokerOwnerId,
                     dispatchGeneration);
             if (updated != null) {
-                return;
+                return true;
             }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);
