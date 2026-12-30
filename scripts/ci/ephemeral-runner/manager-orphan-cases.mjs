@@ -1,0 +1,136 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { managerFixture } from './manager-test-fixture.mjs';
+import { createManager } from './manager.mjs';
+
+const labels = {
+  'qwen.pool': 'trial',
+  'qwen.slot': '1',
+  'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+};
+const runner = { id: 77, name: 'ecs-qwen-trial-01-deadbeef' };
+const otherLabels = {
+  ...labels,
+  'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+};
+
+for (const resource of ['container only', 'container', 'network']) {
+  test(`failed ${resource} label inspection preserves the orphan for retry`, async (t) => {
+    const f = await managerFixture(t);
+    const container = f.addOrphanContainer(labels);
+    const network =
+      resource === 'container only' ? null : f.addForeignNetwork(labels);
+    f.setRunner(runner);
+    const target = resource === 'network' ? network : container;
+    const manager = createManager(f.config, {
+      async command(program, args, options) {
+        if (
+          program === 'docker' &&
+          args.at(-1) === target &&
+          args.some((arg) => arg.includes('qwen.instance'))
+        )
+          throw new Error('temporary inspect failure');
+        return f.command(program, args, options);
+      },
+    });
+
+    await assert.rejects(
+      manager.start({ cleanupOnly: true }),
+      /inspect failure/,
+    );
+    assert.deepEqual(manager.cleanupStatus(), {
+      pendingCleanup: 1,
+      cleanupIssue: 'local',
+    });
+    assert.ok(!f.calls.some((c) => c.program === 'gh'));
+    assert.equal(
+      f.calls.filter((c) => c.args[0] === 'rm').length,
+      network ? 1 : 0,
+    );
+    assert.deepEqual(f.networkIds(), network ? [network] : []);
+
+    const restart = createManager(f.config, { command: f.command });
+    await restart.start({ cleanupOnly: true });
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+    assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  });
+}
+
+for (const status of ['online', undefined, null]) {
+  test(`multi-identity sweep keeps anchors until offline (status ${status})`, async (t) => {
+    const f = await managerFixture(t);
+    f.addOrphanContainer(labels);
+    f.addOrphanContainer(otherLabels);
+    f.setRunner({ ...runner, status, busy: true });
+    if (status === 'online') {
+      f.addForeignNetwork(labels);
+      f.setExtraRunners([{ id: 78, name: 'ecs-qwen-trial-01-beef5678' }]);
+    }
+    const manager = createManager(f.config, { command: f.command });
+    await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'identity');
+    assert.equal(f.calls.filter((c) => c.args[0] === 'rm').length, 2);
+    const anchors = f.networkIds();
+    assert.equal(anchors.length, 2);
+
+    await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
+    assert.deepEqual(f.networkIds(), anchors);
+    assert.ok(!f.calls.some((c) => c.args.includes('DELETE')));
+    assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+
+    f.setRunner({ ...runner, status: 'offline', busy: false });
+    await manager.start({ cleanupOnly: true });
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+  });
+}
+
+test('a failed multi-identity runner list is a remote failure', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer(labels);
+  f.addOrphanContainer(otherLabels);
+  f.setListStatus(503);
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), { status: 503 });
+  assert.equal(manager.cleanupStatus().cleanupIssue, 'remote');
+});
+
+for (const count of [1, 2]) {
+  test(`Docker errors stay local during orphan recovery (identities: ${count})`, async (t) => {
+    const f = await managerFixture(t);
+    f.addOrphanContainer(labels);
+    if (count === 2) f.addOrphanContainer(otherLabels);
+    f.setRunner({ ...runner, status: 'online' });
+    const manager = createManager(f.config, { command: f.command });
+
+    f.setFailNetworkCreate(true);
+    await assert.rejects(manager.cycle(1), /network creation failed/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'local');
+    assert.ok(!f.calls.some((c) => c.args.includes('rm')));
+
+    f.setFailNetworkCreate(false);
+    f.setFailRemove(true);
+    await assert.rejects(manager.cycle(1), /docker unavailable/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'local');
+    assert.equal(f.networkIds().length, count);
+
+    f.setFailRemove(false);
+    await assert.rejects(manager.cycle(1), /unconfirmed|not reported offline/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'identity');
+
+    f.setRunner({ ...runner, status: 'offline' });
+    f.setFailNetworkRemove(true);
+    await assert.rejects(manager.cycle(1), /network removal failed/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'local');
+    assert.deepEqual(f.runnerList(), []);
+    await assert.rejects(manager.cycle(1), /network removal failed/);
+    assert.equal(manager.cleanupStatus().cleanupIssue, 'local');
+  });
+}

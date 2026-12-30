@@ -1148,13 +1148,8 @@ export function createManager(config, dependencies = {}) {
 
   async function collectIdentities(containers, networks) {
     const names = [];
-    const inspect = async (args, id) => {
-      try {
-        return (await run('docker', [...args, id])).trim();
-      } catch {
-        return '';
-      }
-    };
+    const inspect = async (args, id) =>
+      (await run('docker', [...args, id])).trim();
     for (const id of containers)
       names.push(
         await inspect(
@@ -1382,8 +1377,17 @@ export function createManager(config, dependencies = {}) {
       }
     }
     let orphanLabels = null;
+    let inspectionError;
     if ((containers.length || networks.length) && !state?.name) {
-      orphanLabels = await collectIdentities(containers, networks);
+      try {
+        orphanLabels = await collectIdentities(containers, networks);
+      } catch (error) {
+        // Without a network the containers are the only way to retry.
+        if (!networks.length) throw error;
+        inspectionError = error;
+      }
+    }
+    if (orphanLabels) {
       try {
         state = await recoverIdentity(slot, orphanLabels);
       } catch (error) {
@@ -1430,6 +1434,7 @@ export function createManager(config, dependencies = {}) {
         // `validRunnerName` in the slot-state validation above (bare legacy
         // display name, or that name plus a `-<8 hex>` suffix); the three
         // copies change together.
+        progress.phase = 'remote';
         const matching = (await listRunners()).filter(
           (runner) =>
             typeof runner.name === 'string' &&
@@ -1440,7 +1445,7 @@ export function createManager(config, dependencies = {}) {
                 ))),
         );
         if (matching.some((runner) => runner.status !== 'offline')) {
-          progress.phase = 'identity';
+          progress.phase = 'local';
           // No refusal keeps the containers: a surviving container keeps the
           // runner heartbeating, so it would re-enter this same gate forever.
           // Keep one labelled network anchor per recovered identity, then
@@ -1456,6 +1461,7 @@ export function createManager(config, dependencies = {}) {
           }
           if ((await listContainers(slot)).length)
             throw new Error('Container cleanup failed');
+          progress.phase = 'identity';
           throw new Error(
             'Runner status unconfirmed; keeping a network anchor to retry',
           );
@@ -1480,7 +1486,6 @@ export function createManager(config, dependencies = {}) {
               `/repos/${config.repo}/actions/runners/${runner.id}`,
             ]);
           } catch (error) {
-            progress.phase = 'remote';
             // Carry the status through the rewrap so a rate-limited sweep
             // picks the same backoff ladder as any other 403/429.
             const rejected = new Error(
@@ -1698,21 +1703,26 @@ export function createManager(config, dependencies = {}) {
         // creation failed after removal the slot would replenish and leak
         // the registration. With this order a failed creation still leaves
         // the containers to bring the next cycle back.
+        const refusalPhase = progress.phase;
+        progress.phase = 'local';
         if (!networks.length) {
           await createNetwork(slot, state.name);
         }
         for (const id of containers) await removeContainer(id);
         if ((await listContainers(slot)).length)
           throw new Error('Container cleanup failed');
+        progress.phase = refusalPhase;
         throw error;
       }
     }
+    progress.phase = 'local';
     for (const id of containers) {
       if (!resourceAnchoredIdentity) await captureDiagnostics(id);
       await removeContainer(id);
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
+    if (inspectionError) throw inspectionError;
     if (orphanSweepBlocked) {
       progress.phase = 'identity';
       throw new Error(
@@ -1726,6 +1736,7 @@ export function createManager(config, dependencies = {}) {
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    progress.phase = 'local';
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
     log(`slot ${slot}: cleaned`);
