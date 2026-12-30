@@ -146,7 +146,7 @@ import type {
   GenerateContentResponseUsageMetadata,
   Part,
 } from '@google/genai';
-import type {
+import {
   applyAutoModeDecision,
   createToolLifecycle,
   type Config,
