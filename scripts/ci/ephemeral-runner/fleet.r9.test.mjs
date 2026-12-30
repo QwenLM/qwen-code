@@ -5,13 +5,9 @@
  */
 
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
-import os, { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
-import { createManager } from './manager.mjs';
-import { managerFixture } from './manager-test-fixture.mjs';
 
 const config = {
   repo: 'owner/repo',

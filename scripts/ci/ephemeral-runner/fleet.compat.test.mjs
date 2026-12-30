@@ -6,14 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import {
-  readFile,
-  readdir,
-  rename,
-  rm,
-  utimes,
-  writeFile,
-} from 'node:fs/promises';
+import { readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -88,28 +81,6 @@ function fixture(cleanup = async () => {}) {
       },
     });
   return { shutdown, requests, events, managers, stats, run };
-}
-
-async function leaveFleetSlot(t) {
-  const f = await managerFixture(t);
-  f.setFailRemove(true);
-  const previous = createManager(f.config, {
-    ...f,
-    fleetNodeId: 'a',
-    async command(program, args, options) {
-      if (args[0] === 'start') previous.stop();
-      return f.command(program, args, options);
-    },
-  });
-  await previous.start();
-  assert.equal(f.networkIds().length, 1);
-  assert.equal(f.runnerList().length, 1);
-  assert.match(
-    f.runnerList()[0].name,
-    /^ecs-qwen-fleet-[0-9a-f]{32}-01-[0-9a-f]{8}$/,
-  );
-  f.calls.length = 0;
-  return f;
 }
 
 test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
