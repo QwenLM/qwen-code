@@ -21,7 +21,14 @@ function isSummaryClosed(summary: ManagedAgentSessionSummary): boolean {
 }
 
 function invalidatesEnvironment(event: ManagedAgentSessionEvent) {
-  return event.type === 'context_changed' || event.type === 'runtime_released';
+  // Rename and approval events also surface as `context_changed`; only a
+  // workspace context change carries the revision and moves the Worker.
+  return (
+    event.type === 'runtime_released' ||
+    (event.type === 'context_changed' &&
+      typeof (event.data as Record<string, unknown> | undefined)
+        ?.contextRevision === 'number')
+  );
 }
 
 function coversEnvironmentChange(

@@ -10,7 +10,7 @@ CLI 观察本机，托管工具却可能在别处执行。本地（含池化）�
 
 - `packages/serve/src/managed-context-worker.ts` 仅在请求带 `X-Qwen-Managed-Worker-Environment: 1` 且安装成功时扩展响应。不改已记录的回执、绑定摘要、启动、证明、错误及正文上限。旧 Worker 忽略请求头，旧调用方仍收到原响应。请求头被移除时环境未知。
 - `managed-context-envelope.ts` 与 `contracts/managed-context-v1.*.json` 定义可选 `workerEnvironment`，必含 Node 的 `platform`、`arch`，可含 `osVersion`（系统类型及内核发行版本）、`shell`（仅配置的可执行文件名；私有根为 `sh`，禁用或常驻模式省略）、`executionEnvironment`（Worker 模式，不推断虚拟化方式）。只取执行进程及已知启动模式。不开 Shell，不传环境变量表、路径、凭据、主机名、用户信息或能力，未知项省略。
-- `packages/managed-agent-server` 中 `HttpRuntimeTransport.installContext` 请求扩展。`ManagedContextProtocol` 精确检查原回执并校验封闭、有界的扩展，拒绝畸形数据且不回显值。不放宽通用校验。两种提供方均经原有映射到达 `WorkspaceRuntimeTransport.installAndActivate` 的 `installed.get("workerEnvironment")`。
+- `packages/managed-agent-server` 中 `HttpRuntimeTransport.installContext` 请求扩展。`ManagedContextProtocol` 精确检查原回执并校验封闭、有界的扩展，拒绝畸形数据且不回显值。不放宽通用校验。`installAndActivate` 有意忽略回执字段：控制面随后通过已鉴权的证明请求观察标签，因此回执路径只保留为兼容的传输能力，不作为数据来源。
 
 ## 验证与交接
 

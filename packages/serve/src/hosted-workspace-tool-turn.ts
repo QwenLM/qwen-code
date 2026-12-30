@@ -7232,7 +7232,7 @@ export class HostedWorkspaceToolTurn {
       if (!request.memory) {
         result = worker.workerInfo(
           this.broker,
-          this.advertised!,
+          this.planning ? [] : this.advertised!,
           this.nativeBatch?.restoredRuntime,
         );
       } else {

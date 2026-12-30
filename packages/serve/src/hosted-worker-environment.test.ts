@@ -22,6 +22,11 @@ it('only accepts Worker labels, never arbitrary metadata or instructions', () =>
       executionEnvironment: '/host',
     }),
   ).toEqual(facts);
+  expect(workerLabels({ ...facts, shell: 'zsh' })).toEqual({
+    platform: facts.platform,
+    arch: facts.arch,
+  });
+  expect(workerLabels({ ...facts, platform: 'Darwin' })).toBeUndefined();
 });
 
 it('bounds optional warmup but propagates cancellation', async () => {

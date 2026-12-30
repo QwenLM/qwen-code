@@ -11,8 +11,10 @@ export function workerLabels(value: unknown) {
   const { platform, arch, osVersion, shell, executionEnvironment } =
     value as Record<string, unknown>;
   const label = (item: unknown): item is string =>
-    typeof item === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(item);
+    typeof item === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(item);
   if (!label(platform) || !label(arch)) return undefined;
+  const oneOf = (item: unknown, allowed: readonly string[]) =>
+    typeof item === 'string' && allowed.includes(item);
   return {
     platform,
     arch,
@@ -20,8 +22,13 @@ export function workerLabels(value: unknown) {
       /^[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}$/.test(osVersion) && {
         osVersion,
       }),
-    ...(label(shell) && { shell }),
-    ...(label(executionEnvironment) && { executionEnvironment }),
+    ...(oneOf(shell, ['bash', 'sh', 'cmd', 'powershell', 'pwsh']) && { shell }),
+    ...(oneOf(executionEnvironment, [
+      'local',
+      'external',
+      'ssh',
+      'container',
+    ]) && { executionEnvironment }),
   };
 }
 

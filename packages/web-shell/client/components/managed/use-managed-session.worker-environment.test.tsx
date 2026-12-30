@@ -81,26 +81,36 @@ describe('Managed Worker environment freshness', () => {
     expect(latest.summary?.workerEnvironment).toBeUndefined();
   });
 
-  it.each(['context_changed', 'runtime_released'] as const)(
-    'rejects stale reads after %s',
-    async (type) => {
-      const getSession = await mount([], [event(type)]);
-      await act(async () => {
-        await latest.refreshSummary();
-      });
-      expect(latest.summary?.workerEnvironment).toBeUndefined();
-      getSession.mockResolvedValue(detail(3, 'new'));
-      await act(async () => {
-        await latest.refreshSummary();
-      });
-      expect(latest.summary?.workerEnvironment?.arch).toBe('new');
-    },
-  );
+  it('keeps facts when only a rename reports as context_changed', async () => {
+    await mount([], [event('context_changed')]);
+    expect(latest.summary?.workerEnvironment?.arch).toBe('old');
+  });
 
-  it.each(['context_changed', 'runtime_released'] as const)(
-    'checks %s in the initial snapshot',
-    async (type) => {
-      const getSession = await mount([event(type)]);
+  it.each([
+    { ...event('context_changed'), data: { contextRevision: 2 } },
+    event('runtime_released'),
+  ])('rejects stale reads after %o', async (change) => {
+    const getSession = await mount([], [change]);
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    expect(latest.summary?.workerEnvironment).toBeUndefined();
+    getSession.mockResolvedValue(detail(3, 'new'));
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    expect(latest.summary?.workerEnvironment?.arch).toBe('new');
+  });
+
+  const invalidating = () => [
+    { ...event('context_changed'), data: { contextRevision: 2 } },
+    event('runtime_released'),
+  ];
+
+  it.each(invalidating())(
+    'checks %o in the initial snapshot',
+    async (change) => {
+      const getSession = await mount([change]);
       expect(latest.summary?.workerEnvironment).toBeUndefined();
       getSession.mockResolvedValue(detail(2, 'new'));
       await act(async () => {
@@ -110,11 +120,11 @@ describe('Managed Worker environment freshness', () => {
     },
   );
 
-  it.each(['context_changed', 'runtime_released'] as const)(
-    'checks %s recovered by stream_gap',
-    async (type) => {
-      await mount([event(type)], [event('stream_gap')]);
-      expect(latest.events.map((e) => e.type)).toContain(type);
+  it.each(invalidating())(
+    'checks %o recovered by stream_gap',
+    async (change) => {
+      await mount([change], [event('stream_gap')]);
+      expect(latest.events.map((e) => e.type)).toContain(change.type);
       expect(latest.summary?.workerEnvironment).toBeUndefined();
     },
   );
