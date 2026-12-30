@@ -548,6 +548,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     css: string,
     width = 760,
     labels = ['Paths', 'Timeouts'],
+    extraHtml = '',
   ) {
     const html =
       '<div class="gu-tabs"><div id="bar">' +
@@ -558,7 +559,8 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
           (label) => `<section id="${label.toLowerCase()}">${label}</section>`,
         )
         .join('') +
-      '</div>';
+      '</div>' +
+      extraHtml;
     const { outputFiles } = await build({
       stdin: {
         resolveDir: path.resolve(import.meta.dirname, '../..'),
@@ -625,6 +627,48 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     ]);
   }, 30_000);
 
+  it.each(['transform: translateY(-120px)', 'position: fixed; bottom: -80px'])(
+    'expands topics when a tall frame cannot scroll to the tab bar (%s)',
+    async (position) => {
+      const { view } = await openDiagram(
+        `#bar { ${position} } #paths { min-height: 5000px }`,
+      );
+      expect(await view.locator('section:visible').allTextContents()).toEqual([
+        'Paths',
+        'Timeouts',
+      ]);
+    },
+    30_000,
+  );
+
+  it('checks for covered tabs after the bar itself scrolls', async () => {
+    const { page, view } = await openDiagram(
+      `#bar { position: relative; overflow-x: auto; flex-wrap: nowrap; border: 4px solid transparent }
+       #bar button { flex: none; width: 200px }
+       #bar.covered::after { content: ""; position: absolute; inset: 0 auto 0 204px; width: 200px }`,
+      308,
+    );
+    const bar = view.locator('#bar');
+    await page.locator('iframe').evaluate((frame) => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const element = doc.getElementById('bar')!;
+      return new Promise<void>((resolve) => {
+        element.addEventListener('scrollend', () => resolve(), { once: true });
+        element.scrollLeft = 102;
+      });
+    });
+    expect(await view.getByRole('tab').count()).toBe(2);
+    const position = await bar.evaluate((element) => {
+      element.classList.add('covered');
+      element.scrollLeft = element.scrollWidth;
+      return element.scrollLeft;
+    });
+    expect(position).toBeGreaterThan(102);
+    await expect
+      .poll(() => view.locator('section:visible').allTextContents())
+      .toEqual(['Paths', 'Timeouts']);
+  }, 30_000);
+
   it.each([
     '#bar{position:relative} #bar::after{content:"";position:absolute;inset:0}',
     'body::before{content:"";display:block;height:5000px} #bar{position:relative} #bar::after{content:"";position:absolute;inset:0}',
@@ -653,6 +697,51 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await view.locator('section:visible').allTextContents()).toEqual([
       'Timeouts',
     ]);
+  }, 30_000);
+
+  it('enables diagram tabs after a responsive fade-in', async () => {
+    const { page, view } = await openDiagram(
+      `#bar { opacity: 1; transform: translateY(0); transition: opacity 100ms 100ms, transform 100ms 600ms }
+       #other { transition: opacity 150ms }
+       @media (max-width: 420px) { #bar { opacity: 0; transform: translateY(-120px) } }
+       @media (width > 420px) { #other[role=tablist] { opacity: 0 } }`,
+      380,
+      ['Paths', 'Timeouts'],
+      `<div class="gu-tabs"><div id="other"><button>Details</button><button>Limits</button></div>
+        <section>Details</section><section>Limits</section></div>`,
+    );
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+      'Timeouts',
+      'Details',
+    ]);
+    await page.locator('iframe').evaluate((frame) => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const bar = doc.getElementById('other')!;
+      const observer = new MutationObserver((changes) => {
+        if (changes.some((change) => change.oldValue === null))
+          bar.setAttribute('data-reactivated', 'true');
+      });
+      observer.observe(bar, {
+        attributeFilter: ['role'],
+        attributeOldValue: true,
+      });
+      (frame as HTMLIFrameElement).style.width = '760px';
+    });
+    const timeouts = view.getByRole('tab', { name: 'Timeouts' });
+    await timeouts.waitFor({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+      'Details',
+      'Limits',
+    ]);
+    expect(
+      await view.locator('#other').getAttribute('data-reactivated'),
+    ).toBeNull();
+    await timeouts.tap();
+    expect(
+      await view.locator('#bar ~ section:visible').allTextContents(),
+    ).toEqual(['Timeouts']);
   }, 30_000);
 
   it('releases touch focus when the tab bar is skipped at a narrow width', async () => {

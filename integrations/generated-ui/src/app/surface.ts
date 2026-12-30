@@ -7,6 +7,7 @@ import createDOMPurify from 'dompurify';
 import {
   DIAGRAM_STYLE,
   DiagramTabs,
+  canUseTabBar,
   clearIcons,
   drawIcons,
   findTabButton,
@@ -23,6 +24,7 @@ const MAX_INPUTS = 64;
 const MAX_INPUT_BYTES = 16_000;
 const MAX_MARKUP = 16_000;
 const ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
+const PLAIN_TAB_BAR = '.gu-tabs > div:first-child:not([role=tablist])';
 const TAGS = (
   'div span p h1 h2 h3 h4 h5 h6 section article header footer main aside ' +
   'fieldset legend label button input select option optgroup textarea output ' +
@@ -115,6 +117,7 @@ export class ViewSurface {
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
   private tabs = new DiagramTabs();
+  private tabBarsBeforeResize = new WeakSet<Element>();
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -178,6 +181,7 @@ export class ViewSurface {
   attach(doc: Document, html: string, css: string): void {
     this.cleanup?.();
     this.tabs = new DiagramTabs();
+    this.tabBarsBeforeResize = new WeakSet();
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -209,10 +213,32 @@ export class ViewSurface {
       }
     };
     const checkTabVisibility = (event: Event) => {
+      if (event.type === 'transitionend') {
+        const target = event.target as Element;
+        const retryBars = new Set<Element>();
+        for (const bar of doc.body.querySelectorAll(PLAIN_TAB_BAR)) {
+          if (
+            !this.tabBarsBeforeResize.has(bar) ||
+            (!target.contains(bar) && !bar.contains(target))
+          )
+            continue;
+          const button = Array.from(
+            bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
+          ).find((tab) => isAvailableTab(tab, true));
+          if (button && canUseTabBar(button)) {
+            this.tabBarsBeforeResize.delete(bar);
+            retryBars.add(bar);
+          }
+        }
+        if (retryBars.size) {
+          this.fit({ retryBars });
+          return;
+        }
+      }
       // A group hidden at mount has no active tabs for settleTabs to inspect.
       if (
         event.type === 'animationend' &&
-        doc.body.querySelector('.gu-tabs > div:first-child:not([role=tablist])')
+        doc.body.querySelector(PLAIN_TAB_BAR)
       ) {
         this.fit();
       } else {
@@ -243,7 +269,7 @@ export class ViewSurface {
     doc.body.addEventListener('focusin', clearFocusRecovery);
     doc.body.addEventListener('focusout', recoverTabFocus);
     for (const type of layoutEvents) {
-      doc.addEventListener(type, checkTabVisibility);
+      doc.addEventListener(type, checkTabVisibility, type === 'scrollend');
     }
     const navigate = (event: Event) => {
       const selection = selectTab(event, this.layoutWidth() > 0);
@@ -291,7 +317,7 @@ export class ViewSurface {
       doc.body.removeEventListener('focusin', clearFocusRecovery);
       doc.body.removeEventListener('focusout', recoverTabFocus);
       for (const type of layoutEvents) {
-        doc.removeEventListener(type, checkTabVisibility);
+        doc.removeEventListener(type, checkTabVisibility, type === 'scrollend');
       }
     };
   }
@@ -490,22 +516,35 @@ export class ViewSurface {
     redrawIcons = false,
     focusedTab,
     selection,
+    retryBars,
   }: {
     redrawIcons?: boolean;
     focusedTab?: TabSelection;
     selection?: TabSelection;
+    retryBars?: ReadonlySet<Element>;
   } = {}): void {
     const body = this.content?.body;
     const view = this.content?.defaultView;
     if (!body || !view || this.stopped) return;
-    this.fittedWidth = this.layoutWidth();
+    const width = this.layoutWidth();
+    if (width !== this.fittedWidth) {
+      // Only bars expanded before the width change may retry their transition.
+      this.tabBarsBeforeResize = new WeakSet(
+        body.querySelectorAll(PLAIN_TAB_BAR),
+      );
+    }
+    this.fittedWidth = width;
     const laidOut = this.fittedWidth > 0;
     if (!laidOut && !redrawIcons && !selection) return;
 
-    this.tabs.layout(body, { laidOut, selection, focusedTab }, (changed) => {
-      this.layout(body, redrawIcons || changed);
-      redrawIcons = false;
-    });
+    this.tabs.layout(
+      body,
+      { laidOut, selection, focusedTab, retryBars },
+      (changed) => {
+        this.layout(body, redrawIcons || changed);
+        redrawIcons = false;
+      },
+    );
   }
 
   private layout(body: HTMLElement, redrawIcons: boolean): void {

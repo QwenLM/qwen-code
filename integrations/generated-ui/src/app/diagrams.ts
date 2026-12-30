@@ -166,15 +166,19 @@ export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
 
 // Test the actual hit target after fitting the frame. The only off-screen
 // buttons we keep are in the document's scroll area or a native tab scroller.
-function canUseTabBar(selected: HTMLButtonElement) {
+export function canUseTabBar(selected: HTMLButtonElement) {
   const list = selected.parentElement!;
   const doc = list.ownerDocument;
+  const view = doc.defaultView!;
   const viewport = doc.documentElement;
   const bar = list.getBoundingClientRect();
-  const style = doc.defaultView!.getComputedStyle(list);
+  const style = view.getComputedStyle(list);
   const scrollable =
     (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
     list.scrollWidth > list.clientWidth;
+  const scale = bar.width / list.offsetWidth;
+  const scrollportLeft = bar.left + list.clientLeft * scale;
+  const scrollportRight = scrollportLeft + list.clientWidth * scale;
   const rtl = style.direction === 'rtl';
   for (const button of tabButtons(list)) {
     if (!isAvailableTab(button, true)) {
@@ -186,14 +190,29 @@ function canUseTabBar(selected: HTMLButtonElement) {
     const x = (box.left + box.right) / 2;
     const y = (box.top + box.bottom) / 2;
     if (y < bar.top || y >= bar.bottom) return false;
-    if (
-      (y < 0 || y >= viewport.clientHeight) &&
-      viewport.scrollHeight > viewport.clientHeight
-    )
+    if (y < 0 || y >= viewport.clientHeight) {
+      const documentY = y + view.scrollY;
+      if (
+        viewport.scrollHeight <= viewport.clientHeight ||
+        documentY < 0 ||
+        documentY >= viewport.scrollHeight
+      )
+        return false;
+      for (
+        let element: HTMLElement | null = button;
+        element;
+        element = element.parentElement
+      ) {
+        if (
+          !element.offsetParent &&
+          view.getComputedStyle(element).position === 'fixed'
+        )
+          return false;
+      }
       continue;
-    if (scrollable && (x < bar.left || x >= bar.right)) {
-      const offset =
-        ((rtl ? bar.right - x : x - bar.left) * list.offsetWidth) / bar.width;
+    }
+    if (scrollable && (x < scrollportLeft || x >= scrollportRight)) {
+      const offset = (rtl ? scrollportRight - x : x - scrollportLeft) / scale;
       const position = offset + (rtl ? -list.scrollLeft : list.scrollLeft);
       if (position >= 0 && position < list.scrollWidth) continue;
     }
@@ -467,10 +486,12 @@ export class DiagramTabs {
       laidOut,
       selection,
       focusedTab,
+      retryBars,
     }: {
       laidOut: boolean;
       selection?: TabSelection;
       focusedTab?: TabSelection;
+      retryBars?: ReadonlySet<Element>;
     },
     fitContents: (visibilityChanged: boolean) => void,
   ): void {
@@ -482,13 +503,16 @@ export class DiagramTabs {
       selection ?? (focused === body ? focusedTab : findTabButton(focused));
     const focusKey = focus && groupKey(focus.group);
     const previousKeys = matchPreviousGroups(groups, this.groups);
-    const next = new Map<TabGroupKey, RememberedGroup>();
+    const next = retryBars
+      ? new Map(this.groups)
+      : new Map<TabGroupKey, RememberedGroup>();
     const open = new Map<HTMLButtonElement, TabGroup>();
     let nextFocus: TabFocus | undefined;
     let visibilityChanged = false;
 
     for (const group of groups) {
       const { element, key, list, buttons, panels } = group;
+      if (retryBars && !retryBars.has(list)) continue;
       const previousKey = previousKeys.get(key);
       const previousPanel =
         previousKey === undefined
