@@ -1034,7 +1034,7 @@ export * from './utils/checks.js';
 export * from './utils/headless.js';
 export * from './utils/bundledMode.js';
 export * from './utils/schemaValidator.js';
-export * from './utils/delay.js';
+export { createAbortError, delay } from './utils/delay.js';
 export * from './utils/errors.js';
 export { calculateExponentialBackoffMs } from './utils/backoff.js';
 export { writeFileAtomic } from './utils/fileWriteUtils.js';

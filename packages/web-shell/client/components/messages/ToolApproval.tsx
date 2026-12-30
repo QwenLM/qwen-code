@@ -128,8 +128,11 @@ function extractContentText(
   for (const block of request.content) {
     if (block.type === 'text' && block.text) {
       if (block.autoModeFallback) {
-        const { reason, detail } = block.autoModeFallback;
-        const key = `approval.autoMode.${reason}`;
+        const { reason, detail, inPlan } = block.autoModeFallback;
+        const key =
+          inPlan && reason === 'classifier_unavailable'
+            ? 'approval.autoMode.plan_classifier_unavailable'
+            : `approval.autoMode.${reason}`;
         const translated = t(key, { detail: detail ? ` (${detail})` : '' });
         if (translated !== key) {
           hasLocalizedGuidance = true;

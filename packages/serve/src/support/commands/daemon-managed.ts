@@ -34,6 +34,7 @@ import {
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
+import { resolveManagedLocalSecurityProfile } from '../../managed-local-frontdoor-options.js';
 import { readManagedLocalStateFile } from '../../managed-local-state.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
@@ -112,6 +113,7 @@ export interface ManagedStartOptionInput extends ManagedDatabaseCliOptionInput {
   'managed-data-dir'?: string | string[];
   'managed-approval-mode'?: string | string[];
   'managed-only'?: boolean;
+  team?: boolean;
   web: boolean;
   workspace?: string | string[];
   'conversations-dir'?: string | string[];
@@ -472,6 +474,12 @@ export function validateManagedStartOptions(
   cwd: string = process.cwd(),
 ): ManagedStartOptionValidation {
   const rawDataDir = argv['managed-data-dir'];
+  if (argv.team && (!argv.managed || !argv['managed-only'] || !rawDataDir)) {
+    return {
+      error:
+        '--team restart requires --managed --managed-only and --managed-data-dir.',
+    };
+  }
   if (Array.isArray(rawDataDir)) {
     return { error: 'pass --managed-data-dir once.' };
   }
@@ -869,6 +877,12 @@ export function buildManagedLocalRestartPlan(
   }
 
   const managedOnly = managedLocal.managedOnly === true;
+  if (managedLocal.team && (!managedOnly || !managedLocal.dataDirectory)) {
+    return {
+      error:
+        'Cannot replay --team without Managed-only mode and a data directory.',
+    };
+  }
   let workspaces: string[] | undefined;
   if (managedOnly) {
     workspaces = record.managedOnlyWorkspaces;
@@ -945,6 +959,12 @@ export function buildManagedLocalRestartPlan(
       env,
       workerGatewayCwd,
     );
+    if (managedLocal.team) {
+      resolveManagedLocalSecurityProfile(env, record.hostname, true);
+      if (workerGatewayConfig.mode !== 'disabled') {
+        return { error: '--team cannot restart with Worker Gateway enabled.' };
+      }
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       assertWorkerGatewaySpawnPortsAvailable(
         workerGatewayConfig,
@@ -984,6 +1004,7 @@ export function buildManagedLocalRestartPlan(
   });
   if (managedOnly) {
     startArgs.push('--managed-only');
+    if (managedLocal.team) startArgs.push('--team');
   } else if (record.conversationsDir !== undefined) {
     startArgs.push('--conversations-dir', record.conversationsDir);
   }
@@ -1079,10 +1100,23 @@ export async function validateManagedLocalRestartDatabase(
     managedLocal.managedOnly === true
       ? process.cwd()
       : (plan.workspaces?.[0] ?? process.cwd());
+  if (managedLocal.team && !storageState) {
+    throw new Error(
+      'Cannot restart --team without the original data directory.',
+    );
+  }
   if (storageState && plan.env) {
     const persistedState = await readManagedLocalStateFile(
       storageState.canonicalDataDirectory,
     );
+    if (
+      (persistedState?.schemaVersion === 2) !==
+      (managedLocal.team === true)
+    ) {
+      throw new Error(
+        'Team mode does not match the recorded state. Restart manually with the original serve arguments.',
+      );
+    }
     if (persistedState) {
       const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
         { dataDirectory: storageState.canonicalDataDirectory },

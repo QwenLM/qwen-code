@@ -348,13 +348,22 @@ it('reports missing MCP dependencies without their names and clears the warning 
   expect(JSON.stringify(first.skillActivation)).not.toContain(server);
   expect(partToString(first.llmContent)).toContain(server);
 
+  const stillMissing = await run(tool, skill.name);
+  expect(stillMissing.skillActivation).toEqual({
+    kind: 'reused',
+    source: 'project',
+    warnings: ['MCP dependencies unavailable.'],
+  });
+  expect(partToString(stillMissing.llmContent)).toContain(server);
+  expect(partToString(stillMissing.llmContent)).not.toContain(skill.body);
+
   state.mcpServers = { [server]: {} };
-  const second = await run(tool, skill.name);
-  expect(second.skillActivation).toEqual({
+  const available = await run(tool, skill.name);
+  expect(available.skillActivation).toEqual({
     kind: 'reused',
     source: 'project',
   });
-  expect(partToString(second.llmContent)).not.toContain('MCP dependencies');
+  expect(partToString(available.llmContent)).not.toContain('MCP dependencies');
 });
 
 it('reports recoverable review activation failures without failing or leaking details', async () => {

@@ -177,6 +177,18 @@ describe('DaemonSubSessionsPlugin', () => {
       expect(sent.returnDisplay).toContain('started');
     });
 
+    it('refuses a completion notice for a new local session', () => {
+      const { byName } = makePlugin();
+      const tool = byName.get(CREATE_SUB_SESSION_TOOL_NAME)!;
+      expect(() =>
+        tool.build({
+          prompt: 'Go',
+          completion: 'sent',
+          notifyOnCompletion: true,
+        }),
+      ).toThrow(/notifyOnCompletion/);
+    });
+
     it('resolves named workspace and forwards workspaceGeneration + requiresAutoMode/requiresYolo', async () => {
       const extMethod = vi.fn(async (method: string) => {
         if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
