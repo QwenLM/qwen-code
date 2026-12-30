@@ -27555,7 +27555,7 @@ export function App({
             }
             expandMobileComposerIfCollapsed();
             promptLinkAttribution.clear();
-            editor.setText(`/${name} `);
+            editor.insertText(`/${name} `, { suppressSessionSuggestion: true });
             editor.focus();
           },
         };
