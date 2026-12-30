@@ -119,6 +119,13 @@ import type {
   WorkspaceMcpReloadParams,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
+import type {
   BridgeSessionFeedbackRequest,
   BridgeSessionFeedbackResult,
   BridgeSessionRecapResult,
@@ -211,6 +218,18 @@ export {
   type RuntimeMcpServerAddResult,
   type RuntimeMcpServerRemoveResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+
+export type {
+  BridgeAutoMemoryTopic,
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetMatch,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberContextMode,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+  BridgeWorkspaceMemoryRememberTargetScope,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 
 export type {
   BridgeGenerationModelSource,
@@ -1054,50 +1073,6 @@ export interface ChangeSessionCwdResult {
   previousCwd: string;
   newCwd: string;
   warnings: string[];
-}
-
-export type BridgeWorkspaceMemoryRememberContextMode = 'workspace' | 'clean';
-export type BridgeWorkspaceMemoryRememberTargetScope = 'project' | 'user';
-export type BridgeAutoMemoryTopic =
-  | 'user'
-  | 'feedback'
-  | 'project'
-  | 'reference';
-
-export interface BridgeWorkspaceMemoryRememberRequest {
-  content: string;
-  contextMode: BridgeWorkspaceMemoryRememberContextMode;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryRememberResult {
-  summary?: string;
-  filesTouched: string[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryForgetRequest {
-  query: string;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryForgetMatch {
-  topic: BridgeAutoMemoryTopic;
-  summary: string;
-  filePath: string;
-}
-
-export interface BridgeWorkspaceMemoryForgetResult {
-  summary?: string;
-  removedEntries: BridgeWorkspaceMemoryForgetMatch[];
-  touchedTopics: BridgeAutoMemoryTopic[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryDreamResult {
-  summary?: string;
-  touchedTopics: BridgeAutoMemoryTopic[];
-  dedupedEntries: number;
 }
 
 /**
