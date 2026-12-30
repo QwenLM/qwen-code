@@ -28,6 +28,19 @@ const block: DaemonToolTranscriptBlock = {
   updatedAt: 99_000,
 };
 
+it.each(['ask_user_question', 'ask_user_question_async'])(
+  'keeps %s on the observation clock across a ten-minute wait',
+  (toolName) => {
+    const tool = daemonToolBlockToToolCall(
+      { ...block, toolName, startedAt: 1000, completedAt: 601000 },
+      false,
+    );
+    expect(tool.startTime).toBe(block.createdAt);
+    expect(tool.endTime).toBe(block.updatedAt);
+    expect(tool.durationMs).toBeUndefined();
+  },
+);
+
 it('keeps the child observation time separate from an unknown duration', () => {
   const child = daemonToolBlockToToolCall(
     { ...block, parentToolCallId: 'agent' },

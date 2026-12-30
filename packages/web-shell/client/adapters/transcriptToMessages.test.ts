@@ -407,7 +407,9 @@ function toolBlock(
     subagentSessionReady: overrides.subagentSessionReady,
     agent: overrides.agent,
     serverTimestamp: overrides.serverTimestamp,
+    startedAt: overrides.startedAt,
     completedAt: overrides.completedAt,
+    durationMs: overrides.durationMs,
     clientReceivedAt: createdAt,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
@@ -415,6 +417,26 @@ function toolBlock(
 }
 
 describe('transcriptBlocksToDaemonMessages', () => {
+  it('projects recorded timing from toolBlock without changing its update default', () => {
+    const span = toolBlock('t1', 'c1', 'completed', 1, {
+      startedAt: 5,
+      completedAt: 9,
+      updatedAt: undefined,
+    });
+    expect(span.updatedAt).toBe(1);
+    expect(transcriptBlocksToDaemonMessages([span])).toMatchObject([
+      { tools: [{ startTime: 5, endTime: 9, durationMs: 4 }] },
+    ]);
+    const measured = toolBlock('t2', 'c2', 'completed', 1, {
+      startedAt: 5,
+      completedAt: 9,
+      durationMs: 2,
+    });
+    expect(transcriptBlocksToDaemonMessages([measured])).toMatchObject([
+      { tools: [{ startTime: 5, endTime: 7, durationMs: 2 }] },
+    ]);
+  });
+
   it('keeps producer identity across live/history projections and separates identical tool results', () => {
     const output = {
       resultDisplay: { type: 'mcp_app', documentId: 'same-content' },
