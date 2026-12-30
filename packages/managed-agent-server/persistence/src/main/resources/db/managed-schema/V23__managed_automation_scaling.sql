@@ -1,4 +1,4 @@
--- Managed Agent schema V22: due-indexed automation schedules and backlog scans.
+-- Managed Agent schema V23: due-indexed automation schedules and backlog scans.
 ALTER TABLE ma_schedule
     ADD COLUMN next_fire_at BIGINT UNSIGNED NULL
         COMMENT 'Next cron slot hint in Unix epoch milliseconds; nullable and rebuildable.';
