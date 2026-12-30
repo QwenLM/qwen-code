@@ -42,7 +42,7 @@ import {
   type SessionState,
 } from '../utils/sessionPickerUtils.js';
 import { formatRelativeTime } from '../utils/formatters.js';
-import { useWheelHoverGuard , dialogAreaWidth } from './dialogs-shared.js';
+import { useWheelHoverGuard, dialogAreaWidth } from './dialogs-shared.js';
 import {
   isPrintableSearchChar,
   useSessionSearchInput,

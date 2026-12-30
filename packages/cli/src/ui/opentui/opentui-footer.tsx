@@ -518,7 +518,7 @@ export function OpenTuiFooter({
                   ? C.red
                   : contextHovered && onContextClick
                     ? C.text
-                    : C.dim
+                    : (C.secondary ?? C.dim)
               }
               attributes={contextHovered && onContextClick ? 8 : 0}
             >

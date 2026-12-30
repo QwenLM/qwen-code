@@ -701,7 +701,7 @@ describe('OpenTuiFooter', () => {
       row.textContent?.includes('5.0% context used'),
     );
     expect(usage?.textContent).toBe('5.0% context used');
-    expect(usage?.getAttribute('data-fg')).toBe(C.dim);
+    expect(usage?.getAttribute('data-fg')).toBe(C.secondary);
     rerender(
       <Footer
         config={fakeConfig()}
