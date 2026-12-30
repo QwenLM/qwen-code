@@ -22,7 +22,8 @@ import {
   TooltipTrigger,
 } from '../../ui/tooltip';
 import {
-  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerBadgeParts,
+  formatPersonalWorkerCapacity,
   formatPersonalWorkerTooltip,
   type PersonalWorkerNodeState,
   type PersonalWorkerWorkspaceMeta,
@@ -161,18 +162,39 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
 ) {
   const copy = useWorkerWorkspaceMessages();
   const isRemote = Boolean(meta);
-  const badgeText = meta
-    ? formatPersonalWorkerBadgeText(meta, copy)
+  const badgeParts = meta
+    ? formatPersonalWorkerBadgeParts(meta, copy)
+    : undefined;
+  const badgeText = badgeParts
+    ? badgeParts.statusLabel
+      ? copy.remoteNodeStatusSuffix(badgeParts.host, badgeParts.statusLabel)
+      : badgeParts.host
     : copy.localBadge;
   const tooltipText = meta
     ? formatPersonalWorkerTooltip(workspaceLabel, meta, copy, cwdRelative)
     : copy.tooltipLocal(workspaceLabel);
+  const capacityLabel = meta
+    ? formatPersonalWorkerCapacity(meta, copy)
+    : undefined;
   const ariaLabel = meta
-    ? copy.ariaRemoteWorkspace(
+    ? `${copy.ariaRemoteWorkspace(
         workspaceLabel,
         meta.nodeDisplayName ? badgeText : undefined,
-      )
+      )}${capacityLabel ? `, ${capacityLabel}` : ''}`
     : copy.ariaLocalWorkspace(workspaceLabel);
+
+  const badgeContent = (
+    <>
+      <span className="min-w-0 truncate">
+        {badgeParts?.host ?? copy.localBadge}
+      </span>
+      {badgeParts?.statusLabel && (
+        <span className="shrink-0">
+          {copy.badgeStatusSuffix(badgeParts.statusLabel)}
+        </span>
+      )}
+    </>
+  );
 
   const executionKind = isRemote ? 'remote-worker' : 'local';
 
@@ -207,7 +229,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
             aria-hidden="true"
           />
         )}
-        <span className="truncate">{badgeText}</span>
+        {badgeContent}
       </>
     );
 
@@ -281,7 +303,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
           aria-hidden="true"
         />
       )}
-      <span className="truncate">{badgeText}</span>
+      {badgeContent}
     </span>
   );
 });
