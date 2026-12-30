@@ -4,17 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, useRef } from 'react';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import styles from './WebShellSidebar.module.css';
 
 function watchReadingPosition(body: HTMLDivElement) {
   const doc = body.ownerDocument;
   let anchor: { row: HTMLElement; top: number; scroll: number } | undefined;
   let dragging = false;
+  const activeElement = () => getShadowAwareActiveElement(body);
 
   function capture(target?: EventTarget | null) {
     anchor = undefined;
     if (dragging) return;
     const bounds = body.getBoundingClientRect();
+    const root = body.getRootNode();
+    const hitTest = (x: number, y: number) =>
+      root instanceof ShadowRoot && typeof root.elementFromPoint === 'function'
+        ? root.elementFromPoint(x, y)
+        : doc.elementFromPoint?.(x, y);
     function remember(element: EventTarget | null) {
       if (!(element instanceof Element)) return false;
       const row = element.closest<HTMLElement>(`.${styles.sessionRow}`);
@@ -35,12 +42,7 @@ function watchReadingPosition(body: HTMLDivElement) {
     for (const offset of [48, 80, bounds.height / 2]) {
       if (offset >= bounds.height) continue;
       if (
-        remember(
-          doc.elementFromPoint?.(
-            bounds.left + bounds.width / 2,
-            bounds.top + offset,
-          ),
-        )
+        remember(hitTest(bounds.left + bounds.width / 2, bounds.top + offset))
       )
         return;
     }
@@ -74,7 +76,7 @@ function watchReadingPosition(body: HTMLDivElement) {
     if (
       scroll === 0 &&
       rect.top >= bounds.bottom &&
-      !row.contains(doc.activeElement)
+      !row.contains(activeElement())
     ) {
       anchor = undefined;
       return;
@@ -105,7 +107,7 @@ function watchReadingPosition(body: HTMLDivElement) {
   );
   body.addEventListener(
     'pointerleave',
-    () => capture(doc.activeElement),
+    () => capture(activeElement()),
     options,
   );
   let resume = 0;
@@ -114,7 +116,7 @@ function watchReadingPosition(body: HTMLDivElement) {
     () => {
       anchor = undefined;
       cancelAnimationFrame(resume);
-      resume = requestAnimationFrame(() => capture(doc.activeElement));
+      resume = requestAnimationFrame(() => capture(activeElement()));
     },
     { ...options, capture: true },
   );
@@ -136,7 +138,7 @@ function watchReadingPosition(body: HTMLDivElement) {
     },
     options,
   );
-  capture(doc.activeElement);
+  capture(activeElement());
   return () => {
     cancelAnimationFrame(resume);
     controller.abort();

@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -628,6 +629,7 @@ export function RecentSessions({
   editingRecent = false,
 }: RecentSessionsProps) {
   const { t } = useI18n();
+  const listId = useId();
   const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
     readWorkspaceExpanded('recent-sessions'),
@@ -728,7 +730,20 @@ export function RecentSessions({
   useEffect(() => {
     batchPageCacheRef.current.clear();
     setEntries([]);
-    setCatalog({ client, entries: [] });
+    setCatalog((previous) => {
+      if (previous.client !== client) return { client, entries: [] };
+      const currentVisits = visitsRef.current;
+      return {
+        client,
+        entries: previous.entries.filter(({ workspaceCwd, session }) =>
+          currentVisits.some(
+            (visit) =>
+              visit.workspaceCwd === workspaceCwd &&
+              visit.sessionId === session.sessionId,
+          ),
+        ),
+      };
+    });
     setFailed(false);
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -777,6 +792,7 @@ export function RecentSessions({
     let hasCompletedInitialLoad = false;
     const workspaceEntriesCache = new Map<string, RecentSessionEntry[]>();
     const partialScopes = new Set<string | undefined>();
+    const failedScopes = new Set<string>();
     let standaloneEntriesCache: RecentSessionEntry[] = [];
     // A rejected fetch empties the cache for the list's own error state. That
     // empty array must never be reported as a real standalone result, and the
@@ -888,7 +904,9 @@ export function RecentSessions({
         const targetCwds = targeted
           ? cwds.filter(
               (cwd) =>
-                dirtyWorkspaces.has(cwd) || !workspaceEntriesCache.has(cwd),
+                dirtyWorkspaces.has(cwd) ||
+                failedScopes.has(cwd) ||
+                !workspaceEntriesCache.has(cwd),
             )
           : cwds;
 
@@ -909,6 +927,7 @@ export function RecentSessions({
         if (!targeted) partialScopes.clear();
         for (const { cwd, page } of storeChecks) {
           partialScopes.delete(cwd);
+          failedScopes.delete(cwd);
           if (
             page &&
             (!page.nextCursor || hasEnoughRecentSessions(page.sessions))
@@ -969,8 +988,14 @@ export function RecentSessions({
           for (const cwd of cwdsToFetch) {
             if (batchResult.failedWorkspaces.has(cwd)) {
               anyFailed = true;
-              workspaceEntriesCache.delete(cwd);
+              failedScopes.add(cwd);
+              if (targeted) {
+                partialScopes.add(cwd);
+              } else {
+                workspaceEntriesCache.set(cwd, []);
+              }
             } else {
+              failedScopes.delete(cwd);
               workspaceEntriesCache.set(
                 cwd,
                 batchResult.entriesByWorkspace.get(cwd) ?? [],
@@ -1004,10 +1029,16 @@ export function RecentSessions({
           if (isCancelled(signal)) return;
           for (const res of workspaceResults) {
             if (res.ok) {
+              failedScopes.delete(res.cwd);
               workspaceEntriesCache.set(res.cwd, res.value);
             } else {
               anyFailed = true;
-              workspaceEntriesCache.delete(res.cwd);
+              failedScopes.add(res.cwd);
+              if (targeted) {
+                partialScopes.add(res.cwd);
+              } else {
+                workspaceEntriesCache.set(res.cwd, []);
+              }
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
@@ -1182,27 +1213,25 @@ export function RecentSessions({
     key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
     node: renderSession(entry, isAmbiguousEntry(entry)),
   });
-  const visitRows =
-    expanded && !selectionMode
-      ? visits.flatMap(({ sessionId, workspaceCwd }) => {
-          const entry = rawEntries.find(
-            (item) =>
-              item.workspaceCwd === workspaceCwd &&
-              item.session.sessionId === sessionId,
-          );
-          if (
-            !entry ||
-            !inScope(entry) ||
-            !isRecentSession(entry.session, true)
-          )
-            return [];
-          const row = renderRow(entry);
-          return row.node === null ? [] : [row];
-        })
-      : [];
-  const continuing = !showActivity && visitRows.length > 0;
+  const visitRows = !selectionMode
+    ? visits.flatMap(({ sessionId, workspaceCwd }) => {
+        const entry = rawEntries.find(
+          (item) =>
+            item.workspaceCwd === workspaceCwd &&
+            item.session.sessionId === sessionId,
+        );
+        if (!entry || !inScope(entry) || !isRecentSession(entry.session, true))
+          return [];
+        const row = renderRow(entry);
+        return row.node === null ? [] : [row];
+      })
+    : [];
+  const hasRenderableVisits = visitRows.length > 0;
+  const continuing = !showActivity && hasRenderableVisits;
   const renderableRows = continuing
-    ? visitRows
+    ? expanded
+      ? visitRows
+      : []
     : expanded
       ? scopedEntries.map(renderRow).filter((row) => row.node !== null)
       : [];
@@ -1263,11 +1292,13 @@ export function RecentSessions({
   }, [onVisibleRowsChange, visibleKeys]);
   useEffect(() => () => onVisibleRowsChange?.('[]'), [onVisibleRowsChange]);
 
+  const sectionLabel = continuing
+    ? t('sidebar.continueWork')
+    : hasRenderableVisits
+      ? t('sidebar.recentActivity')
+      : t('sidebar.recentSessions');
   const section = (
-    <section
-      aria-label={t('sidebar.recentSessions')}
-      data-testid="recent-sessions"
-    >
+    <section aria-label={sectionLabel} data-testid="recent-sessions">
       <div className={styles.projectsHeader} data-has-actions="true">
         <button
           className={styles.projectsHeaderToggle}
@@ -1281,13 +1312,7 @@ export function RecentSessions({
             })
           }
         >
-          <span>
-            {continuing
-              ? t('sidebar.continueWork')
-              : visitRows.length
-                ? t('sidebar.recentActivity')
-                : t('sidebar.recentSessions')}
-          </span>
+          <span>{sectionLabel}</span>
           {showEmpty && (
             <span className={styles.projectsHeaderCount} aria-hidden="true">
               0
@@ -1299,10 +1324,12 @@ export function RecentSessions({
             <ChevronRightIcon size={14} className="rtl:-scale-x-100" />
           )}
         </button>
-        {visitRows.length > 0 && (
+        {hasRenderableVisits && (
           <button
             type="button"
-            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-10"
+            aria-pressed={!showActivity}
+            aria-controls={listId}
             disabled={editingRecent}
             onClick={() => setShowActivity(!showActivity)}
           >
@@ -1329,7 +1356,11 @@ export function RecentSessions({
         </div>
       </div>
       {expanded && (
-        <SessionList className={styles.pinnedSessionList} scope={sortBy}>
+        <SessionList
+          id={listId}
+          className={styles.pinnedSessionList}
+          scope={sortBy}
+        >
           {failed && (
             <button
               className={styles.retry}
@@ -1389,7 +1420,7 @@ export function RecentSessions({
       )}
     </section>
   );
-  return visitSlot && visits.length && !selectionMode
+  return visitSlot && hasRenderableVisits
     ? createPortal(section, visitSlot)
     : section;
 }

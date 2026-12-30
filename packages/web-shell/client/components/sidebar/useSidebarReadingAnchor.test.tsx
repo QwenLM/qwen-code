@@ -5,6 +5,8 @@
  */
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useSidebarReadingAnchor } from './useSidebarReadingAnchor';
 import styles from './WebShellSidebar.module.css';
@@ -141,6 +143,39 @@ describe('useSidebarReadingAnchor', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('tracks rows through the shadow root that owns the sidebar', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const mount = document.createElement('div');
+    shadow.appendChild(mount);
+    const root = createRoot(mount);
+    await act(async () => root.render(<Sidebar scope="recent" />));
+    const body = mount.firstElementChild as HTMLElement;
+    const row = shadow.querySelector<HTMLElement>('[class*="sessionRow"]')!;
+    let position = 48;
+    body.getBoundingClientRect = () => new DOMRect(0, 20, 240, 300);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, 20 + position - body.scrollTop, 240, 36);
+    Object.defineProperty(shadow, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => row),
+    });
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => host),
+    });
+    position += 100;
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    position += 37;
+    body.prepend(document.createElement('div'));
+    await Promise.resolve();
+    expect(body.scrollTop).toBe(137);
+    await act(async () => root.unmount());
+    host.remove();
   });
 
   it('drops stale anchors on drag, search, sort/navigation changes and removal', async () => {

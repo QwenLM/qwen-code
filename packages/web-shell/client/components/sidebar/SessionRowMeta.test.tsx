@@ -133,20 +133,25 @@ describe('SessionRowMeta compact cue priority', () => {
         actionsContent: <button>More</button>,
       });
       expect(container.querySelectorAll('button')).toHaveLength(3);
-      expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe('Input');
+      expect(pill()).not.toBeNull();
+      expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe(
+        useActionSheet ? 'Input2/3' : '2/3Input',
+      );
       expect(
         container.querySelector('[aria-label="Waiting for input"]'),
       ).not.toBeNull();
     },
   );
 
-  it('falls back from failure to retry, stack, schedule and branch', () => {
+  it('keeps the structural stack pill beside failure, retry, schedule and branch cues', () => {
     const failed = { ...crowded, attention: null, needsUserInput: false };
     render(failed);
-    expect(container.textContent).toBe('Error');
+    expect(container.textContent).toBe('2/3Error');
+    expect(pill()).not.toBeNull();
     const retry = { ...failed, secondaryStatusBadge: null };
     render(retry);
-    expect(container.textContent).toBe('2/5');
+    expect(container.textContent).toBe('2/32/5');
+    expect(pill()).not.toBeNull();
     const idle = { ...retry, retryingBadge: null };
     render(idle);
     expect(container.textContent).toBe('2/3');
@@ -165,7 +170,19 @@ describe('SessionRowMeta compact cue priority', () => {
       worktreeLabel: 'feat/topic',
     });
     expect(container.querySelector('[aria-label="Running"]')).not.toBeNull();
-    expect(container.textContent).toBe('');
+    expect(pill()).not.toBeNull();
+    expect(container.textContent).toBe('2/3');
+  });
+
+  it('keeps a status-only touch row single-line even when it is stacked', () => {
+    render({
+      useActionSheet: true,
+      stackMarker,
+      attention: { short: 'Approval', full: 'Waiting for approval' },
+    });
+    expect(secondary()).toBeNull();
+    expect(pill()).toBeNull();
+    expect(container.textContent).toBe('Approval');
   });
 
   it('keeps all metadata and full time in detailed mode', () => {

@@ -148,6 +148,41 @@ async function unhoverRow(row: HTMLElement) {
   });
 }
 
+async function openDisplayMenu() {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Display options"]',
+  );
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    click(trigger!, true);
+    await Promise.resolve();
+  });
+}
+
+async function selectWorkspaceFilter(label: string) {
+  await openDisplayMenu();
+  const submenu = [
+    ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((item) => item.textContent?.startsWith('Workspace'));
+  expect(submenu).toBeDefined();
+  await act(async () => {
+    submenu!.focus();
+    submenu!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    await Promise.resolve();
+  });
+  const item = [
+    ...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+  ].find((candidate) => candidate.textContent === label);
+  expect(item).toBeDefined();
+  await act(async () => {
+    click(item!, true);
+    await Promise.resolve();
+  });
+  await flushSidebar();
+}
+
 describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation coverage', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -560,5 +595,42 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
       'standalone-recent-only',
       'Recent-only standalone title',
     );
+  });
+
+  it('records visits under a workspace filter and restores Resume when the filter clears', async () => {
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
+    ];
+    enableRecentSessions(workspaces);
+    const host = (workspace.baseUrl || window.location.origin).replace(
+      /\/+$/,
+      '',
+    );
+    localStorage.setItem(
+      `web-shell:workspace-filter:${host}`,
+      'workspace:/tmp/second',
+    );
+    const primarySession = makeSession('session-primary', {
+      workspaceCwd: '/tmp/project',
+      displayName: 'Primary chat',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    active.sessions = [primarySession];
+    active.data = [primarySession];
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/project' ? [primarySession] : [],
+      }),
+    );
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+    ).not.toContain('Resume');
+    await selectWorkspaceFilter('All');
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(recent.textContent).toContain('Resume');
+    expect(recent.textContent).toContain('Primary chat');
   });
 });

@@ -94,6 +94,34 @@ it('hides inactive, ambiguous, retrying and inaccessible rows', () => {
   expect(host.childElementCount).toBe(0);
 });
 
+it('keeps persisted continuation rows while live-state errors clear only volatile waits', () => {
+  const cwd = '/tmp/project';
+  const { store } = mount([
+    makeSidebarSession('cont', { needsContinuation: true }),
+  ]);
+  expect(host.textContent).toContain('Continue');
+  let release: () => void;
+  act(() => {
+    release = store.retainWorkspaceLiveState(cwd);
+    store.applyLiveState(cwd, []);
+  });
+  act(() => store.recordLiveStateError(cwd, new Error('offline')));
+  expect(host.textContent).toContain('Continue');
+  act(() => store.clearLiveStateError(cwd));
+  expect(host.textContent).toContain('Continue');
+  act(() => release());
+});
+
+it('uses coarse-pointer target sizes and focus rings on attention controls', () => {
+  mount([makeSidebarSession('wait', { isWaitingForPermission: true })]);
+  const buttons = [...host.querySelectorAll('button')];
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    expect(button.className).toContain('pointer-coarse:min-h-11');
+    expect(button.className).toContain('focus-visible:ring-2');
+  }
+});
+
 it('removes resolved, unavailable and deleted waits without refetching', () => {
   const cwd = '/tmp/project';
   const { store } = mount([

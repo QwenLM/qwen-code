@@ -63,11 +63,14 @@ export function SidebarNeedsAction({
       // Missing live rows clear volatile waits, not persisted interruptions.
       const live = snapshot ? snapshot.get(sessionId) : session;
       if (live?.retryStatus || session.retryStatus) continue;
-      const wait = live?.isWaitingForUserQuestion
-        ? 'sidebar.userInputNeededShort'
-        : live?.isWaitingForPermission
-          ? 'sidebar.waitingForApprovalShort'
-          : undefined;
+      const liveError = store.getLiveStateError(cwd);
+      const wait = liveError
+        ? undefined
+        : live?.isWaitingForUserQuestion
+          ? 'sidebar.userInputNeededShort'
+          : live?.isWaitingForPermission
+            ? 'sidebar.waitingForApprovalShort'
+            : undefined;
       if (!wait) {
         if (!session.needsContinuation || hasSessionOngoingWork(session))
           continue;
@@ -84,7 +87,6 @@ export function SidebarNeedsAction({
         !sessionId ||
         session.isArchived ||
         !isWebShellSessionSource(session.sourceType) ||
-        store.getLiveStateError(cwd) ||
         store.isSessionDeleted(sessionId, cwd) ||
         !canOpen(session)
       )
@@ -107,7 +109,7 @@ export function SidebarNeedsAction({
     >
       <button
         type="button"
-        className="flex min-h-8 w-full items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-accent"
+        className="flex min-h-8 w-full items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
       >
@@ -130,7 +132,7 @@ export function SidebarNeedsAction({
               <button
                 key={id}
                 type="button"
-                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-start text-xs hover:bg-accent focus-visible:outline-offset-[-2px]"
+                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-start text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
                 aria-label={`${t(reason)} · ${title} · ${cwd}`}
                 title={`${title} · ${cwd}`}
                 onClick={() => onOpen(session)}

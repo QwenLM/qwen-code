@@ -1706,6 +1706,16 @@ export function WebShellSidebar({
         .map((entry) => entry.cwd),
     [displayedWorkspaces],
   );
+  const trustedWorkspaceCwds = useMemo(
+    () =>
+      sidebarWorkspaces
+        .filter(
+          (entry) =>
+            entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
+        )
+        .map((entry) => entry.cwd),
+    [sidebarWorkspaces],
+  );
   const liveStateWorkspaceCwdSet = useMemo(
     () => new Set(liveStateWorkspaceCwds),
     [liveStateWorkspaceCwds],
@@ -8184,7 +8194,7 @@ export function WebShellSidebar({
   }, []);
   const visits = useSessionVisits(workspace.client, connection, {
     active: daemonAvailable && currentSessionActive && !sessionTransitioning,
-    workspaces: projectWorkspaces,
+    workspaces: sidebarWorkspaces,
     primaryWorkspaceCwd,
     includeStandalone: standaloneSessionsVisible,
   });
@@ -10507,7 +10517,7 @@ export function WebShellSidebar({
                 !error && (
                   <SidebarNeedsAction
                     store={getSessionCatalogStore(workspace.client)}
-                    cwds={liveStateWorkspaceCwds}
+                    cwds={trustedWorkspaceCwds}
                     sessions={statusSessions}
                     canOpen={canOpenAttentionSession}
                     onOpen={(session) => {

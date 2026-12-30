@@ -164,9 +164,7 @@ export function SessionRowMeta({
     (secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null) ??
     retryingNode ??
     loadingSpinner;
-  const showStack = Boolean(
-    stackMarker && !compactStatus && (!useActionSheet || showSecondary),
-  );
+  const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
   const showSchedule = Boolean(
     scheduledTaskMarker && !compactStatus && !showStack,
   );

@@ -5,12 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { markSessionCatalogDeleted } from '../../session-catalog/session-catalog-store';
 import { RecentSessions } from './RecentSessions';
+import type { SessionSort } from './SessionSortMenu';
 import { useSessionVisits, type SessionVisit } from './session-visits';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -27,15 +28,34 @@ let client: DaemonClient;
 let list: ReturnType<typeof vi.fn>;
 let refreshKey: number;
 
+interface SidebarOptions {
+  sortBy?: SessionSort;
+  groupByParent?: boolean;
+  includeStandalone?: boolean;
+  liveStateEnabled?: boolean;
+  liveStateChangeToken?: number;
+  consumeLiveStateDirtyWorkspaces?: () => ReadonlySet<string> | undefined;
+  withVisitSlot?: boolean;
+}
+let currentOptions: SidebarOptions = {};
+
 function Sidebar({
   visit,
   selection,
   trusted = true,
+  sortBy,
+  groupByParent,
+  includeStandalone = true,
+  liveStateEnabled,
+  liveStateChangeToken,
+  consumeLiveStateDirtyWorkspaces,
+  withVisitSlot,
 }: {
   visit?: SessionVisit;
   selection?: boolean;
   trusted?: boolean;
-}) {
+} & SidebarOptions) {
+  const [visitSlot, setVisitSlot] = useState<HTMLDivElement | null>(null);
   const workspaces = ['/one', '/two'].map((cwd, i) => ({
     cwd,
     id: cwd,
@@ -51,34 +71,61 @@ function Sidebar({
         ? { kind: 'workspace', cwd: visit.workspaceCwd }
         : { kind: 'standalone' },
     },
-    { active: true, workspaces, includeStandalone: true },
+    {
+      active: true,
+      workspaces,
+      includeStandalone,
+    },
   );
   return (
-    <RecentSessions
-      client={client}
-      visits={visits}
-      selectionMode={selection}
-      workspaces={workspaces}
-      includeStandalone
-      organizationEnabled
-      sourceMetadataEnabled
-      foldWorking
-      refreshKey={refreshKey}
-      onNewSession={() => {}}
-      newSessionDisabled={false}
-      renderSession={({ session, workspaceCwd }, ambiguous) => (
-        <div data-row data-ambiguous={ambiguous}>
-          {workspaceCwd ?? 'solo'}:{session.displayName}
-        </div>
-      )}
-    />
+    <>
+      {withVisitSlot && <div data-visit-slot ref={setVisitSlot} />}
+      <RecentSessions
+        client={client}
+        visits={visits}
+        visitSlot={withVisitSlot ? visitSlot : undefined}
+        sortBy={sortBy}
+        groupByParent={groupByParent}
+        selectionMode={selection}
+        workspaces={workspaces}
+        includeStandalone={includeStandalone}
+        liveStateEnabled={liveStateEnabled}
+        liveStateWorkspaceCwds={workspaces
+          .filter((workspace) => workspace.trusted)
+          .map((workspace) => workspace.cwd)}
+        liveStateChangeToken={liveStateChangeToken}
+        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
+        organizationEnabled
+        sourceMetadataEnabled
+        foldWorking
+        refreshKey={refreshKey}
+        onNewSession={() => {}}
+        newSessionDisabled={false}
+        renderSession={({ session, workspaceCwd }, ambiguous) => (
+          <div data-row data-ambiguous={ambiguous}>
+            {workspaceCwd ?? 'solo'}:{session.displayName}
+          </div>
+        )}
+      />
+    </>
   );
 }
 
-async function render(visit?: SessionVisit, selection = false, trusted = true) {
+async function render(
+  visit?: SessionVisit,
+  selection = false,
+  trusted = true,
+  options?: SidebarOptions,
+) {
+  if (options) currentOptions = { ...currentOptions, ...options };
   await act(async () =>
     root.render(
-      <Sidebar visit={visit} selection={selection} trusted={trusted} />,
+      <Sidebar
+        visit={visit}
+        selection={selection}
+        trusted={trusted}
+        {...currentOptions}
+      />,
     ),
   );
   return [...container.querySelectorAll('[data-row]')].map(
@@ -88,6 +135,7 @@ async function render(visit?: SessionVisit, selection = false, trusted = true) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  currentOptions = {};
   container = document.createElement('div');
   root = createRoot(container);
   list = vi.fn().mockResolvedValue({
@@ -144,6 +192,136 @@ it('does not expose deleted or unavailable visits via either view', async () => 
   refreshKey++;
   expect(await render()).toEqual(['solo:0']);
   expect(container.textContent).toContain('sidebar.loadFailed');
+});
+
+it('keeps visited rows when sort or grouping changes after a partial page', async () => {
+  await render(one);
+  await render(two);
+  const background = Array.from({ length: 50 }, (_, i) => ({
+    ...session(`background-${i}`),
+    updatedAt: '2026-12-21',
+  }));
+  list.mockResolvedValue({ sessions: background, nextCursor: 'more' });
+  refreshKey++;
+  expect(await render(two)).toEqual(['/two:0', '/one:0']);
+  expect(await render(two, false, true, { sortBy: 'createdAt' })).toEqual([
+    '/two:0',
+    '/one:0',
+  ]);
+  expect(await render(two, false, true, { groupByParent: true })).toEqual([
+    '/two:0',
+    '/one:0',
+  ]);
+  expect(container.textContent).toContain('sidebar.continueWork');
+});
+
+it('does not relocate the section when a visit has no renderable row', async () => {
+  list.mockResolvedValue({
+    sessions: [{ ...session('0'), isPinned: true }],
+  });
+  await render(one, false, true, { withVisitSlot: true });
+  const section = container.querySelector('[data-testid="recent-sessions"]')!;
+  const slot = container.querySelector('[data-visit-slot]')!;
+  expect(slot.contains(section)).toBe(false);
+  expect(section.getAttribute('aria-label')).toBe('sidebar.recentSessions');
+  expect(
+    [...section.querySelectorAll('button')].some(
+      (button) => button.textContent?.trim() === 'sidebar.recentActivity',
+    ),
+  ).toBe(false);
+});
+
+it('keeps the Resume title and view switch while collapsed', async () => {
+  await render(one);
+  const section = container.querySelector('[data-testid="recent-sessions"]')!;
+  const toggle = section.querySelector<HTMLButtonElement>(
+    'button[aria-expanded]',
+  )!;
+  await act(async () => toggle.click());
+  expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
+  expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
+  expect(section.textContent).toContain('sidebar.continueWork');
+  expect(
+    [...section.querySelectorAll('button')].some(
+      (button) => button.textContent?.trim() === 'sidebar.recentActivity',
+    ),
+  ).toBe(true);
+});
+
+it('keeps the section name and view switch state synchronized with the rendered view', async () => {
+  await render(one);
+  const section = container.querySelector('[data-testid="recent-sessions"]')!;
+  const findSwitcher = () =>
+    section.querySelector<HTMLButtonElement>('button[aria-controls]')!;
+  const switcher = findSwitcher();
+  expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
+  expect(switcher.getAttribute('aria-pressed')).toBe('true');
+  expect(switcher.className).toContain('pointer-coarse:min-h-10');
+  expect(switcher.className).toContain('focus-visible:ring-2');
+  const listId = switcher.getAttribute('aria-controls');
+  expect(listId).toBeTruthy();
+  expect(
+    [...container.querySelectorAll('[id]')].some(
+      (element) => element.id === listId,
+    ),
+  ).toBe(true);
+  await act(async () => switcher.click());
+  expect(section.getAttribute('aria-label')).toBe('sidebar.recentActivity');
+  const next = findSwitcher();
+  expect(next.getAttribute('aria-pressed')).toBe('false');
+  expect(next.textContent?.trim()).toBe('sidebar.continueWork');
+});
+
+it('keeps last-known rows and visits when a targeted reload fails', async () => {
+  const oneSession = session('one');
+  const twoSession = session('two');
+  list.mockImplementation(async (cwd: string) => ({
+    sessions: cwd === '/one' ? [oneSession] : [twoSession],
+  }));
+  await render({ sessionId: 'one', workspaceCwd: '/one' }, false, true, {
+    includeStandalone: false,
+    liveStateEnabled: true,
+  });
+  await render({ sessionId: 'two', workspaceCwd: '/two' });
+  expect(container.textContent).toContain('sidebar.continueWork');
+  const background = Array.from({ length: 50 }, (_, i) => ({
+    ...session(`background-${i}`),
+    updatedAt: '2026-12-21',
+  }));
+  list.mockImplementation(async (cwd: string) =>
+    cwd === '/one'
+      ? { sessions: background, nextCursor: 'more' }
+      : { sessions: [twoSession] },
+  );
+  refreshKey++;
+  await render({ sessionId: 'two', workspaceCwd: '/two' });
+  expect(container.textContent).toContain('/one:one');
+  expect(container.textContent).toContain('/two:two');
+
+  let dirty: Set<string> | undefined = new Set(['/one']);
+  const consume = () => {
+    const result = dirty;
+    dirty = undefined;
+    return result;
+  };
+  list.mockImplementation(async (cwd: string) => {
+    if (cwd === '/one') throw new Error('transient 500');
+    return { sessions: [twoSession] };
+  });
+  await render({ sessionId: 'two', workspaceCwd: '/two' }, false, true, {
+    liveStateChangeToken: 1,
+    consumeLiveStateDirtyWorkspaces: consume,
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain('/one:one');
+  expect(container.textContent).toContain('/two:two');
+  const switcher = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === 'sidebar.recentActivity',
+  )!;
+  await act(async () => switcher.click());
+  expect(container.textContent).toContain('/one:background-0');
 });
 
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {
