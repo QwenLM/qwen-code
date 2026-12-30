@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { realpathNearestExisting } from '../utils/paths.js';
+import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
 
 export const EXECUTION_POLICY_ENABLED_ENV =
   'QWEN_CODE_EXECUTION_POLICY_ENABLED';
@@ -15,8 +15,14 @@ export const EXECUTION_POLICY_FILESYSTEM_ENV =
   'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM';
 export const EXECUTION_POLICY_WRITABLE_PATHS_ENV =
   'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS';
+export const EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV =
+  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS';
+export const EXECUTION_POLICY_WRITABLE_ROOTS_ENV =
+  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_ROOTS';
 export const EXECUTION_POLICY_TEMP_DIR_ENV =
   'QWEN_CODE_EXECUTION_POLICY_TEMP_DIR';
+export const EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV =
+  'QWEN_CODE_EXECUTION_POLICY_TEMP_CWD_SUBDIR';
 export const EXECUTION_POLICY_BWRAP_PATH_ENV =
   'QWEN_CODE_EXECUTION_POLICY_BWRAP_PATH';
 
@@ -24,7 +30,10 @@ export const EXECUTION_POLICY_OPERATOR_ENV_KEYS = Object.freeze([
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
+  EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
   EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
   EXECUTION_POLICY_BWRAP_PATH_ENV,
 ] as const);
 
@@ -44,15 +53,25 @@ export type ExecutionPolicyFilesystem = 'read-only';
 /**
  * Generic, OS-agnostic declarative command execution policy.
  *
- * Host runtimes (such as `qwen serve` or managed sandbox orchestrators) can
- * configure read-only root filesystem isolation with explicit session-scoped
- * writable paths without coupling the engine to any deployment layout.
+ * Supports both static absolute writable paths and session-relative `cwd`
+ * subdirectories so a single multi-session host process can isolate each
+ * session's writable directories without coupling the engine to any specific
+ * deployment layout.
  */
 export interface CommandExecutionPolicy {
   readonly enabled: boolean;
   readonly filesystem: ExecutionPolicyFilesystem;
   readonly writablePaths: readonly string[];
+  /** Relative subdirectories under each command's `cwd` granted write access. */
+  readonly writableCwdSubdirs?: readonly string[];
+  /**
+   * Optional root prefixes that `cwd` must remain within when expanding
+   * `writableCwdSubdirs` or `tempCwdSubdir`.
+   */
+  readonly writableRootPrefixes?: readonly string[];
   readonly tempDir?: string;
+  /** Relative subdirectory under `cwd` bind-mounted onto `/tmp`. */
+  readonly tempCwdSubdir?: string;
   readonly bwrapPath?: string;
   readonly failClosed: boolean;
 }
@@ -76,6 +95,7 @@ export interface ExecutionPolicyRuntimeDeps {
   readonly processEnv?: NodeJS.ProcessEnv;
   readonly statSync?: typeof statSync;
   readonly accessSync?: typeof accessSync;
+  readonly mkdirSync?: typeof mkdirSync;
   readonly canonicalizePath?: (filePath: string) => string;
 }
 
@@ -95,10 +115,39 @@ function parseBooleanSwitch(raw: string | undefined, envKey: string): boolean {
   );
 }
 
-function assertValidPathString(value: string, label: string): void {
+function splitDelimitedList(raw: string | undefined): string[] {
+  if (!raw) {
+    return [];
+  }
+  return raw
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function assertValidAbsolutePath(value: string, label: string): void {
   if (!value || value.includes('\0') || !path.isAbsolute(value)) {
     throw new Error(
       `Invalid ${label} "${value}": must be an absolute path without NUL bytes.`,
+    );
+  }
+}
+
+function assertValidRelativeSubdir(value: string, label: string): void {
+  if (!value || value.includes('\0') || path.isAbsolute(value)) {
+    throw new Error(
+      `Invalid ${label} "${value}": must be a relative subdirectory without NUL bytes.`,
+    );
+  }
+  const normalized = path.posix.normalize(value.replaceAll('\\', '/'));
+  if (
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized.startsWith('/')
+  ) {
+    throw new Error(
+      `Invalid ${label} "${value}": must stay strictly beneath cwd without ".." traversal.`,
     );
   }
 }
@@ -113,11 +162,45 @@ function normalizeWritablePath(
   label: string,
   canonicalize: (filePath: string) => string,
 ): string {
-  assertValidPathString(rawPath, label);
+  assertValidAbsolutePath(rawPath, label);
   const canonical = canonicalize(rawPath);
   if (isRootPath(canonical)) {
     throw new Error(
       `Invalid ${label} "${rawPath}": filesystem root cannot be writable under read-only execution policy.`,
+    );
+  }
+  return canonical;
+}
+
+function resolveContainedSubdir(
+  canonicalCwd: string,
+  subdir: string,
+  label: string,
+  canonicalRoots: readonly string[],
+  canonicalize: (filePath: string) => string,
+): string {
+  assertValidRelativeSubdir(subdir, label);
+  if (
+    canonicalRoots.length > 0 &&
+    !canonicalRoots.some((root) => isSubpath(root, canonicalCwd))
+  ) {
+    throw new Error(
+      `Command execution policy rejected ${label} for cwd "${canonicalCwd}": cwd is outside configured writableRootPrefixes.`,
+    );
+  }
+  const candidate = path.resolve(canonicalCwd, subdir);
+  const canonical = canonicalize(candidate);
+  if (isRootPath(canonical) || !isSubpath(canonicalCwd, canonical)) {
+    throw new Error(
+      `Invalid ${label} "${subdir}": resolved path "${canonical}" escapes cwd "${canonicalCwd}".`,
+    );
+  }
+  if (
+    canonicalRoots.length > 0 &&
+    !canonicalRoots.some((root) => isSubpath(root, canonical))
+  ) {
+    throw new Error(
+      `Invalid ${label} "${subdir}": resolved path "${canonical}" escapes writableRootPrefixes.`,
     );
   }
   return canonical;
@@ -147,20 +230,31 @@ export function resolveCommandExecutionPolicyFromEnv(
     );
   }
 
-  const rawWritable = env[EXECUTION_POLICY_WRITABLE_PATHS_ENV] ?? '';
-  const writablePaths = rawWritable
-    .split(path.delimiter)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-
+  const writablePaths = splitDelimitedList(
+    env[EXECUTION_POLICY_WRITABLE_PATHS_ENV],
+  );
+  const writableCwdSubdirs = splitDelimitedList(
+    env[EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV],
+  );
+  const writableRootPrefixes = splitDelimitedList(
+    env[EXECUTION_POLICY_WRITABLE_ROOTS_ENV],
+  );
   const rawTempDir = env[EXECUTION_POLICY_TEMP_DIR_ENV]?.trim();
+  const rawTempCwdSubdir = env[EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV]?.trim();
   const rawBwrapPath = env[EXECUTION_POLICY_BWRAP_PATH_ENV]?.trim();
 
   return Object.freeze({
     enabled: true,
     filesystem: 'read-only',
     writablePaths: Object.freeze(writablePaths),
+    ...(writableCwdSubdirs.length > 0
+      ? { writableCwdSubdirs: Object.freeze(writableCwdSubdirs) }
+      : {}),
+    ...(writableRootPrefixes.length > 0
+      ? { writableRootPrefixes: Object.freeze(writableRootPrefixes) }
+      : {}),
     ...(rawTempDir ? { tempDir: rawTempDir } : {}),
+    ...(rawTempCwdSubdir ? { tempCwdSubdir: rawTempCwdSubdir } : {}),
     ...(rawBwrapPath ? { bwrapPath: rawBwrapPath } : {}),
     failClosed: true,
   });
@@ -186,7 +280,7 @@ function resolveVerifiedBwrapPath(
   >,
 ): string {
   const requested = configuredPath?.trim() || DEFAULT_BWRAP_PATH;
-  assertValidPathString(requested, 'bwrapPath');
+  assertValidAbsolutePath(requested, 'bwrapPath');
 
   let canonical: string;
   try {
@@ -211,6 +305,10 @@ function resolveVerifiedBwrapPath(
   return canonical;
 }
 
+function ensureDirectoryExists(dirPath: string, mkdir: typeof mkdirSync): void {
+  mkdir(dirPath, { recursive: true });
+}
+
 /**
  * Wrap a child command launch with the active command execution policy.
  *
@@ -218,7 +316,7 @@ function resolveVerifiedBwrapPath(
  *   probing or side effects across Linux, macOS, and Windows.
  * - When enabled on Linux, wraps the command in Bubblewrap (`bwrap`) with a
  *   read-only root filesystem, explicit writable bind mounts, isolated
- *   `/dev/shm`, and `--unshare-user --cap-drop ALL --unshare-pid --die-with-parent`.
+ *   `/dev/shm`, and `--unshare-user --cap-drop ALL --die-with-parent`.
  * - When enabled on unsupported platforms (macOS/Windows) or when `bwrap` is
  *   unavailable, throws an error (fail-closed) rather than silently falling
  *   back to an unisolated shell.
@@ -265,6 +363,7 @@ export function wrapCommandWithExecutionPolicy(
   const deps = {
     statSync: runtimeDeps.statSync ?? statSync,
     accessSync: runtimeDeps.accessSync ?? accessSync,
+    mkdirSync: runtimeDeps.mkdirSync ?? mkdirSync,
     canonicalizePath: runtimeDeps.canonicalizePath ?? realpathNearestExisting,
   };
 
@@ -280,26 +379,66 @@ export function wrapCommandWithExecutionPolicy(
     };
   }
 
-  assertValidPathString(launch.cwd, 'cwd');
+  assertValidAbsolutePath(launch.cwd, 'cwd');
   const canonicalCwd = deps.canonicalizePath(launch.cwd);
+
+  const canonicalRoots = (policy.writableRootPrefixes ?? []).map((root) =>
+    normalizeWritablePath(
+      root,
+      'writableRootPrefixes entry',
+      deps.canonicalizePath,
+    ),
+  );
 
   const uniqueWritablePaths: string[] = [];
   const seenWritable = new Set<string>();
-  for (const rawWritable of policy.writablePaths) {
-    const canonical = normalizeWritablePath(
-      rawWritable,
-      'writablePaths entry',
-      deps.canonicalizePath,
-    );
+  const addWritable = (canonical: string): void => {
     if (!seenWritable.has(canonical)) {
       seenWritable.add(canonical);
       uniqueWritablePaths.push(canonical);
     }
+  };
+
+  for (const rawWritable of policy.writablePaths) {
+    addWritable(
+      normalizeWritablePath(
+        rawWritable,
+        'writablePaths entry',
+        deps.canonicalizePath,
+      ),
+    );
   }
 
-  const canonicalTempDir = policy.tempDir
-    ? normalizeWritablePath(policy.tempDir, 'tempDir', deps.canonicalizePath)
-    : undefined;
+  for (const subdir of policy.writableCwdSubdirs ?? []) {
+    const resolved = resolveContainedSubdir(
+      canonicalCwd,
+      subdir,
+      'writableCwdSubdirs entry',
+      canonicalRoots,
+      deps.canonicalizePath,
+    );
+    ensureDirectoryExists(resolved, deps.mkdirSync);
+    addWritable(resolved);
+  }
+
+  let canonicalTempDir: string | undefined;
+  if (policy.tempCwdSubdir) {
+    canonicalTempDir = resolveContainedSubdir(
+      canonicalCwd,
+      policy.tempCwdSubdir,
+      'tempCwdSubdir',
+      canonicalRoots,
+      deps.canonicalizePath,
+    );
+    ensureDirectoryExists(canonicalTempDir, deps.mkdirSync);
+  } else if (policy.tempDir) {
+    canonicalTempDir = normalizeWritablePath(
+      policy.tempDir,
+      'tempDir',
+      deps.canonicalizePath,
+    );
+    ensureDirectoryExists(canonicalTempDir, deps.mkdirSync);
+  }
 
   // Omit `--unshare-pid --proc /proc` so bwrap works inside K8s/OCI containers
   // whose `/proc` has maskedPaths overmounts (Linux rejects mounting a fresh

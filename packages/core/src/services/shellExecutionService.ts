@@ -35,7 +35,10 @@ import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
-import { wrapCommandWithExecutionPolicy } from './shell-execution-policy.js';
+import {
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from './shell-execution-policy.js';
 
 const debugLogger = createDebugLogger('SHELL_EXECUTION');
 
@@ -325,6 +328,8 @@ export interface ShellExecutionConfig {
   showColor?: boolean;
   defaultFg?: string;
   defaultBg?: string;
+  /** Optional session-scoped command execution policy (e.g. read-only bwrap). */
+  executionPolicy?: CommandExecutionPolicy;
   /**
    * Upper bound for foreground output retained in memory for the final
    * ShellExecutionResult. The process stream is still drained after this
@@ -992,6 +997,7 @@ export class ShellExecutionService {
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
       shellExecutionConfig.observeShell,
+      shellExecutionConfig.executionPolicy,
     );
   }
 
@@ -1008,6 +1014,7 @@ export class ShellExecutionService {
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
     observeShell?: ShellExecutionConfig['observeShell'],
+    executionPolicy?: CommandExecutionPolicy,
   ): ShellExecutionHandle {
     try {
       const isWindows = os.platform() === 'win32';
@@ -1033,12 +1040,15 @@ export class ShellExecutionService {
             }),
             ...getShellContextEnvVars(),
           };
-      const wrapped = wrapCommandWithExecutionPolicy({
-        executable,
-        args: shellArgs,
-        cwd,
-        env: childEnv,
-      });
+      const wrapped = wrapCommandWithExecutionPolicy(
+        {
+          executable,
+          args: shellArgs,
+          cwd,
+          env: childEnv,
+        },
+        executionPolicy,
+      );
 
       // Note: CodeQL flags this as js/shell-command-injection-from-environment.
       // This is intentional - CLI tool executes user-provided shell commands.
@@ -2110,12 +2120,15 @@ export class ShellExecutionService {
             }),
             ...getShellContextEnvVars(),
           };
-      const wrappedPty = wrapCommandWithExecutionPolicy({
-        executable,
-        args: launchArgs,
-        cwd,
-        env: ptyEnv,
-      });
+      const wrappedPty = wrapCommandWithExecutionPolicy(
+        {
+          executable,
+          args: launchArgs,
+          cwd,
+          env: ptyEnv,
+        },
+        shellExecutionConfig.executionPolicy,
+      );
       const args: string[] | string =
         !wrappedPty.isolated && os.platform() === 'win32' && shell === 'cmd'
           ? wrappedPty.args.join(' ')

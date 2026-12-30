@@ -360,12 +360,15 @@ class MonitorToolInvocation extends BaseToolInvocation<
           }),
           ...getShellContextEnvVars(),
         };
-        const wrapped = wrapCommandWithExecutionPolicy({
-          executable,
-          args: [...argsPrefix, command],
-          cwd,
-          env: monitorEnv,
-        });
+        const wrapped = wrapCommandWithExecutionPolicy(
+          {
+            executable,
+            args: [...argsPrefix, command],
+            cwd,
+            env: monitorEnv,
+          },
+          this.config.getShellExecutionConfig().executionPolicy,
+        );
         child = spawn(wrapped.executable, wrapped.args, {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],

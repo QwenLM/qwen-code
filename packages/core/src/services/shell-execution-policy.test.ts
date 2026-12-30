@@ -11,8 +11,11 @@ import {
   EXECUTION_POLICY_BWRAP_PATH_ENV,
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
   EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
   resolveCommandExecutionPolicyFromEnv,
   wrapCommandWithExecutionPolicy,
   type CommandExecutionPolicy,
@@ -35,6 +38,7 @@ function linuxDeps(
       fakeStat(),
     ) as unknown as typeof import('node:fs').statSync,
     accessSync: vi.fn(),
+    mkdirSync: vi.fn() as unknown as typeof import('node:fs').mkdirSync,
     canonicalizePath: (p: string) => p,
     ...overrides,
   };
@@ -325,6 +329,96 @@ describe('shell-execution-policy', () => {
       expect(wrapped.executable).toBe('/usr/bin/bwrap');
       expect(wrapped.args).toEqual(['--ro-bind', '/', '/', '--', '/bin/true']);
       expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
+    });
+
+    it('isolates per-session cwd subdirectories and tempDir across concurrent sessions', () => {
+      const env: NodeJS.ProcessEnv = {
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV]: [
+          'artifacts',
+          'dataanalyze',
+        ].join(path.delimiter),
+        [EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV]: '.tmp',
+        [EXECUTION_POLICY_WRITABLE_ROOTS_ENV]: '/mnt/workspace',
+      };
+      const mkdirSpy = vi.fn() as unknown as typeof import('node:fs').mkdirSync;
+      const deps = linuxDeps({ processEnv: env, mkdirSync: mkdirSpy });
+
+      const sessionA = wrapCommandWithExecutionPolicy(
+        { ...baseLaunch, cwd: '/mnt/workspace/w/agent/sessions/sA' },
+        undefined,
+        deps,
+      );
+      const sessionB = wrapCommandWithExecutionPolicy(
+        { ...baseLaunch, cwd: '/mnt/workspace/w/agent/sessions/sB' },
+        undefined,
+        deps,
+      );
+
+      expect(sessionA.args).toContain(
+        '/mnt/workspace/w/agent/sessions/sA/artifacts',
+      );
+      expect(sessionA.args).toContain(
+        '/mnt/workspace/w/agent/sessions/sA/dataanalyze',
+      );
+      expect(sessionA.args).toContain(
+        '/mnt/workspace/w/agent/sessions/sA/.tmp',
+      );
+      expect(sessionA.args).not.toContain(
+        '/mnt/workspace/w/agent/sessions/sB/artifacts',
+      );
+
+      expect(sessionB.args).toContain(
+        '/mnt/workspace/w/agent/sessions/sB/artifacts',
+      );
+      expect(sessionB.args).toContain(
+        '/mnt/workspace/w/agent/sessions/sB/.tmp',
+      );
+      expect(sessionB.args).not.toContain(
+        '/mnt/workspace/w/agent/sessions/sA/artifacts',
+      );
+      expect(mkdirSpy).toHaveBeenCalledWith(
+        '/mnt/workspace/w/agent/sessions/sA/artifacts',
+        { recursive: true },
+      );
+    });
+
+    it('rejects cwd outside writableRootPrefixes, .. traversal, and symlink escape', () => {
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: [],
+        writableCwdSubdirs: ['artifacts'],
+        writableRootPrefixes: ['/mnt/workspace'],
+        failClosed: true,
+      };
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          { ...baseLaunch, cwd: '/root/.qwen' },
+          policy,
+          linuxDeps(),
+        ),
+      ).toThrow(/outside configured writableRootPrefixes/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          { ...baseLaunch, cwd: '/mnt/workspace/sessions/s1' },
+          { ...policy, writableCwdSubdirs: ['../.data-agent'] },
+          linuxDeps(),
+        ),
+      ).toThrow(/without "\.\." traversal/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          { ...baseLaunch, cwd: '/mnt/workspace/sessions/s1' },
+          policy,
+          linuxDeps({
+            canonicalizePath: (p) =>
+              p === '/mnt/workspace/sessions/s1/artifacts' ? '/root/.qwen' : p,
+          }),
+        ),
+      ).toThrow(/escapes cwd/);
     });
   });
 });
