@@ -6,6 +6,17 @@
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import {
+  getGlobalQwenDirLite,
+  readEnvironmentVariable,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import {
+  LoadedTrustedFolders,
+  TRUSTED_FOLDERS_FILENAME,
+  TrustLevel,
+} from '@qwen-code/settings/config/trustedFolders.js';
+import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -16,6 +27,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
+import { DEFAULT_WORKTREE_ROOT_SEGMENTS } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
@@ -334,6 +346,33 @@ async function resolveInitialWorktreeCwdForRestore(params: {
   }
 }
 
+function isSubdirectoryTrustedForEnv(
+  realTarget: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): boolean {
+  const configuredPath = readEnvironmentVariable(
+    environment,
+    'QWEN_CODE_TRUSTED_FOLDERS_PATH',
+  );
+  const trustedFoldersPath =
+    configuredPath && configuredPath.length > 0
+      ? configuredPath
+      : path.join(getGlobalQwenDirLite(environment), TRUSTED_FOLDERS_FILENAME);
+  if (!fs.existsSync(trustedFoldersPath)) return false;
+  const parsed = parseJsoncObject(fs.readFileSync(trustedFoldersPath, 'utf-8'));
+  const config: Record<string, TrustLevel> = {};
+  for (const [rulePath, level] of Object.entries(parsed)) {
+    if (!Object.values(TrustLevel).includes(level as TrustLevel)) return false;
+    config[rulePath] = level as TrustLevel;
+  }
+  return (
+    new LoadedTrustedFolders(
+      { path: trustedFoldersPath, config },
+      [],
+    ).isPathTrusted(realTarget) === true
+  );
+}
+
 function resolveInitialSubdirectoryCwdForRestore({
   runtime,
   workspaceCwd,
@@ -367,6 +406,8 @@ function resolveInitialSubdirectoryCwdForRestore({
   ) {
     return undefined;
   }
+  const environment = runtime.env?.effectiveEnv;
+  if (!environment) return undefined;
   const sidecar = readSessionCwdSidecar(
     sessionCwdSidecarPath(
       sessionService.getChatsDirForArchiveState('active'),
@@ -375,6 +416,13 @@ function resolveInitialSubdirectoryCwdForRestore({
   );
   if (!sidecar?.projectRoot) return undefined;
   try {
+    if (
+      readEnvironmentVariable(environment, 'SEATBELT_PROFILE')?.startsWith(
+        'restrictive-',
+      )
+    ) {
+      return undefined;
+    }
     const realWorkspace = fs.realpathSync.native(workspaceCwd);
     const realProjectRoot = fs.realpathSync.native(sidecar.projectRoot);
     if (realProjectRoot !== realWorkspace) return undefined;
@@ -385,12 +433,29 @@ function resolveInitialSubdirectoryCwdForRestore({
       !isWithinRoot(realTarget, realWorkspace) ||
       isWithinRoot(
         realTarget,
+        path.join(realWorkspace, ...DEFAULT_WORKTREE_ROOT_SEGMENTS),
+      ) ||
+      isWithinRoot(
+        realTarget,
         path.join(realWorkspace, ...parsedWorktreeRoot.segments),
       )
     ) {
       return undefined;
     }
     if (!fs.statSync(realTarget).isDirectory()) return undefined;
+    const settings = readSettingsSnapshot(runtime.workspaceCwd, {
+      environment,
+      workspaceTrusted: runtime.trusted,
+    });
+    if (settings.merged.tools?.executionSandbox !== undefined) {
+      return undefined;
+    }
+    if (
+      settings.merged.security?.folderTrust?.enabled === true &&
+      !isSubdirectoryTrustedForEnv(realTarget, environment)
+    ) {
+      return undefined;
+    }
     return { path: realTarget, allowedRoots: [realWorkspace] };
   } catch {
     return undefined;
