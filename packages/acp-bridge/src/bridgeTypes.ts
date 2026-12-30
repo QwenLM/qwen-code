@@ -2647,6 +2647,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<SessionArtifactMutationResult>;
 
+  reportArtifactOwner?(sessionId: string): {
+    generation: string;
+    register(url: string, title: string): Promise<string>;
+  };
+
   /**
    * Only for management routes with strict mutation and workspace ownership
    * checks; clients cannot grant themselves this authority.

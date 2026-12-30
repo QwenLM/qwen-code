@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import { mkdir } from 'node:fs/promises';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import {
   lockDraft,
@@ -214,6 +215,31 @@ async function readDraft(file: string): Promise<Draft> {
   } finally {
     await handle.close();
   }
+}
+
+export async function withSavedReport<T extends object>(
+  service: SessionService,
+  id: string,
+  handoff: (document: ReportDocumentV1) => T,
+) {
+  const file = draftPath(service, id);
+  if (!reportDirectory(file)) return;
+  const lock = await lockDraft(file);
+  let result: T | undefined;
+  try {
+    const { document } = await readDraft(file);
+    lock.assertHeld();
+    if (document) result = handoff(document);
+  } finally {
+    await lock.release().catch(() => {
+      if (!result || !('delivery' in result))
+        throw new Error('Draft lock release failed');
+      createDebugLogger('REPORT').warn(
+        'Draft lock release failed after publication handoff',
+      );
+    });
+  }
+  return result;
 }
 
 export async function sessionReport(

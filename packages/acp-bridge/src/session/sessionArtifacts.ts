@@ -668,6 +668,26 @@ export class SessionArtifactStore {
     return { artifactId: id, changes: result.changes };
   }
 
+  registerPublishedReport(url: string, title: string) {
+    if (!['file:', 'https:'].includes(new URL(url).protocol))
+      throw new SessionArtifactValidationError('Invalid publication URL');
+    return this.upsertMany(
+      [
+        {
+          source: 'client',
+          kind: 'html',
+          storage: 'published',
+          title,
+          url,
+          mimeType: 'text/html',
+          // Durable artifact events are copied into forked transcripts.
+          retention: 'ephemeral',
+        },
+      ],
+      { strict: true, trustedPublisher: true, createOnly: true },
+    );
+  }
+
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
@@ -675,6 +695,7 @@ export class SessionArtifactStore {
       validationStrict?: boolean;
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
+      createOnly?: boolean;
       fromReplay?: boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
@@ -782,6 +803,13 @@ export class SessionArtifactStore {
               snapshotLinkedWorkspacePaths,
             ) ??
             this.findPublishedWorkspaceTarget(artifact);
+          if (
+            options.createOnly &&
+            (existing || this.artifacts.size >= this.maxArtifacts)
+          )
+            throw new SessionArtifactValidationError(
+              'Cannot register without replacing another artifact',
+            );
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
               artifact,

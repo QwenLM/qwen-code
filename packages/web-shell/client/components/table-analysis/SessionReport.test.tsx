@@ -36,11 +36,13 @@ const doc: ReportDocumentV1 = {
 const get = vi.fn(),
   put = vi.fn(),
   remove = vi.fn(),
+  prepare = vi.fn(),
+  publish = vi.fn(),
   preview = vi.fn(),
   close = vi.fn();
 const target: ReportTarget = {
   sessionId: 'one',
-  api: { get, put, delete: remove, preview },
+  api: { get, put, delete: remove, preview, prepare, publish },
   isCurrent: () => true,
 };
 beforeEach(() => {

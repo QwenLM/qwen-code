@@ -8119,6 +8119,7 @@ export function createSessionControlPlane(
     }
   };
 
+  const reportGenerations = new WeakMap<SessionEntry, string>();
   const publishArtifactChanges = (
     entry: SessionEntry,
     changes: SessionArtifactChange[],
@@ -14983,6 +14984,35 @@ export function createSessionControlPlane(
       publishArtifactChanges(entry, result.changes, clientId, input.turnId);
       const warnings = [...(result.warnings ?? [])];
       return warnings.length > 0 ? { ...result, warnings } : result;
+    },
+
+    reportArtifactOwner(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry || isReservedStandaloneSessionSourceType(entry.sourceType))
+        throw new SessionNotFoundError(sessionId);
+      const generation = reportGenerations.get(entry) ?? randomUUID();
+      reportGenerations.set(entry, generation);
+      return {
+        generation,
+        async register(url, title) {
+          if (byId.get(sessionId) !== entry)
+            throw new SessionNotFoundError(sessionId);
+          const { changes } = await entry.artifacts.registerPublishedReport(
+            url,
+            title,
+          );
+          if (byId.get(sessionId) !== entry)
+            throw new SessionNotFoundError(sessionId);
+          publishArtifactChanges(entry, changes);
+          const created = changes.find(
+            (change) =>
+              change.action === 'created' && change.artifact?.url === url,
+          );
+          if (created?.artifact?.retention !== 'ephemeral')
+            throw new Error('Report registration failed');
+          return created.artifactId;
+        },
+      };
     },
 
     async removeSessionArtifactForWorkspaceOwner(sessionId, artifactId) {

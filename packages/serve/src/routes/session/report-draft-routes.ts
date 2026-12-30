@@ -30,6 +30,7 @@ class ReportWriteDenied extends Error {}
 export function registerReportDraftRoutes(
   app: Application,
   deps: {
+    authorizeReportPublication?: import('../../server/report-publish.js').AuthorizeReportPublication;
     mutate: (opts: { strict: boolean }) => RequestHandler;
     archiveCoordinator: SessionArchiveCoordinator;
     workspaceRegistry: WorkspaceRegistry;
@@ -58,8 +59,14 @@ export function registerReportDraftRoutes(
   },
 ) {
   const { workspaceRegistry, mutate } = deps;
+  let preflight:
+    | import('../../server/report-publication.js').ReportPublicationPreflight
+    | undefined;
   const handler =
-    (method: 'GET' | 'PUT' | 'DELETE' | 'POST'): RequestHandler =>
+    (
+      method: 'GET' | 'PUT' | 'DELETE' | 'POST',
+      action?: 'prepare' | 'publish',
+    ): RequestHandler =>
     async (req, res) => {
       const id = requireSessionId(req, res);
       if (!id || parseClientIdHeader(req, res) === null) return;
@@ -69,7 +76,7 @@ export function registerReportDraftRoutes(
           .json({ code: 'invalid_session_id', error: 'Invalid session id' });
         return;
       }
-      const route = `${method} /session/:id/report${method === 'POST' ? '/preview' : ''}`;
+      const route = `${method} /session/:id/report${method === 'POST' ? `/${action ?? 'preview'}` : ''}`;
       res.set('Cache-Control', 'no-store');
       try {
         await deps.archiveCoordinator.runSharedMany([id], async () => {
@@ -104,7 +111,7 @@ export function registerReportDraftRoutes(
             if (!isCurrent() || !runtime.trusted)
               throw new WorkspaceGenerationClosedError();
             runtime.generationGuard?.assertOpen();
-            if (method === 'PUT' || method === 'DELETE') {
+            if (action || method === 'PUT' || method === 'DELETE') {
               try {
                 runtime.routeFileSystemFactory.assertCanWrite();
               } catch (err) {
@@ -116,6 +123,47 @@ export function registerReportDraftRoutes(
           await deps.runOwnerRuntimeActivity(runtime, async () => {
             if (live.kind === 'found' && deps.isStandaloneOwner(runtime, id)) {
               return deps.sendStandaloneActionUnsupported(res, route, id);
+            }
+            if (action) {
+              const generation = entry.current;
+              if (
+                !generation?.guard.id ||
+                live.kind !== 'found' ||
+                !deps.authorizeReportPublication ||
+                !runtime.bridge.reportArtifactOwner
+              )
+                return void res.status(403).json({
+                  code: 'report_publication_forbidden',
+                  error: 'Publication unavailable',
+                });
+              const { handlePublication, ReportPublicationPreflight } =
+                await import('../../server/report-publish.js');
+              const result = await handlePublication({
+                req,
+                res,
+                action,
+                service,
+                id,
+                runtime,
+                workspaceGeneration: String(generation.generationId),
+                guard: generation.guard,
+                runtimeGeneration: generation.guard.id,
+                authorize: deps.authorizeReportPublication,
+                preflight: (preflight ??= new ReportPublicationPreflight()),
+                assertCurrent() {
+                  assertCurrent();
+                  generation.guard.assertOpen();
+                  const owner = workspaceRegistry.resolveLiveSessionOwner(id);
+                  if (
+                    owner.kind !== 'found' ||
+                    owner.runtime !== runtime ||
+                    deps.isStandaloneOwner(runtime, id)
+                  )
+                    throw new WorkspaceGenerationClosedError();
+                },
+              });
+              if (!res.destroyed) res.status(result.status).json(result.body);
+              return;
             }
             const result = await sessionReport(
               service,
@@ -164,5 +212,15 @@ export function registerReportDraftRoutes(
     '/session/:id/report/preview',
     mutate({ strict: true }),
     handler('POST'),
+  );
+  app.post(
+    '/session/:id/report/prepare',
+    mutate({ strict: true }),
+    handler('POST', 'prepare'),
+  );
+  app.post(
+    '/session/:id/report/publish',
+    mutate({ strict: true }),
+    handler('POST', 'publish'),
   );
 }

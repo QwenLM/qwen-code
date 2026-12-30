@@ -5720,7 +5720,10 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
-  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
+  readonly sessionReport = makeSessionReport(
+    this.jsonRequest.bind(this),
+    () => this.hasExplicitFetchTimeout,
+  );
 
   suggestSessionTitle(
     sessionId: string,
