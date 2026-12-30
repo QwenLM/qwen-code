@@ -29,7 +29,7 @@
 8025 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
-70523 desktop-release.yml
+84966 desktop-release.yml
 2038 docs-page-action.yml
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
@@ -84,7 +84,7 @@
 20096 serve-ab.yml
 2641 stale.yml
 2400 sync-ci-base-images.yml
-14791 sync-desktop-to-oss.yml
+14823 sync-desktop-to-oss.yml
 11908 sync-live-host-to-oss.yml
 18853 sync-release-to-oss.yml
 32064 tui-parity.yml
