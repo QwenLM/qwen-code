@@ -1182,6 +1182,9 @@ export default {
     '目前工作區沒有啟用的擴充功能。使用 --all 查看所有已安裝的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作區引用的版本化擴充功能。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '檢查本機擴充功能中的 Mod，並列出它在 Qwen Code 中能執行的部分。',
+  'The directory of the extension.': '擴充功能所在的目錄。',
   'Show what would be pruned without modifying disk or store state.':
     '僅預覽將被清理的內容，不修改磁碟或儲存狀態。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1503,12 +1506,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3030,4 +3033,17 @@ export default {
     '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '僅為建議性上下文；強制規則請使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已設定 PR 依賴：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依賴：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依賴僅支援 GitHub HTTPS 拉取請求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依賴自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能為審查或驗證 PR 設定依賴。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 符合多個綁定，無法選擇依賴目標。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依賴失敗：{{message}}',
+  'Failed to update PR dependency.': '更新 PR 依賴失敗。',
 };

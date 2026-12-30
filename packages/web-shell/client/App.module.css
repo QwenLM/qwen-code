@@ -447,14 +447,24 @@
   pointer-events: auto;
 }
 
+.app[data-compact-sidebar] {
+  --compact-toggle-size: 40px;
+  --compact-toggle-inset: 12px;
+  --compact-toggle-clearance: calc(
+    var(--compact-toggle-inset) + var(--compact-toggle-size) + 4px
+  );
+}
+
 .app[data-compact-sidebar] .hamburgerButton {
   display: flex;
 }
 
 .app[data-compact-sidebar] .hamburgerButtonFloating {
   position: absolute;
-  top: 12px;
-  inset-inline-start: 12px;
+  top: var(--compact-toggle-inset);
+  inset-inline-start: var(--compact-toggle-inset);
+  width: var(--compact-toggle-size);
+  height: var(--compact-toggle-size);
   z-index: 10;
 }
 .appChatEmpty.appWithSidebar {

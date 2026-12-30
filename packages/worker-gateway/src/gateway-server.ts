@@ -373,7 +373,11 @@ export async function createWorkerGateway(
   );
   streamRegistryRef = streamRegistry;
 
-  const fleet = new RunnerFleet(store, now);
+  const fleet = new RunnerFleet(
+    store,
+    now,
+    config.monotonic ?? (config.now ? now : undefined),
+  );
   const publicNode = (node: WorkerNodeRecord) => ({
     ...toPublicWorkerNode(
       node,
