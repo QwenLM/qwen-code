@@ -275,7 +275,12 @@ export function SessionSortMenu({
             : undefined,
       content: (
         <>
-          <span className="min-w-0 flex-1 truncate" title={name}>
+          {/* A managed row keeps its richer description on the row, so the
+              label must not shadow it with the bare name. */}
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={local ? name : undefined}
+          >
             {name}
           </span>
           {source && (

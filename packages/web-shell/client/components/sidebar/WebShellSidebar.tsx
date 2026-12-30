@@ -2889,6 +2889,26 @@ export function WebShellSidebar({
       workspaceOrder,
     ],
   );
+  const visibleWorkspaceRows =
+    workspaceFilter === 'all'
+      ? workspaceRows
+      : workspaceRows.filter((row) => 'cwd' in row);
+  // A relative move may only step onto a visible neighbour, so a row is
+  // movable when that neighbour is local rather than a managed group. Touch
+  // users have no drag fallback, so the capability must survive wherever the
+  // step is expressible.
+  const movableNeighbours = useMemo(() => {
+    const up = new Set<string>();
+    const down = new Set<string>();
+    visibleWorkspaceRows.forEach((row, index) => {
+      if (!('cwd' in row)) return;
+      const previous = visibleWorkspaceRows[index - 1];
+      const next = visibleWorkspaceRows[index + 1];
+      if (previous && 'cwd' in previous) up.add(row.cwd);
+      if (next && 'cwd' in next) down.add(row.cwd);
+    });
+    return { up, down };
+  }, [visibleWorkspaceRows]);
   const renderWorkspaceRows = (
     renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
   ) =>
@@ -2896,10 +2916,7 @@ export function WebShellSidebar({
       ? null
       : // Slots exist only for the unfiltered list; a filter that hides the
         // managed host must not leave its groups reachable through a slot.
-        (workspaceFilter === 'all'
-          ? workspaceRows
-          : workspaceRows.filter((row) => 'cwd' in row)
-        ).map((row) =>
+        visibleWorkspaceRows.map((row) =>
           'cwd' in row ? (
             renderLocal(row)
           ) : (
@@ -11296,14 +11313,7 @@ export function WebShellSidebar({
                                       orderedProjectWorkspaces.findIndex(
                                         (entry) => entry.cwd === ws.cwd,
                                       );
-                                    // "Move down one" means one visible row. A
-                                    // mixed list separates local rows with
-                                    // managed ones, so the step a saved order
-                                    // can express is not the step the menu
-                                    // offers; drag and drop carries the intent
-                                    // there instead.
                                     const canMoveWorkspace =
-                                      !dualSource &&
                                       !lockedWorkspaceCwd &&
                                       canReorderWorkspaces &&
                                       ws.trusted &&
@@ -11411,15 +11421,15 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
-                                      ...(canMoveWorkspace && workspaceIndex > 0
+                                      ...(canMoveWorkspace &&
+                                      movableNeighbours.up.has(ws.cwd)
                                         ? {
                                             moveUp: () =>
                                               moveWorkspaceInList(ws.cwd, -1),
                                           }
                                         : {}),
                                       ...(canMoveWorkspace &&
-                                      workspaceIndex <
-                                        orderedProjectWorkspaces.length - 1
+                                      movableNeighbours.down.has(ws.cwd)
                                         ? {
                                             moveDown: () =>
                                               moveWorkspaceInList(ws.cwd, 1),

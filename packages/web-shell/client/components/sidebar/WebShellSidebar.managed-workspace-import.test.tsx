@@ -251,7 +251,7 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(trigger()?.closest('[hidden]')).toBeNull();
   });
 
-  it('hides the relative move actions while a managed source is mixed in', async () => {
+  it('only offers a relative move when the neighbouring row is local', async () => {
     connection.capabilities = {
       ...capabilities,
       workspaces: [
@@ -269,12 +269,36 @@ describe('WebShellSidebar managed workspace import wiring', () => {
       onManagedHostFiltersChange: vi.fn(),
     });
     await act(async () => {});
+    const menuLabels = () =>
+      Array.from(document.querySelectorAll('[role="menuitem"]')).map(
+        (item) => item.textContent,
+      );
+    // `alpha` sorts first, so `project` can only step down onto `second`.
     await act(async () => click(workspaceAction('/tmp/project')!));
-    const labels = Array.from(
-      document.querySelectorAll('[role="menuitem"]'),
-    ).map((item) => item.textContent);
-    expect(labels).not.toContain('Move down');
-    expect(labels).not.toContain('Move up');
+    expect(menuLabels()).not.toContain('Move up');
+    expect(menuLabels()).toContain('Move down');
+    await act(async () => document.body.click());
+    // A managed neighbour is not a step the saved order can express.
+    connection.capabilities = {
+      ...capabilities,
+      workspaces: [
+        { id: 'aaa', cwd: '/tmp/aaa', primary: true, trusted: true },
+        { id: 'zzz', cwd: '/tmp/zzz', primary: false, trusted: true },
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    renderSidebar({
+      managedWorkspaces: <nav />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'mmm' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: vi.fn(),
+    });
+    await act(async () => {});
+    await act(async () => click(workspaceAction('/tmp/aaa')!));
+    expect(menuLabels()).not.toContain('Move down');
+    expect(menuLabels()).not.toContain('Move up');
   });
 
   it('renders the managed import trigger and workspace menu action', async () => {
