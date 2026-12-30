@@ -269,6 +269,15 @@ public interface RuntimeTransport {
                 "Runtime transport does not support external Shell publication.", false));
     }
 
+    /** Retires an external capture channel whose execution never started. */
+    public default CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_external_publication_unsupported",
+                "Runtime transport does not support external Shell publication.", false));
+    }
+
     /** Reads one bounded capture block and acknowledges sequences through the supplied cursor. */
     public default CompletionStage<Map<String, Object>> externalPublicationRead(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,

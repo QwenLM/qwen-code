@@ -702,6 +702,15 @@ export function mapSupportedCommands(
   };
 }
 
+// Older daemons report skill membership separately. Only an explicit
+// non-skill command overrides a skill with the same name.
+export function isExplicitNonSkillCommand(command: DaemonCommandInfo): boolean {
+  return (
+    command.source === 'builtin-command' ||
+    command.raw._meta?.['isSkill'] === false
+  );
+}
+
 function mergeAvailableSkills(
   commands: DaemonCommandInfo[],
   skills: readonly string[],
@@ -710,14 +719,7 @@ function mergeAvailableSkills(
   const skillCommands: DaemonCommandInfo[] = [];
   for (const name of skills) {
     const command = byName.get(name);
-    // Older daemons report skill membership separately. An explicit non-skill
-    // command wins when a file command and a skill share the same name.
-    if (
-      command?.source === 'builtin-command' ||
-      command?.raw._meta?.['isSkill'] === false
-    ) {
-      continue;
-    }
+    if (command && isExplicitNonSkillCommand(command)) continue;
     skillCommands.push({
       name,
       description: '',

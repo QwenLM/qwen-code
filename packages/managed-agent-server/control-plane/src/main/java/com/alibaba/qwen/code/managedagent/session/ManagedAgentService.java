@@ -5,8 +5,10 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
@@ -81,6 +83,7 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement.LocalHints;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -174,6 +177,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         this.extensionPackages = value;
     }
     private ObjectProvider<SessionRecoveryService> recoveryServices;
+    private WorkerEnvironmentRouting workerEnvironments;
+
+    @Autowired
+    void setWorkerEnvironments(WorkerEnvironmentRouting environments) {
+        workerEnvironments = environments;
+    }
     private boolean externalFilesConfiguration;
 
     private BooleanSupplier sideQueriesEnabled = () -> false;
@@ -879,6 +888,36 @@ public class ManagedAgentService implements UserMessagePolicy {
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
             Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                askUserQuestionEnabled, environment, additionalInstructions, null);
+    }
+
+    /**
+     * Creates the target Session of a delegation (#22906): an ordinary Session
+     * of the destination Workspace, created by the person who delegates. It
+     * takes nothing from the delegating Session but the title, the prompt and
+     * the approval mode, and its transaction records the delegation's answer.
+     */
+    public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
+            String workspaceId, String title, String prompt, String approvalMode) {
+        return createWorkspaceSession(tenantId, actorId,
+                ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
+                "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
+                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, origin);
+    }
+
+    private CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled, JsonNode environment, JsonNode additionalInstructions,
+            DelegationOrigin delegation) {
         validateIdempotencyKey(idempotencyKey);
         Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, false);
         String hostInstructions = SessionHostInstructionsService.initial(additionalInstructions);
@@ -1123,6 +1162,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
                     .shellEnvironment(shellEnvironment)
                     .hostInstructions(hostInstructions)
+                    .delegation(delegation)
                     .build();
             admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
@@ -1715,7 +1755,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             String sessionId) {
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
-        return webShellSession(session, actorId).withRecovery(recovery == null
+        return webShellSessions(List.of(session), actorId, true).getFirst().withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
     }
 
@@ -1767,7 +1807,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
         SessionPage page = filteredSessions(tenantId, actorId, decoded, limit, archiveState, titleQuery);
         return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees(),
-                runtimeWarmer instanceof SessionListPlacement placement ? placement : null),
+                runtimeWarmer instanceof SessionListPlacement placement ? placement : null, false),
                 nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
     }
 
@@ -2177,19 +2217,19 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     /** A page assembled from grouped batch reads instead of per-row ones. */
     private List<WebShellSession> webShellSessions(
-            List<SessionRecord> sessions, String actorId) {
+            List<SessionRecord> sessions, String actorId, boolean detail) {
         return webShellSessions(sessions, actorId, sessions.isEmpty() ? Map.of() : store.findSessionWorktrees(
                 sessions.getFirst().tenantId(), sessions.stream().filter(session -> session.workspace() != null)
-                        .map(SessionRecord::sessionId).toList()));
+                        .map(SessionRecord::sessionId).toList()), null, detail);
     }
 
     private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
             Map<String, SessionWorktreeStore.Descriptor> worktrees) {
-        return webShellSessions(sessions, actorId, worktrees, null);
+        return webShellSessions(sessions, actorId, worktrees, null, false);
     }
 
     private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
-            Map<String, SessionWorktreeStore.Descriptor> worktrees, SessionListPlacement placement) {
+            Map<String, SessionWorktreeStore.Descriptor> worktrees, SessionListPlacement placement, boolean detail) {
         if (sessions.isEmpty()) {
             return List.of();
         }
@@ -2320,7 +2360,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         return sessions.stream()
                 .map(session -> webShellSession(session, hints.get(session.sessionId()),
                         latestTurns.get(session.sessionId()),
-                        environmentEvents.get(session.sessionId()),
+                        webShellEnvironment(environmentEvents.get(session.sessionId()),
+                                detail && workerEnvironments != null ? workerEnvironments.detail(session) : Map.of()),
                         retention(session, closed),
                         session.workspace() == null || lifecycleOwners.contains(session.sessionId()),
                         lifecycleOperations.get(session.sessionId()),
@@ -2361,11 +2402,11 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private WebShellSession webShellSession(SessionRecord session,
             String actorId) {
-        return webShellSessions(List.of(session), actorId).getFirst();
+        return webShellSessions(List.of(session), actorId, false).getFirst();
     }
 
     private WebShellSession webShellSession(SessionRecord session, LocalHints local,
-            TurnSummary latestTurn, EventRecord environmentEvent,
+            TurnSummary latestTurn, Map<String, Object> environment,
             boolean retention, boolean lifecycleOwner, WebShellLifecycleOperation lifecycleOperation,
             boolean maySubmit, boolean mayChangeContext,
             WebShellModelContext modelContext, WebShellModelSelection modelSelection,
@@ -2436,7 +2477,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 session.createdAt(),
                 session.updatedAt(),
                 latestTurn == null ? null : webShellTurn(latestTurn),
-                webShellEnvironment(environmentEvent),
+                environment,
                 session.lastSequence(),
                 webShellWorkspace(session, worktree, unsupportedStorages),
                 // Every Session serves its task list and detail; the tasks come from the
@@ -2557,9 +2598,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private static Map<String, Object> webShellEnvironment(
-            EventRecord event) {
+            EventRecord event, Map<String, String> labels) {
+        Map<String, Object> environment = new LinkedHashMap<>();
+        if (!labels.isEmpty()) {
+            environment.put("workerEnvironment", labels);
+        }
         if (event == null) {
-            return null;
+            return environment.isEmpty() ? null : Map.copyOf(environment);
         }
         String state = switch (event.type()) {
             case "environment.provisioning" -> "starting";
@@ -2568,7 +2613,6 @@ public class ManagedAgentService implements UserMessagePolicy {
             default -> throw new IllegalStateException(
                     "Unexpected environment event: " + event.type());
         };
-        Map<String, Object> environment = new LinkedHashMap<>();
         environment.put("state", state);
         Object environmentId = event.data().get("environmentId");
         if (environmentId instanceof String) {

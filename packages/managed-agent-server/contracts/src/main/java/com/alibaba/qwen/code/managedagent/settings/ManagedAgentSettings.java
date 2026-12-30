@@ -100,6 +100,8 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
+        /** Lets a Session hand a task to a new Session of another Workspace. */
+        public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
          * Explicit switch for the external foreground-Shell profile. The full
@@ -130,6 +132,8 @@ public interface ManagedAgentSettings {
         public boolean isAllowInsecureHttp();
     }
     public interface ClientFiles {
+        public static final int MAX_PAYLOAD_BYTES = 16_777_215;
+
         public boolean isEnabled();
         public int getQueueDepth();
         public Duration getRequestTtl();
