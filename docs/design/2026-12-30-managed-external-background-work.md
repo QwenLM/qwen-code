@@ -92,7 +92,7 @@ While a Session has a run on an external Worker that is not finished, its Harnes
 
 - **When.** Every second while output arrives, up to every 5 seconds when nothing does. A cancel goes from the server to the Broker and the Harness is not told, so the next regular read applies its end. A close stops the runs itself and then reads once more, after the Broker has confirmed that every process row has ended. The measurements in [Acceptance](#acceptance) confirm or correct these values.
 - **Start.** Reading starts when the record has its start receipt, and stops when no such run is left. A Session without background work causes no extra requests.
-- **After a takeover.** The next Harness starts reading after it has recovered an unsettled Turn. Today it would skip the entries in this case (gap 3).
+- **After a takeover.** The next Harness starts reading after it has recovered an unsettled Turn. Today it would skip the entries in this case (gap 3). A killed Harness keeps its Sessions until its boot lease of 60 seconds lapses, so what a run writes in this time appears about a minute late. The Broker goes on pulling and storing it.
 - **During a stop.** The Harness keeps reading while it waits. The Broker does not pull the runs of a Session whose staged bytes are at the hard limit, so nobody would fetch the last entry otherwise.
 
 ### 5. The Worker restarts in place

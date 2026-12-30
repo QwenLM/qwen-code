@@ -33,7 +33,7 @@ class ExternalBackgroundRuns {
     private final RuntimeSessionRepository sessionRepository;
     private final RuntimeTransport transport;
     private volatile boolean enabled;
-    private volatile Runnable pullNow = () -> { };
+    private volatile Runnable pullNow = () -> {};
 
     ExternalBackgroundRuns(ToolExecutionRepository executionRepository,
             RuntimeSessionRepository sessionRepository, RuntimeTransport transport) {
