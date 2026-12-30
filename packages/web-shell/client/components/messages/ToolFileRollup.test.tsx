@@ -131,16 +131,19 @@ it('reveals the selected original diff, never summing cancelling changes', async
   expect(group.textContent).not.toMatch(/[+-]\d/);
   const buttons = group.querySelectorAll('button');
   expect(buttons).toHaveLength(2);
-  const rows = Array.from(
-    host.querySelectorAll<HTMLElement>('[data-transcript-tool-call-id]'),
-  );
+  const target = host.querySelector<HTMLElement>(
+    '[data-transcript-tool-call-id="last"]',
+  )!;
   const scroll = vi.fn();
-  rows[3].scrollIntoView = scroll;
+  target.scrollIntoView = scroll;
   pause.mockClear();
   act(() => buttons[1].click());
   expect(pause).toHaveBeenCalledOnce();
   await new Promise(requestAnimationFrame);
   expect(scroll).toHaveBeenCalledWith({ block: 'center' });
+  const rows = Array.from(
+    host.querySelectorAll<HTMLElement>('[data-transcript-tool-call-id]'),
+  );
   expect(rows.map((row) => row.dataset.transcriptToolCallId)).toEqual([
     'first',
     'other',
