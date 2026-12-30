@@ -1862,7 +1862,7 @@ export function SessionDetailsTooltip({
           prActions={prActions}
           onOpenPrConsole={onOpenPrConsole}
           actionTabIndex={openOnClick || sidebarRow ? undefined : -1}
-          copyButtonTabIndex={openOnClick ? undefined : -1}
+          copyButtonTabIndex={openOnClick || sidebarRow ? undefined : -1}
           copyButtonRef={copyButtonRef}
           resetSignal={open}
           onActionTriggered={dismissForNavigation}

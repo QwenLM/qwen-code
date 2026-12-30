@@ -1,4 +1,9 @@
-import { useContext, type CSSProperties, type ReactNode } from 'react';
+import {
+  useContext,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
@@ -29,6 +34,7 @@ export function ManagedSessionNavigationRow({
 }) {
   const { t } = useI18n();
   const touch = useContext(ManagedSheetContext);
+  const [touchDetailsOpen, setTouchDetailsOpen] = useState(false);
   const statusLabel = t(
     session.lifecycleStatus && session.lifecycleStatus !== 'active'
       ? `managed.sessionState.${session.lifecycleStatus}`
@@ -64,6 +70,9 @@ export function ManagedSessionNavigationRow({
       }}
       sidebarRow
       readOnly
+      {...(touch
+        ? { open: touchDetailsOpen, onOpenChange: setTouchDetailsOpen }
+        : {})}
       label={label}
       time={formatDateTime(
         new Date(session.updatedAt || session.createdAt).toISOString(),
@@ -110,7 +119,15 @@ export function ManagedSessionNavigationRow({
           title
         )}
         {session.prs && session.prs.length > 0 && (
-          <SessionPrBadge prs={session.prs} sessionId={session.sessionId} />
+          <SessionPrBadge
+            prs={session.prs}
+            sessionId={session.sessionId}
+            {...(touch
+              ? {
+                  onActivate: () => setTouchDetailsOpen((current) => !current),
+                }
+              : {})}
+          />
         )}
         <div
           className={styles.sessionMetaSlot}

@@ -7,7 +7,9 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { PrLinkOpenerContext } from '../pr-panel/pr-link';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 
 const externalLinkState = vi.hoisted(() => ({
   calls: [] as Array<string | undefined>,
@@ -111,8 +113,19 @@ describe('Managed session navigation row', () => {
 
   it('shares the read-only PR preview with the Managed badge', async () => {
     const url = 'https://github.com/o/r/pull/23';
+    const openPrLink = vi.fn(() => true);
     props.session.prs = [{ number: 23, url, state: 'open' }];
-    await render();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <PrLinkOpenerContext.Provider value={openPrLink}>
+              <ManagedSessionNavigationRow {...props} />
+            </PrLinkOpenerContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
     await act(async () => {
       row()
         .querySelector('[data-web-shell-pr-badge]')!
@@ -130,7 +143,41 @@ describe('Managed session navigation row', () => {
     expect(
       portal.querySelector('[data-web-shell-session-pr-refresh]'),
     ).toBeNull();
+    expect(
+      portal.querySelector('[data-web-shell-session-pr-open-panel]'),
+    ).toBeNull();
+  });
+
+  it('opens the read-only PR preview from a touch tap on the badge', async () => {
+    const url = 'https://github.com/o/r/pull/23';
+    props.session.prs = [{ number: 23, url, state: 'open' }];
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionNavigationRow {...props} />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const badge = row().querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge]',
+    )!;
+    expect(badge.tagName).toBe('BUTTON');
+    await act(async () => {
+      badge.click();
+    });
     expect(props.onSelect).not.toHaveBeenCalled();
+    expect(
+      portal.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+    expect(
+      portal
+        .querySelector('[data-web-shell-session-pr-group="23"] a')
+        ?.getAttribute('href'),
+    ).toBe(url);
   });
 
   it('keeps Managed PR preview links off the local console opener', async () => {

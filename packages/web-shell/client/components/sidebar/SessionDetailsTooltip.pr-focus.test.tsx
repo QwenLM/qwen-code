@@ -104,6 +104,11 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       const rowADialog = () =>
         document.querySelector('[role="dialog"][aria-label="Row A"]');
       expect(rowADialog()).not.toBeNull();
+      expect(
+        rowADialog()?.querySelector<HTMLElement>(
+          '[data-web-shell-session-id-copy]',
+        )?.tabIndex,
+      ).toBe(0);
       act(() => {
         titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
       });
