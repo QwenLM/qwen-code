@@ -143,6 +143,19 @@ export const COMBINED_PASS_TOLERANCE_FACTOR = 2;
  */
 export const TRUNCATION_FALLBACK_ENVELOPE_SLACK = 500;
 
+// A cut is made in UTF-16 units and can land inside a surrogate pair: each
+// backs off one unit then, so no half of a character sits beside the
+// ellipsis.
+function cutLineHead(line: string, end: number): string {
+  const last = line.charCodeAt(end - 1);
+  return line.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
+function cutLineTail(line: string, start: number): string {
+  const first = line.charCodeAt(start);
+  return line.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start);
+}
+
 /**
  * Truncates large tool output and saves the full content to a temp file.
  * Used by the shell tool to prevent excessively large outputs from being
@@ -233,7 +246,7 @@ export async function truncateAndSaveToFile(
       // the difference, on top of the separator overrun above.
       if (remaining >= ellipsis.length) {
         const sliceLen = remaining - ellipsis.length;
-        beginning.push(lines[i].slice(0, sliceLen) + ellipsis);
+        beginning.push(cutLineHead(lines[i], sliceLen) + ellipsis);
       }
       headChars = headBudget;
       break;
@@ -257,10 +270,9 @@ export async function truncateAndSaveToFile(
       // cut without overshooting, so mark nothing.
       if (remaining >= ellipsis.length) {
         const sliceLen = remaining - ellipsis.length;
-        // slice(-0) === slice(0) returns the WHOLE line, so guard the zero
-        // case explicitly: sliceLen === 0 means no budget for any tail chars
-        // (the head branch's slice(0, 0) already yields '' correctly).
-        end.unshift(ellipsis + (sliceLen > 0 ? lines[i].slice(-sliceLen) : ''));
+        end.unshift(
+          ellipsis + cutLineTail(lines[i], lines[i].length - sliceLen),
+        );
       }
       tailChars = tailBudget;
       break;
