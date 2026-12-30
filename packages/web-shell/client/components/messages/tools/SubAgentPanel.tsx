@@ -101,6 +101,8 @@ function SubToolTime({
   );
 }
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 const SubToolLine = memo(function SubToolLine({
   tool,
   approval,
@@ -125,6 +127,7 @@ const SubToolLine = memo(function SubToolLine({
         hideCollapsedOutput
       />
     );
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return body;
   return (
     <SubToolTime timestamp={tool.startTime ?? tool.subToolTimestamp}>
       {body}

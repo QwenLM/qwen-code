@@ -2080,15 +2080,18 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
-      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <TrajectoryLink
-          target={{
-            callId: tool.toolCallId?.trim() || tool.callId,
-            records: tool.sourceRecordIds ?? sourceRecordIds,
-          }}
-          className={styles.trajectoryLink}
-        />
-      )}
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        !hideHeader &&
+        summaryOnly &&
+        transcriptRenderMode === 'interactive' && (
+          <TrajectoryLink
+            target={{
+              callId: tool.toolCallId?.trim() || tool.callId,
+              records: tool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
