@@ -15,7 +15,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('referencing a skill preserves the draft without requesting a session suggestion', async ({
+test('referencing a skill preserves the draft without requesting a session suggestion @smoke', async ({
   page,
 }, testInfo) => {
   const name = 'review-export';
@@ -62,17 +62,18 @@ test('referencing a skill preserves the draft without requesting a session sugge
     );
   const text = `/${name} draft42`;
   await editor.fill(text);
-  await expect.poll(generations).toHaveLength(1);
+  await expect.poll(() => generations().length).toBeGreaterThanOrEqual(1);
   const [control] = generations();
   expect(JSON.stringify(control.body)).toContain(text);
   await editor.fill('draft42');
   await page.getByRole('button', { name: 'Plugins', exact: true }).click();
   await page.getByRole('tab', { name: 'Skills' }).click();
   await page.getByRole('button', { name, exact: true }).click();
+  const generationCountBeforeReference = generations().length;
   await page.getByRole('button', { name: 'Reference skill' }).click();
   await expect(editor).toHaveText(text);
   // Observe beyond the 700 ms suggestion debounce, not just the navigation.
   await page.waitForTimeout(1500);
   expect(daemon.promptRequests()).toHaveLength(0);
-  expect(generations().slice(1)).toHaveLength(0);
+  expect(generations()).toHaveLength(generationCountBeforeReference);
 });

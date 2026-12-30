@@ -9,7 +9,11 @@ export function computePrependSkillTransaction(
   invocation: string,
 ): PrependSkillTransaction | null {
   const insert = `${invocation} `;
-  if (currentDoc === invocation || currentDoc.startsWith(insert)) {
+  if (
+    currentDoc === invocation ||
+    currentDoc.startsWith(insert) ||
+    currentDoc.split('\n', 1)[0] === invocation
+  ) {
     return null;
   }
   return {

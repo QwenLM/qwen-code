@@ -12253,14 +12253,15 @@ export function App({
       showChat();
     }
   }, [closePanel, showChat]);
-  const skillComposerBlocked =
+  const skillPrefillBlocked =
     managedMode ||
     composerShellMode ||
     sessionWriteBlocked ||
     !!sidebarSwitchingSessionId ||
     !!connection.missingSession;
   const skillComposer = {
-    workspaceCwd: skillComposerBlocked ? undefined : composerWorkspaceCwd,
+    workspaceCwd: composerWorkspaceCwd,
+    referenceBlocked: skillPrefillBlocked,
     activity: toolActivityMessages,
   };
   const queueSkillPrefill = useSkillPrefill(
@@ -12271,9 +12272,10 @@ export function App({
       client: workspace.client,
     },
     chatActive,
-    skillComposerBlocked,
+    skillPrefillBlocked,
   );
   const handleUseSkill = (name: string) => {
+    if (skillPrefillBlocked) return;
     queueSkillPrefill(name);
     returnToChat();
     expandMobileComposerIfCollapsed();

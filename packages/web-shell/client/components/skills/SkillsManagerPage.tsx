@@ -100,6 +100,7 @@ import {
 export interface SkillComposer {
   workspaceCwd?: string;
   activity: readonly Message[];
+  referenceBlocked?: boolean;
 }
 
 interface SkillsManagerPageProps {
@@ -262,7 +263,7 @@ export function SkillsManagerPage({
     () => filterSkills(displayedSkills, query, levelFilter, statusFilter),
     [displayedSkills, levelFilter, query, statusFilter],
   );
-  const canReference = (skill: DaemonWorkspaceSkillStatus) =>
+  const isSkillInScope = (skill: DaemonWorkspaceSkillStatus) =>
     !!targetWorkspaceCwd &&
     (skillComposer
       ? targetWorkspaceCwd === skillComposer.workspaceCwd
@@ -273,6 +274,8 @@ export function SkillsManagerPage({
           connection.skills.includes(skill.name)))) &&
     skill.status === 'ok' &&
     skill.userInvocable !== false;
+  const canReference = (skill: DaemonWorkspaceSkillStatus) =>
+    isSkillInScope(skill) && !skillComposer?.referenceBlocked;
   const favoriteKey = daemonShortcutKey('skill', {
     daemonBaseUrl: workspace.baseUrl,
     workspaceCwd: targetWorkspaceCwd,
@@ -283,7 +286,7 @@ export function SkillsManagerPage({
       JSON.stringify([skill.level, skill.extensionName, skill.name]),
     );
   const pinned = selectedSkill && favorites.includes(favoriteId(selectedSkill));
-  const eligible = filteredSkills.filter(canReference);
+  const eligible = filteredSkills.filter(isSkillInScope);
   const favoriteSkills = favorites.length
     ? eligible.filter((skill) => favorites.includes(favoriteId(skill)))
     : [];
@@ -565,7 +568,7 @@ export function SkillsManagerPage({
                 ) : null}
               </div>
             </div>
-            {favoriteKey && (pinned || canReference(selectedSkill)) && (
+            {favoriteKey && (pinned || isSkillInScope(selectedSkill)) && (
               <Button
                 variant="outline"
                 size="icon"
@@ -881,7 +884,9 @@ export function SkillsManagerPage({
                     variant="outline"
                     className="max-w-full"
                     aria-label={`${t('skills.run')}: /${skill.name}`}
-                    disabled={busySkill !== null || loading}
+                    disabled={
+                      !canReference(skill) || busySkill !== null || loading
+                    }
                     onClick={() => onUseSkill(skill.name)}
                   >
                     <span className="truncate">/{skill.name}</span>

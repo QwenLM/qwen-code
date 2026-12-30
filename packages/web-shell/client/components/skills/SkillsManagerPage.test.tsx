@@ -756,6 +756,67 @@ describe('SkillsManagerPage', () => {
     ).toBeNull();
   });
 
+  it('keeps favorites and recents visible while composer references are blocked', async () => {
+    const use = vi.fn();
+    connectionState.current.sessionId = 'session';
+    connectionState.current.skills = ['manual'];
+    skillsState.current.skills = [manual];
+    const composer: import('./SkillsManagerPage').SkillComposer = {
+      workspaceCwd: '/workspace/demo',
+      referenceBlocked: true,
+      activity: [
+        {
+          role: 'tool_group',
+          id: 'tools',
+          tools: [
+            {
+              callId: '1',
+              toolName: 'Skill',
+              args: { skill: 'manual' },
+              status: 'completed',
+            },
+          ],
+        },
+      ],
+    };
+    await renderPage(undefined, use, composer);
+    await openSkill('manual');
+    const star = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Favorites"]',
+    );
+    expect(star).not.toBeNull();
+    expect(star!.disabled).toBe(false);
+    await act(async () => star!.click());
+    expect(runButton()?.disabled).toBe(true);
+    await act(async () => root.render(null));
+    await renderPage(undefined, use, composer);
+    const quick = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Reference skill: /manual"]',
+    );
+    expect(quick).not.toBeNull();
+    expect(quick!.disabled).toBe(true);
+    expect(
+      container.querySelector('section[aria-label="Favorites"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Recently used"]'),
+    ).not.toBeNull();
+    quick!.click();
+    expect(use).not.toHaveBeenCalled();
+    await renderPage(undefined, use, { ...composer, referenceBlocked: false });
+    const enabled = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Reference skill: /manual"]',
+    );
+    expect(enabled!.disabled).toBe(false);
+    enabled!.click();
+    expect(use).toHaveBeenCalledWith('manual');
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('qwen:skill-shortcuts:daemon:')) {
+        localStorage.removeItem(key);
+      }
+    }
+  });
+
   it('does not run a Skill from a workspace other than the active session', async () => {
     const onUseSkill = vi.fn();
     skillsState.current.skills = [

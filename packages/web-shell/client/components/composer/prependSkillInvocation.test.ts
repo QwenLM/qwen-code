@@ -26,6 +26,12 @@ describe('computePrependSkillTransaction', () => {
     expect(computePrependSkillTransaction('/review', '/review')).toBeNull();
   });
 
+  it('is idempotent when a multiline doc starts with the invocation', () => {
+    expect(
+      computePrependSkillTransaction('/review\nfoo', '/review'),
+    ).toBeNull();
+  });
+
   it('does not treat text glued to the invocation as already prepended', () => {
     expect(
       computePrependSkillTransaction('/reviewfoo', '/review'),
