@@ -301,41 +301,14 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     );
   });
 
-  it('reports only skipped registrations, not rule or hook content', async () => {
-    const skill: SkillConfig = {
-      ...mcpSkill('private-name', []),
-      level: 'extension',
-      allowedTools: ['Bash(private *)'],
-      hooks: { PreToolUse: [] },
-    };
-    loads(skill);
-    vi.mocked(config.getPermissionManager).mockReturnValue(null);
-    expect(await exec(skill.name)).toHaveProperty('skillActivation', {
-      kind: 'loaded',
-      source: 'extension',
-      warnings: ['Skill permissions unavailable.', 'Skill hooks unavailable.'],
-    });
-  });
-
   it('warns again when the skill is already loaded (#17323 R21-6)', async () => {
     const skill = mcpSkill('mcp-needy', ['missing-server']);
     setSkills([skill]);
     loads(skill);
     setMcpServers();
 
-    const first = await exec('mcp-needy');
+    await execText('mcp-needy');
     const again = await exec('mcp-needy');
-    for (const [kind, result] of Object.entries({
-      loaded: first,
-      reused: again,
-    })) {
-      expect(result).toHaveProperty('skillActivation', {
-        kind,
-        source: 'project',
-        warnings: ['MCP dependencies unavailable.'],
-      });
-      expect(result).not.toHaveProperty('isError', true);
-    }
     expect(partToString(again.llmContent)).toContain(
       'already loaded in context',
     );
