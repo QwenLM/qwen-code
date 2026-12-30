@@ -2406,7 +2406,21 @@ ${v.url}`
   'workflowRuns.starting': '開始しています…',
   'workflowRuns.runNamed': (v) => `実行 ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    '保存されたワークフローを開始できませんでした。更新して再試行してください。',
+    '開始を確認できません。保存済み一覧を更新し、ワークスペースの信頼設定と実行記録を確認してください。',
+  'workflowRuns.startInvalid':
+    '検証に失敗しました。ワークフローの定義と入力を確認してください。',
+  'workflowRuns.startBusy':
+    'セッションまたはサービスがビジーです。処理が終わってから更新してください。',
+  'workflowRuns.startAccess':
+    'アクセスが拒否されました。ログイン状態とワークスペースの権限を確認してください。',
+  'workflowRuns.startSession':
+    'セッションを利用できません。再接続するか、このプロジェクトでセッションを開いてください。',
+  'workflowRuns.startTimeout':
+    '開始要求がタイムアウトしました。すでに開始された可能性があります。再度開始する前に更新し、「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnknown':
+    '開始を確認できません。接続を確認し、再度開始する前に更新して「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnsupported':
+    'このセッションはワークフローの引数に対応していません。再接続してから再試行してください。',
   'scheduledTasks.reference.extension': '拡張機能',
   'scheduledTasks.reference.skill': 'スキル',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -5399,7 +5413,8 @@ ${v.url}`
   'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
-  'workflow.graph.notRecorded': 'この実行の実行グラフは保存されていません。',
+  'workflow.graph.notRecorded':
+    'エージェントのディスパッチの詳細はありません。',
   'workflow.inline.loading': 'ワークフローのライブ実行を読み込み中…',
   'workflow.inline.unavailable':
     'このワークフロー実行は現在のセッションでは利用できなくなりました。',
