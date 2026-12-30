@@ -1332,6 +1332,8 @@ ${v.url}`
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -3843,11 +3845,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -4586,6 +4588,10 @@ ${v.url}`
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
   'toolName.exit_plan_mode': '計画の実行を確認',
+  'plan.result.started': (v) =>
+    `[サブセッション ${v?.id}](${v?.href}) で実行を開始しました。このセッションはプランモードのままです。`,
+  'plan.result.unconfirmed': (v) =>
+    `サブセッションの開始を確認できませんでした（${v?.reason}）。このセッションはプランモードのままです。再度承認を求める前に、実行中のサブセッションがないか確認してください。`,
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
   'approval.option.executeHereShort': 'このセッションで実行',

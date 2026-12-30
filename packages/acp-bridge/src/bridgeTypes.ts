@@ -119,6 +119,13 @@ import type {
   WorkspaceMcpReloadParams,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
+import type {
   BridgeSessionFeedbackRequest,
   BridgeSessionFeedbackResult,
   BridgeSessionRecapResult,
@@ -211,6 +218,18 @@ export {
   type RuntimeMcpServerAddResult,
   type RuntimeMcpServerRemoveResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+
+export type {
+  BridgeAutoMemoryTopic,
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetMatch,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberContextMode,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+  BridgeWorkspaceMemoryRememberTargetScope,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 
 export type {
   BridgeGenerationModelSource,
@@ -1056,50 +1075,6 @@ export interface ChangeSessionCwdResult {
   warnings: string[];
 }
 
-export type BridgeWorkspaceMemoryRememberContextMode = 'workspace' | 'clean';
-export type BridgeWorkspaceMemoryRememberTargetScope = 'project' | 'user';
-export type BridgeAutoMemoryTopic =
-  | 'user'
-  | 'feedback'
-  | 'project'
-  | 'reference';
-
-export interface BridgeWorkspaceMemoryRememberRequest {
-  content: string;
-  contextMode: BridgeWorkspaceMemoryRememberContextMode;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryRememberResult {
-  summary?: string;
-  filesTouched: string[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryForgetRequest {
-  query: string;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryForgetMatch {
-  topic: BridgeAutoMemoryTopic;
-  summary: string;
-  filePath: string;
-}
-
-export interface BridgeWorkspaceMemoryForgetResult {
-  summary?: string;
-  removedEntries: BridgeWorkspaceMemoryForgetMatch[];
-  touchedTopics: BridgeAutoMemoryTopic[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryDreamResult {
-  summary?: string;
-  touchedTopics: BridgeAutoMemoryTopic[];
-  dedupedEntries: number;
-}
-
 /**
  * Wire-format mirror of `DaemonPendingInteraction*` in
  * `packages/sdk-typescript/src/daemon/types.ts`; keep fields synchronized.
@@ -1267,6 +1242,8 @@ export interface BridgeSessionSummary {
    * synchronously at admission, before promptActive — covers the
    * attachment-resolution window hasActivePrompt alone misses. */
   pendingPromptCount?: number;
+  /** True while a daemon-owned side request, including a running shell command, is active. */
+  hasActiveSideRequest?: boolean;
   /** Per-session active-work observation. `idle` is emitted only from a
    * fresh snapshot that covers every negotiated hold category. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
@@ -1502,6 +1479,9 @@ export interface SessionPrActivityInfo {
 }
 
 export interface SessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -1549,7 +1529,10 @@ export interface SessionMetadataUpdate {
    */
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<
+    SessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
@@ -2344,9 +2327,24 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Disarm the worktree-reset admission barrier. Idempotent; the reset route
    * calls it on every transfer outcome up to the marker flip. Past the flip
    * only a completed severance clears it, so a post-commit failure leaves the
-   * barrier armed for the retry that finishes the transfer.
+   * barrier armed for the retry that finishes the transfer. Only releases the
+   * legacy sticky arm; owned barriers are released through their token.
    */
   clearSessionResetPending?(sessionId: string): void;
+
+  /**
+   * Arm an owned reset-pending barrier and return its idempotent release.
+   * Unlike the sticky legacy arm, releasing one owner never clears another
+   * route's barrier or a reset barrier intentionally left armed after a
+   * committed transfer. Optional so lightweight fakes may omit it.
+   */
+  acquireSessionResetPending?(sessionId: string): () => void;
+
+  /**
+   * Whether any reset-pending barrier (legacy or owned) is currently armed
+   * for the session id. Optional so lightweight fakes may omit it.
+   */
+  isSessionResetPending?(sessionId: string): boolean;
 
   /**
    * Detach every client registered on a live session. The last detach runs

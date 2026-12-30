@@ -6,7 +6,9 @@
 
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { findGitRoot } from './gitUtils.js';
+import { findGitRoot, NO_EXEC_CONFIG } from './gitUtils.js';
+import { runGit } from './git-branches.js';
+import { isLazyWorktree } from './lazy-worktree-paths.js';
 import { openNoFollowWithParentIdentity } from './no-follow-open.js';
 
 export const GITHUB_PR_TEMPLATE_MAX_BYTES = 16 * 1024;
@@ -44,6 +46,76 @@ function isWithinRoot(root: string, target: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+async function readCommittedGitHubPullRequestTemplate(
+  realRoot: string,
+  candidate: string,
+): Promise<string | null> {
+  try {
+    const inIndex = await runGit(realRoot, [
+      ...NO_EXEC_CONFIG,
+      'ls-files',
+      '--error-unmatch',
+      '--',
+      candidate,
+    ])
+      .then(() => true)
+      .catch(() => false);
+    if (!inIndex) return null;
+    const worktreeDeleted = await runGit(realRoot, [
+      ...NO_EXEC_CONFIG,
+      'ls-files',
+      '--deleted',
+      '--error-unmatch',
+      '--',
+      candidate,
+    ])
+      .then(() => true)
+      .catch(() => false);
+    if (worktreeDeleted) return null;
+    const listing = await runGit(realRoot, [
+      ...NO_EXEC_CONFIG,
+      'ls-tree',
+      '-z',
+      'HEAD',
+      '--',
+      candidate,
+    ]);
+    const entry = listing.split('\0')[0];
+    if (!entry) return null;
+    const [mode, type] = entry.split('\t')[0]!.split(' ');
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+      return null;
+    }
+    let blob: string;
+    try {
+      blob = await runGit(
+        realRoot,
+        [...NO_EXEC_CONFIG, 'show', `HEAD:${candidate}`],
+        undefined,
+        GITHUB_PR_TEMPLATE_MAX_BYTES,
+      );
+    } catch (error) {
+      const partial = (error as { stdout?: unknown }).stdout;
+      if (
+        (error as { code?: unknown }).code !==
+          'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+        typeof partial !== 'string'
+      ) {
+        return null;
+      }
+      blob = partial;
+    }
+    const raw = Buffer.from(blob, 'utf8');
+    const slice = trimIncompleteUtf8Tail(
+      raw.subarray(0, GITHUB_PR_TEMPLATE_MAX_BYTES),
+    );
+    const text = slice.toString('utf8');
+    return text.trim().length > 0 ? text.trimEnd() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readGitHubPullRequestTemplate(
   cwd: string,
 ): Promise<string | null> {
@@ -55,11 +127,13 @@ export async function readGitHubPullRequestTemplate(
   } catch {
     return null;
   }
+  const lazy = await isLazyWorktree(realRoot);
 
   for (const candidate of GITHUB_PR_TEMPLATE_CANDIDATES) {
     const parts = candidate.split('/');
     let dir = realRoot;
     let dirOk = true;
+    let dirMissing = false;
     for (let i = 0; i < parts.length - 1; i++) {
       dir = path.join(dir, parts[i]!);
       try {
@@ -72,12 +146,24 @@ export async function readGitHubPullRequestTemplate(
           dirOk = false;
           break;
         }
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          dirMissing = true;
+        }
         dirOk = false;
         break;
       }
     }
-    if (!dirOk) continue;
+    if (!dirOk) {
+      if (dirMissing && lazy) {
+        const committed = await readCommittedGitHubPullRequestTemplate(
+          realRoot,
+          candidate,
+        );
+        if (committed !== null) return committed;
+      }
+      continue;
+    }
 
     const target = path.join(dir, parts[parts.length - 1]!);
     if (!isWithinRoot(realRoot, target)) continue;
@@ -87,7 +173,14 @@ export async function readGitHubPullRequestTemplate(
       fh = await openNoFollowWithParentIdentity(target, {
         nonBlocking: true,
       });
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' && lazy) {
+        const committed = await readCommittedGitHubPullRequestTemplate(
+          realRoot,
+          candidate,
+        );
+        if (committed !== null) return committed;
+      }
       continue;
     }
 

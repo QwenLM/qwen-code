@@ -487,13 +487,10 @@ export function canStopComposerTask(
   return false;
 }
 
-export function isBackgroundChipTask(task: ComposerChipTask): boolean {
-  if (task.kind === 'shell' || task.kind === 'monitor') return true;
-  if (task.kind === 'agent' || task.kind === 'workflow') {
-    return task.isBackgrounded === true;
-  }
-  return false;
-}
+export {
+  isActiveBackgroundTask,
+  isBackgroundChipTask,
+} from '../../utils/composerTasks';
 
 export function requiresStopConfirmation(task: ComposerChipTask): boolean {
   return (
