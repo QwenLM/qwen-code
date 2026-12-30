@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it } from 'vitest';
 import { QUEUE_COMPACTION_FLOOR, Stream } from '../../src/utils/Stream.js';
 
