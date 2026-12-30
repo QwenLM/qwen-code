@@ -149,6 +149,41 @@ describe('background shells of a one-shot run', () => {
     expect(fixture.backgroundShellRegistry.hasNotificationCallback).toBe(false);
   });
 
+  it('force-stops the remaining shell when a notification hits the turn limit in text output', async () => {
+    const {
+      mockConfig,
+      mockSettings,
+      backgroundShellRegistry: shells,
+    } = fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.TEXT);
+    vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(1);
+    onAnswer = () => {
+      startShell('bg_finished');
+      startShell('bg_running');
+    };
+    let stopReasonAtExit: unknown;
+    vi.mocked(process.exit).mockImplementationOnce((code) => {
+      stopReasonAtExit =
+        shells.get('bg_running')?.abortController.signal.reason;
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const ended = runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Prompt',
+      'prompt-id',
+    ).catch((error: unknown) => error);
+    await until(() => stdout() === 'The answer.\n');
+
+    shells.complete('bg_finished', 0, Date.now());
+    await pass(500);
+
+    await expect(ended).resolves.toMatchObject({
+      message: 'process.exit(53) called',
+    });
+    expect(stopReasonAtExit).toBe(FORCE_STOP_SHELL);
+  });
+
   it('stops each command 10 minutes after only waiting is left', async () => {
     onAnswer = () => {
       startShell('bg_1');
@@ -398,6 +433,55 @@ describe('background shells of a one-shot run', () => {
       ['task_notification', 'cancelled'],
       ['result', 'A remark.'],
     ]);
+  });
+
+  it('handles a closed stdout while SessionStart telemetry shuts down', async () => {
+    const { mockConfig, mockSettings, mockLlmClient, mockShutdownTelemetry } =
+      fixture;
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
+    let startShutdown!: () => void;
+    let finishShutdown!: () => void;
+    const shutdownStarted = new Promise<void>((resolve) => {
+      startShutdown = resolve;
+    });
+    const shutdown = new Promise<void>((resolve) => {
+      finishShutdown = resolve;
+    });
+    mockShutdownTelemetry.mockImplementationOnce(() => {
+      startShutdown();
+      return shutdown;
+    });
+    const stdoutListeners = process.stdout.listeners('error');
+    const destroy = vi
+      .spyOn(process.stdout, 'destroy')
+      .mockReturnValue(process.stdout);
+    const ended = runWithSessionStartMessage(
+      runNonInteractive,
+      mockConfig,
+      mockSettings,
+      'Hook message',
+      'Prompt',
+      'startup#0',
+    );
+    try {
+      await shutdownStarted;
+      expect(process.stdout.listeners('error')).toHaveLength(
+        stdoutListeners.length + 1,
+      );
+      process.stdout.emit(
+        'error',
+        Object.assign(new Error('broken pipe'), { code: 'EPIPE' }),
+      );
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      finishShutdown();
+      await ended;
+    }
+    await expect(ended).resolves.toBe(0);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(process.stdout.listeners('error')).toEqual(stdoutListeners);
   });
 
   it('keeps the events of hook commands after they leave the registry', async () => {

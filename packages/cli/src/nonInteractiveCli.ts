@@ -1086,8 +1086,10 @@ export async function runNonInteractive(
       terminalReason: string,
       subtype?: string,
     ): Promise<void> => {
+      if (!isOneShot || resultEmitted) return;
       // In text output the exit handler writes the message.
-      if (!isOneShot || resultEmitted || outputFormat === OutputFormat.TEXT) {
+      if (outputFormat === OutputFormat.TEXT) {
+        closeShellOutput(false);
         return;
       }
       resultEmitted = 'terminal';
@@ -3912,12 +3914,16 @@ export async function runNonInteractive(
 
       unsubscribeRecordingFailure?.();
 
-      process.stdout.removeListener('error', stdoutErrorHandler);
       // Cleanup signal handlers
       process.removeListener('SIGINT', shutdownHandler);
       process.removeListener('SIGTERM', shutdownHandler);
-      if (isTelemetrySdkInitialized()) {
-        await shutdownTelemetry();
+      // A pending result write can still report EPIPE during telemetry shutdown.
+      try {
+        if (isTelemetrySdkInitialized()) {
+          await shutdownTelemetry();
+        }
+      } finally {
+        process.stdout.removeListener('error', stdoutErrorHandler);
       }
     }
     // Unreachable in practice: the catch block awaits handleError() which
