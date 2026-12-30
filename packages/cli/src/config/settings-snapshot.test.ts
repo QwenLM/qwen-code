@@ -278,4 +278,46 @@ describe('readSettingsSnapshot', () => {
     expect(() => read()).toThrow();
     expect(describeTree()).toEqual(treeBefore);
   });
+
+  it.each([
+    ['a future version without a migration', { $version: 9 }],
+    ['a version below one', { $version: 0 }],
+    ['a fractional version', { $version: 0.5 }],
+    ['a non-numeric version', { $version: '5' }],
+  ])(
+    'normalizes %s in memory without writing when tolerateUnsupportedVersion is set',
+    (_name, content) => {
+      fs.writeFileSync(
+        workspaceFile,
+        JSON.stringify({ ...content, ui: { hideTips: true } }),
+      );
+      const treeBefore = describeTree();
+
+      const settings = readSettingsSnapshot(workspace, {
+        environment,
+        workspaceTrusted: true,
+        tolerateUnsupportedVersion: true,
+      });
+
+      expect(settings.merged.ui?.hideTips).toBe(true);
+      expect(
+        (settings.workspace.settings as Record<string, unknown>)['$version'],
+      ).toBe(4);
+      expect(describeTree()).toEqual(treeBefore);
+    },
+  );
+
+  it('still throws for malformed JSON when tolerateUnsupportedVersion is set', () => {
+    fs.writeFileSync(workspaceFile, '{ "ui": ');
+    const treeBefore = describeTree();
+
+    expect(() =>
+      readSettingsSnapshot(workspace, {
+        environment,
+        workspaceTrusted: true,
+        tolerateUnsupportedVersion: true,
+      }),
+    ).toThrow();
+    expect(describeTree()).toEqual(treeBefore);
+  });
 });

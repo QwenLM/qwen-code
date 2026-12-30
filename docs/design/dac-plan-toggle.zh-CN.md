@@ -44,7 +44,7 @@ Plan 很少被选用，所以它的入口是 Composer 添加菜单（`+`）末�
 
 元数据读取若缺少 modes、失败，或在事件流重启期间被跳过，则同时保留现有模式和执行策略。权威的非 Plan 模式会清除该策略。计划批准只接收 daemon 上报的执行策略；Composer 的显示回退绝不能把批准标注成按 daemon 未上报的权限执行。
 
-对显式的 DAC `planMode` 控制，`persist: true` 只把执行策略保存为该 workspace 后续会话的默认值。发起请求的会话发布其真实的 Plan 状态和所选策略。现有的同级会话既收不到模式事件，也不更新缓存。不带 `planMode` 的请求保留原先的 workspace 默认值广播行为。
+对显式的 DAC `planMode` 控制，`persist: true` 只把执行策略保存为该 workspace 后续会话的默认值。发起请求的会话发布其真实的 Plan 状态和所选策略。现有的同级会话既收不到模式事件，也不更新缓存。不带 `planMode` 的持久化行为相同：发起会话发布自己的 `approval_mode_changed`，workspace 收到 `settings_changed {key:'tools.approvalMode', value:<请求的模式>}`，同级会话既收不到模式事件，也不更新缓存。
 
 回归检查覆盖：prompt 重启后的元数据复用、缺少 mode 的 context 响应之后发生真实的 Plan 退出、主窗口和分屏中带/不带上报执行策略的批准、Plan/非 Plan 同级会话下的 DAC 持久化，以及现有的旧持久化测试。
 

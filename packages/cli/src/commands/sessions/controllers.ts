@@ -16,15 +16,15 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import type { PeerControllerRecord } from '@qwen-code/qwen-code-core';
 import {
   addPeerController,
   getPeerControllerRegistryPath,
   listPeerControllers,
   MAX_CONTROLLER_LABEL_CHARS,
   PeerControllerError,
-  type PeerControllerRecord,
   removePeerController,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
 import stringWidth from 'string-width';
 import {
   sanitizeTerminalText,

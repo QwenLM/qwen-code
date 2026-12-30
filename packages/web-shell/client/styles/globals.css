@@ -4,7 +4,7 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(:where([data-web-shell-root], [data-web-shell-portal-root]).dark *));
 
 @theme inline {
   --color-background: var(--background);
@@ -35,6 +35,24 @@
   [data-web-shell-root]:where([data-web-shell-shadcn]),
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
 ) {
+  --web-shell-font-scale: 1;
+  --web-shell-text-3xs: calc(10px * var(--web-shell-font-scale, 1));
+  --web-shell-text-2xs: calc(11px * var(--web-shell-font-scale, 1));
+  --web-shell-text-xs: calc(12px * var(--web-shell-font-scale, 1));
+  --web-shell-text-sm: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-text-base: calc(14px * var(--web-shell-font-scale, 1));
+  --web-shell-text-md: calc(15px * var(--web-shell-font-scale, 1));
+  --web-shell-text-lg: calc(16px * var(--web-shell-font-scale, 1));
+  --web-shell-text-code: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-leading-body: 1.6;
+  --web-shell-leading-scale: 1;
+  --text-xs: var(--web-shell-text-xs, 12px);
+  --text-sm: var(--web-shell-text-base, 14px);
+  --text-base: var(--web-shell-text-lg, 16px);
+  --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+  --text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+  --text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+  --text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -53,6 +71,11 @@
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
+  --timeline-bookmark: #d97706;
+  --timeline-bookmark-soft: color-mix(in srgb, #d97706 78%, transparent);
+  --timeline-bookmark-pill-bg: color-mix(in srgb, #d97706 12%, transparent);
+  --timeline-bookmark-text: #92400e;
+  --timeline-bookmark-pressed-text: #0a0a0b;
   --radius: 0.625rem;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -82,6 +105,11 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
+  --timeline-bookmark: #f59e0b;
+  --timeline-bookmark-soft: color-mix(in srgb, #f59e0b 84%, transparent);
+  --timeline-bookmark-pill-bg: color-mix(in srgb, #f59e0b 16%, transparent);
+  --timeline-bookmark-text: #fbbf24;
+  --timeline-bookmark-pressed-text: #0a0a0b;
 }
 
 :is(
@@ -133,6 +161,14 @@
   background: var(--scrollbar-thumb-hover);
 }
 
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-ui-font]
+  :is(button, select, [role='menu'], [role='option'], [role='menuitem']) {
+  font-family: var(--font-ui);
+}
+
 /*
  * Defensive selection-highlight rule for message content. #8214.
  *
@@ -153,4 +189,80 @@
  */
 [data-user-selectable] ::selection {
   background: hsl(210 100% 50% / 30%);
+}
+
+/*
+ * iOS Safari zooms when a text field below 16px receives focus. Apply the
+ * floor in the shared stylesheet: dialogs can portal outside the app root,
+ * including into a ShadowRoot, and embedded shells do not load standalone.css.
+ * Keep this unlayered and more specific than the responsive input utilities
+ * and the CodeMirror editor's generated font rules.
+ */
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    :is(
+        [data-web-shell-root]:where([data-web-shell-shadcn]),
+        [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+      )
+      :is(
+        input:is(
+          :not([type]),
+          [type='text'],
+          [type='search'],
+          [type='password'],
+          [type='email'],
+          [type='url'],
+          [type='tel'],
+          [type='number']
+        ),
+        textarea,
+        [contenteditable='true'],
+        [data-composer] .cm-content,
+        [data-composer] .cm-line
+      ) {
+      font-size: max(16px, var(--web-shell-text-base, 14px));
+    }
+  }
+}
+
+/*
+ * Honor prefers-reduced-motion inside the Web Shell root and portal root so
+ * drawers, overlays (dialogs/popovers/tooltips/menus), panel transitions,
+ * spinners, and CSS smooth-scrolling disable motion without affecting host
+ * pages. Keeping animation: none lets Radix Presence unmount immediately
+ * instead of waiting on animationend.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    :is([data-vaul-drawer], [data-vaul-overlay]) {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  :is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  ),
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    *,
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    ::before,
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

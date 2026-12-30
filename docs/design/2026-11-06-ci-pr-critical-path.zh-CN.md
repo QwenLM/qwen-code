@@ -40,9 +40,12 @@ flowchart LR
     C --> L[Lint & Static]
     B --> U[单测分片 1..2]
     B --> I[no-AK 集成分片 1..2]
-    B --> W[web-shell smoke 分片 1..2]
     U --> T{{Test ubuntu}}
     I --> R{{Integration Tests no-AK, No Sandbox}}
+    B -.->|不在 PR 关键路径上| W[web-shell smoke 分片 1..4]
+    L --> W
+    T --> W
+    R --> W
     W --> WR{{web-shell E2E Smoke}}
 ```
 
@@ -63,8 +66,14 @@ flowchart LR
 ### 所有 lane 共用一棵树
 
 - **集成测试**：`integration_no_ak` 依赖 `test_build`，用 `QWEN_SKIP_PREPARE=1` 安装依赖，然后像单测分片一样下载并解包 `unit-test-tree`。测试分 2 片跑（`--shard=N/2`），`typecheck:integration` 只在 shard 1 执行。新增的 `integration_no_ak_result` job 沿用 required 名称 `Integration Tests (no-AK, No Sandbox)`，只有构建和每个分片都通过时才通过。
-- **web-shell**：`web_shell_e2e_smoke` 去掉了 hash / restore / build / pack / save 这几步，改为依赖 `test_build` 并解包同一棵树。
+- **web-shell**：`web_shell_e2e_smoke` 去掉了 hash / restore / build / pack / save 这几步，改为依赖 `test_build` 并解包同一棵树。在 pull request 上它还依赖 `lint_and_static`、`test_ubuntu` 和 `integration_no_ak_result`，三者在全部通过后才启动，浏览器 smoke 因此不会先于 required 检查占用 runner 容量。手动触发保留自己不加门的 `if`，但 `needs` 仍会让它排在 Lint 和 Test 之后。
 - **test_build**：构建时设 `DEV=true`，它唯一的作用是写出 `dist/esbuild.json`。构建后直接在产物上运行 `Check serve fast-path bundle closure` 和 `Check core subpath exports resolve`，两项加起来不到 2 秒；settings schema 是否最新的检查也一起移过来，因为它的生成脚本要 import core 的 `dist`。这三项都从 `Lint & Static` 移出（`Lint & Static` 之所以有 `dist`，只是因为 bundle 检查顺带构建了一次），通过 `Test (ubuntu-latest, Node 22.x)` 保持 required。
+
+### 浏览器冒烟测试和测试归档体积
+
+Playwright 按文件将冒烟测试分配给四台 runner。分片名称和两条启动命令都使用矩阵大小。每台 runner 保留两个 worker 以控制资源争用，只有第 1 片运行 transcript 检查。用[上次运行](https://github.com/QwenLM/qwen-code/actions/runs/49299892368)的耗时回放新清单，964 条用例各分配一次。按每片两个 worker 估算，最慢分片的浏览器执行时间从 62.0 分钟降至 34.9 分钟，不含排队、环境准备和主机负载变化。
+
+仅测试归档使用 XZ（压缩等级 3、两个线程），省去 TypeScript 增量编译状态以及 CLI 和 core 测试的编译副本。Vitest 读取测试源码，构建缓存保持完整。对同一棵构建树重新打包后，体积从 137.7 MB 降至 85.7 MB。按每片下载一次计算，下载次数从 6 次增至 8 次，总传输量从 826 MB 降至 686 MB。Linux runner 需要安装 XZ。
 
 ### 较小的改动
 
@@ -88,6 +97,7 @@ flowchart LR
 ## 风险
 
 - **集成测试和浏览器 smoke 现在要等 `test_build`。** 缓存能恢复 base 构建之后，`test_build` 预计 3–4 分钟，少于这两条 lane 以前各自构建花的约 10 分钟。
+- **pull request 上的浏览器 smoke 排在 required 检查之后**，因此它的结论会更晚返回，继耗时最长的 required lane 之后。
 - **合入后的头几次 run 是冷缓存。** key 格式变了，要等 `main` push 保存了 `v2` 条目之后才会命中。
 - **跨架构使用产物。** 本改动之前就已经在发生（ARM64 上构建的树被 x64 分片使用）；现在由 `host-assets` 明确处理这个唯一的 native 差异。
 
@@ -104,4 +114,5 @@ flowchart LR
 - 每个非草稿 pull request 上，4 个 required check 名称都会上报结果。
 - no-AK 集成测试和 web-shell smoke 不再执行构建。
 - `Lint & Static` 不再构建或打包。
-- `main` 保存了 `v2` 缓存条目之后，取 20 次 run，required 路径中位数低于 15 分钟。此目标已被后续出于车道可靠性的分片缩减（单测 8→2、smoke 4→2、集成 3→2）取代：两分片的 smoke lane 是最长杆，实测约 26 分钟，关键路径目标让位于可靠性。
+- `main` 保存了 `v2` 缓存条目之后，取 20 次 run，required 路径中位数低于 15 分钟。此目标已被后续出于车道可靠性的分片缩减（单测 8→2、smoke 4→2、集成 3→2）取代。当时两分片的 smoke lane 实测约 26 分钟。
+- 恢复四个冒烟测试分片后，确认测试清单一致且无重复，三条车道均能解包，运行时文件和权限不变。对比两分片基线的排队时间、runner 总分钟数、下载重试、超时和最慢分片耗时。

@@ -57,6 +57,7 @@ const expectReadThenNotebookEdit = (rig: TestRig, result: string) => {
   const logs = rig.readToolLogs();
   const foundTools = logs.map((t) => t.toolRequest.name);
   const readIndex = foundTools.findIndex((name) => name === 'read_file');
+  const searchIndex = foundTools.findIndex((name) => name === 'tool_search');
   const notebookEditIndex = foundTools.findIndex(
     (name) => name === 'notebook_edit',
   );
@@ -73,6 +74,11 @@ const expectReadThenNotebookEdit = (rig: TestRig, result: string) => {
     notebookEditIndex,
     createToolCallErrorMessage('notebook_edit', foundTools, result),
   ).toBeGreaterThan(readIndex);
+  expect(
+    searchIndex,
+    createToolCallErrorMessage('tool_search', foundTools, result),
+  ).toBeGreaterThanOrEqual(0);
+  expect(notebookEditIndex).toBeGreaterThan(searchIndex);
 };
 
 const expectNoSuccessfulRawNotebookWrites = (
@@ -134,7 +140,7 @@ describe('notebook_edit integration', () => {
     );
 
     const prompt = `Read the notebook at ${promptPath(notebookPath)} with read_file first.
-Then use notebook_edit, not edit or write_file, to replace the code cell whose id is load-data.
+Find notebook_edit with tool_search using select:notebook_edit, then invoke it through tool_call to replace the code cell whose id is load-data.
 Set the new source exactly to:
 
 result = 41 + 1
@@ -161,6 +167,8 @@ Do not change any other cell.`;
     expect(sourceText(notebook.cells[0]!.source)).toBe('# Analysis\n');
   });
 
+  // HTTP 429 retries on the shared model endpoint can push this multi-turn
+  // case past the suite's 5-minute default (#22247).
   it('inserts a markdown cell and deletes a target cell using notebook_edit', async () => {
     rig = new TestRig();
     await rig.setup('notebook edit insert and delete cells');
@@ -199,7 +207,7 @@ Do not change any other cell.`;
     const insertedMarkdown =
       '## Inserted Note\nThis cell was inserted by NotebookEdit.';
     const prompt = `Read the notebook at ${promptPath(notebookPath)} with read_file first.
-Then use notebook_edit, not edit or write_file, for both changes:
+Find notebook_edit with tool_search using select:notebook_edit, then invoke it through tool_call for both changes:
 1. Insert a markdown cell after the cell whose id is intro. Its source must be exactly:
 
 ${insertedMarkdown}
@@ -235,5 +243,5 @@ Do not change the calculate code cell.`;
     expect(sourceText(insertedCell!.source).trimEnd()).toBe(insertedMarkdown);
     expect(notebook.cells.at(-1)?.id).toBe('calculate');
     expect(sourceText(notebook.cells.at(-1)!.source)).toBe('value = 10\n');
-  });
+  }, 600_000);
 });

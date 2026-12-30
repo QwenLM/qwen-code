@@ -79,6 +79,8 @@ class SurfaceRegistryGateTest {
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_READ.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_SAVE.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_UPLOAD.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_UPLOAD_QUERY.ruleClass())
@@ -196,7 +198,13 @@ class SurfaceRegistryGateTest {
             return new TerminalTicketController(
                     mock(com.alibaba.qwen.code.managedagent.workspace.runtime
                             .WorkspaceTerminalRelayService.class),
-                    new TerminalTicketStore(java.time.Clock.systemUTC()));
+                    mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        UserShellController surfaceGateUserShell() {
+            return new UserShellController(
+                    mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService.class));
         }
     }
 }

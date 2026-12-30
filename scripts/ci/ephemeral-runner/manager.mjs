@@ -1,21 +1,85 @@
-import { randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
   readFile,
   readdir,
   rename,
   rm,
+  rmdir,
   statfs,
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+
+const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
+const MAX_SLOTS = 64;
 
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+function quotaRefused(error) {
+  // Image pulls can fail during create. A repository path containing
+  // "storage-opt" is not a diagnostic about the daemon's quota support.
+  const message = (error.stderr || error.message || '')
+    .trim()
+    .replace(/^(?:docker:\s*)?(?:Error response from daemon:\s*)?/i, '');
+  return (
+    /\bunsupported size\b/i.test(message) ||
+    /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
+    /\b(?:unsupported|invalid)\s+(?:storage[- ]?opt(?:ion)?s?|pquota|prjquota)\b/i.test(
+      message,
+    ) ||
+    /\b(?:pquota|prjquota)\s+(?:mount option|is not|not supported|required)\b/i.test(
+      message,
+    ) ||
+    /\bproject quotas?\s+(?:are|is)\s+not\s+(?:enabled|supported|available)\b/i.test(
+      message,
+    ) ||
+    /\bfailed to set project quota\b/i.test(message)
+  );
+}
+
+// GitHub's primary window resets hourly; ignore implausible future deadlines.
+const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
+const MAX_RUNNER_PAGES = 1000;
+const REPO_PATTERN = /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/;
+
+function githubResponse(output) {
+  const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
+    output,
+  );
+  if (!head) return { body: output };
+  const headers = new Map(
+    head[2].split(/\r?\n/).map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+    }),
+  );
+  const number = (key) => {
+    const value = headers.get(key);
+    if (/^\d{1,12}$/.test(value)) return Number(value);
+  };
+  let retry = number('retry-after');
+  if (retry === undefined) {
+    const date = Date.parse(headers.get('retry-after') ?? '');
+    if (Number.isFinite(date))
+      retry = Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  }
+  return {
+    status: Number(head[1]),
+    remaining: number('x-ratelimit-remaining'),
+    reset: number('x-ratelimit-reset'),
+    retry,
+    next: /rel="next"/.test(headers.get('link')),
+    body: output.slice(head[0].length),
+  };
+}
 
 export function command(
   program,
@@ -55,12 +119,26 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const status = Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
+        const raw =
+          program === 'gh' ? Buffer.concat(output).toString() : undefined;
+        const response = raw === undefined ? undefined : githubResponse(raw);
+        const status =
+          response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
           `${program} failed (exit ${code}${status ? `, HTTP ${status}` : ''})`,
         );
         error.status = status;
         error.exitCode = code;
+        if (response?.status !== undefined) {
+          error.remaining = response.remaining;
+          error.reset = response.reset;
+          error.retry = response.retry;
+        }
+        if (program === 'gh')
+          error.limitMessage =
+            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+              `${response?.body ?? raw}\n${stderr}`,
+            );
         error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
@@ -70,20 +148,56 @@ export function command(
   });
 }
 
+function parseSshDockerHost(value) {
+  if (typeof value !== 'string' || !value || /\s/.test(value)) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'ssh:' ||
+    url.password ||
+    url.pathname ||
+    url.search ||
+    url.hash ||
+    !url.hostname
+  )
+    return null;
+  const hostname = url.hostname;
+  const isIpv6 = hostname.startsWith('[') && hostname.endsWith(']');
+  if (!isIpv6 && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(hostname)) return null;
+  const username = url.username;
+  if (username && !/^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/.test(username)) return null;
+  if (url.port) {
+    const portNumber = Number(url.port);
+    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535)
+      return null;
+  }
+  const bareHost = isIpv6 ? hostname.slice(1, -1) : hostname;
+  return {
+    uri: value,
+    target: username ? `${username}@${bareHost}` : bareHost,
+    port: url.port || undefined,
+  };
+}
+
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    !REPO_PATTERN.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
     ) ||
     !Number.isInteger(c.slots) ||
     c.slots < 1 ||
-    c.slots > 64 ||
+    c.slots > MAX_SLOTS ||
     !Number.isInteger(c.runnerGroupId) ||
     c.runnerGroupId < 1 ||
     !Array.isArray(c.labels) ||
     !c.labels.length ||
+    c.labels.length > 100 ||
     !c.labels.every(
       (label) =>
         typeof label === 'string' && /^[a-zA-Z0-9_-]{1,63}$/.test(label),
@@ -92,10 +206,12 @@ function validate(c) {
     !isAbsolute(c.stateDir) ||
     typeof c.logDir !== 'string' ||
     !isAbsolute(c.logDir) ||
+    (c.dockerSocket !== undefined && c.dockerHost !== undefined) ||
     (c.dockerSocket !== undefined &&
       (typeof c.dockerSocket !== 'string' ||
         !isAbsolute(c.dockerSocket) ||
         c.dockerSocket.includes('\n'))) ||
+    (c.dockerHost !== undefined && !parseSshDockerHost(c.dockerHost)) ||
     !Number.isFinite(c.cpus) ||
     !(c.cpus > 0) ||
     !/^[1-9]\d*[mMgG]$/.test(c.memory || '') ||
@@ -113,6 +229,20 @@ function validate(c) {
       (!Number.isFinite(c.stallAlertSeconds) || c.stallAlertSeconds < 1))
   )
     throw new Error('Invalid manager configuration');
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  if (
+    (c.minFreeInodes !== undefined &&
+      (!positive(c.minFreeInodes) || c.dockerHost)) ||
+    (c.storage !== undefined &&
+      (c.dockerHost ||
+        !['soft', 'hard'].includes(c.storage?.mode) ||
+        !positive(c.storage.bytes) ||
+        (c.storage.inodes !== undefined && !positive(c.storage.inodes)) ||
+        Object.keys(c.storage).some(
+          (key) => !['mode', 'bytes', 'inodes'].includes(key),
+        )))
+  )
+    throw new Error('Invalid local storage policy');
   if (c.proxy !== undefined) {
     if (
       typeof c.proxy !== 'object' ||
@@ -152,6 +282,18 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  if ((config.storage || config.minFreeInodes) && !dependencies.storage)
+    throw new Error('Storage policies require an updated fleet.mjs');
+  // GitHub's offline runner sweep sees a repository, not Gateway tenants.
+  // Scope both registration names and Docker labels to this pairing.
+  if (dependencies.fleetNodeId) {
+    const key = JSON.stringify([
+      dependencies.fleetNodeId,
+      config.repo.toLowerCase(),
+      config.poolId.toLowerCase(),
+    ]);
+    config = { ...config, poolId: `fleet-${hash('sha256', key).slice(0, 32)}` };
+  }
   const runnerName = (slot) =>
     `ecs-qwen-${config.poolId}-${String(slot).padStart(2, '0')}`;
   // The GitHub registration name must be unique per registration. Reusing the
@@ -162,14 +304,31 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const removeEntry = dependencies.rm ?? rm;
+  const remoteSsh = config.dockerHost
+    ? parseSshDockerHost(config.dockerHost)
+    : null;
   const run = (program, args, options = {}) => {
+    if (program === 'ssh') {
+      const source = options.env || process.env;
+      const env = {};
+      for (const key of ['PATH', 'HOME', 'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR']) {
+        if (source[key] !== undefined) env[key] = source[key];
+      }
+      return execute(program, args, { ...options, env });
+    }
     if (program !== 'docker') return execute(program, args, options);
     const source = options.env || process.env;
     const env = {};
-    for (const key of ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR']) {
+    const allowlist = remoteSsh
+      ? ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR', 'SSH_AUTH_SOCK']
+      : ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'];
+    for (const key of allowlist) {
       if (source[key] !== undefined) env[key] = source[key];
     }
-    env.DOCKER_HOST = `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
+    env.DOCKER_HOST = remoteSsh
+      ? remoteSsh.uri
+      : `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
     if (args[0] === 'create' && options.env?.RUNNER_JIT_CONFIG)
       env.RUNNER_JIT_CONFIG = options.env.RUNNER_JIT_CONFIG;
     if (args[0] === 'create' && config.proxy) {
@@ -180,14 +339,86 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
-  const diskStats = dependencies.statfs || statfs;
+  const startLayerTimer =
+    dependencies.layerTimer ??
+    ((callback) => {
+      const timer = setInterval(callback, 1000);
+      timer.unref?.();
+      return () => clearInterval(timer);
+    });
+  const remoteDiskStats = async (remotePath) => {
+    const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
+    let output;
+    try {
+      output = await run('ssh', [
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=10',
+        ...(remoteSsh.port ? ['-p', remoteSsh.port] : []),
+        '--',
+        remoteSsh.target,
+        `df -Pk -- ${escaped}`,
+      ]);
+    } catch (error) {
+      // A bare "ssh failed (exit 255)" hides whether it was an unknown host
+      // key, a wrong user, or an unreachable host. Keep the message stable per
+      // failure mode (no timestamps/attempts) so the stall detector still
+      // groups identical failures.
+      throw new Error(
+        `ssh disk check failed for ${remoteSsh.target}: ${error.message}${
+          error.stderr ? ` — ${error.stderr.trim().slice(0, 200)}` : ''
+        }`,
+      );
+    }
+    const lines = output
+      .trim()
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dataLine = lines[lines.length - 1] || '';
+    const match = dataLine.match(/\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s/);
+    if (!match)
+      throw new Error(
+        `Invalid remote disk capacity output from ${remoteSsh.target} for ${remotePath}: ${dataLine.slice(0, 200)}`,
+      );
+    return { bavail: Number(match[3]), bsize: 1024 };
+  };
+  const diskStats =
+    dependencies.statfs || (remoteSsh ? remoteDiskStats : statfs);
+  const remotePollMs = 5000;
   let stopping = false;
   let stopAt = Infinity;
+  let lockToken = null;
+  let lostOwnership = false;
   const stateDir = resolve(config.stateDir);
   const logDir = resolve(config.logDir);
   const lockPath = join(stateDir, 'manager.lock');
+  // flock holds its advisory lock on a dedicated file, never on the token file
+  // itself: flock creates its target as a zero-byte file before any token
+  // exists, which a flock-absent manager would read as stale residue.
+  const flockPath = join(stateDir, 'manager.lock.flock');
   const slotPath = (slot) => join(stateDir, `slot-${slot}.json`);
   const log = (message) => console.log(`[${config.poolId}] ${message}`);
+  // Check again at provisioning and monitoring boundaries: an external change
+  // to the lock can happen long after the initial acquisition check.
+  const assertStillOwner = async () => {
+    if (lockToken === null) return;
+    let current = null;
+    try {
+      current = (await readFile(lockPath, 'utf8')).trim();
+    } catch {
+      current = null;
+    }
+    if (lostOwnership || current !== lockToken.trim()) {
+      lostOwnership = true;
+      stopping = true;
+      stopAt = Date.now();
+      const error = new Error('Manager lock ownership lost');
+      error.ownershipLost = true;
+      throw error;
+    }
+  };
   // Time-based, not retry-count-based: with jittered exponential backoff a
   // retry count no longer maps to a fixed wall-clock delay. Half an hour is
   // long enough that a pool-wide rate-limit storm — every slot backing off on
@@ -201,19 +432,255 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (ms) => {
+  const interruptibleWait = async (slot, ms) => {
+    observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     while (!stopping && remaining > 0) {
       const chunk = Math.min(1000, remaining);
       await wait(chunk);
       remaining -= chunk;
     }
+    observations.delete(slot);
   };
   // Draining is a shutdown-only cost, so a five-second poll per slot is
   // cheap. Two consecutive idle observations keep a runner that is about to
   // receive a queued job from being killed in the gap between the check and
   // the stop.
   const drainPollMs = 5000;
+  const observations = new Map();
+  const storage = dependencies.storage ?? {};
+  const hard = config.storage?.mode === 'hard';
+  const layers = new Map();
+  const layerScans = new Map();
+  const storageNow = dependencies.now ?? (() => performance.now());
+  const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
+  function trip(reason) {
+    if (!storage.blocked) {
+      storage.blocked = reason;
+      log(`STORAGE ALERT: ${reason}; draining, inspect before restart`);
+    }
+    if (!stopping) stop();
+  }
+
+  async function storageReport() {
+    let driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      infoOk = false;
+    const name = (value) =>
+      typeof value === 'string' && /^[\w.-]{1,32}$/.test(value)
+        ? value
+        : undefined;
+    try {
+      const [root, engine, status] = (
+        await run(
+          'docker',
+          [
+            'info',
+            '--format',
+            '{{json .DockerRootDir}}\n{{json .Driver}}\n{{json .DriverStatus}}',
+          ],
+          { timeout: 2000 },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      driver = name(engine);
+      filesystem = name(
+        status?.find(
+          (pair) => Array.isArray(pair) && pair[0] === 'Backing Filesystem',
+        )?.[1],
+      );
+      infoOk = true;
+      if (isAbsolute(root)) {
+        const controller = new AbortController();
+        const disk = await Promise.race([
+          diskStats(root),
+          delay(1000, undefined, { signal: controller.signal }),
+        ]).finally(() => controller.abort());
+        if (!disk) throw new Error('Docker root check timed out');
+        freeBytes = metric(disk.bavail * disk.bsize);
+        if (disk.files > 0) freeInodes = metric(disk.ffree);
+      }
+    } catch {
+      // An unreadable Docker root is not the manager state filesystem.
+    }
+    const unsupported =
+      driver === 'overlay2' && ['extfs', 'ext4', 'ext3'].includes(filesystem);
+    const candidate = driver === 'overlay2' && filesystem === 'xfs';
+    const now = storageNow();
+    const samples = [...layers.values()];
+    const requireBytes = config.storage?.mode === 'soft';
+    const requireInodes = config.storage?.inodes !== undefined;
+    if (samples.some((s) => s.until <= now && (requireBytes || requireInodes)))
+      trip('sampling');
+    const peak = (key) =>
+      samples.length &&
+      samples.every((s) => s.until > now && s[key] !== undefined)
+        ? Math.max(...samples.map((s) => s[key]))
+        : undefined;
+    const peakBytes = peak('bytes');
+    const peakInodes = peak('inodes');
+    const reserve =
+      freeBytes === undefined ||
+      freeBytes < config.minDiskBytes ||
+      (config.minFreeInodes !== undefined &&
+        (freeInodes === undefined || freeInodes < config.minFreeInodes));
+    const knownShortfall =
+      (freeBytes !== undefined && freeBytes < config.minDiskBytes) ||
+      (config.minFreeInodes !== undefined &&
+        freeInodes !== undefined &&
+        freeInodes < config.minFreeInodes);
+    let risk = 'none';
+    if (storage.blocked) risk = storage.blocked;
+    else if (knownShortfall) risk = 'reserve';
+    else if (hard && !candidate && !infoOk) risk = 'quota';
+    else if (reserve) risk = 'reserve';
+    else if (hard && !candidate) risk = 'quota';
+    else if (
+      samples.length &&
+      (peakBytes === undefined || peakInodes === undefined)
+    )
+      risk = 'unknown';
+    return {
+      mode: 'observe',
+      ...config.storage,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      risk,
+      quota: unsupported
+        ? 'unsupported'
+        : hard && candidate && samples.length && storage.blocked !== 'quota'
+          ? 'configured'
+          : 'unknown',
+    };
+  }
+
+  async function observeLayer(slot, id, signal) {
+    const started = storageNow();
+    const sample = { until: started + 15000 };
+    const previous = layers.get(slot);
+    if (!previous) layers.set(slot, sample);
+    else if (previous.until > started) previous.until = sample.until;
+    else if (
+      config.storage?.mode === 'soft' ||
+      config.storage?.inodes !== undefined
+    )
+      trip('sampling');
+    try {
+      const [size, upper] = (
+        await run(
+          'docker',
+          [
+            'inspect',
+            '--size',
+            '--format',
+            '{{json .SizeRw}}\n{{with .GraphDriver}}{{json .Data.UpperDir}}{{else}}null{{end}}',
+            id,
+          ],
+          { timeout: 3000, signal },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      if (signal.aborted) return;
+      sample.bytes = metric(size);
+      if (sample.bytes >= config.storage?.bytes) trip('budget');
+      if (typeof upper !== 'string' || !isAbsolute(upper)) return;
+      let attempts = config.storage?.inodes ? 2 : 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (attempt) await delay(250 * attempt, undefined, { signal });
+        const output = await run('du', ['--inodes', '-sx', '--', upper], {
+          timeout: 3000,
+          signal,
+          env: { PATH: process.env.PATH },
+        }).catch((error) => {
+          // A disappearing child merits one more scan, never a partial count.
+          if (
+            attempt === 1 &&
+            error.exitCode === 1 &&
+            error.stderr?.includes(`${upper}/`) &&
+            error.stderr.includes('No such file or directory')
+          )
+            attempts = 3;
+          return '';
+        });
+        if (signal.aborted) return;
+        sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+        if (sample.inodes !== undefined) break;
+      }
+      if (sample.inodes >= config.storage?.inodes) trip('budget');
+    } catch {
+      // Never substitute shared filesystem counters for a missing layer sample.
+    } finally {
+      if (!signal.aborted) {
+        layers.set(slot, sample);
+        if (
+          (config.storage?.mode === 'soft' && sample.bytes === undefined) ||
+          (config.storage?.inodes && sample.inodes === undefined)
+        )
+          trip('sampling');
+      }
+    }
+  }
+  function slotUsage() {
+    const counts = {
+      busyRunners: [],
+      busy: 0,
+      idle: 0,
+      failed: 0,
+      unknown: config.slots,
+      draining: stopping ? config.slots : 0,
+    };
+    if (!lostOwnership) {
+      const now = storageNow();
+      for (const [slot, sample] of observations) {
+        const validMs = Math.floor(sample.until - now);
+        if (!sample.kind || validMs <= 0) continue;
+        if (sample.kind === 'busy')
+          counts.busyRunners.push({ slot, runnerId: sample.runnerId, validMs });
+        counts[sample.kind]++;
+        counts.unknown--;
+      }
+    }
+    if (
+      config.observeJobs === true &&
+      counts.busy &&
+      !stopping &&
+      (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') &&
+      REPO_PATTERN.test(config.repo)
+    ) {
+      attachJobs(counts.busyRunners);
+    }
+    return counts;
+  }
+
+  async function observeSlot(slot, id, runnerId, signal) {
+    const sample = { runnerId, until: storageNow() + 12_000 };
+    try {
+      const names = (
+        await run('docker', ['top', id, '-eo', 'pid,comm'], {
+          timeout: 2000,
+          signal,
+        })
+      )
+        .split('\n')
+        .map((line) => line.trim().match(/^\d+\s+(\S+)$/)?.[1]);
+      if (names.includes('Runner.Worker')) sample.kind = 'busy';
+      else if (names.includes('Runner.Listener')) sample.kind = 'idle';
+    } catch {
+      // Process visibility is advisory and must never delay shutdown or renewal.
+    }
+    if (!signal.aborted) observations.set(slot, sample);
+  }
+
   const containerHasWorker = async (id) => {
     try {
       return /\bRunner\.Worker\b/.test(await run('docker', ['top', id]));
@@ -231,19 +698,294 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
-  async function gh(args, input) {
-    return run('gh', ['api', ...args, ...(input ? ['--input', '-'] : [])], {
-      env: process.env,
-      input: input && JSON.stringify(input),
-    });
+  const quota = dependencies.quota ?? {};
+  const reserve = 2 * config.slots;
+  let listing;
+
+  function expireWindow(now) {
+    if (quota.resetAt !== undefined && quota.resetAt <= now) {
+      quota.left = undefined;
+      quota.resetAt = undefined;
+      quota.resetSynthetic = false;
+      quota.headerResetAt = undefined;
+      quota.generation = (quota.generation ?? 0) + 1;
+    }
   }
 
-  async function save(slot, state) {
-    const path = slotPath(slot);
+  function observe(
+    response,
+    requestGeneration = quota.generation ?? 0,
+    requestStartedAt = Date.now(),
+  ) {
+    const { status, remaining, reset, retry, limitMessage } = response;
+    const now = Date.now();
+    expireWindow(now);
+    if (requestGeneration !== (quota.generation ?? 0)) return;
+    const limited =
+      status === 429 ||
+      (status === 403 &&
+        (remaining === 0 || retry !== undefined || limitMessage));
+    const exhausted = remaining === 0;
+    const rawResetAt = reset * 1000;
+    const resetAt =
+      rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
+        ? rawResetAt
+        : 0;
+    const retryDelayMs =
+      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
+        ? retry * 1000
+        : 0;
+    if (
+      reset !== undefined &&
+      rawResetAt > 0 &&
+      rawResetAt <= now &&
+      requestStartedAt < rawResetAt
+    )
+      return;
+    const replacesReset =
+      resetAt > 0 &&
+      (quota.resetAt === undefined ||
+        quota.resetSynthetic === true ||
+        resetAt > quota.resetAt);
+    const staleReset =
+      resetAt > 0 &&
+      quota.resetAt !== undefined &&
+      !replacesReset &&
+      resetAt < quota.resetAt;
+    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
+    if (limited || (exhausted && !staleReset)) {
+      const deadline = Math.max(
+        exhausted && !staleReset ? knownResetAt : 0,
+        retryDelayMs ? now + retryDelayMs : 0,
+      );
+      quota.failures = (quota.failures ?? 0) + 1;
+      quota.until = Math.max(
+        quota.until ?? 0,
+        deadline || now + backoffDelay(quota.failures, true),
+      );
+      response.retryAt = quota.until;
+    } else if (status >= 200 && status < 300) quota.failures = 0;
+    if (replacesReset) {
+      quota.left =
+        remaining !== undefined
+          ? remaining
+          : quota.resetSynthetic === true
+            ? undefined
+            : quota.left;
+      quota.resetAt = resetAt;
+      quota.resetSynthetic = false;
+      quota.headerResetAt = resetAt;
+    } else if (
+      !staleReset &&
+      remaining !== undefined &&
+      (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
+    ) {
+      // Clamp concurrent responses only within the same budget window.
+      if (quota.resetAt === undefined) {
+        quota.left = remaining;
+        quota.resetAt = resetAt || now + 30000;
+        quota.resetSynthetic = !resetAt;
+        if (!resetAt) quota.headerResetAt = undefined;
+      } else {
+        quota.left = Math.min(quota.left ?? Infinity, remaining);
+        if (resetAt) quota.headerResetAt = resetAt;
+      }
+    }
+    if (limited || remaining <= reserve)
+      log(
+        `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
+      );
+  }
+
+  async function api(args, input, optional = false, signal) {
+    const now = Date.now();
+    expireWindow(now);
+    const retryAt = Math.max(
+      quota.until ?? 0,
+      quota.left <= (optional ? reserve : 0) ? quota.resetAt : 0,
+    );
+    if (retryAt > now)
+      throw Object.assign(new Error('GitHub budget paused'), { retryAt });
+    if (quota.left !== undefined) quota.left--;
+    const requestGeneration = quota.generation ?? 0;
+    const requestStartedAt = Date.now();
+    const mutation = args.includes('-X');
+    if (mutation) listing = undefined;
+    try {
+      const output = await run(
+        'gh',
+        ['api', '--include', ...args, ...(input ? ['--input', '-'] : [])],
+        {
+          env: process.env,
+          input: input && JSON.stringify(input),
+          ...(signal && { signal, timeout: 4000 }),
+        },
+      );
+      const response = githubResponse(output);
+      observe(response, requestGeneration, requestStartedAt);
+      return response;
+    } catch (error) {
+      observe(error, requestGeneration, requestStartedAt);
+      throw error;
+    } finally {
+      if (mutation) listing = undefined;
+    }
+  }
+
+  async function gh(args, input) {
+    return (await api(args, input, !args.includes('DELETE'))).body;
+  }
+
+  const jobs = new Map();
+  let jobsExpireAt = -Infinity;
+  let jobScan;
+  let jobExpiry;
+
+  function attachJobs(runners) {
+    const now = storageNow();
+    const wallNow = Date.now();
+    if (now < jobsExpireAt) {
+      for (const runner of runners) {
+        const match = jobs.get(runner.runnerId);
+        if (!match) continue;
+        const { started, ...job } = match;
+        runner.job = {
+          ...job,
+          validMs: Math.floor(jobsExpireAt - now),
+          ...(started >= 0 &&
+            started <= wallNow && { elapsedMs: wallNow - started }),
+        };
+      }
+      return;
+    }
+    jobs.clear();
+    if (jobScan || now < quota.nextJobScan) return;
+    jobsExpireAt = quota.nextJobScan = now + 30_000;
+    clearTimeout(jobExpiry);
+    jobExpiry = setTimeout(() => jobs.clear(), 30_000).unref();
+    jobScan = new AbortController();
+    const signal = AbortSignal.any([
+      jobScan.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+    void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
+      .catch((error) => {
+        if ([401, 403, 404].includes(error.status))
+          quota.nextJobScan = storageNow() + 300_000;
+      })
+      .finally(() => {
+        jobScan = undefined;
+      });
+  }
+
+  async function scanJobs(ids, signal) {
+    const positive = (value) => Number.isSafeInteger(value) && value > 0;
+    const text = (value) =>
+      typeof value === 'string' &&
+      value.length <= 160 &&
+      value.trim() &&
+      !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
+    async function list(path, key, limit) {
+      signal.throwIfAborted();
+      expireWindow(Date.now());
+      if (
+        stopping ||
+        lostOwnership ||
+        storageNow() >= jobsExpireAt ||
+        quota.left <= reserve + 1
+      )
+        return;
+      const response = await api(
+        [
+          '--hostname',
+          'github.com',
+          `/repos/${config.repo}/actions/runs${path}per_page=${limit}`,
+        ],
+        undefined,
+        true,
+        signal,
+      );
+      if (response.status !== 200 || response.next) {
+        if ([401, 403, 404].includes(response.status))
+          throw Object.assign(new Error('GitHub job metadata unavailable'), {
+            status: response.status,
+          });
+        return;
+      }
+      const data = parseJson(response.body);
+      const rows = data[key];
+      if (
+        Array.isArray(rows) &&
+        rows.length === data.total_count &&
+        rows.length <= limit
+      )
+        return rows;
+    }
+    const runs = await list('?status=in_progress&', 'workflow_runs', 5);
+    if (!runs) return;
+    const matches = new Map();
+    for (const run of runs) {
+      if (
+        run.repository?.full_name?.toLowerCase() !==
+          config.repo.toLowerCase() ||
+        run.status !== 'in_progress' ||
+        !positive(run.id) ||
+        !positive(run.run_attempt)
+      )
+        return;
+      const rows = await list(
+        `/${run.id}/attempts/${run.run_attempt}/jobs?`,
+        'jobs',
+        100,
+      );
+      if (!rows) return;
+      for (const job of rows) {
+        if (job.run_id !== run.id || job.run_attempt !== run.run_attempt)
+          return;
+        if (job.status !== 'in_progress' || !ids.has(job.runner_id)) continue;
+        const pr =
+          run.pull_requests?.length === 1
+            ? run.pull_requests[0]?.number
+            : undefined;
+        if (
+          matches.has(job.runner_id) ||
+          !positive(job.id) ||
+          !text(job.name) ||
+          job.completed_at != null
+        ) {
+          matches.set(job.runner_id, null);
+          continue;
+        }
+        matches.set(job.runner_id, {
+          id: job.id,
+          runId: run.id,
+          name: job.name,
+          started:
+            typeof job.started_at === 'string'
+              ? Date.parse(job.started_at)
+              : NaN,
+          ...(positive(pr) && { pr }),
+          ...(text(run.head_branch) && { branch: run.head_branch }),
+        });
+      }
+    }
+    if (
+      !signal.aborted &&
+      !stopping &&
+      !lostOwnership &&
+      storageNow() < jobsExpireAt
+    ) {
+      for (const [id, match] of matches) if (match) jobs.set(id, match);
+      if (jobs.size) dependencies.onJobsReady?.();
+    }
+  }
+
+  async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await rename(temp, path);
+    await (dependencies.rename ?? rename)(temp, path);
   }
+  const save = (slot, state) => writeState(slotPath(slot), state);
 
   async function load(slot) {
     try {
@@ -277,6 +1019,7 @@ export function createManager(config, dependencies = {}) {
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
+        (state.rejected !== undefined && state.rejected !== true) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -301,7 +1044,10 @@ export function createManager(config, dependencies = {}) {
       '--filter',
       `label=qwen.slot=${slot}`,
     ]);
-    return output.trim().split('\n').filter(Boolean);
+    const ids = output.trim().split('\n').filter(Boolean);
+    if (remoteSsh && ids.some((id) => !DOCKER_CONTAINER_ID.test(id)))
+      throw new Error('Invalid container ID from remote Docker');
+    return ids;
   }
 
   async function listNetworks(slot) {
@@ -321,6 +1067,7 @@ export function createManager(config, dependencies = {}) {
   // provisioning and the refusal-path retry anchor must create identical
   // networks.
   async function createNetwork(slot, name) {
+    await assertStillOwner();
     return (
       await run('docker', [
         'network',
@@ -399,28 +1146,61 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function listRunners() {
-    const output = await gh([
-      '--paginate',
-      '--jq',
-      '.runners | @json',
-      `/repos/${config.repo}/actions/runners?per_page=100`,
-    ]);
-    const pages = output.trim().split('\n').map(parseJson);
-    if (
-      !pages.every(
-        (runners) =>
-          Array.isArray(runners) &&
-          runners.every(
-            (runner) =>
-              typeof runner?.name === 'string' &&
-              Number.isSafeInteger(runner.id) &&
-              runner.id > 0,
-          ),
+  async function scanRunners() {
+    const all = [];
+    const ids = new Set();
+    let expected;
+    for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
+      if (page > 1 && stopping && Date.now() >= stopAt)
+        throw new Error('Manager shutdown deadline elapsed');
+      await assertStillOwner();
+      const { body, next } = await api([
+        `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
+      ]);
+      const { runners, total_count: total } = parseJson(body) ?? {};
+      if (
+        !Array.isArray(runners) ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (next && !runners.length)
       )
-    )
-      throw new Error('Invalid GitHub runner list');
-    return pages.flat();
+        throw new Error('Invalid GitHub runner list');
+      expected ??= total;
+      if (total !== expected || all.length > total)
+        throw new Error('Invalid GitHub runner list');
+      for (const runner of runners) {
+        if (
+          typeof runner?.name !== 'string' ||
+          !Number.isSafeInteger(runner.id) ||
+          runner.id < 1 ||
+          ids.has(runner.id)
+        )
+          throw new Error('Invalid GitHub runner list');
+        ids.add(runner.id);
+        all.push({
+          id: runner.id,
+          name: runner.name,
+          status: runner.status,
+        });
+      }
+      if (all.length > total) throw new Error('Invalid GitHub runner list');
+      if (!next) {
+        if (total !== all.length)
+          throw new Error('Incomplete GitHub runner list');
+        return all;
+      }
+    }
+    throw new Error('Invalid GitHub runner list');
+  }
+
+  function listRunners() {
+    if (!listing) {
+      const pending = scanRunners().finally(() => {
+        if (listing === pending) listing = undefined;
+      });
+      listing = pending;
+    }
+    return listing;
   }
 
   async function pruneLogs() {
@@ -508,6 +1288,7 @@ export function createManager(config, dependencies = {}) {
             throw new Error(
               'Ambiguous runner identity; manual reconciliation required',
             );
+          await assertStillOwner();
           try {
             await gh([
               '-X',
@@ -525,6 +1306,10 @@ export function createManager(config, dependencies = {}) {
               { cause: error },
             );
             rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
         }
@@ -571,7 +1356,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error(
           'Ambiguous runner identity; manual reconciliation required',
         );
-      if (state.uncertain && !runners.length)
+      if (state.uncertain && !state.rejected && !runners.length)
         throw new Error(
           'JIT response was lost; runner not found, manual reconciliation required',
         );
@@ -588,6 +1373,7 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
+        await assertStillOwner();
         try {
           await gh([
             '-X',
@@ -611,6 +1397,10 @@ export function createManager(config, dependencies = {}) {
             { cause: error },
           );
           rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
       }
@@ -672,6 +1462,7 @@ export function createManager(config, dependencies = {}) {
       }
     };
     const removeContainer = async (id) => {
+      await assertStillOwner();
       try {
         await run('docker', ['rm', '-f', '-v', id]);
       } catch (error) {
@@ -731,7 +1522,10 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    for (const id of networks) await run('docker', ['network', 'rm', id]);
+    for (const id of networks) {
+      await assertStillOwner();
+      await run('docker', ['network', 'rm', id]);
+    }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
     if (orphanSweepBlocked)
@@ -739,30 +1533,46 @@ export function createManager(config, dependencies = {}) {
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    await assertStillOwner();
     await rm(slotPath(slot), { force: true });
     log(`slot ${slot}: cleaned`);
   }
 
   async function cycle(slot) {
     let earlyExit = false;
+    await assertStillOwner();
     let state = await load(slot);
     if (
       state ||
       (await listContainers(slot)).length ||
       (await listNetworks(slot)).length
-    )
+    ) {
+      await assertStillOwner();
       await cleanup(slot, state);
+    }
     if (stopping) return;
-    const dockerRoot = (
-      await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
-    ).trim();
-    if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
-      throw new Error('Invalid Docker Root Dir');
-    const disk = await diskStats(dockerRoot);
-    if (disk.bavail * disk.bsize < config.minDiskBytes)
-      throw new Error(
-        `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
-      );
+    if (dependencies.observeSlots || config.storage || config.minFreeInodes) {
+      const { risk } = await storageReport();
+      if (risk === 'quota') {
+        throw new Error('Hard storage quota unavailable');
+      }
+      if (risk !== 'none' && risk !== 'unknown') {
+        stop();
+        throw new Error(`Storage admission refused: ${risk}`);
+      }
+    } else {
+      const dockerRoot = (
+        await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
+      ).trim();
+      if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
+        throw new Error('Invalid Docker Root Dir');
+      const disk = await diskStats(dockerRoot);
+      if (disk.bavail * disk.bsize < config.minDiskBytes)
+        throw new Error(
+          `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
+        );
+    }
+    await assertStillOwner();
     state = {
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
       runnerName: uniqueRunnerName(slot),
@@ -770,6 +1580,28 @@ export function createManager(config, dependencies = {}) {
       uncertain: true,
     };
     await save(slot, state);
+    try {
+      await assertStillOwner();
+    } finally {
+      // No JIT request was sent. Never unlink a successor's slot record.
+      if (stopping && (await load(slot))?.name === state.name) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark preflight intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove preflight intent (${cleanupError.code})`,
+          );
+        }
+      }
+    }
+    if (stopping) return;
     let result;
     try {
       result = parseJson(
@@ -788,31 +1620,55 @@ export function createManager(config, dependencies = {}) {
         ),
       );
     } catch (error) {
-      // A rejected JIT request ends the cycle, but cleanup can fail as well —
-      // during a rate-limit storm that is the expected second failure. The
-      // escaped error is what the retry loop reads its backoff ladder from, so
-      // a cleanup failure must not downgrade a rate-limited request to the
-      // ordinary ladder.
-      const rateLimited = error.status === 403 || error.status === 429;
-      try {
-        if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-          // The request was definitively rejected, so it created no runner, but a
-          // registration left by an earlier failed cleanup still owns this display
-          // name and would reject every retry. Reconcile it instead of dropping
-          // the only state that can still delete it.
-          await cleanup(slot, { ...state, uncertain: false });
-        } else {
-          await cleanup(slot, state);
+      await assertStillOwner();
+      // No registration was created. A list request during cooldown would
+      // strand the preflight intent as an ambiguous lost JIT response.
+      if (
+        error.status === 403 ||
+        error.status === 429 ||
+        (!error.status && error.retryAt)
+      ) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark JIT intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove JIT intent (${cleanupError.code})`,
+          );
         }
-      } catch (cleanupError) {
-        if (!rateLimited) throw cleanupError;
-        log(
-          `slot ${slot}: cleanup after a rate-limited JIT failure also failed (${cleanupError.message}); keeping the rate-limit backoff`,
-        );
+      } else if (
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+      ) {
+        state.rejected = true;
+        await save(slot, state);
+        try {
+          await cleanup(slot, { ...state, uncertain: false });
+        } catch (cleanupError) {
+          if (cleanupError.ownershipLost) throw cleanupError;
+          const failure = new Error(cleanupError.message, { cause: error });
+          failure.status = cleanupError.status;
+          if (cleanupError.limitMessage) failure.limitMessage = true;
+          if (cleanupError.remaining !== undefined)
+            failure.remaining = cleanupError.remaining;
+          if (cleanupError.retryAt !== undefined)
+            failure.retryAt = cleanupError.retryAt;
+          throw failure;
+        }
+      } else {
+        await cleanup(slot, state);
       }
       throw error;
     }
     try {
+      await assertStillOwner();
       if (
         result?.runner?.name !== state.runnerName ||
         !Number.isSafeInteger(result.runner.id) ||
@@ -826,8 +1682,10 @@ export function createManager(config, dependencies = {}) {
         throw new Error('GitHub returned no JIT configuration');
       const networkId = await createNetwork(slot, state.name);
       if (!networkId) throw new Error('Docker returned no network ID');
+      await assertStillOwner();
       state.networkId = networkId;
       await save(slot, state);
+      await assertStillOwner();
       const env = {
         ...process.env,
         RUNNER_JIT_CONFIG: result.encoded_jit_config,
@@ -839,6 +1697,7 @@ export function createManager(config, dependencies = {}) {
           'docker',
           [
             'create',
+            ...(hard ? ['--storage-opt', `size=${config.storage.bytes}`] : []),
             '--init',
             '--network',
             networkId,
@@ -868,11 +1727,30 @@ export function createManager(config, dependencies = {}) {
             config.image,
           ],
           { env },
-        )
+        ).catch((error) => {
+          if (hard && quotaRefused(error)) trip('quota');
+          throw error;
+        })
       ).trim();
+      await assertStillOwner();
+      if (!id) throw new Error('Docker returned no container ID');
+      if (remoteSsh && !DOCKER_CONTAINER_ID.test(id))
+        throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
-      if (!id) throw new Error('Docker returned no container ID');
+      if (hard) {
+        const applied = await run('docker', [
+          'inspect',
+          '--format',
+          '{{index .HostConfig.StorageOpt "size"}}',
+          id,
+        ]);
+        if (applied.trim() !== String(config.storage.bytes)) {
+          trip('quota');
+          throw new Error('Hard storage quota not confirmed');
+        }
+      }
+      await assertStillOwner();
       if (!stopping) {
         await run('docker', ['start', id]);
         log(
@@ -902,6 +1780,7 @@ export function createManager(config, dependencies = {}) {
         // up, not this gate. Returns the refusal error, or undefined when
         // GitHub accepted the deletion.
         const retireRegistration = async () => {
+          await assertStillOwner();
           try {
             await gh([
               '-X',
@@ -914,6 +1793,43 @@ export function createManager(config, dependencies = {}) {
           }
         };
         const controller = new AbortController();
+        // Over remote SSH Docker, holding one long-lived `docker wait` per slot
+        // exhausts sshd MaxSessions/MaxStartups and breaks on transient drops.
+        // Poll container state on a 5 s cadence instead; local unix sockets
+        // keep the zero-cost blocking `docker wait`.
+        const inspectContainerExit = async () => {
+          try {
+            const status = parseJson(
+              await run('docker', [
+                'inspect',
+                '--format',
+                '{{json .State}}',
+                id,
+              ]),
+            );
+            if (status.Status === 'exited' || status.Status === 'dead') {
+              return {
+                exited: true,
+                code: Number.isInteger(status.ExitCode)
+                  ? status.ExitCode
+                  : null,
+              };
+            }
+            return { exited: false };
+          } catch (error) {
+            if (/No such container/i.test(error?.stderr || '')) {
+              return { exited: true, code: null };
+            }
+            try {
+              if (!(await listContainers(slot)).includes(id)) {
+                return { exited: true, code: null };
+              }
+            } catch {
+              // Docker being unavailable is not proof of container exit.
+            }
+            return { unconfirmed: true };
+          }
+        };
         const watch = () =>
           run('docker', ['wait', id], {
             timeout: 0,
@@ -927,55 +1843,90 @@ export function createManager(config, dependencies = {}) {
             },
             () => ({}),
           );
-        let watching = watch();
+        let watching = remoteSsh ? null : watch();
+        let nextStateCheck = 0;
+        let nextObservation = 0;
+        let stopLayerTimer;
         try {
+          if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
+            let nextLayerAt = 0;
+            const scanLayer = () => {
+              const now = storageNow();
+              if (
+                controller.signal.aborted ||
+                layerScans.has(slot) ||
+                now < nextLayerAt
+              )
+                return;
+              nextLayerAt = now + 10000;
+              const scan = {};
+              layerScans.set(slot, scan);
+              void observeLayer(slot, id, controller.signal).finally(() => {
+                if (layerScans.get(slot) === scan) layerScans.delete(slot);
+                if (!controller.signal.aborted && storageNow() >= nextLayerAt)
+                  scanLayer();
+              });
+            };
+            scanLayer();
+            stopLayerTimer = startLayerTimer(scanLayer);
+          }
           while (Date.now() < stopAt) {
-            const result = await Promise.race([
-              watching,
-              wait(1000).then(() => null),
-            ]);
-            if (result) {
-              if (result.code !== undefined) {
-                exitCode = result.code;
-                stoppedByExit = true;
-                break;
-              }
-              // A failed wait client is not proof that the container exited.
-              try {
-                const status = parseJson(
-                  await run('docker', [
-                    'inspect',
-                    '--format',
-                    '{{json .State}}',
-                    id,
-                  ]),
-                );
-                if (status.Status === 'exited' || status.Status === 'dead') {
-                  exitCode = Number.isInteger(status.ExitCode)
-                    ? status.ExitCode
-                    : null;
+            await assertStillOwner();
+            if (
+              dependencies.observeSlots &&
+              !remoteSsh &&
+              Date.now() >= nextObservation
+            ) {
+              nextObservation = Date.now() + 5000;
+              void observeSlot(slot, id, state.runnerId, controller.signal);
+            }
+            if (remoteSsh) {
+              if (Date.now() >= nextStateCheck) {
+                nextStateCheck = Date.now() + remotePollMs;
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
                   stoppedByExit = true;
                   break;
                 }
-              } catch {
-                try {
-                  if (!(await listContainers(slot)).includes(id)) {
-                    exitCode = null;
-                    stoppedByExit = true;
-                    break;
+                if (inspected.unconfirmed) {
+                  if (!waitWarningLogged) {
+                    log(
+                      `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                    );
+                    waitWarningLogged = true;
                   }
-                } catch {
-                  // Docker being unavailable is not proof of container exit.
+                } else {
+                  waitWarningLogged = false;
                 }
               }
-              if (!waitWarningLogged) {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
-                );
-                waitWarningLogged = true;
+            } else {
+              const result = await Promise.race([
+                watching,
+                wait(1000).then(() => null),
+              ]);
+              if (result) {
+                if (result.code !== undefined) {
+                  exitCode = result.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                // A failed wait client is not proof that the container exited.
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                if (!waitWarningLogged) {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                  );
+                  waitWarningLogged = true;
+                }
+                await wait(1000);
+                watching = watch();
               }
-              await wait(1000);
-              watching = watch();
             }
             if (Date.now() >= nextHealthCheck) {
               nextHealthCheck = Date.now() + 300000;
@@ -993,10 +1944,16 @@ export function createManager(config, dependencies = {}) {
                   throw new Error(
                     'runner identity or online status unconfirmed',
                   );
-              } catch {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
-                );
+              } catch (error) {
+                const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+                if (retryAt) {
+                  if (retryAt > Date.now())
+                    nextHealthCheck = Math.min(retryAt, Date.now() + 300000);
+                } else {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
+                  );
+                }
               }
             }
             if (
@@ -1028,15 +1985,21 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                // Do not hammer the API at the poll cadence when GitHub is
-                // already rate-limiting this credential; reuse the same
-                // backoff ladder as the rest of the manager.
-                if (refusal.status === 403 || refusal.status === 429)
+                if (refusal.retryAt && refusal.retryAt > Date.now())
+                  nextDrainCheck = refusal.retryAt;
+                else if ([403, 404, 429].includes(refusal.status))
                   nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
+            if (remoteSsh && Date.now() < stopAt) {
+              await wait(1000);
+            }
           }
         } finally {
+          stopLayerTimer?.();
+          observations.delete(slot);
+          layers.delete(slot);
+          layerScans.delete(slot);
           controller.abort();
         }
         if (
@@ -1056,32 +2019,188 @@ export function createManager(config, dependencies = {}) {
         }
       }
     } finally {
-      await cleanup(slot, state);
+      // A displaced manager must not clean up: the new owner takes over the
+      // slot, so removing containers, networks or the registration here would
+      // race the owner. Normal shutdown and error paths still clean up.
+      if (!lostOwnership) {
+        await assertStillOwner();
+        await cleanup(slot, state);
+      }
     }
     return { earlyExit };
+  }
+
+  function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid < 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  }
+
+  // A lock token is "pid:uuid"; only a live process can own the lock. Empty
+  // or unparseable residue is stale and reclaimable.
+  const isLiveToken = (text) => {
+    const pid = Number(text.split(':')[0]);
+    return Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid);
+  };
+
+  // Serialize the stale-token check and removal. A regular claimant can only
+  // link into an empty path, so it can't replace a token being checked here.
+  async function reclaimManagerLock() {
+    const reclaimPath = `${lockPath}.reclaim`;
+    try {
+      await mkdir(reclaimPath, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      throw new Error(
+        `Could not acquire manager lock: reclaim guard exists at ${reclaimPath}`,
+      );
+    }
+    try {
+      let owner;
+      try {
+        owner = await readFile(lockPath, 'utf8');
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      if (isLiveToken(owner.trim())) {
+        throw new Error('Could not acquire manager lock');
+      }
+      await rm(lockPath);
+    } finally {
+      await rmdir(reclaimPath);
+    }
+  }
+
+  async function claimManagerLock() {
+    const token = `${process.pid}:${randomUUID()}\n`;
+    const tempPath = `${lockPath}.${process.pid}.${randomUUID()}`;
+    await writeFile(tempPath, token, { flag: 'wx', mode: 0o600 });
+    try {
+      try {
+        await link(tempPath, lockPath);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        await reclaimManagerLock();
+        try {
+          await link(tempPath, lockPath);
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          throw new Error('Could not acquire manager lock');
+        }
+      }
+      return token;
+    } finally {
+      await rm(tempPath, { force: true });
+    }
+  }
+
+  async function releaseToken(token) {
+    try {
+      const current = await readFile(lockPath, 'utf8');
+      if (current === token) await rm(lockPath, { force: true });
+    } catch {
+      // Lock file already gone.
+    }
+  }
+
+  async function acquirePidLock() {
+    const token = await claimManagerLock();
+    return { token, release: () => releaseToken(token) };
   }
 
   async function acquireLock() {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await mkdir(logDir, { recursive: true, mode: 0o700 });
-    const child = spawn('flock', ['-n', lockPath, 'cat'], {
+    const child = spawn('flock', ['-n', flockPath, 'cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
-    await new Promise((resolveLock, reject) => {
-      child.once('error', reject);
-      child.once('exit', () =>
-        reject(new Error('Could not acquire manager lock')),
-      );
-      child.stdout.once('data', resolveLock);
-      child.stdin.on('error', () => {});
-      child.stdin.write('locked\n');
-    });
-    return child;
+    try {
+      await new Promise((resolveLock, reject) => {
+        child.once('error', reject);
+        child.once('exit', () =>
+          reject(new Error('Could not acquire manager lock')),
+        );
+        child.stdout.once('data', resolveLock);
+        child.stdin.on('error', () => {});
+        child.stdin.write('locked\n');
+      });
+    } catch (error) {
+      if (error.code === 'ENOENT') return acquirePidLock();
+      throw error;
+    }
+
+    // Publish the ownership token through the same atomic link() as the PID
+    // fallback, so both protocols exclude each other through manager.lock.
+    let token;
+    try {
+      token = await claimManagerLock();
+    } catch (error) {
+      child.stdin.end();
+      throw error;
+    }
+
+    return {
+      token,
+      release: async () => {
+        await releaseToken(token);
+        child.stdin.end();
+        await new Promise((resolveExit) => {
+          if (child.exitCode !== null || child.signalCode !== null)
+            resolveExit();
+          else child.once('exit', resolveExit);
+        });
+      },
+    };
   }
 
-  async function start() {
-    const lock = await acquireLock();
-    try {
+  async function recoverFleetPool(runSlots, cleanupOnly) {
+    const path = join(stateDir, 'fleet-pool.json');
+    const saved = await readFile(path, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    // A recovery probe must not claim an unmarked directory with legacy slots.
+    if (saved === undefined && cleanupOnly) return;
+    if (saved !== undefined) {
+      let previous;
+      try {
+        previous = JSON.parse(saved);
+      } catch {
+        throw new Error('Invalid fleet pool state');
+      }
+      if (
+        typeof previous?.repo !== 'string' ||
+        typeof previous.poolId !== 'string' ||
+        !/^fleet-[0-9a-f]{32}$/.test(previous.poolId)
+      )
+        throw new Error('Invalid fleet pool state');
+      const { repo, poolId } = previous;
+      if (
+        poolId === config.poolId &&
+        repo.toLowerCase() === config.repo.toLowerCase()
+      )
+        return;
+      // Only this locked state directory can identify a predecessor. Keep
+      // that identity on disk until all its slots have been retired.
+      const current = config;
+      try {
+        config = { ...current, repo, poolId };
+        validate(config);
+        await runSlots(true);
+      } finally {
+        config = current;
+      }
+    }
+    await assertStillOwner();
+    await writeState(path, { repo: config.repo, poolId: config.poolId });
+  }
+
+  async function start(options = {}) {
+    async function runSlots(cleanupOnly) {
       const slots = (
         await run('docker', [
           'ps',
@@ -1111,27 +2230,37 @@ export function createManager(config, dependencies = {}) {
           ).trim(),
         ),
       );
+      // Recovery must retire old slots even if the operator lowered capacity.
+      const localSlots = [...new Set([...slots, ...states, ...networkSlots])];
+      const limit = cleanupOnly ? MAX_SLOTS : config.slots;
       if (
-        [...slots, ...states, ...networkSlots].some(
-          (slot) =>
-            !/^\d+$/.test(slot) ||
-            Number(slot) < 1 ||
-            Number(slot) > config.slots,
+        localSlots.some(
+          (slot) => !/^[1-9]\d*$/.test(slot) || Number(slot) > limit,
         )
       ) {
         throw new Error(
           'Pool contains resources outside configured slots; reconcile before starting',
         );
       }
-      await Promise.all(
-        Array.from({ length: config.slots }, async (_, i) => {
-          const slot = i + 1;
+      // A failed slot must not clear the ownership check while sibling slots
+      // are still returning from GitHub or Docker.
+      const targetSlots = cleanupOnly
+        ? localSlots.map(Number)
+        : Array.from({ length: config.slots }, (_, i) => i + 1);
+      const results = await Promise.allSettled(
+        targetSlots.map(async (slot) => {
+          if (cleanupOnly) {
+            await assertStillOwner();
+            await cleanup(slot, await load(slot));
+            return;
+          }
           let failures = 0;
           let lastMessage;
           let consecutiveFailures = 0;
           let stalledSince;
           let stallAlerted = false;
           while (!stopping) {
+            await assertStillOwner();
             try {
               const result = await cycle(slot);
               failures = 0;
@@ -1141,9 +2270,12 @@ export function createManager(config, dependencies = {}) {
               stallAlerted = false;
               if (result?.earlyExit && !stopping) {
                 log(`slot ${slot}: backing off 60 s before replenishing`);
-                await interruptibleWait(60000);
+                await interruptibleWait(slot, 60000);
               }
             } catch (error) {
+              // Ownership loss is fatal, not a retryable slot failure: let it
+              // escape so start() rejects and the supervisor sees it.
+              if (error.ownershipLost) throw error;
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
@@ -1156,9 +2288,19 @@ export function createManager(config, dependencies = {}) {
               // sizes the backoff, so a slot whose error text keeps changing
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
-              const isRateLimited =
-                error.status === 403 || error.status === 429;
-              const delay = backoffDelay(consecutiveFailures, isRateLimited);
+              const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const rateLimited = [error, error.cause].some(
+                (cause) =>
+                  cause?.status === 429 ||
+                  cause?.limitMessage === true ||
+                  cause?.remaining === 0 ||
+                  (cause?.status === 403 && cause?.retry !== undefined),
+              );
+              const now = Date.now();
+              const delay =
+                retryAt > now
+                  ? retryAt - now + Math.round(Math.random() * 5000)
+                  : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(
@@ -1169,17 +2311,40 @@ export function createManager(config, dependencies = {}) {
                 log(
                   `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
                 );
-              await interruptibleWait(delay);
+              await interruptibleWait(slot, delay);
             }
           }
         }),
       );
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    }
+    const lock = await acquireLock();
+    lockToken = lock.token;
+    try {
+      // Confirm the published token before scanning or recovering the pool.
+      let held = null;
+      try {
+        held = (await readFile(lockPath, 'utf8')).trim();
+      } catch {
+        held = null;
+      }
+      if (held !== lock.token.trim()) {
+        throw new Error('Could not acquire manager lock');
+      }
+      if (dependencies.fleetNodeId)
+        await recoverFleetPool(runSlots, options.cleanupOnly);
+      await runSlots(options.cleanupOnly);
     } finally {
-      lock.stdin.end();
+      await lock.release();
+      lockToken = null;
     }
   }
   function stop() {
     stopping = true;
+    jobScan?.abort();
+    clearTimeout(jobExpiry);
+    jobs.clear();
     const drainMs = (config.drainTimeoutSeconds ?? 0) * 1000;
     if (drainMs > 0)
       log(
@@ -1190,7 +2355,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup };
+  return { start, stop, cycle, cleanup, slotUsage, storageReport };
 }
 
 if (

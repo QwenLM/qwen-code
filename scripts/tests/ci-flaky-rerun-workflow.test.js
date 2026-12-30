@@ -398,10 +398,12 @@ describe('ci failure patrol workflow', () => {
   });
 
   it('keeps classifier credentials isolated and PAT writes explicit', () => {
-    const classifier = yml.jobs.classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = yml.jobs.classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
-    // The classifier reads untrusted CI logs, so it gets no GitHub credential.
+    // The classifier reads untrusted CI logs, so it gets no GitHub credential
+    // and never receives raw OPENAI_API_KEY directly (model traffic rides
+    // through the host-side docker-bridge proxy wrapper).
     // Non-secret sandbox plumbing shares this env block now that the job runs
     // on the shared ECS pool; the key set stays an exact pin so nothing that
     // could authenticate can be added without updating this allowlist.
@@ -415,16 +417,31 @@ describe('ci failure patrol workflow', () => {
       'LD_LIBRARY_PATH',
       'LD_PRELOAD',
       'NODE_OPTIONS',
+      'NO_PROXY',
+      'OPENAI_MODEL',
+      'OPENAI_PROXY_MODE',
       'PATH',
+      'PROMPT_TEXT',
       'QWEN_HOME',
       'QWEN_SANDBOX',
       'QWEN_SANDBOX_IMAGE',
       'QWEN_SANDBOX_PROXY_COMMAND',
+      'READLINK_BIN',
+      'RUNNER_ENVIRONMENT',
       'SANDBOX',
+      'SETTINGS_JSON',
       'SHELLOPTS',
+      'UPSTREAM_OPENAI_API_KEY',
+      'UPSTREAM_OPENAI_BASE_URL',
     ]);
     expect(classifier.env.GH_TOKEN).toBe('');
     expect(classifier.env.GITHUB_TOKEN).toBe('');
+    expect(classifier.env.OPENAI_API_KEY).toBeUndefined();
+    expect(classifier.env.OPENAI_BASE_URL).toBeUndefined();
+    expect(classifier.env.OPENAI_PROXY_MODE).toBe('docker-bridge');
+    expect(classifier.run).toContain(
+      '/usr/bin/bash .github/scripts/ci/run-with-openai-proxy.sh',
+    );
     // The only sandbox variable the launcher EXECUTES: serve/sandbox.ts
     // interpolates it unquoted into a `bash -c` command line, so a residue
     // value is arbitrary command execution in the step holding the model key.
@@ -432,7 +449,11 @@ describe('ci failure patrol workflow', () => {
     // The CLI resolves its sandbox command as a bare name through PATH, so the
     // classifier must search the PATH the guard checked, not the ambient one.
     expect(classifier.env.PATH).toBe('${{ steps.stage.outputs.trusted_path }}');
-    expect(JSON.stringify(classifier)).not.toContain('CI_BOT_PAT');
+    // Batch 3: the entire classify job is free of CI_BOT_PAT (resolved in
+    // the dedicated checkout-free identity job).
+    expect(JSON.stringify(yml.jobs.classify)).not.toContain('CI_BOT_PAT');
+    expect(yml.jobs.identity).toBeDefined();
+    expect(JSON.stringify(yml.jobs.identity)).not.toContain('actions/checkout');
     expect(yml.jobs.act.permissions).toEqual({
       actions: 'read',
       contents: 'read',
@@ -442,15 +463,14 @@ describe('ci failure patrol workflow', () => {
   });
 
   it('passes `settings:` pinning the sandbox and the two-tool allowlist', () => {
-    // Unknown `with:` keys (like the old `settings_json`) are dropped by the
-    // action without error, which would silently strip the patrol agent's
-    // sandbox and two-tool allowlist.
-    const classifier = yml.jobs.classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = yml.jobs.classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
-    expect(typeof classifier.with.settings).toBe('string');
-    expect(classifier.with.settings_json).toBeUndefined();
-    const settings = JSON.parse(classifier.with.settings);
+    expect(typeof classifier.env.SETTINGS_JSON).toBe('string');
+    expect(classifier.run).toContain(
+      'printf \'%s\\n\' "${SETTINGS_JSON}" > "${QWEN_HOME}/settings.json"',
+    );
+    const settings = JSON.parse(classifier.env.SETTINGS_JSON);
     for (const key of ['coreTools', 'maxSessionTurns', 'sandbox']) {
       expect(settings[key]).toBeUndefined();
     }
@@ -504,13 +524,13 @@ describe('ci failure patrol workflow', () => {
     const reference = parse(
       readFileSync('.github/workflows/repo-hygiene.yml', 'utf8'),
     ).jobs.dedup['runs-on'];
-    for (const job of [yml.jobs.classify, yml.jobs.act]) {
+    for (const job of [yml.jobs.identity, yml.jobs.classify, yml.jobs.act]) {
       expect(job['runs-on']).toBe(reference);
     }
   });
 
   it('enforces the pool allowlist before any step is handed a secret', () => {
-    for (const job of [yml.jobs.classify, yml.jobs.act]) {
+    for (const job of [yml.jobs.identity, yml.jobs.classify, yml.jobs.act]) {
       const guard = job.steps[0];
       expect(guard.name).toBe('Check runner environment');
       expect(guard.run).toContain('ecs-qwen-*');
@@ -732,8 +752,8 @@ describe('ci failure patrol workflow', () => {
     const classify = yml.jobs.classify;
     const guard = classify.steps[0];
     const resolver = classify.steps.find((step) => step.id === 'sandbox_image');
-    const classifier = classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
     expect(guard.env.DOCKER_HOST).toBe(classifier.env.DOCKER_HOST);
     expect(guard.env.DOCKER_CONTEXT).toBe(classifier.env.DOCKER_CONTEXT);
@@ -958,8 +978,8 @@ describe('ci failure patrol workflow', () => {
 
     // Bind the digest-pinned step output, not the appendable $GITHUB_ENV copy,
     // and pin the daemon endpoint the sandbox will spawn against.
-    const classifier = classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
     expect(classifier.env.QWEN_SANDBOX_IMAGE).toBe(
       '${{ steps.sandbox_image.outputs.image }}',
@@ -1121,11 +1141,12 @@ describe('ci failure patrol workflow', () => {
     expect(ensureCode).not.toMatch(/(^|[\s;&|(`])npm\s+install/);
     expect(ensure.env.READLINK_BIN).toBe('${{ steps.guard.outputs.readlink }}');
     expect(ensure.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
-    const classifier = classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
-    expect(classifier.with.qwen_cli_version).toBe(
-      '${{ steps.ensure_qwen.outputs.version }}',
+    expect(classifier.run).toContain('QWEN_BIN="$(command -v qwen || true)"');
+    expect(classifier.run).toContain(
+      '/usr/bin/bash .github/scripts/ci/run-with-openai-proxy.sh',
     );
     // Most ticks find no candidate. Resolving the CLI before the scan, or
     // ungated, makes the hosted fallback pay a global npm install every round.
@@ -1179,8 +1200,8 @@ describe('ci failure patrol workflow', () => {
     // The rm -rf target is pinned in the step's own env rather than inherited
     // from a job-level value: on the shared pool $GITHUB_ENV is writable by
     // anything running at the runner's uid. Both ends must name one directory.
-    const classifier = classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
     expect(scan.env.QWEN_HOME).toContain('runner.temp');
     expect(scan.env.QWEN_HOME).toBe(classifier.env.QWEN_HOME);
@@ -1245,10 +1266,11 @@ describe('ci failure patrol workflow', () => {
     // Rebuilding .git before checkout closes the cross-round path. This closes
     // the same-round one: the post-checkout cleanup still runs git commands
     // after the agent has had write access to the workspace.
-    const classifier = yml.jobs.classify.steps.find((step) =>
-      step.uses?.includes('qwen-code-action'),
+    const classifier = yml.jobs.classify.steps.find(
+      (step) => step.name === 'Classify with ci-flaky-patrol skill',
     );
-    const deny = JSON.parse(classifier.with.settings).permissions?.deny ?? [];
+    const deny =
+      JSON.parse(classifier.env.SETTINGS_JSON).permissions?.deny ?? [];
     for (const rule of [
       'write_file(/.git/config)',
       'write_file(/.git/hooks/**)',
@@ -1457,7 +1479,9 @@ describe('ci failure patrol workflow', () => {
     // Both uncapped-before steps now carry a cap: a planted FIFO at
     // $GITHUB_OUTPUT would otherwise block them until the JOB cap and the round
     // would conclude cancelled, skipping the verdict step entirely.
-    const identity = classify.steps.find((step) => step.id === 'identity');
+    const identity = yml.jobs.identity.steps.find(
+      (step) => step.id === 'identity',
+    );
     for (const step of [stage, identity]) {
       expect(step['timeout-minutes'], step.id).toBeGreaterThan(0);
       expect(step['timeout-minutes'], step.id).toBeLessThanOrEqual(2);
@@ -1466,7 +1490,7 @@ describe('ci failure patrol workflow', () => {
       '${{ steps.guard.outputs.system_path }}',
     );
     expect(stage.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
-    for (const job of [yml.jobs.classify, yml.jobs.act]) {
+    for (const job of [yml.jobs.identity, yml.jobs.classify, yml.jobs.act]) {
       // Every step that runs a command AFTER the capture, whether or not it
       // holds a token: validate runs `node` with no credential, but a planted
       // node there could rewrite the driver that act then runs with the PAT.
@@ -1536,7 +1560,7 @@ describe('ci failure patrol workflow', () => {
   });
 
   it('behaviorally proves a planted gh never receives the bot token', () => {
-    const identity = yml.jobs.classify.steps.find(
+    const identity = yml.jobs.identity.steps.find(
       (step) => step.id === 'identity',
     );
     const root = mkdtempSync(join(tmpdir(), 'patrol-path-'));
@@ -1662,7 +1686,7 @@ describe('ci failure patrol workflow', () => {
     }
   });
 
-  it('behaviorally proves a re-planted repository config cannot run during checkout', () => {
+  it('blocks repository hooks and trusts only the checkout workspace', () => {
     // The reset deletes .git and actions/checkout re-creates it, so the
     // REPOSITORY scope is reachable even with both file scopes neutralised.
     // GIT_CONFIG_* env entries outrank it. Positive control first: with only
@@ -1709,19 +1733,38 @@ describe('ci failure patrol workflow', () => {
       expect(existsSync(fired)).toBe(true); // positive control
 
       rmSync(fired);
-      // Now apply exactly what the checkout step pins.
+      // Use the checkout step's Git configuration.
       const pinned = {
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_CONFIG_SYSTEM: '/dev/null',
-        GIT_CONFIG_PARAMETERS: '',
+        HOME: checkout.env.HOME,
+        GIT_CONFIG_GLOBAL: checkout.env.GIT_CONFIG_GLOBAL,
+        GIT_CONFIG_SYSTEM: checkout.env.GIT_CONFIG_SYSTEM,
+        GIT_CONFIG_PARAMETERS: checkout.env.GIT_CONFIG_PARAMETERS,
         GIT_CONFIG_COUNT: checkout.env.GIT_CONFIG_COUNT,
         GIT_CONFIG_KEY_0: checkout.env.GIT_CONFIG_KEY_0,
         GIT_CONFIG_VALUE_0: checkout.env.GIT_CONFIG_VALUE_0,
         GIT_CONFIG_KEY_1: checkout.env.GIT_CONFIG_KEY_1,
         GIT_CONFIG_VALUE_1: checkout.env.GIT_CONFIG_VALUE_1,
+        GIT_CONFIG_KEY_2: checkout.env.GIT_CONFIG_KEY_2,
+        GIT_CONFIG_VALUE_2: checkout.env.GIT_CONFIG_VALUE_2?.replace(
+          '${{ github.workspace }}',
+          ws,
+        ),
       };
       git(['checkout', '--force', '-q', 'HEAD'], pinned);
       expect(existsSync(fired)).toBe(false);
+
+      const differentOwner = {
+        ...pinned,
+        GIT_TEST_ASSUME_DIFFERENT_OWNER: '1',
+        LC_ALL: 'C',
+      };
+      expect(() =>
+        git(['status', '--short'], {
+          ...differentOwner,
+          GIT_CONFIG_VALUE_2: root,
+        }),
+      ).toThrow('dubious ownership');
+      expect(git(['status', '--short'], differentOwner)).toBe('');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1748,32 +1791,30 @@ describe('ci failure patrol workflow', () => {
       expect(rebuild.env.MKTEMP_BIN).toBeUndefined();
       expect(rebuild.run).not.toContain('patrol-empty-gitconfig');
       expect(rebuild.run).not.toContain('mktemp');
-      expect(rebuild.run).toContain('echo "gitconfig=/dev/null"');
+      const checkout = job.steps.find((step) => step.id === 'checkout');
+      // Avoid checkout's global write and keep Git away from the runner home.
+      expect(checkout.with['set-safe-directory']).toBe(false);
+      expect(checkout.env.HOME).toBe('/dev/null');
       for (const scope of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
         expect(rebuild.run).toContain(
           `echo "${scope}=/dev/null" >> "\${GITHUB_ENV}"`,
         );
+        // The step pin takes precedence over the job-wide export.
+        expect(checkout.env[scope]).toBe('/dev/null');
       }
-      const checkout = job.steps.find((step) => step.id === 'checkout');
-      // Step env too: it outranks the appendable $GITHUB_ENV copy, and this is
-      // the step whose own git invocation the planted config would reach.
-      expect(checkout.env.GIT_CONFIG_GLOBAL).toBe(
-        '${{ steps.gitmeta.outputs.gitconfig }}',
-      );
-      expect(checkout.env.GIT_CONFIG_SYSTEM).toBe(
-        '${{ steps.gitmeta.outputs.gitconfig }}',
-      );
       // git layers env-provided config ABOVE both file scopes, so neutralising
       // the files alone leaves core.hooksPath reachable through $GITHUB_ENV.
       // Step env, not $GITHUB_ENV: the runner takes the last duplicated key.
       // Env config outranks the repository scope, which the reset cannot
       // reach: it deletes .git and actions/checkout re-creates it, so a
       // re-planted .git/config would otherwise run fsmonitor / post-checkout.
-      expect(checkout.env.GIT_CONFIG_COUNT).toBe('2');
+      expect(checkout.env.GIT_CONFIG_COUNT).toBe('3');
       expect(checkout.env.GIT_CONFIG_KEY_0).toBe('core.hooksPath');
       expect(checkout.env.GIT_CONFIG_VALUE_0).toBe('/dev/null');
       expect(checkout.env.GIT_CONFIG_KEY_1).toBe('core.fsmonitor');
       expect(checkout.env.GIT_CONFIG_VALUE_1).toBe('false');
+      expect(checkout.env.GIT_CONFIG_KEY_2).toBe('safe.directory');
+      expect(checkout.env.GIT_CONFIG_VALUE_2).toBe('${{ github.workspace }}');
       expect(checkout.env.GIT_CONFIG_PARAMETERS).toBe('');
       expect(checkout.env.GIT_EXEC_PATH).toBe('');
       expect(checkout.env.GIT_TEMPLATE_DIR).toBe('/dev/null');
@@ -2071,7 +2112,7 @@ describe('ci failure patrol workflow', () => {
     }
     // Exact, not a floor: a floor one below the real count lets a whole loop
     // be deleted without this noticing.
-    expect(checked).toBe(8);
+    expect(checked).toBe(9);
   });
 
   it('behaviorally refuses a forged system_path component before checkout uses it', () => {
@@ -2079,7 +2120,7 @@ describe('ci failure patrol workflow', () => {
     // through the same appendable $GITHUB_OUTPUT as the binaries. One forged
     // component would hand actions/checkout's bare `git` to a plant.
     const gitmeta = yml.jobs.classify.steps.find(
-      (step) => step.id === 'gitmeta',
+      (step) => step.name === 'Recreate runner Git metadata',
     );
     const root = mkdtempSync(join(tmpdir(), 'patrol-syspath-'));
     const plant = join(root, 'plant');
@@ -2211,12 +2252,16 @@ describe('ci failure patrol workflow', () => {
     // These take effect before the step body's first line, so a check inside
     // the body cannot see them. scan and Resolve sandbox image used to carry
     // none of them while exec'ing node.
+    const identity = yml.jobs.identity;
     const classify = yml.jobs.classify;
     const act = yml.jobs.act;
     const nodeConsumers = [
-      classify.steps.find((s) => s.id === 'identity'),
+      identity.steps.find((s) => s.id === 'identity'),
       classify.steps.find((s) => s.id === 'scan'),
       classify.steps.find((s) => s.id === 'sandbox_image'),
+      classify.steps.find(
+        (s) => s.name === 'Classify with ci-flaky-patrol skill',
+      ),
       classify.steps.find((s) => s.id === 'decisions'),
       act.steps.find((s) => s.name === 'Act on patrol decisions'),
       act.steps.find((s) => s.name === 'Reset successful failure state'),

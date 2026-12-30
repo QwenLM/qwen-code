@@ -6,11 +6,9 @@
 
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import {
-  AgentStatus,
-  ArenaEventType,
-  AuthType,
-} from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { ArenaEventType } from '@qwen-code/qwen-code-core/agents/arena/arena-events.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { arenaCommand } from './arenaCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
@@ -22,10 +20,7 @@ const arenaManagerMocks = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
+vi.mock('@qwen-code/qwen-code-core/agents/arena/ArenaManager.js', () => {
   class MockArenaManager {
     emitter = new EventEmitter();
     start = vi.fn().mockResolvedValue(undefined);
@@ -41,7 +36,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   }
 
   return {
-    ...actual,
     ArenaManager: MockArenaManager,
   };
 });

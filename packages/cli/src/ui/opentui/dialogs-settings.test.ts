@@ -135,10 +135,13 @@ describe('buildSettingsListItems', () => {
     expect(items.length).toBeGreaterThan(0);
     const keys = items.map((item) => item.key);
     expect(keys).toContain('ui.theme');
-    expect(keys.indexOf('tools.codeModeOnly')).toBe(
+    expect(keys.indexOf('tools.mode')).toBe(
       keys.indexOf('tools.approvalMode') + 1,
     );
     expect(keys).not.toContain('tools.freeform');
+    expect(getSettingDefinition('tools.codeModeOnly')).toBeUndefined();
+    expect(keys).not.toContain('tools.codeModeOnly');
+    expect(keys).not.toContain('tools.codeModePersistent');
     // Labels are resolved from the schema definitions.
     const themeItem = items.find((item) => item.key === 'ui.theme');
     expect(themeItem?.label).toBeTruthy();
@@ -182,13 +185,18 @@ describe('nextToggleValue', () => {
     expect(nextToggleValue({ type: 'boolean' }, undefined)).toBe(false);
   });
 
-  it('turns the unset unified agent loop setting on', () => {
+  it('turns an unset boolean on when its definition asks for it', () => {
     expect(
-      nextToggleValue(
-        getSettingDefinition('experimental.unifiedAgentLoop'),
-        undefined,
-      ),
+      nextToggleValue({ type: 'boolean', unsetToggleValue: true }, undefined),
     ).toBe(true);
+  });
+
+  it('cycles through direct, fresh Code Mode and persistent REPL', () => {
+    const mode = getSettingDefinition('tools.mode');
+    expect(mode?.default).toBe('direct');
+    expect(nextToggleValue(mode, 'direct')).toBe('code_mode');
+    expect(nextToggleValue(mode, 'code_mode')).toBe('repl');
+    expect(nextToggleValue(mode, 'repl')).toBe('direct');
   });
 
   it('cycles enums and loops back to the first option', () => {

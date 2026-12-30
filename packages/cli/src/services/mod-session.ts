@@ -13,7 +13,8 @@ import {
   loadModDependencies,
 } from '@qwen-code/qwen-code-core/mods/discovery.js';
 import {
-  orderModPlugins,
+  collectModDependencies,
+  orderResolvedModPlugins,
   resolveModDependency,
 } from '@qwen-code/qwen-code-core/mods/dependencies.js';
 import {
@@ -26,6 +27,7 @@ import { ModStore } from '@qwen-code/qwen-code-core/mods/store.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   ENGINE_NODE,
+  invalidRenderText,
   type ModBandInput,
   type ModRenderElement,
   type ModRenderInput,
@@ -38,10 +40,14 @@ import {
 } from '@qwen-code/qwen-code-core/mods/types.js';
 import type {
   ModCommandPresentation,
+  ModDependency,
+  ModHostReads,
   ModLog,
+  ModMessagesRange,
   ModPromptSubmit,
   ModQueuedPrompt,
   ModSessionFacts,
+  ModSessionMessage,
   ModTurnComplete,
   ModTurnStart,
   ModTurnUsage,
@@ -60,7 +66,10 @@ import {
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  isDebugLogFileEnabled,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
@@ -76,7 +85,20 @@ import { registerCleanup } from '../utils/cleanup.js';
 import { flushOutput } from '../utils/flush-output.js';
 import { projectJsonStringToByteBudget } from '../utils/json-string-byte-projection.js';
 import { completeModModel, modModelUsage } from './mod-model.js';
-import { ModRows } from './mod-rows.js';
+import { modHostReads } from './mod-host-reads.js';
+import { transcriptRows } from './mod-session-messages.js';
+import {
+  ModRows,
+  type ModRowAuthorization,
+  type ModRowInput,
+} from './mod-rows.js';
+import {
+  displayTranslationTarget,
+  drawsTranslatedRows,
+  translateDisplayText,
+  type DisplayTranslationTarget,
+} from './display-translation-mod.js';
+import { t } from '../i18n/index.js';
 import type { JsonOutputAdapterInterface } from '../nonInteractive/io/BaseJsonOutputAdapter.js';
 
 const logger = createDebugLogger('MODS');
@@ -153,6 +175,21 @@ export type ModRowAnswer =
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
 
+/** What became of one extension's Mod in this session. */
+export interface ModStatus {
+  /** Why it does not run; absent while it does. */
+  problem?: string;
+  /** The events its hooks name that never run here. */
+  skipped: readonly string[];
+  /** Its hooks that failed and were skipped since the session began. */
+  hookFailures: number;
+  lastHookFailure?: string;
+}
+
+// Each distinct hook failure is told once, up to this many for one Mod: a
+// message that changes every time would otherwise fill the transcript.
+const TOLD_HOOK_FAILURES = 10;
+
 interface RunningTurn {
   id: string;
   sessionId: string;
@@ -177,6 +214,11 @@ export class ModSession implements ICommandLoader {
     name: string;
   }> = [];
   private runtime?: ModRuntime;
+  // By extension name, which is what a log line carries.
+  private readonly statuses = new Map<
+    string,
+    ModStatus & { isLinked: boolean }
+  >();
   private toolQueue: Promise<unknown> = Promise.resolve();
   private readonly lifetime = new AbortController();
   // A close cancels other hooks at once; a turn.complete that is running or
@@ -195,11 +237,13 @@ export class ModSession implements ICommandLoader {
   private commandSignal?: AbortSignal;
   private toolSignal?: AbortSignal;
   private sessionId: string;
+  private sessionGeneration = 0;
   // What `$.session` reports describes `sessionId`. The config switches first
   // on /clear and /resume, so these stay with the old session until its end.
   private adoptedAt = Date.now();
   private startedAt?: number;
   private recorder?: ChatRecordingService;
+  private endingSession = false;
   private context = { tokens: 0, window: 0 };
   private turn?: RunningTurn;
   // Prompts the Mods submitted, each waiting for the session to be idle.
@@ -264,14 +308,14 @@ export class ModSession implements ICommandLoader {
   };
   // Who hears the Mods adopt another session.
   private readonly sessionListeners = new Set<() => void>();
-  // The transcript rows the Mods draw, one render at a time in the queue.
+  // Only installed hooks join the dispatch queue. Translation waits outside it.
   private readonly rows = new ModRows(
     (task) => {
-      this.toolQueue = this.toolQueue
-        .then(task)
-        .catch((error) => logger.debug(`Mod ui.render: ${String(error)}`));
+      void task().catch((error) =>
+        logger.debug(`Mod ui.render: ${String(error)}`),
+      );
     },
-    (input) => this.renderRow(input),
+    (input, wanted) => this.renderRow(input, wanted),
   );
   private unregisterCleanup: () => void;
 
@@ -279,6 +323,15 @@ export class ModSession implements ICommandLoader {
     private readonly config: Config,
     private readonly output: ModOutput,
     private readonly optionScopes: readonly unknown[] = [],
+    // Installed Mods and display translation have separate opt-ins.
+    private readonly sources: {
+      extensions: boolean;
+      translation?: DisplayTranslationTarget;
+    } = { extensions: true },
+    // What Mods read of the environment and settings; absent, neither, and
+    // no transcript either.
+    private readonly reads?: Omit<ModHostReads, 'messages'>,
+    private readonly reportedFailures = new Map<string, Set<string>>(),
   ) {
     this.sessionId = config.getSessionId();
     allowTelemetryListener(1);
@@ -294,13 +347,25 @@ export class ModSession implements ICommandLoader {
     config: Config,
     settings: LoadedSettings,
     output: ModOutput,
+    reportedFailures?: Map<string, Set<string>>,
   ): ModSession | undefined {
-    return settings.merged.experimental?.mods
-      ? new ModSession(config, output, [
-          settings.systemDefaults.settings.pluginConfigs,
-          settings.user.settings.pluginConfigs,
-          settings.system.settings.pluginConfigs,
-        ])
+    const extensions = settings.merged.experimental?.mods === true;
+    // Only a host that draws rows has rows to translate.
+    const translation =
+      'surface' in output ? displayTranslationTarget(settings) : undefined;
+    return extensions || translation
+      ? new ModSession(
+          config,
+          output,
+          [
+            settings.systemDefaults.settings.pluginConfigs,
+            settings.user.settings.pluginConfigs,
+            settings.system.settings.pluginConfigs,
+          ],
+          { extensions, translation },
+          modHostReads(settings),
+          reportedFailures,
+        )
       : undefined;
   }
 
@@ -323,11 +388,10 @@ export class ModSession implements ICommandLoader {
       : 0;
   }
 
-  private allowed(): boolean {
+  private permitsMods(): boolean {
     return (
       this.config.isInteractive() === Boolean(this.terminal) &&
       this.config.getExperimentalZedIntegration() === this.acp &&
-      this.config.isTrustedFolder() &&
       !this.config.getDisableAllHooks() &&
       !this.config.getBareMode() &&
       !this.config.isSafeMode() &&
@@ -339,9 +403,18 @@ export class ModSession implements ICommandLoader {
     );
   }
 
+  // Workspace trust gates installed Mods, which run third-party code.
+  private allowed(): boolean {
+    return this.permitsMods() && this.config.isTrustedFolder();
+  }
+
   async initialize(signal: AbortSignal): Promise<void> {
     if (this.closing) throw new Error('Mod session is closed.');
-    if (!this.allowed()) {
+    if (
+      !this.permitsMods() ||
+      ((this.mods.length > 0 || !this.sources.translation) &&
+        !this.config.isTrustedFolder())
+    ) {
       if (this.mods.length) {
         await this.close();
         throw new Error('Mods are no longer permitted in this session.');
@@ -356,6 +429,28 @@ export class ModSession implements ICommandLoader {
 
   private async load(signal: AbortSignal): Promise<void> {
     const sites = (this.sites = this.host?.sites?.() ?? []);
+    if (!this.sources.extensions || !this.config.isTrustedFolder()) return;
+    const log = ({ hookFailed, ...entry }: ModLog, plugin: string) => {
+      if (this.commandSignal?.aborted || this.toolSignal?.aborted) return;
+      if (hookFailed && this.tellsHookFailure(plugin, entry.text))
+        entry.to = 'transcript';
+      this.pendingLogs.push({ ...entry, plugin, sessionId: this.sessionId });
+      if (this.logsReady) this.flushLogs();
+    };
+    // A Mod that does not load counts as not installed, and the person is told.
+    const leaveOut = (plugin: string, reason: unknown) => {
+      const problem = reason instanceof Error ? reason.message : String(reason);
+      this.statuses.set(plugin, {
+        problem,
+        skipped: [],
+        hookFailures: 0,
+        isLinked: false,
+      });
+      log(
+        { text: `This Mod did not load: ${problem}`, to: 'transcript' },
+        plugin,
+      );
+    };
     try {
       const candidates = [];
       for (const extension of this.config
@@ -399,78 +494,77 @@ export class ModSession implements ICommandLoader {
               : {},
           });
         } catch (error) {
-          throw new Error(
-            `Mod ${extension.name}: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          leaveOut(extension.name, error);
         }
       }
-      const pending = candidates.filter((item) => item.source);
-      const reachable = new Set<(typeof candidates)[number]>();
-      while (pending.length) {
+      const available = candidates;
+      type Candidate = (typeof available)[number];
+      const ordinaryDependencies = new Map<
+        Candidate,
+        Promise<ModDependency[]>
+      >();
+      const readDependencies = async (plugin: Candidate) => {
         signal.throwIfAborted();
-        const plugin = pending.shift()!;
-        if (reachable.has(plugin)) continue;
-        reachable.add(plugin);
-        if (!plugin.source) {
-          try {
-            plugin.dependencies = await loadModDependencies(
-              plugin.extension.path,
-            );
-          } catch (error) {
-            throw new Error(
-              `Mod dependency ${plugin.name}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
+        if (plugin.source) return plugin.dependencies;
+        let read = ordinaryDependencies.get(plugin);
+        if (!read) {
+          read = loadModDependencies(plugin.extension.path).catch(
+            (error: unknown) => {
+              throw new Error(
+                `Mod dependency ${plugin.name}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            },
+          );
+          ordinaryDependencies.set(plugin, read);
         }
-        for (const dependency of plugin.dependencies) {
-          pending.push(resolveModDependency(candidates, plugin, dependency));
+        return read;
+      };
+      const needs = new Map<Candidate, Set<Candidate>>();
+      for (const plugin of available.filter((item) => item.source)) {
+        try {
+          needs.set(
+            plugin,
+            await collectModDependencies(available, plugin, readDependencies),
+          );
+        } catch (error) {
+          signal.throwIfAborted();
+          leaveOut(plugin.name, error);
         }
       }
-      const selected = candidates.filter((item) => reachable.has(item));
-      orderModPlugins(selected);
       // Ordinary providers participate in preflight, not Mod registration order.
-      const mods = selected
-        .filter((item) => item.source)
-        .map((plugin) => ({
-          ...plugin,
-          dependencies: plugin.dependencies.filter(
-            (dependency) =>
-              resolveModDependency(selected, plugin, dependency).source,
+      const mods = [...needs].map(([plugin, required]) => {
+        const direct = new Set(
+          plugin.dependencies.map((dependency) =>
+            resolveModDependency(available, plugin, dependency),
           ),
-        }));
-      const ordered = orderModPlugins(mods);
-      if (ordered.length) {
+        );
+        const { root, entry, source } = plugin.source!;
+        return {
+          id: plugin.extension.id,
+          name: plugin.name,
+          source: { root, entry, source },
+          options: plugin.options,
+          toolDialect: plugin.toolDialect,
+          unsupportedEvents: plugin.unsupportedEvents,
+          requires: [...required]
+            .filter((item) => item.source && item !== plugin)
+            .map((item) => ({
+              id: item.extension.id,
+              direct: direct.has(item),
+            })),
+        };
+      });
+      for (const { extension, name } of needs.keys())
+        this.statuses.set(name, {
+          skipped: [],
+          hookFailures: 0,
+          isLinked: extension.installMetadata?.type === 'link',
+        });
+      if (mods.length) {
         this.runtime = await ModRuntime.createGroup(
-          ordered.map(
-            ({
-              extension,
-              source,
-              options,
-              toolDialect,
-              unsupportedEvents,
-            }) => ({
-              id: extension.id,
-              name: extension.name,
-              source: {
-                root: source!.root,
-                entry: source!.entry,
-                source: source!.source,
-              },
-              options,
-              toolDialect,
-              unsupportedEvents,
-            }),
-          ),
+          mods,
           this.config.getTargetDir(),
-          (entry, plugin) => {
-            if (this.commandSignal?.aborted || this.toolSignal?.aborted) return;
-            this.pendingLogs.push({
-              ...entry,
-              plugin,
-              sessionId: this.sessionId,
-            });
-            if (this.logsReady) this.flushLogs();
-          },
+          log,
           signal,
           (name) => this.config.getToolRegistry().ensureTool(name),
           this.host?.surface ?? null,
@@ -497,12 +591,22 @@ export class ModSession implements ICommandLoader {
             ),
           new ModStore(path.join(Storage.getGlobalQwenDir(), 'mods', 'store')),
           !this.acp,
+          this.reads && {
+            ...this.reads,
+            messages: (range) => this.messages(range),
+          },
+          isDebugLogFileEnabled,
         );
+        const { failed, skipped } = this.runtime;
+        for (const { id, name } of mods) {
+          const reason = failed.get(id);
+          if (reason !== undefined) leaveOut(name, reason);
+          else this.statuses.get(name)!.skipped = skipped.get(id) ?? [];
+        }
         this.mods.push(
-          ...ordered.map(({ extension }) => ({
-            id: extension.id,
-            name: extension.name,
-          })),
+          ...orderResolvedModPlugins(
+            mods.filter(({ id }) => !failed.has(id)),
+          ).map(({ id, name }) => ({ id, name })),
         );
         // The first render runs after session.start.
         this.requestRender();
@@ -510,8 +614,49 @@ export class ModSession implements ICommandLoader {
     } catch (error) {
       await this.runtime?.dispose();
       this.mods.length = 0;
+      for (const status of this.statuses.values())
+        status.problem ??= String(error);
       throw error;
     }
+  }
+
+  /** What became of the Mod of the extension `name`, if it has one. */
+  status(name: string): ModStatus | undefined {
+    const status = this.statuses.get(name);
+    if (!status) return undefined;
+    const { skipped, hookFailures, lastHookFailure } = status;
+    let problem = status.problem;
+    if (problem === undefined) {
+      if (!this.allowed()) {
+        problem = this.config.getDisableAllHooks()
+          ? t('All hooks are disabled by disableAllHooks.')
+          : t('Mods are no longer permitted in this session.');
+      } else if (!this.active()) {
+        // The chain is fixed at load, so losing one Mod stops the rest.
+        problem = t(
+          'another Mod was disabled or removed; restart to run the rest',
+        );
+      } else {
+        problem = this.runtime?.stopped;
+      }
+    }
+    return { problem, skipped, hookFailures, lastHookFailure };
+  }
+
+  // Counts a hook failure, and says whether the person is told of it: the
+  // author of a linked Mod, and whoever reads a headless run's output, which
+  // has no extension manager to look it up in.
+  private tellsHookFailure(plugin: string, text: string): boolean {
+    const status = this.statuses.get(plugin);
+    if (!status) return false;
+    status.hookFailures++;
+    status.lastHookFailure = text;
+    if (this.host && !status.isLinked) return false;
+    const reported = this.reportedFailures.get(plugin) ?? new Set<string>();
+    if (reported.has(text) || reported.size >= TOLD_HOOK_FAILURES) return false;
+    reported.add(text);
+    this.reportedFailures.set(plugin, reported);
+    return true;
   }
 
   async loadCommands(signal: AbortSignal): Promise<SlashCommand[]> {
@@ -520,6 +665,7 @@ export class ModSession implements ICommandLoader {
       this.runtime!.getCommands(mod.id).map(
         (command): SlashCommand => ({
           name: command.name,
+          ...(command.aliases?.length && { altNames: command.aliases }),
           description: this.terminal
             ? sanitizeTerminalLine(command.description)
             : command.description,
@@ -528,7 +674,12 @@ export class ModSession implements ICommandLoader {
           extensionName: this.terminal
             ? sanitizeTerminalLine(mod.name)
             : mod.name,
-          supportedModes: [this.terminal ? 'interactive' : 'non_interactive'],
+          // A headless run knows a terminal-only command and refuses it.
+          supportedModes: [
+            this.terminal || command.isTerminalOnly
+              ? 'interactive'
+              : 'non_interactive',
+          ],
           argumentHint:
             this.terminal && command.argumentHint !== undefined
               ? sanitizeTerminalLine(command.argumentHint)
@@ -621,6 +772,7 @@ export class ModSession implements ICommandLoader {
       if (current === this.sessionId || this.closing) return;
       await this.end(reason);
       this.sessionId = current;
+      this.sessionGeneration++;
       // Rows are the old session's transcript.
       this.rows.clear();
       // A transcript that took the new session's id before this adoption
@@ -630,6 +782,11 @@ export class ModSession implements ICommandLoader {
       this.submitted.length = 0;
       this.modTurns = 0;
       this.stopped = false;
+      for (const status of this.statuses.values()) {
+        status.hookFailures = 0;
+        status.lastHookFailure = undefined;
+      }
+      this.reportedFailures.clear();
       this.adoptedAt = Date.now();
       this.startedAt = undefined;
       this.recorder = undefined;
@@ -762,6 +919,24 @@ export class ModSession implements ICommandLoader {
     return () => this.sessionListeners.delete(listener);
   };
 
+  private rowTranslationTarget(
+    component: ModRenderSite,
+  ): DisplayTranslationTarget | undefined {
+    return this.sources.translation && drawsTranslatedRows([component])
+      ? this.sources.translation
+      : undefined;
+  }
+
+  canTranslateRow(component: ModRenderSite): boolean {
+    return (
+      this.sites.includes(component) &&
+      this.rowTranslationTarget(component) !== undefined &&
+      !this.closing &&
+      this.sessionId === this.config.getSessionId() &&
+      this.permitsMods()
+    );
+  }
+
   /**
    * Shows a transcript row the Mods may draw, calling `listener` when what it
    * draws changes. Returns the release, or undefined where no hook hears the
@@ -776,7 +951,8 @@ export class ModSession implements ICommandLoader {
       this.closing ||
       sessionId !== this.sessionId ||
       !this.sites.includes(input.component) ||
-      !this.runtime?.renderHooksFor(input.component).length ||
+      (!this.runtime?.renderHooksFor(input.component).length &&
+        !this.rowTranslationTarget(input.component)) ||
       Buffer.byteLength(JSON.stringify(input)) > MOD_MAX_BYTES / 2
     )
       return undefined;
@@ -786,22 +962,28 @@ export class ModSession implements ICommandLoader {
   /**
    * Asks once for a row a remote client draws: `unhooked` where no hook hears
    * its site, `unanswered` when the ask ended first, and otherwise the props
-   * its hooks rewrote, if they did. The same props are the same row, so a
-   * reload or a second client is answered from the first answer.
+   * its hooks rewrote, if they did. Answers are reused when both the props and
+   * the host's authorization to translate them match.
    */
   async askRow(
     component: ModRenderSite,
     props: ModRenderInput['props'],
     signal: AbortSignal,
+    authorization?: ModRowAuthorization,
   ): Promise<ModRowAnswer> {
     const surface = this.host?.surface;
+    const hasHooks = this.runtime?.renderHooksFor(component).length;
+    const target = this.rowTranslationTarget(component);
     if (
       surface !== 'desktop' ||
       !this.sites.includes(component) ||
-      !this.runtime?.renderHooksFor(component).length
+      (!hasHooks && !target)
     )
       return { status: 'unhooked' };
     if (this.closing) return { status: 'unanswered' };
+    const translationAuthorization =
+      target && authorization?.isCurrent() ? authorization : false;
+    if (!hasHooks && !translationAuthorization) return { status: 'unanswered' };
     const input = {
       surface,
       component,
@@ -814,7 +996,12 @@ export class ModSession implements ICommandLoader {
     // Too large to hand the hooks whole: drawn as it is.
     if (Buffer.byteLength(JSON.stringify(input)) > MOD_MAX_BYTES / 2)
       return { status: 'answered' };
-    const answer = await this.rows.ask(input, signal);
+    const answer = await this.rows.ask(
+      { ...input, translationAuthorization },
+      signal,
+    );
+    if (translationAuthorization && !translationAuthorization.isCurrent())
+      return { status: 'unanswered' };
     return !answer
       ? { status: 'unanswered' }
       : answer.props
@@ -847,35 +1034,81 @@ export class ModSession implements ICommandLoader {
   }
 
   private async renderRow(
-    input: ModRenderInput,
+    { translationAuthorization, ...input }: ModRowInput,
+    wanted: () => boolean,
   ): Promise<ModRenderInput['props'] | undefined | null> {
     const runtime = this.runtime;
     const generation = this.toolGeneration.signal;
-    if (
-      !runtime ||
-      this.closing ||
-      generation.aborted ||
-      this.sessionId !== this.config.getSessionId() ||
-      !this.allowed() ||
-      !this.active()
-    )
-      return null;
-    const signal = AbortSignal.any([
-      this.lifetime.signal,
-      generation,
-      // Provider I/O pauses the runtime's dispatch clock.
-      AbortSignal.timeout(ROW_RENDER_TIMEOUT_MS),
-    ]);
-    try {
-      const { props, notes } = await runtime.render(input, signal);
-      signal.throwIfAborted();
-      for (const note of notes) logger.debug(note);
-      return !props || stableJson(props) === stableJson(input.props)
-        ? undefined
-        : props;
-    } finally {
-      this.flushLogs();
+    const canRender = () =>
+      !this.closing &&
+      !generation.aborted &&
+      this.sessionId === this.config.getSessionId() &&
+      this.permitsMods();
+    const startRender = () =>
+      AbortSignal.any([
+        this.lifetime.signal,
+        generation,
+        // Provider I/O pauses the runtime's dispatch clock.
+        AbortSignal.timeout(ROW_RENDER_TIMEOUT_MS),
+      ]);
+    let signal: AbortSignal | undefined;
+    let props = input.props;
+    if (runtime?.renderHooksFor(input.component).length) {
+      const render = this.toolQueue.then(async () => {
+        if (
+          !wanted() ||
+          !canRender() ||
+          !this.config.isTrustedFolder() ||
+          !this.active()
+        )
+          return null;
+        const rowSignal = (signal = startRender());
+        try {
+          const reply = await runtime.render(input, rowSignal);
+          rowSignal.throwIfAborted();
+          for (const note of reply.notes) logger.debug(note);
+          return reply.props ?? input.props;
+        } finally {
+          this.flushLogs();
+        }
+      });
+      this.toolQueue = render.catch(() => {});
+      const rendered = await render;
+      if (!rendered) return null;
+      props = rendered;
     }
+    if (!canRender()) return null;
+    const target =
+      translationAuthorization !== false &&
+      this.rowTranslationTarget(input.component);
+    if (target && 'text' in props) {
+      const canTranslate = () =>
+        canRender() &&
+        (!translationAuthorization || translationAuthorization.isCurrent());
+      if (!wanted() || !canTranslate()) return null;
+      const rowSignal = (signal ??= startRender());
+      const text = await translateDisplayText(
+        props.text,
+        target,
+        (request, modelSignal) =>
+          runOutsideAgentContext(() =>
+            completeModModel(
+              this.config,
+              request,
+              canTranslate() ? modelSignal : AbortSignal.abort(),
+              canTranslate,
+            ),
+          ),
+        translationAuthorization
+          ? AbortSignal.any([rowSignal, translationAuthorization.signal])
+          : rowSignal,
+        input.surface,
+      );
+      if (!canTranslate()) return null;
+      if (text !== undefined && !invalidRenderText(text))
+        props = { ...props, text };
+    }
+    return stableJson(props) === stableJson(input.props) ? undefined : props;
   }
 
   toolCall(onRepeat: () => void): ModToolCall | undefined {
@@ -1364,10 +1597,15 @@ export class ModSession implements ICommandLoader {
     const { tokens, window } = this.context;
     return {
       id: this.sessionId,
+      generation: this.sessionGeneration,
       cwd: this.config.getTargetDir(),
       root: this.config.getProjectRoot(),
       model: this.config.getModel(),
       turns: this.recorder?.getUserTurnCount() ?? 0,
+      identity: {
+        kind: identityKind(this.config.getContentGeneratorConfig()?.authType),
+        isVerified: false,
+      },
       usage: {
         startedAt,
         context: {
@@ -1382,6 +1620,25 @@ export class ModSession implements ICommandLoader {
     };
   }
 
+  // The main conversation's rows, from the transcript the session keeps.
+  private async messages(
+    range: ModMessagesRange,
+  ): Promise<ModSessionMessage[] | { deny: string }> {
+    const recorder = runOutsideAgentContext(() =>
+      this.config.getSessionId() === this.sessionId
+        ? this.config.getChatRecordingService()
+        : this.endingSession
+          ? this.recorder
+          : undefined,
+    );
+    // A session that has written no record yet has no transcript to load.
+    const records =
+      recorder && recorder.getTranscriptCursor().recordId !== null
+        ? await recorder.readActiveTranscriptChain()
+        : [];
+    return transcriptRows(records, range);
+  }
+
   private active(): boolean {
     const extensions = this.config.getExtensions();
     return this.mods.every((mod) =>
@@ -1393,6 +1650,7 @@ export class ModSession implements ICommandLoader {
 
   private async end(reason: 'clear' | 'resume' | 'other'): Promise<void> {
     if (!this.allowed() || !this.active()) return;
+    this.endingSession = true;
     try {
       await this.runtime?.end(
         this.sessionId,
@@ -1401,6 +1659,8 @@ export class ModSession implements ICommandLoader {
       );
     } catch (error) {
       logger.warn(`Mod session.end: ${String(error)}`);
+    } finally {
+      this.endingSession = false;
     }
   }
 
@@ -1475,4 +1735,21 @@ function fitTurnText(text: string): { text: string; truncated: boolean } {
     '\n[... truncated for Mods ...]\n',
   );
   return { text: fitted, truncated: fitted !== text };
+}
+
+// How the session is authenticated, in the contract's kinds where one fits.
+function identityKind(authType: string | undefined): string {
+  switch (authType) {
+    case undefined:
+      return 'none';
+    case 'openai':
+    case 'openai-responses':
+    case 'anthropic':
+    case 'gemini':
+      return 'api-key';
+    case 'vertex-ai':
+      return 'vertex';
+    default:
+      return authType;
+  }
 }

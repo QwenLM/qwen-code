@@ -8,10 +8,8 @@ import { DEFAULT_QWEN_MODEL, MAINLINE_CODER_MODEL } from '../config/models.js';
 import { QWEN_SUBSCRIPTION_MODEL } from '../qwen/oauth-config.js';
 
 import type { ModelConfig } from './types.js';
-
-type AuthType = import('../core/contentGenerator.js').AuthType;
-type ContentGeneratorConfig =
-  import('../core/contentGenerator.js').ContentGeneratorConfig;
+import type { AuthType } from '../utils/auth-type.js';
+import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 
 /**
  * The Kimi K3 generation's 1M window, matched across every id shape it is
@@ -94,7 +92,7 @@ export const AUTH_ENV_MAPPINGS = {
   'openai-responses': {
     apiKey: ['OPENAI_API_KEY'],
     baseUrl: ['OPENAI_BASE_URL'],
-    model: ['OPENAI_MODEL'],
+    model: ['OPENAI_MODEL', 'QWEN_MODEL'],
   },
   anthropic: {
     apiKey: ['ANTHROPIC_API_KEY'],

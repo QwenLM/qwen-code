@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AGENT_PLUGIN_SCHEMA,
+  AGENT_PLUGIN_DRAFT_SCHEMA,
   getAgentPluginSchemaStatus,
   loadAgentPluginManifest,
 } from './manifest.js';
@@ -37,11 +38,34 @@ describe('Agent Plugins v1 manifest', () => {
 
     expect(getAgentPluginSchemaStatus(pluginRoot)).toBe('supported');
     expect(loadAgentPluginManifest(pluginRoot)).toEqual({
+      schemaVersion: '1.0.0',
       name: 'portable.tools',
       version: '1.0.0',
       displayName: 'portable.tools',
       description: 'Portable tools',
     });
+  });
+
+  it('keeps draft metadata independent of the package version', () => {
+    const manifest = {
+      $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+      name: 'draft',
+      version: '1.0.0',
+      displayName: 'Draft plugin',
+    };
+    writeManifest(manifest);
+    expect(getAgentPluginSchemaStatus(pluginRoot)).toBe('supported');
+    expect(loadAgentPluginManifest(pluginRoot)).toMatchObject({
+      schemaVersion: '1.1.0',
+      version: '1.0.0',
+      displayName: 'Draft plugin',
+    });
+    writeManifest({ ...manifest, termsOfServiceUrl: 42 });
+    expect(() => loadAgentPluginManifest(pluginRoot)).toThrow(
+      'termsOfServiceUrl',
+    );
+    writeManifest({ ...manifest, $schema: AGENT_PLUGIN_SCHEMA });
+    expect(loadAgentPluginManifest(pluginRoot).displayName).toBe('draft');
   });
 
   it('distinguishes unsupported and unrelated schemas', () => {
@@ -56,6 +80,19 @@ describe('Agent Plugins v1 manifest', () => {
 
     writeManifest({ $schema: 'https://example.com/plugin.schema.json' });
     expect(getAgentPluginSchemaStatus(pluginRoot)).toBe('unrelated');
+  });
+
+  it('reads a root manifest saved with a UTF-8 BOM', () => {
+    fs.writeFileSync(
+      path.join(pluginRoot, 'plugin.json'),
+      '\uFEFF' +
+        JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: 'portable' }),
+    );
+
+    expect(getAgentPluginSchemaStatus(pluginRoot)).toBe('supported');
+    expect(loadAgentPluginManifest(pluginRoot)).toMatchObject({
+      name: 'portable',
+    });
   });
 
   it('does not read a non-regular root manifest', () => {

@@ -1,0 +1,988 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildStackSyncFollowUpPrompt,
+  collectStackDownstream,
+  deriveStackLifecycle,
+  type StackPrInfo,
+  type StackSession,
+} from './session-stack-lifecycle';
+import { deriveSessionStacks } from './session-stack';
+
+const EDGE_SHA = '1234567890abcdef1234567890abcdef12345678';
+const OTHER_SHA = 'fedcba0987654321fedcba0987654321fedcba09';
+const OBSERVED_AT = '2026-12-13T00:00:00Z';
+
+function pr(number: number, overrides: Partial<StackPrInfo> = {}): StackPrInfo {
+  return {
+    number,
+    url: `https://github.com/acme/widgets/pull/${number}`,
+    state: 'open',
+    ...overrides,
+  };
+}
+
+function session(
+  sessionId: string,
+  overrides: Partial<StackSession> = {},
+): StackSession {
+  return { sessionId, workspaceCwd: '/repo', ...overrides };
+}
+
+/**
+ * Upstream holds the edge binding #11 (`feat/up`) plus a newer open PR #12 on an
+ * unrelated branch. The downstream is cut from `feat/up` at #11's head.
+ */
+function twoOpenBindings() {
+  const upstream = session('up', {
+    displayName: 'Upstream slice',
+    worktree: { slug: 'up', path: '/wt/up', branch: 'feat/other' },
+    prs: [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+      }),
+      pr(12, {
+        headRefName: 'feat/other',
+        baseRefName: 'main',
+        activity: {
+          observedAt: OBSERVED_AT,
+          headSha: OTHER_SHA,
+          checks: 'failing',
+        },
+      }),
+    ],
+  });
+  const target = session('down', {
+    displayName: 'Downstream slice',
+    worktree: {
+      slug: 'down',
+      path: '/wt/down',
+      branch: 'feat/down',
+      baseBranch: 'feat/up',
+      baseCommit: EDGE_SHA,
+    },
+    prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+  });
+  return { upstream, target, sessions: [upstream, target] };
+}
+
+describe('explicit session dependency', () => {
+  const delivery = pr(11, {
+    source: 'create',
+    activity: { observedAt: OBSERVED_AT, checks: 'failing', headSha: EDGE_SHA },
+  });
+  const target = session('down', {
+    dependsOnSessionIds: ['up'],
+    prs: [pr(21, { baseRefName: 'main' })],
+    baseCommit: OTHER_SHA,
+  });
+
+  it('carries only the delivery blockers, not a creation-relative sync', () => {
+    const upstream = session('up', {
+      prs: [delivery, pr(12, { source: 'review' })],
+    });
+    const page = [target, upstream];
+    const lifecycle = deriveStackLifecycle(page, target)!;
+    expect(lifecycle.upstreamPr).toBe(delivery);
+    expect(lifecycle.state).toBe('upstream-blocked');
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(buildStackSyncFollowUpPrompt(lifecycle, target)).toBeUndefined();
+    expect(collectStackDownstream(page, upstream)).toEqual([
+      { target, lifecycle },
+    ]);
+  });
+
+  it.each(['main', undefined])(
+    'does not infer retarget for base %s',
+    (baseRefName) => {
+      const merged = pr(11, { state: 'merged', headRefName: 'main' });
+      const down = { ...target, prs: [pr(21, { baseRefName })] };
+      const lifecycle = deriveStackLifecycle(
+        [session('up', { prs: [merged] }), down],
+        down,
+      )!;
+      expect(lifecycle.upstreamPr).toBe(merged);
+      expect(lifecycle.state).toBe('unknown');
+      expect(buildStackSyncFollowUpPrompt(lifecycle, down)).toBeUndefined();
+    },
+  );
+
+  it.each(['merged', 'closed'] as const)(
+    'ignores stale PR activity on a %s upstream',
+    (state) => {
+      const old = pr(11, {
+        state,
+        activity: {
+          observedAt: OBSERVED_AT,
+          checks: 'failing',
+          reviewDecision: 'changes_requested',
+          mergeable: 'conflicting',
+        },
+      });
+      const lifecycle = deriveStackLifecycle(
+        [session('up', { prs: [old] }), target],
+        target,
+      )!;
+      expect(lifecycle.upstreamPr).toBe(old);
+      expect(lifecycle.blockedReasons).toEqual([]);
+      expect(lifecycle.state).toBe('unknown');
+    },
+  );
+
+  it.each([
+    [pr(11, { source: 'review' })],
+    [pr(11, { role: 'review' })],
+    [pr(11, { role: 'verify' })],
+    [pr(11, { url: 'invalid' })],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11junk' })],
+    [pr(11, { url: 'https://github.com/acme/other/pull/11' })],
+    [delivery, pr(12, { state: 'merged' })],
+    [delivery, pr(12, { url: 'invalid' })],
+  ])('does not borrow an ineligible or ambiguous PR: %o', (...prs) => {
+    const upstream = session('up', { prs });
+    const lifecycle = deriveStackLifecycle([target, upstream], target)!;
+    expect(lifecycle.upstream).toBe(upstream);
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+  });
+
+  it('keeps the open downstream delivery when a later binding only verifies', () => {
+    const down = { ...target, prs: [pr(21), pr(22, { role: 'verify' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.targetPr?.number).toBe(21);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('shows blockers before a downstream PR exists without offering sync', () => {
+    const down = session('down', { dependsOnSessionIds: ['up'] });
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.state).toBe('upstream-blocked');
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(buildStackSyncFollowUpPrompt(lifecycle, down)).toBeUndefined();
+  });
+
+  it('ignores a review-only downstream binding', () => {
+    const down = { ...target, prs: [pr(22, { role: 'review' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBe(delivery);
+    expect(lifecycle.targetPr).toBeUndefined();
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it.each([
+    ['up', 'up'],
+    ['up', 'down'],
+    ['up', ''],
+  ])(
+    'deduplicates declared dependencies, self ids, and empty ids: %o',
+    (...dependsOnSessionIds) => {
+      const down = { ...target, dependsOnSessionIds };
+      const upstream = session('up', { prs: [delivery] });
+      const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+      expect(lifecycle.upstreamPr).toBe(delivery);
+      expect(lifecycle.state).toBe('upstream-blocked');
+    },
+  );
+
+  it('treats legacy deliveries without state as active', () => {
+    const legacyDown = pr(21);
+    delete legacyDown.state;
+    const legacyUp = pr(11, {
+      activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+    });
+    delete legacyUp.state;
+    const down = { ...target, prs: [legacyDown] };
+    const upstream = session('up', { prs: [legacyUp] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBe(legacyUp);
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('prefers the active downstream delivery over a newer terminal one', () => {
+    const down = { ...target, prs: [pr(21), pr(22, { state: 'merged' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.targetPr?.number).toBe(21);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('keeps the newest terminal delivery as targetPr for display', () => {
+    const down = {
+      ...target,
+      prs: [pr(21, { state: 'merged' }), pr(22, { state: 'closed' })],
+    };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.targetPr?.number).toBe(22);
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('ignores non-string dependency ids alongside a valid upstream', () => {
+    const down = {
+      ...target,
+      dependsOnSessionIds: ['up', 123] as unknown as string[],
+    };
+    const upstream = session('up', { prs: [delivery] });
+    expect(deriveStackLifecycle([down, upstream], down)?.upstreamPr).toBe(
+      delivery,
+    );
+  });
+
+  it('does not bind when the declared upstream id appears twice', () => {
+    const upstream = session('up', { prs: [delivery] });
+    const page = [target, upstream, { ...upstream }];
+    const lifecycle = deriveStackLifecycle(page, target)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('ignores malformed dependency metadata without throwing', () => {
+    const down = {
+      ...target,
+      dependsOnSessionIds: 'up' as unknown as string[],
+    };
+    const upstream = session('up', { prs: [delivery] });
+    expect(deriveStackLifecycle([down, upstream], down)).toBeUndefined();
+  });
+
+  it('excludes declared upstreams from downstreams in a dependency cycle', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [delivery],
+    });
+    const b = session('b');
+    const c = session('c', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, b, c], a)).toEqual([]);
+  });
+
+  it('follows every declared dependency path when excluding a longer cycle', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const b = session('b');
+    const c = session('c', { dependsOnSessionIds: ['d'] });
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, b, c, d], a)).toEqual([]);
+  });
+
+  it('keeps a real downstream when the longer dependency path is acyclic', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const b = session('b');
+    const c = session('c');
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(
+      collectStackDownstream([a, b, c, d], a).map(
+        (item) => item.target.sessionId,
+      ),
+    ).toEqual(['d']);
+  });
+
+  it('traverses duplicate dependency records with different declared paths', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['x'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const x1 = session('x', { dependsOnSessionIds: ['d'] });
+    const x2 = session('x', { dependsOnSessionIds: ['y'] });
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    const y = session('y', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(22, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, x2, x1, d, y], a)).toEqual([]);
+    expect(collectStackDownstream([a, x1, x2, d, y], a)).toEqual([]);
+  });
+
+  it('does not treat a weaker-evidence upstream as a downstream', () => {
+    const a = session('a', {
+      hasTurnError: true,
+      worktree: {
+        slug: 'a',
+        path: '/wt/a',
+        branch: 'feat/a-work',
+        baseBranch: 'feat/u2',
+      },
+      prs: [pr(11, { headRefName: 'feat/a', baseRefName: 'feat/u1' })],
+    });
+    const u1 = session('u1', {
+      worktree: { slug: 'u1', path: '/wt/u1', branch: 'feat/u1' },
+      prs: [pr(12, { headRefName: 'feat/u1', baseRefName: 'main' })],
+    });
+    const u2 = session('u2', {
+      worktree: {
+        slug: 'u2',
+        path: '/wt/u2',
+        branch: 'feat/u2',
+        baseBranch: 'feat/a-work',
+      },
+    });
+    expect(
+      deriveSessionStacks([a, u1, u2]).get('a')?.upstreamSessionIds,
+    ).toContain('u2');
+    expect(collectStackDownstream([a, u1, u2], a)).toEqual([]);
+  });
+
+  it('excludes transitive upstreams across mixed evidence', () => {
+    const a = session('a', {
+      worktree: {
+        slug: 'a',
+        path: '/wt/a',
+        branch: 'feat/a-work',
+        baseBranch: 'feat/u2',
+      },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/a',
+          baseRefName: 'feat/u1',
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const u1 = session('u1', {
+      worktree: { slug: 'u1', path: '/wt/u1', branch: 'feat/u1' },
+      prs: [pr(12, { headRefName: 'feat/u1', baseRefName: 'main' })],
+    });
+    const u2 = session('u2', {
+      worktree: { slug: 'u2', path: '/wt/u2', branch: 'feat/u2' },
+      dependsOnSessionIds: ['y'],
+    });
+    const y = session('y', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, u1, u2, y], a)).toEqual([]);
+    // Reversing the id tie-break changes which edge the sidebar drops.
+    const z = { ...u2, sessionId: 'z' };
+    expect(collectStackDownstream([a, u1, z, y], a)).toEqual([]);
+    const independent = { ...z, dependsOnSessionIds: [] };
+    expect(
+      collectStackDownstream([a, u1, independent, y], a).map(
+        (item) => item.target.sessionId,
+      ),
+    ).toEqual(['y']);
+  });
+
+  it('ignores a path through another workspace when excluding cycles', () => {
+    const a = session('a', {
+      prs: [{ ...delivery, baseRefName: 'feat/other' }],
+    });
+    const other = session('other', {
+      workspaceCwd: '/other',
+      prs: [pr(12, { headRefName: 'feat/other', baseRefName: 'feat/down' })],
+    });
+    const down = session('down', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'main' })],
+    });
+    expect(
+      collectStackDownstream([a, other, down], a).map((item) => item.target),
+    ).toEqual([down]);
+  });
+
+  it('normalizes whitespace around PR base refs across both derivations', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: '  feat/up  ',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [
+        pr(21, {
+          state: 'closed',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+        pr(22, { headRefName: 'feat/down', baseRefName: '   ' }),
+      ],
+    });
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+
+    target.prs = [
+      pr(22, { headRefName: 'feat/down', baseRefName: '  feat/up  ' }),
+    ];
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+  });
+
+  it('normalizes whitespace around worktree and plain branch fields', () => {
+    const upstream = session('up', {
+      branch: { name: '  feat/up  ', baseBranch: 'main' },
+    });
+    const target = session('down', {
+      branch: { name: ' feat/down ', baseBranch: '  feat/up  ' },
+    });
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+
+    const worktreeUpstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: '  feat/up  ',
+        baseBranch: 'main',
+      },
+    });
+    const worktreeTarget = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: ' feat/down ',
+        baseBranch: '  feat/up  ',
+      },
+    });
+    expect(
+      deriveSessionStacks([worktreeUpstream, worktreeTarget]).has('down'),
+    ).toBe(true);
+    expect(
+      deriveStackLifecycle([worktreeUpstream, worktreeTarget], worktreeTarget)
+        ?.upstream.sessionId,
+    ).toBe('up');
+  });
+
+  it('stops PR base lookup when the latest delivery URL is unrecognized', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [
+        pr(21, {
+          state: 'closed',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+        pr(22, {
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          url: 'https://github.com/acme/widgets/pull/22.diff',
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it.each(['merged', 'closed'] as const)(
+    'does not offer blockers for a %s downstream delivery',
+    (state) => {
+      const down = { ...target, prs: [pr(21, { state })] };
+      const upstream = session('up', { prs: [delivery] });
+      const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+      expect(lifecycle.state).toBe('unknown');
+      expect(collectStackDownstream([down, upstream], upstream)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [pr(22, { url: 'invalid' })],
+    [pr(22, { url: 'https://github.com/acme/other/pull/22' }), pr(21)],
+    [pr(21), pr(22, { url: 'https://github.com/acme/other/pull/22' })],
+  ])('rejects foreign or invalid downstream deliveries: %o', (...prs) => {
+    const down = { ...target, prs };
+    const upstream = session('up', { prs: [delivery] });
+    expect(
+      deriveStackLifecycle([down, upstream], down)?.upstreamPr,
+    ).toBeUndefined();
+  });
+
+  it('normalizes the repository across http and https', () => {
+    const upstream = pr(11, {
+      url: 'http://github.com/acme/widgets/pull/11',
+      activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+    });
+    const down = {
+      ...target,
+      prs: [pr(21, { url: 'https://github.com/acme/widgets/pull/21/files' })],
+    };
+    const lifecycle = deriveStackLifecycle(
+      [down, session('up', { prs: [upstream] })],
+      down,
+    )!;
+    expect(lifecycle.upstreamPr).toBe(upstream);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it.each([
+    [pr(11, { url: 'invalid' }), []],
+    [pr(11, { url: 'invalid' }), [pr(21, { url: 'invalid' })]],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11junk' }), []],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11/bogus' }), []],
+    [pr(11, { url: 'ftp://github.com/acme/widgets/pull/11' }), []],
+  ])('requires a valid upstream delivery repository: %o', (bad, prs) => {
+    const down = { ...target, prs };
+    const lifecycle = deriveStackLifecycle(
+      [down, session('up', { prs: [bad] })],
+      down,
+    )!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('does not leak session blockers from a multi-upstream graph', () => {
+    const upA = session('up-a', { hasTurnError: true, prs: [delivery] });
+    const upB = session('up-b');
+    const down = { ...target, dependsOnSessionIds: ['up-a', 'up-b'] };
+    const lifecycle = deriveStackLifecycle([down, upA, upB], down)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('does not assume the only visible dependency is the only upstream', () => {
+    const down = { ...target, dependsOnSessionIds: ['up', 'missing'] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
+});
+
+describe('the edge binding drives the verdict', () => {
+  it('ignores a review-source binding when naming the target base', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+      },
+      prs: [
+        pr(21, {
+          source: 'review',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('prefers an open target PR over a newer merged one on a branch edge', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [
+        pr(21, { headRefName: 'feat/down', baseRefName: 'feat/up' }),
+        pr(22, {
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          state: 'merged',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target)!;
+    expect(lifecycle.targetPr?.number).toBe(21);
+    expect(lifecycle.state).toBe('upstream-updated-stale');
+  });
+
+  it('treats a legacy downstream binding as in flight on a branch edge', () => {
+    const { target, sessions } = twoOpenBindings();
+    const legacy = pr(target.prs![0]!.number, {
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+    delete legacy.state;
+    const down = {
+      ...target,
+      worktree: { ...target.worktree!, baseCommit: OTHER_SHA },
+      prs: [legacy],
+    };
+    const lifecycle = deriveStackLifecycle([sessions[0]!, down], down)!;
+    expect(lifecycle.state).toBe('upstream-updated-stale');
+  });
+
+  it('reports up-to-date when the matched binding head equals the base', () => {
+    const { target, sessions } = twoOpenBindings();
+
+    const lifecycle = deriveStackLifecycle(sessions, target);
+
+    expect(lifecycle?.state).toBe('up-to-date');
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(lifecycle?.upstreamHeadSha).toBe(EDGE_SHA);
+  });
+
+  it('never names the unrelated branch in the follow-up', () => {
+    const { target, sessions } = twoOpenBindings();
+    const lifecycle = deriveStackLifecycle(sessions, target)!;
+
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle, target);
+
+    // Up to date has no sync action at all; had the newer open PR driven the
+    // verdict this would be a stale prompt naming `feat/other`.
+    expect(prompt).toBeUndefined();
+    expect(lifecycle.upstreamPr?.headRefName).toBe('feat/up');
+    expect(lifecycle.targetPr?.baseRefName).toBe('feat/up');
+  });
+
+  it('takes blockers from the matched binding, not the unrelated PR', () => {
+    const { upstream, target, sessions } = twoOpenBindings();
+
+    expect(deriveStackLifecycle(sessions, target)?.blockedReasons).toEqual([]);
+    expect(collectStackDownstream(sessions, upstream)).toEqual([]);
+  });
+});
+
+describe('a Git edge never borrows an unrelated PR', () => {
+  /**
+   * The edge is the Git branch, the downstream sits at that branch's head, and
+   * the upstream also holds a newer open PR on unrelated work.
+   */
+  function gitEdgeWithUnrelatedPr(movedBranch?: string) {
+    const upstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: movedBranch ?? 'feat/up',
+      },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+        pr(12, {
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+    return { target, sessions: [upstream, target] };
+  }
+
+  it('attaches the binding whose head names the edge branch', () => {
+    const { target, sessions } = gitEdgeWithUnrelatedPr();
+
+    const lifecycle = deriveStackLifecycle(sessions, target);
+
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(lifecycle?.state).toBe('up-to-date');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+  });
+
+  it('offers no verdict when no binding head names the edge branch', () => {
+    // The upstream's only PRs sit on other branches, so the Git edge has no
+    // binding to attach. Borrowing the newest open PR would produce a stale
+    // verdict and a rebase onto `feat/other`.
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(12, {
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('unknown');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+  });
+
+  it('never attaches a PR the upstream only reviewed', () => {
+    // A `review` binding names somebody else's branch. Attaching it would drive
+    // the verdict and the rebase prompt from work this session never delivered.
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        {
+          ...pr(77, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+          }),
+          source: 'review' as const,
+        },
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('unknown');
+  });
+
+  it('offers no verdict at all once the upstream moved off the edge branch', () => {
+    const { target, sessions } = gitEdgeWithUnrelatedPr('feat/up2');
+
+    // The Git edge no longer holds and the target publishes no PR base, so no
+    // tier names an upstream. Borrowing the newest open PR would have produced
+    // a stale verdict pointing at `feat/other`.
+    expect(deriveStackLifecycle(sessions, target)).toBeUndefined();
+  });
+});
+
+describe('an absent upstream head ref removes a tier, not creates a warning', () => {
+  it('stops asking for a retarget once the downstream targets another base', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          // A merged binding never re-enters the refresh sweep, so its head ref
+          // can stay absent permanently.
+          headRefName: undefined,
+          baseRefName: 'main',
+          state: 'merged',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'main' })],
+    });
+
+    expect(deriveStackLifecycle([upstream, target], target)?.state).not.toBe(
+      'upstream-merged-retarget',
+    );
+  });
+});
+
+describe('the merged prompt matches the downstream it addresses', () => {
+  function mergedUpstream(target: StackSession) {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          state: 'merged',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    return { upstream, sessions: [upstream, target] };
+  }
+
+  it('asks a PR-less downstream to rebase only', () => {
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+    });
+    const { sessions } = mergedUpstream(target);
+
+    const lifecycle = deriveStackLifecycle(sessions, target)!;
+    expect(lifecycle.state).toBe('upstream-merged-retarget');
+    expect(lifecycle.targetPr).toBeUndefined();
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
+
+    expect(prompt).toContain('Rebase this branch onto origin/main');
+    expect(prompt).not.toContain('retarget');
+  });
+
+  it('still asks a downstream with a PR to retarget it', () => {
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const { sessions } = mergedUpstream(target);
+
+    const lifecycle = deriveStackLifecycle(sessions, target)!;
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
+
+    expect(prompt).toContain(
+      "Rebase this branch onto origin/main, then retarget this PR's base to main.",
+    );
+  });
+});
+
+describe('shared PR repository parsing', () => {
+  it.each([
+    ['https://github.com/acme/widgets/pull/1', true],
+    ['https://github.com/acme/widgets/pull/1/files', true],
+    ['https://github.com/acme/widgets/pull/1/commits', true],
+    ['https://github.com/acme/widgets/pull/1/', true],
+    ['http://github.com/Acme/Widgets/pull/1/files', true],
+    ['https://github.com/acme/widgets/pull/1?diff=split', true],
+    ['https://github.com/acme/widgets/pull/1junk', false],
+    ['https://github.com/acme/widgets/pull/1/bogus', false],
+    ['https://github.com/acme/widgets/pull/1/files/extra', false],
+    ['https://github.com/acme/widgets/pull/1.diff', false],
+    ['https://github.com/acme/widgets/pull/1.patch', false],
+    ['ftp://github.com/acme/widgets/pull/1', false],
+    ['not-a-url', false],
+  ])(
+    'accepts the same repository URLs in both derivations: %s -> %s',
+    (url, valid) => {
+      const upstream = session('up', {
+        worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+        prs: [
+          pr(1, {
+            url,
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'main',
+        },
+        prs: [
+          pr(2, {
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+          }),
+        ],
+      });
+
+      const stacked = deriveSessionStacks([upstream, target]).size > 0;
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(stacked).toBe(valid);
+      expect(lifecycle !== undefined).toBe(valid);
+      if (lifecycle) expect(lifecycle.upstreamPr?.url).toBe(url);
+    },
+  );
+});

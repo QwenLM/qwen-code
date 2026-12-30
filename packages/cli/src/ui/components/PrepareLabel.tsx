@@ -41,7 +41,7 @@ const _PrepareLabel: React.FC<PrepareLabelProps> = ({
             <Text
               key={`match-${index}`}
               color={theme.background.primary}
-              backgroundColor={theme.text.primary}
+              backgroundColor={theme.text.accent}
             >
               {part}
             </Text>

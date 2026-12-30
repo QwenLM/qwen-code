@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Part } from '@google/genai';
+import {
+  markToolResultDisplayRestored,
+  restoreToolResultDisplayEnvelope,
+  wasToolResultDisplayRestored,
+} from './tool-result-display-envelope.js';
+
 export type TranscriptRecordType =
   | 'user'
   | 'assistant'
@@ -33,9 +40,11 @@ export interface TranscriptRecordInput {
     readonly parts?: readonly unknown[];
   };
   readonly model?: unknown;
+  readonly sessionModelId?: unknown;
   readonly usageMetadata?: unknown;
   readonly toolCallResult?: unknown;
   readonly systemPayload?: unknown;
+  readonly externalRecordKey?: string;
   readonly forkedFrom?: {
     readonly sessionId: string;
     readonly messageUuid: string;
@@ -99,40 +108,45 @@ export interface TranscriptUuidChainResult {
 
 export const GENERATED_UI_STATE_SUBTYPE = 'generated_ui_state';
 
-const RECORD_TYPES = new Set<TranscriptRecordType>([
+export const RECORD_TYPES = new Set<TranscriptRecordType>([
   'user',
   'assistant',
   'tool_result',
   'system',
 ]);
 
-const ARTIFACT_RECORD_SUBTYPES = new Set([
+export const ARTIFACT_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_artifact_event',
   'session_artifact_snapshot',
 ]);
 
-const MANAGED_SESSION_RECORD_SUBTYPES = new Set([
+export const MANAGED_SESSION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'managed_session_header_v1',
   'managed_session_event_v1',
   'managed_session_commit_v1',
   'managed_session_snapshot_base_v1',
 ]);
 
-const NON_CONVERSATION_RECORD_SUBTYPES = new Set([
+export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_sources_snapshot',
   GENERATED_UI_STATE_SUBTYPE,
   ...MANAGED_SESSION_RECORD_SUBTYPES,
 ]);
 
-const KNOWN_RECORD_SUBTYPES = new Set([
+export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'chat_compression',
+  'microcompaction',
   'memory_catalog_snapshot',
+  'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'attribution_snapshot',
   'notification',
   'background_task_completed',
+  'background_notification_delivery',
   'cron',
   'mid_turn_user_message',
   'realtime_message',
@@ -152,6 +166,7 @@ const KNOWN_RECORD_SUBTYPES = new Set([
   GENERATED_UI_STATE_SUBTYPE,
   'session_approval_mode',
   'session_workflow_mode',
+  'session_automatic_memory',
   'branch_checkpoint',
   'goal_state',
   'goal_runtime',
@@ -457,9 +472,14 @@ export function isInternalCodeModeToolResult(record: {
   );
 }
 
+export interface ValidateTranscriptRecordOptions {
+  readonly restoreToolResultDisplay?: boolean;
+}
+
 export function validateTranscriptRecord(
   value: unknown,
   recordIndex?: number,
+  options?: ValidateTranscriptRecordOptions,
 ): {
   readonly record?: TranscriptRecordInput;
   readonly diagnostics: readonly TranscriptProjectionDiagnostic[];
@@ -577,25 +597,46 @@ export function validateTranscriptRecord(
     }
   }
 
+  const normalizedRecord = {
+    ...value,
+    uuid,
+    parentUuid,
+    sessionId,
+    daemonPromptId:
+      typeof value['daemonPromptId'] === 'string' &&
+      value['daemonPromptId'].trim().length > 0
+        ? value['daemonPromptId']
+        : undefined,
+    type: type as TranscriptRecordType,
+    ...(typeof subtype === 'string' ? { subtype } : { subtype: undefined }),
+    ...(typeof timestamp === 'string' &&
+    Number.isFinite(new Date(timestamp).getTime())
+      ? { timestamp }
+      : { timestamp: undefined }),
+    ...(message ? { message } : { message: undefined }),
+  };
+  const record =
+    options?.restoreToolResultDisplay === false
+      ? normalizedRecord
+      : restoreToolResultDisplayEnvelope(normalizedRecord, {
+          onCorruptEnvelope: (error) => {
+            diagnostics.push(
+              diagnostic(
+                'corrupt_tool_result_display',
+                `Dropped a corrupt tool result display envelope: ${error}.`,
+                false,
+                {
+                  recordIndex,
+                  recordId,
+                  path: 'toolCallResult.resultDisplay',
+                },
+                'warning',
+              ),
+            );
+          },
+        });
   return {
-    record: {
-      ...value,
-      uuid,
-      parentUuid,
-      sessionId,
-      daemonPromptId:
-        typeof value['daemonPromptId'] === 'string' &&
-        value['daemonPromptId'].trim().length > 0
-          ? value['daemonPromptId']
-          : undefined,
-      type: type as TranscriptRecordType,
-      ...(typeof subtype === 'string' ? { subtype } : { subtype: undefined }),
-      ...(typeof timestamp === 'string' &&
-      Number.isFinite(new Date(timestamp).getTime())
-        ? { timestamp }
-        : { timestamp: undefined }),
-      ...(message ? { message } : { message: undefined }),
-    },
+    record,
     diagnostics,
   };
 }
@@ -661,19 +702,27 @@ export function aggregateTranscriptRecordFragments<
     throw new Error('Cannot aggregate empty transcript record array');
   }
   const base = { ...first } as Record<string, unknown>;
+  let messageParts: unknown[] | undefined = first.message
+    ? [...(first.message.parts ?? [])]
+    : undefined;
   let message = first.message
-    ? { ...first.message, parts: [...(first.message.parts ?? [])] }
+    ? { ...first.message, parts: messageParts }
     : undefined;
 
   for (let index = 1; index < records.length; index += 1) {
     const record = records[index]!;
     if (record.message !== undefined) {
-      message = message
-        ? {
-            role: message.role,
-            parts: [...(message.parts ?? []), ...(record.message.parts ?? [])],
+      if (message && messageParts) {
+        if (record.message.parts) {
+          for (const part of record.message.parts) {
+            messageParts.push(part);
           }
-        : { ...record.message, parts: [...(record.message.parts ?? [])] };
+        }
+        message = { role: message.role, parts: messageParts };
+      } else {
+        messageParts = [...(record.message.parts ?? [])];
+        message = { ...record.message, parts: messageParts };
+      }
     }
     if (record.usageMetadata) base['usageMetadata'] = record.usageMetadata;
     if (record.toolCallResult && !base['toolCallResult']) {
@@ -688,7 +737,11 @@ export function aggregateTranscriptRecordFragments<
     }
   }
   base['message'] = message;
-  return base as T;
+  const result = base as T;
+  if (records.some((record) => wasToolResultDisplayRestored(record))) {
+    markToolResultDisplayRestored(result);
+  }
+  return result;
 }
 
 export function prepareTranscriptRecords(
@@ -806,4 +859,35 @@ export function prepareTranscriptRecords(
     gaps: chain.gaps,
     diagnostics,
   };
+}
+
+export function isLifecycleUiTelemetryEvent(uiEvent: unknown): boolean {
+  if (
+    typeof uiEvent !== 'object' ||
+    uiEvent === null ||
+    Array.isArray(uiEvent)
+  ) {
+    return false;
+  }
+  const eventName = (uiEvent as Record<string, unknown>)['event.name'];
+  return (
+    eventName === 'request_lifecycle' ||
+    eventName === 'tool_lifecycle' ||
+    eventName === 'hook_lifecycle'
+  );
+}
+
+/**
+ * Returns the nested-parts array from a `functionResponse`, if present.
+ * qwen-code attaches media here (see
+ * `coreToolScheduler.createFunctionResponsePart`); the standard
+ * `@google/genai` FunctionResponse type does not declare it.
+ *
+ * Exported so post-compact image extraction/counting walks the SAME
+ * carrier the slimmer strips — otherwise the two disagree on where tool
+ * media lives and screenshots silently vanish from restoration.
+ */
+export function getFunctionResponseParts(part: Part): Part[] | undefined {
+  const fr = part.functionResponse as { parts?: unknown } | undefined;
+  return Array.isArray(fr?.parts) ? (fr.parts as Part[]) : undefined;
 }

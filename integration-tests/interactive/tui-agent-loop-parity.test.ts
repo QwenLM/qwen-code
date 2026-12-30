@@ -6,14 +6,10 @@
 
 /**
  * The TUI that `QWEN_E2E_RENDERER` selects, Ink or OpenTUI, runs each
- * scripted scenario twice, with `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced
- * to `0` and to `1` per arm, and the two runs must send the model the same
- * requests and record the same session. Each scenario runs a third time with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set as well, which must match the
- * run on the shared loop. Every arm pins the switches explicitly because the
- * nightly legs export them and InteractiveSession forwards them into the
- * isolated child env. Scenarios with an expected screen message check for it
- * in each run. Full screens repaint on timers and are not compared.
+ * scripted scenario on the event-bus kernel: each model round runs in its own
+ * `runAgentLoop` call, and the run sends, runs and records what the scenario
+ * expects. Scenarios with an expected screen message check for it. Full
+ * screens repaint on timers and are not checked.
  */
 
 import {
@@ -27,7 +23,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { globSync } from 'glob';
+import { describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import {
   fakeToolCall,
@@ -36,6 +33,7 @@ import {
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 import { pickE2eRenderer } from '../renderer-matrix.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 import { IS_CONTAINER_SANDBOX, readDebugLogs } from '../test-helper.js';
 import { InteractiveSession } from './interactive-session.js';
 
@@ -80,17 +78,9 @@ interface Scenario {
    * `undefined` leaves it to the suite's.
    */
   sideReply?: (body: JsonObject) => FakeOpenAIResponse | undefined;
-  /** The requests that do not stream each run must send, when checked. */
+  /** The requests that do not stream the run must send, when checked. */
   sideRequests?: number;
-  /** What else differs per run in this scenario. */
-  volatile?: Volatile;
-  /**
-   * For requests from more than one agent, whose order across agents varies
-   * from run to run: which agent sent a request. Each agent's requests are
-   * compared in the order it sent them.
-   */
-  agent?: (messages: JsonObject[]) => string;
-  /** The model requests each run must send, retries included. */
+  /** The model requests the run must send, retries included. */
   requests: number;
   /**
    * The model rounds the TUI sends; a retry or a Stop-hook continuation runs
@@ -102,19 +92,14 @@ interface Scenario {
   /** The tool batches its subagents run. */
   subagentBatches?: number;
   /**
-   * Text both runs must show at the end, for a scenario that sends and
+   * Text the run must show at the end, for a scenario that sends and
    * records nothing.
    */
   shows?: string;
-  /** Text both runs' session records must contain. */
+  /** Text the run's session records must contain. */
   recorded?: string;
-  /** Text both runs' model requests must contain. */
+  /** Text the run's model requests must contain. */
   sent?: string;
-  /**
-   * An intended difference on OpenTUI, listed in the design doc: text only
-   * the run with the setting on sends, in place of comparing the runs.
-   */
-  openTuiSends?: string;
   /**
    * The model's reply to a streaming request, from its message history;
    * `index` counts this run's streaming requests, retries included.
@@ -126,13 +111,6 @@ interface Scenario {
   ) => FakeOpenAIResponse | Promise<FakeOpenAIResponse>;
 }
 
-interface Volatile {
-  /** Fields to leave out. */
-  keys?: string[];
-  /** Text to replace, applied to the JSON text. */
-  text?: Array<[RegExp, string]>;
-}
-
 interface Run {
   requests: unknown[];
   /** The requests that do not stream, such as a Goal check. */
@@ -141,23 +119,49 @@ interface Run {
   /** The screen after the last prompt. */
   screen: string;
   /** How many model rounds the debug log says ran on the shared loop. */
-  sharedRounds: number;
+  rounds: number;
   /** How many tool batches the debug log says ran on the shared loop. */
-  sharedBatches: number;
+  batches: number;
   /** How many subagent tool batches the debug log says ran on it. */
-  sharedSubagentBatches: number;
+  subagentBatches: number;
   /** How many model rounds the debug log says ran on the event-bus kernel. */
   kernelRounds: number;
 }
 
 /**
- * The root config's `retry: 2` would rerun both TUI sessions after a stall,
- * tripling its cost in the required gate.
+ * The root config's `retry: 2` would rerun the TUI session after a stall,
+ * tripling its cost in the required gate. A starved shared host stretches
+ * every mocked turn several-fold — the teammate case measured ~395s under
+ * contention (#18119) — so the ceiling leaves room for the later-turns chain
+ * below.
  */
-const PARITY_CASE_OPTIONS = { retry: 0, timeout: 240_000 };
+const PARITY_CASE_OPTIONS = { retry: 0, timeout: 600_000 };
+
+/**
+ * The helper gate's ceiling: hardening for a slow-but-live leader, not a fix
+ * for #18027. Past it the fake server answers 500 and the CLI's retry adds a
+ * request the strict parity count rejects — but a resend inflates that count
+ * with no expiry at all, since the server counts a request before it awaits
+ * the handler and writes any header. The enclosing waits (TURN_BUDGET) must
+ * stay strictly above this ceiling so a leader slow to record its waiting
+ * answer reaches the gate, not the harness, first; a leader stalled before
+ * that answer is sent never enters the gate.
+ */
+const HELPER_GATE_BUDGET = 90_000;
+
+/** Above the gate, under the SDK's 120 s request timeout (DEFAULT_TIMEOUT). */
+const TURN_BUDGET = HELPER_GATE_BUDGET + 15_000;
+
+/**
+ * A session's own later turns — a teammate report reaching the leader, a
+ * notification, a cron fire — start after the prompt's turn settled, so this
+ * wait carries their whole chain on a starved host (#18119). It runs once per
+ * case; the case ceiling above covers three of them.
+ */
+const LATER_TURN_BUDGET = 150_000;
 
 /** What the TUI logs for each model round it sends on the shared loop. */
-const SHARED_ROUND_LOG = 'model round on the shared agent loop';
+const ROUND_LOG = 'model round on the shared agent loop';
 /**
  * Match the adapter's execution marker against the prompt IDs of the TUI's
  * own rounds; a subagent logs its rounds without "model round".
@@ -181,9 +185,9 @@ function countKernelRounds(debugLog: string): number {
 const APPROVAL_PROMPT = 'Yes, allow once';
 
 /** What the TUI logs for each tool batch it runs on the shared loop. */
-const SHARED_BATCH_LOG = 'tool batch on the shared agent loop';
+const BATCH_LOG = 'tool batch on the shared agent loop';
 /** What a subagent logs for each tool batch it runs on the shared loop. */
-const SHARED_SUBAGENT_BATCH_LOG =
+const SUBAGENT_BATCH_LOG =
   /subagent \S+ round \d+ tool batch on the shared loop/g;
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -209,69 +213,6 @@ function files(directory: string): string[] {
   });
 }
 
-const RANDOM_ID =
-  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-
-// The startup context's date, in `formatDateForContext`'s format. Runs that
-// straddle midnight render it a day apart.
-const CONTEXT_DATE =
-  /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}\b/g;
-
-// Fields that differ between two runs of the same scenario.
-const VOLATILE_KEYS = new Set([
-  'uuid',
-  'parentUuid',
-  'sessionId',
-  'timestamp',
-  'cwd',
-  'version',
-  'gitBranch',
-  'durationMs',
-  'duration_ms',
-  'apiTimeMs',
-  'startedAt',
-  'endedAt',
-  'event.timestamp',
-  // When a write backed up the file it replaced.
-  'backupTime',
-  // A shell command's process.
-  'pid',
-]);
-
-// Timings, such as the telemetry recorded with each response.
-const TIMING_KEY = /(_ms|Ms)$/;
-
-// The sizes of a shell result's text. normalize() cannot recover them from
-// the normalized text: the kernel picks the process id's width, which sets
-// them, and the token estimates are ceilings of the same lengths, so they
-// step with it too.
-const SHELL_SIZE_VOLATILE_KEYS = [
-  'content_length',
-  'raw_content_length',
-  'processed_estimated_tokens',
-  'raw_estimated_tokens',
-];
-
-// The background shell scenario's launch text also names its task id, its
-// process and the project's runtime directory.
-const BACKGROUND_SHELL_VOLATILE: Volatile = {
-  keys: SHELL_SIZE_VOLATILE_KEYS,
-  text: [
-    [/\bbg_[0-9a-f]{8}\b/g, 'bg_<ID>'],
-    [/(pid: |pid |<pid>)\d+/g, '$1<PID>'],
-    [/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'],
-  ],
-};
-
-// The queued-input scenario runs a foreground shell, whose result names its
-// process group and so carries the same size fields.
-const FOREGROUND_SHELL_VOLATILE: Volatile = {
-  keys: SHELL_SIZE_VOLATILE_KEYS,
-};
-
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -282,327 +223,55 @@ const userTurns = (messages: JsonObject[]) =>
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
 
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
-
-/**
- * `dir` is the workspace; `scratch`, which holds it, is the run's home;
- * `volatile`, what else differs per run in the scenario.
- */
-function normalize(
-  value: unknown,
-  dir: string,
-  scratch: string,
-  volatile: Volatile = {},
-): unknown {
-  const replaced = JSON.parse(
-    (volatile.text ?? []).reduce(
-      (text, [pattern, replacement]) => text.replace(pattern, replacement),
-      JSON.stringify(value ?? null)
-        .split(dir)
-        .join('<DIR>')
-        .split(scratch)
-        .join('<SCRATCH>')
-        .replace(RANDOM_ID, '<ID>')
-        .replace(CONTEXT_DATE, '<DATE>')
-        // A shell command's result names its process group.
-        .replace(/Process Group PGID: \d+/g, 'Process Group PGID: <PGID>'),
-    ),
-  );
-  const keys = new Set(volatile.keys);
-  const strip = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(strip);
-    if (node && typeof node === 'object') {
-      return Object.fromEntries(
-        Object.entries(node as JsonObject)
-          .filter(
-            ([key]) =>
-              !VOLATILE_KEYS.has(key) &&
-              !keys.has(key) &&
-              !TIMING_KEY.test(key),
-          )
-          .map(([key, child]) => [key, strip(child)]),
-      );
-    }
-    return node;
-  };
-  return strip(replaced);
-}
-
-describe('normalize', () => {
-  const startupContext = (today: string) => ({
-    messages: [
-      {
-        role: 'user',
-        content: [
-          {
-            text: `<system-reminder>\nThis is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${today}.\n</system-reminder>`,
-          },
-        ],
-      },
-    ],
-  });
-
-  it('normalizes the date the startup context renders', () => {
+describe('isStandaloneDateReminder', () => {
+  it('keeps the startup context, which also names the date', () => {
     expect(
-      normalize(
-        startupContext('Wednesday, November 11, 2026'),
-        '/workspace',
-        '/scratch',
-      ),
-    ).toEqual(
-      normalize(
-        startupContext('Thursday, November 12, 2026'),
-        '/workspace',
-        '/scratch',
-      ),
-    );
-  });
-
-  // The background shell's launch text names its process, whose width the
-  // kernel picks, so the telemetry record's byte and token counts of that text
-  // differ between the two parity runs even after the pid text is normalized.
-  // The recorded failure sat where both ceilings coincide; a pid one digit
-  // wider diverges only when the shorter text's length is a multiple of four.
-  it('normalizes a byte count derived from a process id', () => {
-    const launchText = (pid: number) =>
-      'Background shell started.\n' +
-      'id: bg_0123abcd\n' +
-      `pid: ${pid}\n` +
-      'output file: /tmp/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/bg_0123abcd.output\n' +
-      'status file: /tmp/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/bg_0123abcd.status\n' +
-      'To inspect: /tasks';
-    const record = (pid: number, output = 'The job is done.') => {
-      const text = launchText(pid);
-      return {
-        type: 'system',
-        subtype: 'ui_telemetry',
-        systemPayload: {
-          uiEvent: {
-            'event.name': 'tool_call',
-            call_id: 'call_job',
-            content_length: text.length,
-            raw_content_length: text.length,
-            raw_estimated_tokens: Math.ceil(text.length / 4),
-            processed_estimated_tokens: Math.ceil((text.length + 64) / 4),
-          },
-        },
-        message: {
-          role: 'user',
-          content: [
-            {
-              text:
-                `<task-notification>\nBackground shell bg_0123abcd (pid ${pid}) completed.\n` +
-                `${output}\n</task-notification>`,
-            },
-          ],
-        },
-      };
-    };
-    const launchRecord = (pid: number) => ({
-      type: 'tool_result',
-      message: {
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              id: 'call_job',
-              name: 'run_shell_command',
-              response: { output: launchText(pid) },
-            },
-          },
-        ],
-      },
-    });
-    const normalized = (pid: number, output?: string) =>
-      normalize(
-        [record(pid, output), launchRecord(pid)],
-        '/workspace',
-        '/scratch',
-        BACKGROUND_SHELL_VOLATILE,
-      );
-
-    // Both ceilings step only when the shorter text is a multiple of four.
-    expect(launchText(99).length % 4).toBe(0);
-    expect(normalized(99)).toEqual(normalized(100));
-    // The notification and the answer the scenario asserts still compare.
-    const [message] = normalized(99) as Array<{
-      message: { content: Array<{ text: string }> };
-    }>;
-    expect(message.message.content[0].text).toContain(
-      'Background shell bg_<ID> (pid <PID>) completed.\nThe job is done.',
-    );
-    // The runtime directory stays a directory in the launch text's paths.
-    expect(JSON.stringify(normalized(99))).toContain(
-      '/tmp/<HASH>/bg_<ID>.output',
-    );
-    // A real content difference still compares unequal.
-    expect(normalized(99)).not.toEqual(normalized(100, 'The job failed.'));
-    // The counts stay comparable outside this scenario, where no launch text
-    // derives them from a pid.
-    const plain = normalize(record(99), '/workspace', '/scratch') as {
-      systemPayload: { uiEvent: JsonObject };
-    };
-    expect(plain.systemPayload.uiEvent['content_length']).toBe(
-      launchText(99).length,
-    );
-    expect(plain.systemPayload.uiEvent['raw_content_length']).toBe(
-      launchText(99).length,
-    );
-    expect(plain.systemPayload.uiEvent['raw_estimated_tokens']).toBe(
-      Math.ceil(launchText(99).length / 4),
-    );
-    expect(plain.systemPayload.uiEvent['processed_estimated_tokens']).toBe(
-      Math.ceil((launchText(99).length + 64) / 4),
-    );
-
-    // A foreground shell's result ends with its process group too, so the
-    // queued-input scenario's sizes move with the pid's width in the same
-    // way. These texts cross a multiple of four, which steps both ceilings.
-    const shellText = (pid: number, output = 'queue-now') =>
-      `Command: echo ${output} && node -e "setTimeout(() => {}, 5000)"\n` +
-      'Directory: (root)\n' +
-      `Output (stdout and stderr combined): ${output}\n` +
-      'Execution Error: (none)\n' +
-      'Exit Code: 0\n' +
-      'Signal: (none)\n' +
-      `Process Group PGID: ${pid}`;
-    const shellRecord = (pid: number, output?: string) => {
-      const text = shellText(pid, output);
-      return [
-        {
-          type: 'system',
-          subtype: 'ui_telemetry',
-          systemPayload: {
-            uiEvent: {
-              'event.name': 'tool_call',
-              call_id: 'call_slow',
-              content_length: text.length,
-              raw_content_length: text.length,
-              raw_estimated_tokens: Math.ceil(text.length / 4),
-              processed_estimated_tokens: Math.ceil((text.length + 64) / 4),
-            },
-          },
-        },
-        {
-          type: 'tool_result',
-          message: {
-            role: 'user',
-            parts: [
-              {
-                functionResponse: {
-                  id: 'call_slow',
-                  name: 'run_shell_command',
-                  response: { output: text },
-                },
-              },
-            ],
-          },
-        },
-      ];
-    };
-    const normalizedShell = (
-      pid: number,
-      volatile?: Volatile,
-      output?: string,
-    ) =>
-      normalize(shellRecord(pid, output), '/workspace', '/scratch', volatile);
-    expect(shellText(999).length % 4).toBe(0);
-    // Without the scenario's keys the counts follow the pid's width; with
-    // them the records compare, while the PGID text is scrubbed either way.
-    expect(normalizedShell(999)).not.toEqual(normalizedShell(1000));
-    expect(JSON.stringify(normalizedShell(999))).toContain(
-      'Process Group PGID: <PGID>',
-    );
-    expect(normalizedShell(999, FOREGROUND_SHELL_VOLATILE)).toEqual(
-      normalizedShell(1000, FOREGROUND_SHELL_VOLATILE),
-    );
-    // A real output difference still compares unequal, so widening the keys
-    // to 'output' cannot quietly retire what the scenario detects. The
-    // replacement keeps the length, leaving the text as the only difference.
-    expect(normalizedShell(999, FOREGROUND_SHELL_VOLATILE)).not.toEqual(
-      normalizedShell(999, FOREGROUND_SHELL_VOLATILE, 'queue-noX'),
-    );
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\nMy operating system is: linux\n</system-reminder>",
+      }),
+    ).toBe(false);
+    expect(
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
+      }),
+    ).toBe(true);
   });
 });
 
 /**
- * Each request body as the client sent it, without the date reminder: every
- * message field, `reasoning_content` included, the tools offered and the
- * sampling options. `stream` picks the model's rounds or the side requests,
- * such as a Goal check.
+ * Each request body as the client sent it. `stream` picks the model's rounds
+ * or the side requests, such as a Goal check.
  */
-function modelRequests(
-  server: FakeOpenAIServer,
-  dir: string,
-  scratch: string,
-  scenario: Scenario,
-  stream = true,
-): unknown[] {
-  const sent = server.requests.filter(
-    (request) => (request.body['stream'] === true) === stream,
-  );
-  const agentOf = (request: (typeof sent)[number]) =>
-    scenario.agent?.((request.body['messages'] ?? []) as JsonObject[]) ?? '';
-  const agents = [...new Set(sent.map(agentOf))].sort();
-  return agents
-    .flatMap((name) => sent.filter((request) => agentOf(request) === name))
-    .map((request) =>
-      normalize(
-        {
-          ...request.body,
-          messages: ((request.body['messages'] ?? []) as JsonObject[])
-            .map((message) => ({
-              ...message,
-              content: Array.isArray(message['content'])
-                ? message['content'].filter((part) => !isDateReminder(part))
-                : message['content'],
-            }))
-            .filter(
-              (message) =>
-                !Array.isArray(message.content) || message.content.length > 0,
-            ),
-        },
-        dir,
-        scratch,
-        scenario.volatile,
-      ),
-    );
+function modelRequests(server: FakeOpenAIServer, stream = true): unknown[] {
+  return server.requests
+    .filter((request) => (request.body['stream'] === true) === stream)
+    .map((request) => request.body);
 }
 
 /** The session's chat records: what was said, run and reported, in order. */
-function sessionRecords(
-  runtimeDir: string,
-  dir: string,
-  scratch: string,
-  volatile?: Volatile,
-): unknown[] {
+function sessionRecords(runtimeDir: string): unknown[] {
   return files(runtimeDir)
-    .filter((file) => file.endsWith('.jsonl') && file.includes('chats'))
+    .filter(
+      (file) =>
+        file.includes('chats') &&
+        (file.endsWith('.jsonl') || file.endsWith('.telemetry.json')),
+    )
     .flatMap((file) =>
       readFileSync(file, 'utf8')
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as JsonObject),
     )
-    .map((record) =>
-      normalize(
-        {
-          type: record['type'],
-          subtype: record['subtype'],
-          message: record['message'],
-          toolCallResult: record['toolCallResult'],
-          systemPayload: record['systemPayload'],
-          usageMetadata: record['usageMetadata'],
-          model: record['model'],
-          contextWindowSize: record['contextWindowSize'],
-        },
-        dir,
-        scratch,
-        volatile,
-      ),
-    );
+    .map((record) => ({
+      type: record['type'],
+      subtype: record['subtype'],
+      message: record['message'],
+      toolCallResult: record['toolCallResult'],
+      systemPayload: record['systemPayload'],
+      usageMetadata: record['usageMetadata'],
+      model: record['model'],
+      contextWindowSize: record['contextWindowSize'],
+    }));
 }
 
 const hooks = (event: string, script: string) => ({
@@ -616,314 +285,294 @@ const hooks = (event: string, script: string) => ({
 
 const renderer = pickE2eRenderer();
 const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
-const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.unifiedAgentLoop)`;
+const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop`;
 
 describeTui(SUITE, () => {
-  let server: FakeOpenAIServer | undefined;
-  let session: InteractiveSession | undefined;
-  let scratch: string | undefined;
-
-  afterEach(async () => {
-    await session?.close();
-    session = undefined;
-    await server?.close();
-    server = undefined;
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-    scratch = undefined;
-  });
-
-  async function run(
-    scenario: Scenario,
-    shared: boolean,
-    kernel = false,
-  ): Promise<Run> {
-    await session?.close();
-    await server?.close();
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-    scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
+  async function run(scenario: Scenario): Promise<Run> {
+    const scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
+    let server: FakeOpenAIServer | undefined;
+    let session: InteractiveSession | undefined;
     const workspace = join(scratch, 'workspace');
     const home = join(scratch, 'home');
     const runtimeDir = join(scratch, 'runtime');
-    for (const directory of [workspace, home, runtimeDir])
-      mkdirSync(directory, { recursive: true });
-    for (const [file, content] of Object.entries(scenario.files ?? {}))
-      writeFileSync(join(workspace, file), content);
-    const json = (file: string, value: unknown) =>
-      writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
-    json(join(home, 'settings.json'), {
-      $version: 4,
-      ...scenario.settings,
-      security: {
-        auth: { selectedType: 'openai' },
-        folderTrust: { enabled: false },
-      },
-      general: {
-        enableAutoUpdate: false,
-        showSessionRecap: false,
-        chatRecording: true,
-      },
-      ui: { enableFollowupSuggestions: false },
-      memory: E2E_MEMORY_SETTINGS_DEFAULTS,
-      experimental: { mods: false },
-    });
-    for (const file of ['system.json', 'defaults.json'])
-      json(join(scratch, file), { $version: 4 });
+    try {
+      for (const directory of [workspace, home, runtimeDir])
+        mkdirSync(directory, { recursive: true });
+      for (const [file, content] of Object.entries(scenario.files ?? {}))
+        writeFileSync(join(workspace, file), content);
+      const json = (file: string, value: unknown) =>
+        writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+      json(join(home, 'settings.json'), {
+        $version: 4,
+        ...scenario.settings,
+        security: {
+          auth: { selectedType: 'openai' },
+          folderTrust: { enabled: false },
+        },
+        general: {
+          enableAutoUpdate: false,
+          showSessionRecap: false,
+          chatRecording: true,
+        },
+        ui: { enableFollowupSuggestions: false },
+        memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+        experimental: { mods: false },
+      });
+      for (const file of ['system.json', 'defaults.json'])
+        json(join(scratch, file), { $version: 4 });
 
-    const { disconnectOn } = scenario;
-    const firstChunkRead = deferred();
-    let streamingIndex = 0;
-    server = await startFakeOpenAIServer(async ({ body }) => {
-      if (body['stream'] !== true) {
-        return (
-          scenario.sideReply?.(body) ?? {
-            content: '{"selected_memories":[]}',
-          }
+      const { disconnectOn } = scenario;
+      const firstChunkRead = deferred();
+      let streamingIndex = 0;
+      server = await startFakeOpenAIServer(async ({ body }) => {
+        if (body['stream'] !== true) {
+          return (
+            scenario.sideReply?.(body) ?? {
+              content: '{"selected_memories":[]}',
+            }
+          );
+        }
+        const index = streamingIndex++;
+        const response = await scenario.reply(
+          (body['messages'] ?? []) as JsonObject[],
+          workspace,
+          index,
         );
-      }
-      const index = streamingIndex++;
-      const response = await scenario.reply(
-        (body['messages'] ?? []) as JsonObject[],
-        workspace,
-        index,
-      );
-      if (index === 0 && disconnectOn) {
-        return {
-          ...response,
-          holdAfterChunks: 1,
-          holdUntil: firstChunkRead.promise,
-          disconnectAfterContentChunks: 2,
-        };
-      }
-      return response;
-    });
-    session = await InteractiveSession.start({
-      cwd: workspace,
-      cols: 100,
-      rows: 50,
-      inheritEnv: false,
-      env: {
-        PATH: process.env['PATH'],
-        HOME: scratch,
-        QWEN_HOME: home,
-        QWEN_RUNTIME_DIR: runtimeDir,
-        QWEN_CODE_SYSTEM_SETTINGS_PATH: join(scratch, 'system.json'),
-        QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(scratch, 'defaults.json'),
-        TERM: 'xterm-256color',
-        LANG: 'en_US.UTF-8',
-        QWEN_CODE_LANG: 'en',
-        QWEN_SANDBOX: 'false',
-        QWEN_CODE_DISABLE_CRON: '1',
-        QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
-        QWEN_CODE_MODELS_DEV_REFRESH: 'off',
-        QWEN_DEBUG_LOG_FILE: '1',
-        NO_PROXY: 'localhost,127.0.0.1',
-        no_proxy: 'localhost,127.0.0.1',
-        ...scenario.env,
-        // Force every arm explicitly: the nightly legs export these switches
-        // and InteractiveSession forwards them into the isolated env, so the
-        // control arm must pin them off rather than rely on an empty env.
-        QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
-        QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: kernel ? '1' : '0',
-      },
-      args: [
-        '--auth-type',
-        'openai',
-        '--openai-api-key',
-        'fake-key',
-        '--openai-base-url',
-        server.baseUrl,
-        '--model',
-        'fake-model',
-        '--approval-mode',
-        scenario.approvalMode ?? 'yolo',
-      ],
-    });
-    await until(
-      async () => !(await session!.viewport()).includes('Initializing...'),
-      'initialization completes',
-    );
-    // Both renderers load slash commands and skills asynchronously after the
-    // prompt renders; probing `/` ensures both CommandService and input focus
-    // are ready before the first prompt is typed (#16787, #17131). The signal
-    // is the completion list's own `(<n>/<total>)` counter, which cannot show
-    // early: the command list starts empty and is filled only once
-    // CommandService.create resolves, and the counter is printed only while
-    // that list holds more than MAX_SUGGESTIONS_TO_SHOW entries. Suggestion
-    // labels carry no leading `/` (they read `status (about)`), so a command
-    // name cannot be awaited as a literal.
-    session.pressKey('/');
-    await until(
-      async () =>
-        (await session!.viewport())
-          .split('\n')
-          .some((line) => /^\(\d+\/\d+\)$/.test(line.trim())),
-      'slash commands load',
-      30_000,
-      () => session!.viewport(),
-    );
-    session.pressKey('\x7f');
-    await until(
-      async () => (await session!.viewport()).includes('Type your message'),
-      'input clears',
-      30_000,
-      () => session!.viewport(),
-    );
-    await session.idle(300, 5_000);
-
-    const streamingCount = () =>
-      server!.requests.filter((request) => request.body['stream'] === true)
-        .length;
-    const sideCount = () =>
-      server!.requests.filter((request) => request.body['stream'] !== true)
-        .length;
-
-    // A turn is over once its expected requests have completed and the
-    // spinner stops (#16787, #16947, #17131).
-    const turnEnds = async (minStreamingRequests: number) => {
-      await sleep(500);
-      if (scenario.shows) {
-        await until(
-          async () => (await session!.screen()).includes(scenario.shows!),
-          'expected screen text',
-          30_000,
-          () => session!.viewport(),
-        );
-      }
+        if (index === 0 && disconnectOn) {
+          return {
+            ...response,
+            holdAfterChunks: 1,
+            holdUntil: firstChunkRead.promise,
+            disconnectAfterContentChunks: 2,
+          };
+        }
+        return response;
+      });
+      session = await InteractiveSession.start({
+        cwd: workspace,
+        cols: 100,
+        rows: 50,
+        inheritEnv: false,
+        env: {
+          PATH: process.env['PATH'],
+          HOME: scratch,
+          QWEN_HOME: home,
+          QWEN_RUNTIME_DIR: runtimeDir,
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: join(scratch, 'system.json'),
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(scratch, 'defaults.json'),
+          TERM: 'xterm-256color',
+          LANG: 'en_US.UTF-8',
+          QWEN_CODE_LANG: 'en',
+          QWEN_SANDBOX: 'false',
+          QWEN_CODE_DISABLE_CRON: '1',
+          QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
+          QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+          QWEN_DEBUG_LOG_FILE: '1',
+          NO_PROXY: 'localhost,127.0.0.1',
+          no_proxy: 'localhost,127.0.0.1',
+          ...scenario.env,
+        },
+        args: [
+          '--auth-type',
+          'openai',
+          '--openai-api-key',
+          'fake-key',
+          '--openai-base-url',
+          server.baseUrl,
+          '--model',
+          'fake-model',
+          '--approval-mode',
+          scenario.approvalMode ?? 'yolo',
+        ],
+      });
       await until(
-        () =>
-          streamingCount() >= minStreamingRequests &&
-          server!.requests.every(
-            (request) => request.transport.closedAt !== undefined,
-          ),
-        'model requests complete',
-        90_000,
-        () => session!.viewport(),
+        async () => !(await session!.viewport()).includes('Initializing...'),
+        'initialization completes',
       );
-      await session!.idle(2_000, 90_000);
+      // Both renderers load slash commands and skills asynchronously after the
+      // prompt renders; probing `/` ensures both CommandService and input focus
+      // are ready before the first prompt is typed (#16787, #17131). The signal
+      // is the completion list's own `(<n>/<total>)` counter, which cannot show
+      // early: the command list starts empty and is filled only once
+      // CommandService.create resolves, and the counter is printed only while
+      // that list holds more than MAX_SUGGESTIONS_TO_SHOW entries. Suggestion
+      // labels carry no leading `/` (they read `status (about)`), so a command
+      // name cannot be awaited as a literal.
+      session.pressKey('/');
       await until(
-        () =>
-          server!.requests.every(
-            (request) => request.transport.closedAt !== undefined,
-          ),
-        'model requests settle',
+        async () =>
+          (await session!.viewport())
+            .split('\n')
+            .some((line) => /^\(\d+\/\d+\)$/.test(line.trim())),
+        'slash commands load',
         30_000,
         () => session!.viewport(),
       );
-      await session!.idle(1_000, 30_000);
-    };
-
-    for (const [index, prompt] of scenario.prompts.entries()) {
-      await session.send(prompt);
-      if (index === 0 && disconnectOn) {
-        try {
-          await until(
-            async () => (await session!.viewport()).includes(disconnectOn),
-            'the first response chunk is visible',
-          );
-        } finally {
-          firstChunkRead.resolve();
-        }
-      }
-      for (const { answer, settled } of scenario.approvals ?? []) {
-        // The viewport, not the whole output, which still holds the
-        // previous approval.
-        await until(
-          async () => (await session!.viewport()).includes(APPROVAL_PROMPT),
-          'the approval opens',
-          30_000,
-          () => session!.viewport(),
-        );
-        await session.idle(500, 10_000);
-        session.pressKey(answer === 'allow' ? '\r' : '\x1b');
-        await until(
-          settled
-            ? () => settled(workspace)
-            : async () =>
-                !(await session!.viewport()).includes(APPROVAL_PROMPT),
-          'the approval closes',
-          30_000,
-          () => session!.viewport(),
-        );
-      }
-      if (scenario.cancelOn) {
-        await until(
-          async () => (await session!.viewport()).includes(scenario.cancelOn!),
-          'the tool starts',
-        );
-        // Let the tool start before Esc reaches it.
-        await sleep(1_500);
-        session.pressKey('\x1b');
-      }
-      if (scenario.queue) {
-        await until(
-          async () => (await session!.viewport()).includes(scenario.queue!.on),
-          'the tool starts',
-        );
-        await sleep(1_000);
-        await session.send(scenario.queue.input);
-      }
-      const expectedAfterPrompt =
-        scenario.requests === 0
-          ? 0
-          : scenario.laterTurns || scenario.retries
-            ? index + 1
-            : index === scenario.prompts.length - 1
-              ? scenario.requests
-              : index + 1;
-      await turnEnds(expectedAfterPrompt);
-      for (let retry = 0; retry < (scenario.retries ?? 0); retry++) {
-        await until(
-          async () =>
-            (await session!.viewport()).includes('Press Ctrl+Y to retry'),
-          'the failed turn is ready to retry',
-          30_000,
-          () => session!.viewport(),
-        );
-        const before = streamingCount();
-        session.pressKey('\x19');
-        const expectedAfterRetry =
-          retry === (scenario.retries ?? 0) - 1
-            ? scenario.requests
-            : before + 1;
-        await turnEnds(expectedAfterRetry);
-      }
-    }
-    if (scenario.laterTurns) {
+      session.pressKey('\x7f');
       await until(
-        () =>
-          streamingCount() >= scenario.requests &&
-          (scenario.sideRequests === undefined ||
-            sideCount() >= scenario.sideRequests),
-        'the session starts its later turns',
-        90_000,
+        async () => (await session!.viewport()).includes('Type your message'),
+        'input clears',
+        30_000,
         () => session!.viewport(),
       );
-      await turnEnds(scenario.requests);
-    }
+      await session.idle(300, 5_000);
 
-    const screen = await session.screen();
-    await session.send('/quit');
-    await until(
-      () => session!.exitResult() !== undefined,
-      '/quit exits the TUI',
-    );
-    const debugLog = readDebugLogs(runtimeDir);
-    return {
-      requests: modelRequests(server, workspace, scratch, scenario),
-      sideRequests: modelRequests(server, workspace, scratch, scenario, false),
-      records: sessionRecords(
-        runtimeDir,
-        workspace,
-        scratch,
-        scenario.volatile,
-      ),
-      screen,
-      sharedRounds: debugLog.split(SHARED_ROUND_LOG).length - 1,
-      sharedBatches: debugLog.split(SHARED_BATCH_LOG).length - 1,
-      sharedSubagentBatches:
-        debugLog.match(SHARED_SUBAGENT_BATCH_LOG)?.length ?? 0,
-      kernelRounds: countKernelRounds(debugLog),
-    };
+      const streamingCount = () =>
+        server!.requests.filter((request) => request.body['stream'] === true)
+          .length;
+      const sideCount = () =>
+        server!.requests.filter((request) => request.body['stream'] !== true)
+          .length;
+
+      // A turn is over once its expected requests have completed and the
+      // spinner stops (#16787, #16947, #17131).
+      const turnEnds = async (minStreamingRequests: number) => {
+        await sleep(500);
+        if (scenario.shows) {
+          await until(
+            async () => (await session!.screen()).includes(scenario.shows!),
+            'expected screen text',
+            30_000,
+            () => session!.viewport(),
+          );
+        }
+        await until(
+          () =>
+            streamingCount() >= minStreamingRequests &&
+            server!.requests.every(
+              (request) => request.transport.closedAt !== undefined,
+            ),
+          'model requests complete',
+          TURN_BUDGET,
+          () => session!.viewport(),
+        );
+        await session!.idle(2_000, 90_000);
+        await until(
+          () =>
+            server!.requests.every(
+              (request) => request.transport.closedAt !== undefined,
+            ),
+          'model requests settle',
+          TURN_BUDGET,
+          () => session!.viewport(),
+        );
+        await session!.idle(1_000, 30_000);
+      };
+
+      for (const [index, prompt] of scenario.prompts.entries()) {
+        await session.send(prompt);
+        if (index === 0 && disconnectOn) {
+          try {
+            await until(
+              async () => (await session!.viewport()).includes(disconnectOn),
+              'the first response chunk is visible',
+            );
+          } finally {
+            firstChunkRead.resolve();
+          }
+        }
+        for (const { answer, settled } of scenario.approvals ?? []) {
+          // The viewport, not the whole output, which still holds the
+          // previous approval.
+          await until(
+            async () => (await session!.viewport()).includes(APPROVAL_PROMPT),
+            'the approval opens',
+            30_000,
+            () => session!.viewport(),
+          );
+          await session.idle(500, 10_000);
+          session.pressKey(answer === 'allow' ? '\r' : '\x1b');
+          await until(
+            settled
+              ? () => settled(workspace)
+              : async () =>
+                  !(await session!.viewport()).includes(APPROVAL_PROMPT),
+            'the approval closes',
+            30_000,
+            () => session!.viewport(),
+          );
+        }
+        if (scenario.cancelOn) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes(scenario.cancelOn!),
+            'the tool starts',
+            30_000,
+            () => session!.viewport(),
+          );
+          session.pressKey('\x1b');
+        }
+        if (scenario.queue) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes(scenario.queue!.on),
+            'the tool starts',
+            30_000,
+            () => session!.viewport(),
+          );
+          await session.send(scenario.queue.input);
+        }
+        const expectedAfterPrompt =
+          scenario.requests === 0
+            ? 0
+            : scenario.laterTurns || scenario.retries
+              ? index + 1
+              : index === scenario.prompts.length - 1
+                ? scenario.requests
+                : index + 1;
+        await turnEnds(expectedAfterPrompt);
+        for (let retry = 0; retry < (scenario.retries ?? 0); retry++) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes('Press Ctrl+Y to retry'),
+            'the failed turn is ready to retry',
+            30_000,
+            () => session!.viewport(),
+          );
+          const before = streamingCount();
+          session.pressKey('\x19');
+          const expectedAfterRetry =
+            retry === (scenario.retries ?? 0) - 1
+              ? scenario.requests
+              : before + 1;
+          await turnEnds(expectedAfterRetry);
+        }
+      }
+      if (scenario.laterTurns) {
+        await until(
+          () =>
+            streamingCount() >= scenario.requests &&
+            (scenario.sideRequests === undefined ||
+              sideCount() >= scenario.sideRequests),
+          'the session starts its later turns',
+          LATER_TURN_BUDGET,
+          () => session!.viewport(),
+        );
+        await turnEnds(scenario.requests);
+      }
+
+      const screen = await session.screen();
+      await session.send('/quit');
+      await until(
+        () => session!.exitResult() !== undefined,
+        '/quit exits the TUI',
+      );
+      const debugLog = readDebugLogs(runtimeDir);
+      return {
+        requests: modelRequests(server),
+        sideRequests: modelRequests(server, false),
+        records: sessionRecords(runtimeDir),
+        screen,
+        rounds: debugLog.split(ROUND_LOG).length - 1,
+        batches: debugLog.split(BATCH_LOG).length - 1,
+        subagentBatches: debugLog.match(SUBAGENT_BATCH_LOG)?.length ?? 0,
+        kernelRounds: countKernelRounds(debugLog),
+      };
+    } finally {
+      await session?.close();
+      await server?.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 
   const read = (file: string, id: string) =>
@@ -950,7 +599,15 @@ describeTui(SUITE, () => {
     const promise = new Promise<void>((done) => (resolve = done));
     return { promise, resolve };
   };
-  let leaderWaiting = deferred();
+  const leaderWaitingByDir = new Map<string, ReturnType<typeof deferred>>();
+  const leaderWaitingFor = (dir: string) => {
+    let gate = leaderWaitingByDir.get(dir);
+    if (!gate) {
+      gate = deferred();
+      leaderWaitingByDir.set(dir, gate);
+    }
+    return gate;
+  };
   const retryPrefix = 'A clockwork fox ';
 
   const allScenarios: Scenario[] = [
@@ -1026,8 +683,7 @@ describeTui(SUITE, () => {
       // The second response repeats the first call's provider id and
       // arguments next to a fresh call, so the batch answers the replay.
       name: 'a replayed call next to a fresh one',
-      // OpenTUI's current path runs the replay again; the batch answers it.
-      openTuiSends: 'was already handled',
+      sent: 'was already handled',
       requests: 3,
       rounds: 3,
       batches: 2,
@@ -1092,7 +748,6 @@ describeTui(SUITE, () => {
         },
       ],
       prompts: ['Have a helper write a.'],
-      agent: (messages) => (isHelper(messages) ? 'helper' : 'leader'),
       recorded: 'The helper wrote a.',
       reply: (messages, dir) =>
         isHelper(messages)
@@ -1129,8 +784,10 @@ describeTui(SUITE, () => {
           fakeToolCall(
             'run_shell_command',
             {
+              // Split the sentinel so the TUI tool header does not satisfy
+              // `cancelOn` before the shell starts executing and prints it.
               command:
-                'echo waiting-for-esc && node -e "setTimeout(() => {}, 60000)"',
+                "node -e \"console.log('waiting' + '-for-esc'); setTimeout(() => {}, 60000)\"",
               is_background: false,
             },
             'call_slow',
@@ -1244,7 +901,6 @@ describeTui(SUITE, () => {
       rounds: 2,
       batches: 1,
       prompts: ['Run the slow command.'],
-      volatile: FOREGROUND_SHELL_VOLATILE,
       queue: { on: 'queue-now', input: 'Also mention the weather.' },
       sent: 'Also mention the weather.',
       reply: (messages) =>
@@ -1254,8 +910,10 @@ describeTui(SUITE, () => {
                 fakeToolCall(
                   'run_shell_command',
                   {
+                    // Split the sentinel so the TUI tool header does not
+                    // satisfy `queue.on` before the shell starts executing.
                     command:
-                      'echo queue-now && node -e "setTimeout(() => {}, 5000)"',
+                      "node -e \"console.log('queue' + '-now'); setTimeout(() => {}, 5000)\"",
                     is_background: false,
                   },
                   'call_slow',
@@ -1298,8 +956,6 @@ describeTui(SUITE, () => {
                 '{"decision":"accept","reason":"The forecast was given."}',
             }
           : undefined,
-      // When the Goal was set and last changed.
-      volatile: { keys: ['createdAt', 'updatedAt'] },
     },
     {
       // The job outlasts the prompt, so its result starts a turn of its own,
@@ -1313,9 +969,6 @@ describeTui(SUITE, () => {
       files: { 'job.log': 'job log\n' },
       laterTurns: true,
       recorded: 'The job is done.',
-      // The job's task id, its process, the project's runtime directory and
-      // the launch text's byte counts, which the process id's width sets.
-      volatile: BACKGROUND_SHELL_VOLATILE,
       reply: (_messages, dir, index) =>
         index === 0
           ? {
@@ -1357,12 +1010,6 @@ describeTui(SUITE, () => {
       },
       laterTurns: true,
       recorded: 'It says readme body.',
-      // The job's id.
-      volatile: {
-        text: [
-          [/(Scheduled (?:one-shot task )?)[0-9a-z]{8}(?= \()/g, '$1<CRON>'],
-        ],
-      },
       reply: (_messages, dir, index) =>
         index === 0
           ? {
@@ -1396,26 +1043,28 @@ describeTui(SUITE, () => {
       files: { 'weather.txt': 'sunny\n' },
       env: { QWEN_CODE_ENABLE_AGENT_TEAM: '1' },
       laterTurns: true,
-      agent: (messages) => (isHelper(messages) ? 'helper' : 'leader'),
       recorded: 'The helper says it is sunny.',
       reply: (messages, dir) => {
         if (isHelper(messages)) {
           // Sending the leader's last request does not order the two replies.
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
-          return leaderWaiting.promise.then(async () => {
+          return leaderWaitingFor(dir).promise.then(async () => {
+            // Recorder lock directories can disappear between directory
+            // reads. Select the transcripts without recursing into locks.
             await until(
               () =>
-                files(join(dir, '..', 'runtime'))
-                  .filter(
-                    (file) => file.endsWith('.jsonl') && file.includes('chats'),
-                  )
-                  .some((file) =>
-                    readFileSync(file, 'utf8').includes(
-                      '"text":"Waiting for the helper."',
-                    ),
+                globSync('projects/*/chats/*.jsonl', {
+                  cwd: join(dir, '..', 'runtime'),
+                  absolute: true,
+                  nodir: true,
+                }).some((file) =>
+                  readFileSync(file, 'utf8').includes(
+                    '"text":"Waiting for the helper."',
                   ),
+                ),
               'the leader records its waiting answer',
+              HELPER_GATE_BUDGET,
             );
             return { content: 'HELPER REPORT: it is sunny.' };
           });
@@ -1426,7 +1075,7 @@ describeTui(SUITE, () => {
             : { content: 'The helper says it is sunny.' };
         switch (toolResults(messages)) {
           case 0:
-            leaderWaiting = deferred();
+            leaderWaitingByDir.set(dir, deferred());
             return {
               toolCalls: [
                 fakeToolCall('team_create', { team_name: 'crew' }, 'call_team'),
@@ -1448,7 +1097,7 @@ describeTui(SUITE, () => {
               ],
             };
           default:
-            leaderWaiting.resolve();
+            leaderWaitingFor(dir).resolve();
             return { content: 'Waiting for the helper.' };
         }
       },
@@ -1496,63 +1145,105 @@ describeTui(SUITE, () => {
     (scenario) => renderer === 'ink' || !scenario.laterTurns,
   );
 
-  // The byte-count case pins the constant; this pins each scenario's use of
-  // it, which the parity run alone only notices when the two pids differ in
-  // width.
-  it('uses the normalizer the byte-count case pins', () => {
-    const background = allScenarios.find(
+  // The TUI prints the shell command in the tool header before execution
+  // begins; a literal sentinel in the command lets `cancelOn` / `queue.on`
+  // fire while the tool is still not started.
+  it('keeps mid-execution triggers out of shell command text', async () => {
+    let checked = 0;
+    for (const scenario of allScenarios) {
+      const triggers = [scenario.cancelOn, scenario.queue?.on].filter(
+        (trigger): trigger is string => Boolean(trigger),
+      );
+      if (triggers.length === 0) continue;
+      checked++;
+      const firstReply = await scenario.reply([], '/workspace', 0);
+      expect(firstReply.toolCalls?.length ?? 0).toBeGreaterThan(0);
+      const argsText = JSON.stringify(firstReply.toolCalls);
+      for (const trigger of triggers) {
+        expect(argsText).not.toContain(trigger);
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(2);
+  });
+
+  // Both edges of the ceiling: a trim lets a stalled leader expire the gate
+  // into the 500-and-retry the parity count rejects, and no ceiling at all
+  // lets a wedged leader hang the case to its timeout. The literal pin keeps
+  // a mutation of the constant from moving the gate and this test together.
+  it('gives the helper gate the cross-turn budget', async () => {
+    expect(HELPER_GATE_BUDGET).toBe(90_000);
+    expect(TURN_BUDGET).toBeGreaterThan(HELPER_GATE_BUDGET);
+    // The later-turns wait runs once per case, and the case ceiling has to
+    // cover it plus the rest of the case.
+    expect(LATER_TURN_BUDGET).toBe(150_000);
+    expect(PARITY_CASE_OPTIONS.timeout).toBe(600_000);
+    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThan(LATER_TURN_BUDGET);
+    const scenario = allScenarios.find(
       (candidate) =>
-        candidate.name ===
-        'a background shell whose result starts a notification turn',
-    );
-    expect(background?.volatile).toBe(BACKGROUND_SHELL_VOLATILE);
-    const queued = allScenarios.find(
-      (candidate) => candidate.name === 'input queued while a tool runs',
-    );
-    expect(queued?.volatile).toBe(FOREGROUND_SHELL_VOLATILE);
+        candidate.name === 'a teammate report that starts a teammate turn',
+    )!;
+    const gateScratch = mkdtempSync(join(tmpdir(), 'qwen-helper-gate-'));
+    const chats = join(gateScratch, 'runtime', 'projects', 'project', 'chats');
+    const transcript = join(chats, 'session.jsonl');
+    mkdirSync(chats, { recursive: true });
+    writeFileSync(transcript, '{}\n');
+    const gateWorkspace = join(gateScratch, 'workspace');
+    const gate = deferred();
+    gate.resolve();
+    leaderWaitingByDir.set(gateWorkspace, gate);
+    const helperReply = () =>
+      Promise.resolve(
+        scenario.reply(
+          [{ role: 'user', content: `${HELPER_TASK} Check the weather.` }],
+          gateWorkspace,
+          0,
+        ),
+      );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const gateStart = Date.now();
+      const reply = helperReply();
+      let settledAt = 0;
+      void reply.then(
+        () => (settledAt = Date.now()),
+        () => (settledAt = Date.now()),
+      );
+      await vi.advanceTimersByTimeAsync(HELPER_GATE_BUDGET - 1_000);
+      expect(settledAt).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settledAt - gateStart).toBeGreaterThanOrEqual(HELPER_GATE_BUDGET);
+      await expect(reply).rejects.toThrow(
+        'the leader records its waiting answer',
+      );
+      writeFileSync(
+        transcript,
+        '{"message":{"content":[{"text":"Waiting for the helper."}]}}\n',
+      );
+      await expect(helperReply()).resolves.toEqual({
+        content: 'HELPER REPORT: it is sunny.',
+      });
+    } finally {
+      vi.useRealTimers();
+      leaderWaitingByDir.delete(gateWorkspace);
+      rmSync(gateScratch, { recursive: true, force: true });
+    }
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
-    // Only the run with the setting on sends its rounds on the shared loop.
-    expect(current.sharedRounds).toBe(0);
-    expect(shared.sharedRounds).toBe(scenario.rounds);
-    expect(current.sharedBatches).toBe(0);
-    expect(shared.sharedBatches).toBe(scenario.batches);
-    expect(current.sharedSubagentBatches).toBe(0);
-    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-    expect(current.kernelRounds).toBe(0);
-    expect(shared.kernelRounds).toBe(0);
-    // Each round also runs on the event-bus kernel, which must send and
-    // record what the shared loop does.
-    expect(kernel.kernelRounds).toBe(scenario.rounds);
-    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
-    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(kernel.sideRequests).toEqual(shared.sideRequests);
-    expect(kernel.records).toEqual(shared.records);
-    for (const run of [current, shared, kernel]) {
-      expect(run.requests).toHaveLength(scenario.requests);
-      if (scenario.sideRequests !== undefined)
-        expect(run.sideRequests).toHaveLength(scenario.sideRequests);
-      if (scenario.shows) expect(run.screen).toContain(scenario.shows);
-      else expect(run.records.length).toBeGreaterThan(0);
-      if (scenario.recorded)
-        expect(JSON.stringify(run.records)).toContain(scenario.recorded);
-      if (scenario.sent)
-        expect(JSON.stringify(run.requests)).toContain(scenario.sent);
-    }
-    if (renderer === 'opentui' && scenario.openTuiSends) {
-      expect(JSON.stringify(shared.requests)).toContain(scenario.openTuiSends);
-      expect(JSON.stringify(current.requests)).not.toContain(
-        scenario.openTuiSends,
-      );
-      return;
-    }
-    expect(shared.requests).toEqual(current.requests);
-    expect(shared.sideRequests).toEqual(current.sideRequests);
-    expect(shared.records).toEqual(current.records);
+    const result = await run(scenario);
+    expect(result.rounds).toBe(scenario.rounds);
+    expect(result.batches).toBe(scenario.batches);
+    expect(result.subagentBatches).toBe(scenario.subagentBatches ?? 0);
+    // Each round runs on the event-bus kernel.
+    expect(result.kernelRounds).toBe(scenario.rounds);
+    expect(result.requests).toHaveLength(scenario.requests);
+    if (scenario.sideRequests !== undefined)
+      expect(result.sideRequests).toHaveLength(scenario.sideRequests);
+    if (scenario.shows) expect(result.screen).toContain(scenario.shows);
+    else expect(result.records.length).toBeGreaterThan(0);
+    if (scenario.recorded)
+      expect(JSON.stringify(result.records)).toContain(scenario.recorded);
+    if (scenario.sent)
+      expect(JSON.stringify(result.requests)).toContain(scenario.sent);
   });
 });

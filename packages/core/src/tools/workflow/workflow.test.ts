@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../../code-mode/tool-call-runtime.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -879,7 +880,13 @@ await agent('scan package.json')
   // reached, when the `schema` entry gained what is refused before dispatch
   // and what a failed structured result reports; from 28,500 for the dynamic
   // import() refusal and the per-call batch limit with its batching example
-  // (29,211).
+  // (29,211); from 29,500 for the provable and undetected schema
+  // contradictions now distinguished before dispatch (29,954); from 30,000
+  // for the complete refusal and skip rules (30,085), then their dialect
+  // precondition and its exact URI (30,248); from 30,300 for the accepted
+  // draft-07 spelling and the refused unknown keywords (30,376); from
+  // 30,400 for both printed dialect URIs, their trailing-`#` tolerance,
+  // and the non-JSON refusal (30,567).
   it('keeps the inline fallback description within its budget', () => {
     const tool = new WorkflowTool({
       ...fakeConfig(),
@@ -890,7 +897,7 @@ await agent('scan package.json')
     } as unknown as Config);
 
     expect(tool.authoringSurface).toBe('inline');
-    expect(tool.description.length).toBeLessThanOrEqual(29_500);
+    expect(tool.description.length).toBeLessThanOrEqual(30_700);
   });
 
   it.each([
@@ -2191,12 +2198,23 @@ await agent('scan package.json')
     }
 
     it('names the persisted script, the journal and the resume call', async () => {
-      const { storage, result, parts, trailer } = await runStored(
-        { script: 'await agent("one"); return "done";' },
-        async () => 'answer',
+      const { storage, result, parts, trailer } = await runWithCodeModeFields(
+        () =>
+          runStored(
+            { script: 'await agent("one"); return "done";' },
+            async () => 'answer',
+          ),
       );
       expect(parts[0]).toBe('done');
       const runId = runIdOf(result.scriptPath!);
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: runId,
+          result: 'done',
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+        },
+      });
       expectText(trailer, [
         `runId: ${runId}`,
         `script: ${storage.getInlineWorkflowScriptPath(runId)}`,
@@ -2211,6 +2229,31 @@ await agent('scan package.json')
       );
       await expect(fs.stat(result.journalPath!)).resolves.toBeDefined();
       expect(trailer).toContain('longest unchanged prefix');
+    });
+
+    it('returns the public script value without exposing run internals or a serialization fallback', async () => {
+      const { result } = await runWithCodeModeFields(() =>
+        runStored({ script: 'return {answer: 42};' }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: expect.any(String),
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+          result: { answer: 42 },
+        },
+      });
+      const fallback = await runWithCodeModeFields(() =>
+        runStored({ script: 'return 2n;' }),
+      );
+      expect(fallback.parts[0]).toContain('non-JSON-serializable');
+      expect(fallback.result.codeModeData).toEqual({
+        fields: {
+          run_id: expect.any(String),
+          script_path: fallback.result.scriptPath,
+          journal_path: fallback.result.journalPath,
+        },
+      });
     });
 
     it('creates the journal before a dispatch-free result names it', async () => {
@@ -2626,16 +2669,26 @@ await agent('scan package.json')
       Object.assign(config, { isInteractive: () => true });
       config.getWorkflowRunRegistry()!.setCompletionCallback(vi.fn());
       let resolveDispatch: ((value: string) => void) | undefined;
-      const result = await runTool(
-        { script: 'return await agent("slow");', run_in_background: true },
-        () =>
-          new Promise<string>((resolve) => {
-            resolveDispatch = resolve;
-          }),
-        config,
+      const result = await runWithCodeModeFields(() =>
+        runTool(
+          { script: 'return await agent("slow");', run_in_background: true },
+          () =>
+            new Promise<string>((resolve) => {
+              resolveDispatch = resolve;
+            }),
+          config,
+        ),
       );
 
       const runId = result.workflowRunId!;
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: runId,
+          run_status: 'running',
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+        },
+      });
       const text = texts(result)[0];
       expectText(text, [
         `Script file: ${storage.getInlineWorkflowScriptPath(runId)}`,

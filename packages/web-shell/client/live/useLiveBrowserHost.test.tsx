@@ -10,6 +10,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 const availabilityMock = vi.hoisted(() => ({
   enabled: false,
   available: true,
@@ -238,12 +239,17 @@ function TestHost() {
   return null;
 }
 
-async function render(): Promise<void> {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+async function render(language?: WebShellLanguage): Promise<void> {
+  if (!root) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
   await act(async () => {
-    root?.render(React.createElement(TestHost));
+    const view = React.createElement(TestHost);
+    root?.render(
+      language ? <I18nProvider language={language}>{view}</I18nProvider> : view,
+    );
   });
 }
 
@@ -335,6 +341,7 @@ afterEach(async () => {
     root?.unmount();
   });
   container?.remove();
+  vi.unstubAllGlobals();
   root = null;
   container = null;
 });
@@ -416,13 +423,193 @@ describe('useLiveBrowserHost', () => {
     });
     expect(host!.phase).toBe('connected');
     expect(onStatus).toHaveBeenCalledWith(status('idle'));
-    // 64 ms frames, not dictation's 256 ms.
+    // 64 ms frames, not dictation's 128 ms.
     expect(
       MockAudioContext.instances[0]!.createScriptProcessor,
     ).toHaveBeenCalledWith(1024, 1, 1);
     expect(MockAudioContext.instances.map((c) => c.sampleRate)).toEqual([
       16_000, 24_000,
     ]);
+  });
+
+  it('recovers a playback context interrupted during getUserMedia before host.hello', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const playback = MockAudioContext.instances[1]!;
+      (playback as { state: string }).state = 'interrupted';
+      playback.resume.mockImplementationOnce(async () => {
+        playback.state = 'running';
+      });
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: true },
+    });
+  });
+
+  it('recovers a capture context interrupted during getUserMedia before host.hello', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const capture = MockAudioContext.instances[0]!;
+      (capture as { state: string }).state = 'interrupted';
+      capture.resume.mockImplementationOnce(async () => {
+        capture.state = 'running';
+      });
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[0]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: true },
+    });
+  });
+
+  it('does not hang connect when post-mic resume stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      const ws = MockWebSocket.instances[0]!;
+      expect(ws).toBeDefined();
+      await act(async () => {
+        ws.onopen?.();
+      });
+      expect(ws.text()[0]).toMatchObject({
+        type: 'host.hello',
+        selfChecks: { audioInput: true, audioOutput: false },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not build audio nodes when an outage ends connect during post-mic resume', async () => {
+    availabilityMock.enabled = true;
+    availabilityMock.available = true;
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        availabilityMock.available = false;
+        availabilityMock.listener?.();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(host!.phase).toBe('error');
+      expect(
+        MockAudioContext.instances[0]!.createMediaStreamSource,
+      ).not.toHaveBeenCalled();
+      expect(MockWebSocket.instances).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('proceeds with audioOutput false when post-mic resume rejects', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const playback = MockAudioContext.instances[1]!;
+      (playback as { state: string }).state = 'interrupted';
+      playback.resume.mockImplementationOnce(() =>
+        Promise.reject(new DOMException('invalid', 'InvalidStateError')),
+      );
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: false },
+    });
+  });
+
+  it('clears the post-mic resume timeout once the context resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(async () => {
+          playback.state = 'running';
+        });
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers a screen request with one frame from the shared screen', async () => {
@@ -684,6 +871,77 @@ describe('useLiveBrowserHost', () => {
     );
   });
 
+  it.each([
+    ['NotAllowedError', /网站.*系统.*重试/],
+    ['SecurityError', /网站.*系统.*重试/],
+    ['NotFoundError', /连接.*麦克风/],
+    ['DevicesNotFoundError', /连接.*麦克风/],
+    ['OverconstrainedError', /连接.*麦克风/],
+    ['NotReadableError', /关闭.*应用.*重试/],
+    ['TrackStartError', /关闭.*应用.*重试/],
+    ['AbortError', /音频.*重试.*driver failed/],
+  ] as const)('gives Chinese guidance for %s', async (name, guidance) => {
+    getUserMedia.mockRejectedValue(new DOMException('driver failed', name));
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.closeReason).toBe('microphone');
+    expect(host!.errorMessage).toMatch(guidance);
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it('retranslates guidance without requesting or releasing audio on locale changes', async () => {
+    getUserMedia.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
+    await render('ja');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toContain('マイク');
+    await render('zh-TW');
+    expect(host!.errorMessage).toContain('麥克風');
+    await render('ru');
+    expect(host!.errorMessage).toContain('микрофон');
+    await render('ar');
+    expect(host!.errorMessage).toContain('الميكروفون');
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    const ws = await connected();
+    await render('en');
+    expect(host!.phase).toBe('connected');
+    expect(host!.errorMessage).toBeUndefined();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(ws.closedWith).toBeUndefined();
+  });
+
+  it.each([
+    [false, /HTTPS.*localhost.*127\.0\.0\.1/],
+    [true, /不支持.*浏览器/],
+  ] as const)('explains missing API (secure: %s)', async (secure, hint) => {
+    vi.stubGlobal('isSecureContext', secure);
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined });
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(hint);
+    expect(MockAudioContext.instances).toHaveLength(0);
+  });
+
+  it('preserves the actual and required audio rates in the guidance', async () => {
+    class WrongRateContext extends MockAudioContext {
+      override readonly sampleRate = 48_000;
+    }
+    vi.stubGlobal('AudioContext', WrongRateContext);
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(/采样率.*48000 Hz.*16000 Hz.*浏览器/);
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps the audio initialization diagnostic with a local recovery step', async () => {
+    vi.stubGlobal('AudioContext', function () {
+      throw new Error('audio backend failed');
+    });
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(/音频.*重试.*audio backend failed/);
+  });
+
   it('answers the daemon heartbeat', async () => {
     await render();
     const ws = await connected();
@@ -725,6 +983,133 @@ describe('useLiveBrowserHost', () => {
     speak();
     expect(ws.audio()).toHaveLength(1);
   });
+
+  it('blocks input and clears playback before mute confirmation, including stale pushes', async () => {
+    await render();
+    const ws = await connected();
+    const push = (muted: boolean) =>
+      ws.receive({
+        type: 'host.state',
+        epoch: 1,
+        status: status('speaking', { inputMuted: muted, outputMuted: muted }),
+      });
+    act(() => push(false));
+    speak();
+    ws.receiveAudio(1, [1]);
+    expect(ws.audio()).toHaveLength(1);
+    expect(MockAudioContext.sources).toHaveLength(1);
+
+    act(() => {
+      host!.muteLocally({ inputMuted: true, outputMuted: true });
+    });
+    expect(MockAudioContext.sources[0]?.stop).toHaveBeenCalledOnce();
+    // Old mute/unmute frames from a previous toggle can arrive after the
+    // latest HTTP request was sent, in order but on a different transport.
+    for (const muted of [false, true, false, true]) {
+      act(() => push(muted));
+      speak();
+      ws.receiveAudio(1, [1]);
+      expect(ws.audio()).toHaveLength(1);
+      expect(MockAudioContext.sources).toHaveLength(1);
+      expect(host!.inputLevel.current.level).toBe(0);
+    }
+    let confirm!: NonNullable<
+      ReturnType<UseLiveBrowserHostResult['muteLocally']>
+    >;
+    act(() => {
+      confirm = host!.muteLocally({ inputMuted: false, outputMuted: false })!;
+      push(false);
+    });
+    speak();
+    expect(ws.audio()).toHaveLength(1);
+    act(() =>
+      confirm({
+        v: 1,
+        state: 'speaking',
+        available: true,
+        shortcut: '',
+        inputMuted: false,
+        outputMuted: false,
+      }),
+    );
+    speak();
+    ws.receiveAudio(1, [1]);
+    expect(ws.audio()).toHaveLength(2);
+    expect(MockAudioContext.sources).toHaveLength(2);
+  });
+
+  it('ignores the duplicate initial host.state but reports a call terminal state', async () => {
+    await render();
+    const ws = await connected();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 0, status: status('idle') });
+    });
+    expect(onStatus).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      ws.receive({
+        type: 'host.state',
+        epoch: 1,
+        status: status('starting', { callId: 'call-1' }),
+      });
+    });
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 2, status: status('idle') });
+    });
+    expect(onStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        state: 'idle',
+        available: false,
+        blocker: 'host_disconnected',
+      }),
+    );
+  });
+
+  it('keeps a fresh lease while the previous host finishes stopping', async () => {
+    await render();
+    const ws = await connected({ takeover: true });
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 1, status: status('stopping') });
+      ws.receive({ type: 'host.state', epoch: 2, status: status('idle') });
+    });
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(host!.phase).toBe('connected');
+  });
+
+  it.each(['idle', 'error', 'unavailable'])(
+    'releases a call ending in %s without waiting for socket close',
+    async (state) => {
+      await render();
+      const ws = await connected();
+      expect(track.stop).not.toHaveBeenCalled();
+      act(() =>
+        ws.receive({
+          type: 'host.state',
+          epoch: 1,
+          status: status('listening'),
+        }),
+      );
+      await act(async () => host!.startSharingScreen());
+      act(() =>
+        ws.receive({
+          type: 'host.state',
+          epoch: 1,
+          status: status('stopping'),
+        }),
+      );
+      act(() =>
+        ws.receive({ type: 'host.state', epoch: 2, status: status(state) }),
+      );
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(shareHandle.stop).toHaveBeenCalledOnce();
+      expect(ws.closedWith).toBe(1000);
+      expect(host!.phase).toBe('idle');
+      expect(onStatus).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state }),
+      );
+    },
+  );
 
   it('measures the microphone before the call starts, so it can be checked', async () => {
     await render();

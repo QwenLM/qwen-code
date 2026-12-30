@@ -120,6 +120,28 @@ describe('ManagedTaskPanel', () => {
     expect(onOpenChild).toHaveBeenCalledWith('child-1');
   });
 
+  it('hides the stop-requested notice once a task reaches a terminal state', async () => {
+    for (const state of ['completed', 'failed', 'cancelled'] as const) {
+      const settled = {
+        ...task,
+        taskId: `task_${state}`,
+        state,
+        stopRequested: true,
+        settledAt: 1_700_000_010_000,
+      };
+      tasks.page = { data: [settled], hasMore: false };
+      tasks.task = settled;
+      tasks.selectedId = settled.taskId;
+      await render();
+      expect(container.textContent).not.toContain(
+        'Stop requested. Waiting for the task to end.',
+      );
+      expect(
+        container.querySelector(`[data-status="${state}"]`),
+      ).not.toBeNull();
+    }
+  });
+
   it('lists every task kind with its label and offers cancel only where the task advertises it', async () => {
     tasks.page = {
       data: [

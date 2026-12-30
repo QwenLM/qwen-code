@@ -261,5 +261,5 @@ live/cold 顺序停止、callback 抑制、Unicode 标志）分别使对应 witn
 最终回归前，源码已逐字恢复。
 
 精确命令、环境、成功条件、结果与排查见
-[本地 E2E 文档](../../../HOSTED_SHELL_UNICODE_E2E.md)。本地实施代码审查
+[本地 E2E 文档](../../../.qwen/e2e-tests/2026-10-08-hosted-shell-unicode-admission.md)。本地实施代码审查
 没有 Critical，有两项 E2E Suggestion，均接受并修复。

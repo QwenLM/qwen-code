@@ -6,8 +6,13 @@
 
 import { Box, Text } from 'ink';
 import { theme } from '../../semantic-colors.js';
-import { useTerminalSize } from '../../hooks/useTerminalSize.js';
-import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { useDialogSize } from '../../contexts/DialogSizeContext.js';
+import { hasInvalidCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
+import {
+  formatCommandHook,
+  HooksConfigSource,
+  HookType,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookConfigDisplayInfo } from './types.js';
 import { getConfigSourceDisplay } from './sourceLabels.js';
 import { t } from '../../../i18n/index.js';
@@ -21,7 +26,7 @@ export function HandlerListBody({
   configs,
   selectedIndex,
 }: HandlerListBodyProps): React.JSX.Element {
-  const { columns: terminalWidth } = useTerminalSize();
+  const { columns: terminalWidth } = useDialogSize();
   const commandWidth = Math.floor(terminalWidth * 0.65);
   const sourceWidth = Math.floor(terminalWidth * 0.3);
 
@@ -33,11 +38,27 @@ export function HandlerListBody({
       {configs.map((config, index) => {
         const isSelected = index === selectedIndex;
         // Only project hooks withheld by the approval gate are listed disabled.
-        const sourceDisplay = config.enabled
-          ? getConfigSourceDisplay(config)
-          : `${getConfigSourceDisplay(config)} · ${config.rejected ? t('disabled (rejected)') : t('disabled (not approved)')}`;
+        const gateDisplay = config.enabled
+          ? ''
+          : ` · ${config.rejected ? t('disabled (rejected)') : t('disabled (not approved)')}`;
+        const listDisplay = config.disabledByList
+          ? ` · ${t('disabled (hooks.disabled)')}`
+          : config.disabledByConfig
+            ? ` · ${t('disabled (enabled: false)')}`
+            : '';
+        const sourceDisplay = `${getConfigSourceDisplay(config)}${gateDisplay}${listDisplay}`;
         const hookDisplay = describeHook(config);
         const typeDisplay = formatTypeDisplay(config);
+        const healthDisplay =
+          config.health && config.health.status !== 'ok'
+            ? `[${config.health.status}] `
+            : '';
+        const skippedLabel =
+          config.enabled &&
+          config.source !== HooksConfigSource.Session &&
+          hasInvalidCommandHookArgs({ ...config.config })
+            ? `${t('skipped (invalid args)')} · `
+            : '';
 
         return (
           <Box key={index}>
@@ -54,7 +75,7 @@ export function HandlerListBody({
                 bold={isSelected}
                 wrap="wrap"
               >
-                {`${index + 1}. [${typeDisplay}] ${hookDisplay}`}
+                {`${index + 1}. [${typeDisplay}] ${healthDisplay}${skippedLabel}${hookDisplay}`}
               </Text>
             </Box>
             <Box width={2} />
@@ -68,7 +89,7 @@ export function HandlerListBody({
       })}
       <Box marginTop={1}>
         <Text color={theme.text.secondary}>
-          {t('Enter to select · Esc to go back')}
+          {t('Space or d to toggle · Enter to select · Esc to go back')}
         </Text>
       </Box>
     </>
@@ -79,7 +100,7 @@ function describeHook(info: HookConfigDisplayInfo): string {
   const { config } = info;
   switch (config.type) {
     case HookType.Command:
-      return config.command || '';
+      return config.command ? formatCommandHook(config) : '';
     case HookType.Http:
       return config.name || config.url || '';
     case HookType.Function:

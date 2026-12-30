@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { App } from './App.js';
 import { SettingsCorruptedDialog } from './components/SettingsCorruptedDialog.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { UIStateContext, type UIState } from './contexts/UIStateContext.js';
 import {
   UIActionsContext,
@@ -56,7 +56,7 @@ vi.mock('./components/SettingsCorruptedDialog.js', () => ({
   SettingsCorruptedDialog: vi.fn(() => <Text>Settings corrupted</Text>),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
 

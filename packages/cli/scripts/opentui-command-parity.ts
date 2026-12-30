@@ -7,6 +7,7 @@
  */
 import { loadSettings } from '../src/config/settings.js';
 import { loadCliConfig } from '../src/config/config.js';
+import { installCliServeHost } from '../src/serve-host.js';
 import { loadInteractiveCommands } from '../src/ui/opentui/slash-dispatch.js';
 
 const KEY_COMMANDS = [
@@ -25,6 +26,7 @@ const KEY_COMMANDS = [
 ];
 
 async function main() {
+  installCliServeHost();
   const cwd = process.cwd();
   const loaded = loadSettings(cwd);
   const config = await loadCliConfig(

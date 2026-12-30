@@ -14,7 +14,6 @@ import {
 } from 'react';
 import {
   CheckCircle2Icon,
-  ChevronDownIcon,
   ExpandIcon,
   KeyRoundIcon,
   ShrinkIcon,
@@ -37,11 +36,8 @@ import { extractErrorDetail } from '../../utils/errorDetail';
 import { workspaceLabel } from '../../utils/workspace';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../ui/collapsible';
+import { ChannelDraftPreview } from './ChannelDraftPreview';
+import { ChannelEditorPanel } from './ChannelEditorPanel';
 import {
   Dialog,
   DialogContent,
@@ -150,6 +146,7 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
       'channels.editor.field.github.deliverToBoundSessions',
     requireBoundWatch: 'channels.editor.field.github.requireBoundWatch',
     prCommentWatch: 'channels.editor.field.github.prCommentWatch',
+    trustedCiBotLogin: 'channels.editor.field.github.trustedCiBotLogin',
     prWatchEvents: 'channels.editor.field.github.prWatchEvents',
     boundSessionActions: 'channels.editor.field.github.boundSessionActions',
   },
@@ -204,6 +201,7 @@ const BOUND_SESSION_FIELD_KEYS = new Set([
   'deliverToBoundSessions',
   'requireBoundWatch',
   'prCommentWatch',
+  'trustedCiBotLogin',
   'prWatchEvents',
   'boundSessionActions',
 ]);
@@ -295,6 +293,7 @@ export interface ChannelEditorDialogProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   workspaceCwd: string;
   workspaceLoading?: boolean;
+  workspaceBusy?: boolean;
   onWorkspaceChange: (workspaceCwd: string) => void;
   onOpenChange: (open: boolean) => void;
   onSave: (
@@ -414,6 +413,7 @@ export function ChannelEditorDialog({
   workspaces,
   workspaceCwd,
   workspaceLoading = false,
+  workspaceBusy = false,
   onWorkspaceChange,
   onOpenChange,
   onSave,
@@ -434,12 +434,16 @@ export function ChannelEditorDialog({
   const [submitError, setSubmitError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [sessionOpen, setSessionOpen] = useState(Boolean(instance));
+  const [boundOpen, setBoundOpen] = useState(Boolean(instance));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrollToErrorKey, setScrollToErrorKey] = useState<string>();
   const dismissedRef = useRef(false);
   /** The token draft as it stood before local gh auth overrode it. */
   const tokenBeforeLocalGh = useRef<ChannelSecretDraft | undefined>(undefined);
+  const scopeBeforeMultiSession = useRef<string | undefined>(undefined);
   const accessFields = descriptor.fields.filter(
     (field) =>
       SHARED_ACCESS_FIELD_KEYS.has(field.key) &&
@@ -482,20 +486,44 @@ export function ChannelEditorDialog({
     if (!open) return;
     dismissedRef.current = false;
     tokenBeforeLocalGh.current = undefined;
+    scopeBeforeMultiSession.current = undefined;
     const fresh = createChannelEditorDraft(descriptor, instance);
     setDraft(fresh);
+    setSessionOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) =>
+            SHARED_SESSION_FIELD_KEYS.has(field.key) &&
+            field.required &&
+            !fresh.values[field.key],
+        ),
+    );
+    setBoundOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) => BOUND_SESSION_FIELD_KEYS.has(field.key) && field.required,
+        ),
+    );
     // Configured tuning must not hide behind a collapsed panel on open.
     setAdvancedOpen(
       descriptor.fields.some(
         (field) =>
           ADVANCED_FIELD_KEYS.has(field.key) &&
-          isAdvancedFieldConfigured(field, fresh.values[field.key]),
+          (field.required ||
+            isAdvancedFieldConfigured(field, fresh.values[field.key])),
       ),
     );
     setErrors({});
     setSubmitError(undefined);
     setFullscreen(false);
   }, [descriptor, instance, open]);
+
+  useEffect(
+    () => () => {
+      dismissedRef.current = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     setErrors({});
@@ -504,15 +532,19 @@ export function ChannelEditorDialog({
 
   useEffect(() => {
     if (!scrollToErrorKey) return;
-    // Runs after the forced-open panel content mounts (submit sets both in
-    // one batch); the id is the same one FieldShell renders, so the scroll
-    // lands on the erroring control. The optional call keeps jsdom (no
-    // scrollIntoView) from throwing.
-    document
-      .getElementById(`${formId}-${scrollToErrorKey}`)
-      ?.scrollIntoView?.({ block: 'center' });
+    const id = `${formId}-${scrollToErrorKey}`;
+    const field = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>(
+        '[id], [data-error-for]',
+      ) ?? [],
+    ).find((element) => element.id === id || element.dataset.errorFor === id);
+    const target =
+      field?.querySelector<HTMLElement>('input:enabled, [role="radio"]') ??
+      field;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
     setScrollToErrorKey(undefined);
-  }, [advancedOpen, scrollToErrorKey, formId]);
+  }, [scrollToErrorKey, formId]);
 
   const isFieldVisible = (field: DaemonChannelConfigFieldDescriptor) => {
     // A stored default route must stay repairable even with no routes left.
@@ -590,6 +622,10 @@ export function ChannelEditorDialog({
       );
     if (code === 'invalidOption')
       return t('channels.editor.validation.invalidOption');
+    if (code === 'requiresUserScope')
+      return t('channels.editor.validation.requiresUserScope');
+    if (code === 'requiresBoundDeliveryForActions')
+      return t('channels.editor.validation.requiresBoundDeliveryForActions');
     if (code === 'requiresBoundDeliveryForWatchGate')
       return t('channels.editor.validation.requiresBoundDeliveryForWatchGate');
     if (code === 'number') return t('channels.editor.validation.number');
@@ -635,13 +671,13 @@ export function ChannelEditorDialog({
   // without surfacing an error the operator never submitted. Submit stays the
   // only population site; deriving through validateChannelEditorDraft keeps
   // the daemon precedence that the parity table pins.
-  const refreshErrors = (values: ChannelEditorDraft['values']) =>
+  const refreshErrors = (overrides: Partial<ChannelEditorDraft>) =>
     setErrors((current) => {
       const shown = Object.keys(current);
       if (shown.length === 0) return current;
       const validation = validateChannelEditorDraft(
         descriptor,
-        { ...draft, values },
+        { ...draft, ...overrides },
         existingNames,
         instance,
       );
@@ -662,6 +698,14 @@ export function ChannelEditorDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (
+      saving ||
+      reloading ||
+      workspaceLoading ||
+      workspaceBusy ||
+      !expectedRevision
+    )
+      return;
     const validation = validateChannelEditorDraft(
       descriptor,
       draft,
@@ -672,11 +716,14 @@ export function ChannelEditorDialog({
       // An error below the fold or on a collapsed field would otherwise be
       // invisible: open the advanced panel when needed and bring the first
       // erroring field — advanced or not — into view.
-      const advancedErrorKey = Object.keys(validation).find((key) =>
-        ADVANCED_FIELD_KEYS.has(key),
-      );
+      const keys = Object.keys(validation);
+      const advancedErrorKey = keys.find((key) => ADVANCED_FIELD_KEYS.has(key));
       if (advancedErrorKey) setAdvancedOpen(true);
-      setScrollToErrorKey(advancedErrorKey ?? Object.keys(validation)[0]);
+      if (boundSessionFields.some((field) => keys.includes(field.key)))
+        setBoundOpen(true);
+      if (sessionFields.some((field) => keys.includes(field.key)))
+        setSessionOpen(true);
+      setScrollToErrorKey(advancedErrorKey ?? keys[0]);
       setErrors(
         Object.fromEntries(
           Object.entries(validation).map(([key, code]) => [
@@ -704,7 +751,10 @@ export function ChannelEditorDialog({
       );
       if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
-      setSubmitError(extractErrorDetail(error));
+      if (!dismissedRef.current) {
+        setSubmitError(extractErrorDetail(error));
+        setScrollToErrorKey('submitError');
+      }
     } finally {
       setSaving(false);
     }
@@ -714,7 +764,7 @@ export function ChannelEditorDialog({
     setReloading(true);
     try {
       await onReload();
-      onOpenChange(false);
+      if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
       setSubmitError(extractErrorDetail(error));
     } finally {
@@ -768,6 +818,11 @@ export function ChannelEditorDialog({
               {operations.map((operation) => (
                 <Button
                   key={operation}
+                  data-error-for={
+                    error && !showInput && operation === 'replace'
+                      ? id
+                      : undefined
+                  }
                   type="button"
                   size="xs"
                   variant={
@@ -775,18 +830,25 @@ export function ChannelEditorDialog({
                   }
                   disabled={lockedByLocalGh}
                   aria-pressed={secret.operation === operation}
-                  onClick={() =>
+                  onClick={() => {
+                    const nextSecret =
+                      operation === 'replace'
+                        ? { operation, value: '' }
+                        : { operation };
+                    refreshErrors({
+                      secrets: {
+                        ...draft.secrets,
+                        [field.key]: nextSecret,
+                      },
+                    });
                     setDraft((current) => ({
                       ...current,
                       secrets: {
                         ...current.secrets,
-                        [field.key]:
-                          operation === 'replace'
-                            ? { operation, value: '' }
-                            : { operation },
+                        [field.key]: nextSecret,
                       },
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   {t(`channels.editor.secret.${operation}`)}
                 </Button>
@@ -805,18 +867,19 @@ export function ChannelEditorDialog({
             placeholder={t('channels.editor.secret.placeholder', {
               label: fieldLabel(field),
             })}
-            onChange={(event) =>
+            onChange={(event) => {
+              const nextSecret = {
+                operation: 'replace' as const,
+                value: event.target.value,
+              };
+              refreshErrors({
+                secrets: { ...draft.secrets, [field.key]: nextSecret },
+              });
               setDraft((current) => ({
                 ...current,
-                secrets: {
-                  ...current.secrets,
-                  [field.key]: {
-                    operation: 'replace',
-                    value: event.target.value,
-                  },
-                },
-              }))
-            }
+                secrets: { ...current.secrets, [field.key]: nextSecret },
+              }));
+            }}
           />
         ) : null}
         {secret.operation === 'clear' ? (
@@ -833,12 +896,33 @@ export function ChannelEditorDialog({
     const value = draft.values[field.key];
     const error = errors[field.key];
     const update = (next: string | boolean) => {
-      if (field.key === 'repoFilterMode' || field.key === 'repoFilter') {
-        // Both remedies retire a shown error: switching to off hides the
-        // list, and typing a valid entry satisfies the instruction. Submit
-        // stays the only site that populates errors.
-        refreshErrors({ ...draft.values, [field.key]: next });
+      let restoredScope: string | undefined;
+      if (field.key === 'multiSession') {
+        if (next === true) {
+          const currentScope = draft.values['sessionScope'];
+          scopeBeforeMultiSession.current =
+            currentScope !== 'user' &&
+            typeof currentScope === 'string' &&
+            currentScope
+              ? currentScope
+              : undefined;
+        } else if (
+          draft.values['sessionScope'] === 'user' &&
+          scopeBeforeMultiSession.current
+        ) {
+          restoredScope = scopeBeforeMultiSession.current;
+        }
+        if (next === false) scopeBeforeMultiSession.current = undefined;
       }
+      const nextValues = {
+        ...draft.values,
+        [field.key]: next,
+        ...(field.key === 'multiSession' && next === true
+          ? { sessionScope: 'user' }
+          : {}),
+        ...(restoredScope ? { sessionScope: restoredScope } : {}),
+      };
+      refreshErrors({ values: nextValues });
       setDraft((current) => ({
         ...current,
         values: {
@@ -847,6 +931,7 @@ export function ChannelEditorDialog({
           ...(field.key === 'multiSession' && next === true
             ? { sessionScope: 'user' }
             : {}),
+          ...(restoredScope ? { sessionScope: restoredScope } : {}),
         },
       }));
     };
@@ -863,22 +948,13 @@ export function ChannelEditorDialog({
       const gatedBoundWatch =
         gateField && draft.values['deliverToBoundSessions'] !== true;
       const updateSwitch = (checked: boolean) => {
-        if (
-          field.key === 'deliverToBoundSessions' ||
-          field.key === 'requireBoundWatch'
-        ) {
-          // Both directions re-derive shown errors: on retires the dependency
-          // instruction, off keeps a shown one instead of dropping it silently.
-          // Unticking the gate is itself a remedy for its dependency error.
-          refreshErrors({
-            ...draft.values,
-            [field.key]: checked,
-          });
-        }
         if (!isLocalGhSwitch) {
           update(checked);
           return;
         }
+        refreshErrors({
+          values: { ...draft.values, [field.key]: checked },
+        });
         // Read both outside the updater: it runs lazily during the next
         // render, by which point the ref below has already been reassigned.
         const tokenBeforeToggle = draft.secrets['token'];
@@ -932,6 +1008,7 @@ export function ChannelEditorDialog({
           <Switch
             id={id}
             checked={value === true}
+            aria-invalid={Boolean(error)}
             aria-required={field.required}
             disabled={gatedBoundWatch && value !== true}
             aria-describedby={gateField ? `${id}-disabled-hint` : undefined}
@@ -1001,11 +1078,6 @@ export function ChannelEditorDialog({
             .filter((entry) => next.has(entry.toLowerCase())),
           ...stored.filter((entry) => next.has(entry.toLowerCase())),
         ].join(', ');
-        // Unticking is a remedy too: re-derive so a satisfied instruction
-        // retires without waiting for a second Save.
-        if (watchField) {
-          refreshErrors({ ...draft.values, [field.key]: joined });
-        }
         update(joined);
       };
       return (
@@ -1162,6 +1234,7 @@ export function ChannelEditorDialog({
         );
       };
       const recordKeys = Object.keys(record);
+      const errorId = error ? `${formId}-error-${field.key}` : undefined;
       return (
         <FieldShell
           key={field.key}
@@ -1177,9 +1250,13 @@ export function ChannelEditorDialog({
               : undefined
           }
           hintId={gated ? `${id}-disabled-hint` : undefined}
-          error={error}
         >
           <div className={styles.recordFields}>
+            {error ? (
+              <p id={errorId} role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
             {recordKeys.length === 0 ? (
               <p className={styles.recordEmpty}>
                 {translateWithFallback(
@@ -1215,6 +1292,8 @@ export function ChannelEditorDialog({
                   ) : null}
                   <Textarea
                     id={`${id}-${key}`}
+                    data-error-for={error ? id : undefined}
+                    aria-describedby={errorId}
                     value={record[key] ?? ''}
                     onChange={(event) => setEntry(key, event.target.value)}
                   />
@@ -1230,7 +1309,7 @@ export function ChannelEditorDialog({
                 <SelectTrigger
                   id={id}
                   className="w-full"
-                  aria-describedby={gated ? `${id}-disabled-hint` : undefined}
+                  aria-describedby={gated ? `${id}-disabled-hint` : errorId}
                 >
                   <SelectValue
                     placeholder={translateWithFallback(
@@ -1315,17 +1394,16 @@ export function ChannelEditorDialog({
     repositoryId: string,
     patch: Partial<ChannelGroupOverrideDraft>,
   ) => {
-    setDraft((current) => {
-      const existing =
-        current.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
-      return {
-        ...current,
-        groupOverrides: {
-          ...current.groupOverrides,
-          [repositoryId]: { ...existing, ...patch },
-        },
-      };
-    });
+    const existing = draft.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
+    const nextGroupOverrides = {
+      ...draft.groupOverrides,
+      [repositoryId]: { ...existing, ...patch },
+    };
+    refreshErrors({ groupOverrides: nextGroupOverrides });
+    setDraft((current) => ({
+      ...current,
+      groupOverrides: nextGroupOverrides,
+    }));
   };
 
   const renderRepositoryOverrides = () => {
@@ -1551,7 +1629,7 @@ export function ChannelEditorDialog({
         className={
           fullscreen
             ? 'flex h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col p-5 sm:max-w-[calc(100vw-2rem)]'
-            : 'max-w-[calc(100%-2rem)] p-5 sm:max-w-xl'
+            : 'flex max-w-[calc(100%-2rem)] flex-col p-5 sm:max-w-xl'
         }
       >
         <DialogHeader>
@@ -1604,6 +1682,7 @@ export function ChannelEditorDialog({
           </div>
         </DialogHeader>
         <form
+          ref={formRef}
           className={
             fullscreen ? `${styles.form} ${styles.formFullscreen}` : styles.form
           }
@@ -1617,12 +1696,18 @@ export function ChannelEditorDialog({
             }
           >
             {submitError ? (
-              <Alert variant="destructive">
+              <Alert
+                id={`${formId}-submitError`}
+                tabIndex={-1}
+                variant="destructive"
+              >
                 <KeyRoundIcon />
                 <AlertTitle>{t('channels.editor.saveError')}</AlertTitle>
-                <AlertDescription>{submitError}</AlertDescription>
+                <AlertDescription className="wrap-anywhere">
+                  {submitError}
+                </AlertDescription>
                 <Button
-                  className="mt-2 w-fit"
+                  className="col-start-2 mt-2 w-fit"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -1652,12 +1737,11 @@ export function ChannelEditorDialog({
                   aria-invalid={Boolean(errors['name'])}
                   aria-required
                   placeholder={t('channels.editor.instanceNamePlaceholder')}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
+                  onChange={(event) => {
+                    const nextName = event.target.value;
+                    refreshErrors({ name: nextName });
+                    setDraft((current) => ({ ...current, name: nextName }));
+                  }}
                 />
               </FieldShell>
               <FieldShell
@@ -1734,44 +1818,53 @@ export function ChannelEditorDialog({
             })}
 
             {!descriptor.outboundOnly && boundSessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <div className={styles.settingsPanelHeader}>
-                  <h3 className={styles.settingsPanelTitle}>
-                    {t('channels.editor.section.boundSessions')}
-                  </h3>
-                  <p className={styles.settingsPanelDescription}>
-                    {t('channels.editor.section.boundSessions.description')}
-                  </p>
-                </div>
+              <ChannelEditorPanel
+                title={t('channels.editor.section.boundSessions')}
+                open={boundOpen}
+                onOpenChange={setBoundOpen}
+                keepMounted
+              >
+                <p className={styles.settingsPanelDescription}>
+                  {t('channels.editor.section.boundSessions.description')}
+                </p>
                 {boundSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
             {!descriptor.outboundOnly && sessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <h3 className={styles.settingsPanelTitle}>
-                  {t('channels.editor.section.session')}
-                </h3>
+              <ChannelEditorPanel
+                title={t('channels.editor.section.session')}
+                open={sessionOpen}
+                onOpenChange={setSessionOpen}
+                keepMounted
+              >
                 {sessionScopeField ? (
                   <div className={styles.sessionScopeField}>
                     <span className={styles.sessionScopeLabel}>
                       {t('channels.editor.session.isolation')}
                     </span>
                     <RadioGroup
+                      id={`${formId}-sessionScope`}
                       className={styles.sessionScopeControl}
                       value={String(draft.values[sessionScopeField.key] ?? '')}
                       aria-label={t('channels.editor.session.isolation')}
                       aria-invalid={Boolean(errors[sessionScopeField.key])}
                       aria-required={sessionScopeField.required}
-                      onValueChange={(value) =>
+                      onValueChange={(value) => {
+                        refreshErrors({
+                          values: {
+                            ...draft.values,
+                            [sessionScopeField.key]: value,
+                          },
+                        });
                         setDraft((current) => ({
                           ...current,
                           values: {
                             ...current.values,
                             [sessionScopeField.key]: value,
                           },
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       {sessionScopeOptions.map((option) => (
                         <Label
@@ -1815,7 +1908,7 @@ export function ChannelEditorDialog({
                   </div>
                 ) : null}
                 {remainingSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
             {(() => {
@@ -1892,21 +1985,24 @@ export function ChannelEditorDialog({
                   {showRadioGroup ? (
                     <>
                       <RadioGroup
+                        id={`${formId}-privatePolicy`}
                         className={styles.policyGrid}
                         value={draft.privatePolicy}
                         aria-invalid={Boolean(errors['privatePolicy'])}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextPolicy =
+                            value === 'disabled' ||
+                            value === 'allowlist' ||
+                            value === 'pairing' ||
+                            value === 'open'
+                              ? value
+                              : '';
+                          refreshErrors({ privatePolicy: nextPolicy });
                           setDraft((current) => ({
                             ...current,
-                            privatePolicy:
-                              value === 'disabled' ||
-                              value === 'allowlist' ||
-                              value === 'pairing' ||
-                              value === 'open'
-                                ? value
-                                : '',
-                          }))
-                        }
+                            privatePolicy: nextPolicy,
+                          }));
+                        }}
                       >
                         {(
                           ['disabled', 'allowlist', 'pairing', 'open'] as const
@@ -1962,12 +2058,16 @@ export function ChannelEditorDialog({
                             ? `${repositoryAllowlistKey}.placeholder`
                             : 'channels.editor.field.shared.allowedGroupIds.placeholder',
                         )}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          const nextAllowedGroupIds = event.target.value;
+                          refreshErrors({
+                            allowedGroupIds: nextAllowedGroupIds,
+                          });
                           setDraft((current) => ({
                             ...current,
-                            allowedGroupIds: event.target.value,
-                          }))
-                        }
+                            allowedGroupIds: nextAllowedGroupIds,
+                          }));
+                        }}
                       />
                     </FieldShell>
                   ) : null}
@@ -1987,12 +2087,14 @@ export function ChannelEditorDialog({
                     >
                       <Select
                         value={effectiveGroupSenders}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextGroupSenders = value as ChannelGroupSenders;
+                          refreshErrors({ groupSenders: nextGroupSenders });
                           setDraft((current) => ({
                             ...current,
-                            groupSenders: value as ChannelGroupSenders,
-                          }))
-                        }
+                            groupSenders: nextGroupSenders,
+                          }));
+                        }}
                       >
                         <SelectTrigger
                           id={`${formId}-groupSenders`}
@@ -2085,44 +2187,32 @@ export function ChannelEditorDialog({
             })()}
 
             {advancedFields.length > 0 ? (
-              <Collapsible
+              <ChannelEditorPanel
+                title={t('channels.editor.section.advanced')}
                 open={advancedOpen}
                 onOpenChange={setAdvancedOpen}
-                className={styles.settingsPanel}
+                badge={
+                  advancedConfiguredCount > 0
+                    ? t('channels.editor.section.advanced.configuredCount', {
+                        count: advancedConfiguredCount,
+                      })
+                    : undefined
+                }
               >
-                {/* Heading outside the trigger: ARIA makes a button's
-                    descendants presentational, so a span-in-button title
-                    would be invisible to heading navigation. */}
-                <h3 className={styles.settingsPanelTitle}>
-                  <CollapsibleTrigger className={styles.advancedTrigger}>
-                    <ChevronDownIcon
-                      size={15}
-                      className={styles.advancedChevron}
-                      aria-hidden="true"
-                    />
-                    <span>{t('channels.editor.section.advanced')}</span>
-                    {!advancedOpen && advancedConfiguredCount > 0 ? (
-                      <span className={styles.advancedBadge}>
-                        {t('channels.editor.section.advanced.configuredCount', {
-                          count: advancedConfiguredCount,
-                        })}
-                      </span>
-                    ) : null}
-                  </CollapsibleTrigger>
-                </h3>
-                <CollapsibleContent className={styles.advancedContent}>
-                  <p className={styles.settingsPanelDescription}>
-                    {t(
-                      descriptor.type === 'generic-webhook'
-                        ? 'channels.editor.field.genericWebhook.networkDescription'
-                        : 'channels.editor.section.advanced.description',
-                    )}
-                  </p>
-                  {advancedFields.filter(isFieldVisible).map(renderField)}
-                </CollapsibleContent>
-              </Collapsible>
+                <p className={styles.settingsPanelDescription}>
+                  {t(
+                    descriptor.type === 'generic-webhook'
+                      ? 'channels.editor.field.genericWebhook.networkDescription'
+                      : 'channels.editor.section.advanced.description',
+                  )}
+                </p>
+                {advancedFields.filter(isFieldVisible).map(renderField)}
+              </ChannelEditorPanel>
             ) : null}
           </div>
+          {instance && !descriptor.outboundOnly ? (
+            <ChannelDraftPreview descriptor={descriptor} draft={draft} />
+          ) : null}
           <DialogFooter className="mt-4">
             <Button
               type="button"
@@ -2137,7 +2227,11 @@ export function ChannelEditorDialog({
             <Button
               type="submit"
               disabled={
-                saving || reloading || workspaceLoading || !expectedRevision
+                saving ||
+                reloading ||
+                workspaceLoading ||
+                workspaceBusy ||
+                !expectedRevision
               }
             >
               {saving ? <Spinner /> : null}

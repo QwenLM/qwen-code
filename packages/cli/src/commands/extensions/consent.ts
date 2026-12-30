@@ -178,6 +178,21 @@ export function extensionConsentString(
     ),
   );
 
+  if (originSource === 'AgentPlugins' && extensionConfig.hooks) {
+    output.push(t('Hooks'));
+    for (const [event, definitions] of Object.entries(extensionConfig.hooks)) {
+      if (event === 'PostToolUseFailure') continue;
+      for (const { hooks } of definitions) {
+        for (const hook of hooks) {
+          if (hook.type === 'command') {
+            output.push(
+              `  * ${event} ${JSON.stringify([hook.command, ...(hook.args ?? [])])}`,
+            );
+          }
+        }
+      }
+    }
+  }
   if (mcpServerEntries.length) {
     output.push(t('This extension will run the following MCP servers:'));
     for (const [key, mcpServer] of mcpServerEntries) {

@@ -14,35 +14,49 @@
 ## 范围
 
 修改 qwen-code 的通知产生与保留逻辑，不修改 Opencode 的周期性扩展检查或
-公开 ACP 事件结构。保留实时 ACP/Desktop 技能详情、SDK/浏览器正文剔除、
-事件 ID、epoch 校验和已有断线恢复机制。
+公开 ACP 事件结构。保留实时 ACP/Desktop 紧凑技能元数据（以及旧版或第三方
+代理仍发送正文时的单份最新快照恢复）、SDK/浏览器出口剔除、事件 ID、
+epoch 校验和已有断线恢复机制。
 
 ## 源头去重
 
-每个 ACP `Session` 串行构建和发送命令快照。对完整的线上的 `SessionUpdate`
-计算 SHA-256，仅保存最后一次成功发送的摘要。首次必发，字节相同的快照不再
-发送；命令、数组顺序、技能元数据、启用状态或正文变化后重新发送。只在发送
+每个 ACP `Session` 串行构建和发送命令快照。`Session` 从
+`_meta.availableSkillDetails` 中省略完整的 `SKILL.md` 正文，仅保留紧凑
+元数据（`name`、`description`、`filePath`、`level`、`modelInvocable`
+与扩展标识）；技能执行继续从技能对象或 turn snapshot 读取最新正文。对完整
+的线上 `SessionUpdate` 计算 SHA-256，仅保存最后一次成功发送的摘要。首次
+必发，字节相同的快照不再发送；命令、数组顺序、技能元数据或启用状态变化后
+重新发送，而仅修改技能正文会产生完全一致的线上快照并被有意抑制。只在发送
 成功后提交摘要，失败不能阻断下一次重试。在排队执行时以及异步发现结束后
 检查 held/disposed 状态。即使命令通知被去重，仍执行工作流模式刷新和技能
 消费者通知。
 
 ## 最新完整快照
 
-共享的不可变投影仅移除 `update._meta.availableSkillDetails`，同时支持
-wrapped 和 flat 事件。实时广播和 `publish()` 返回值仍是完整事件。ring 和
-两个 compaction journal 保存保留原 ID 和元数据的投影。EventBus 的单独槽
-仅保留最新完整命令事件；替换时释放上一份正文，不依赖 journal 淘汰。
+当前 CLI 默认发出的紧凑、不含正文的 `available_commands_update` 帧直接
+单份存入重放 ring 与两个 compaction journal，不做投影、不触发第二次序列
+化，且 `availableCommandsSnapshotBytes` 为 `0`。共享的不可变投影仅移除
+`update._meta.availableSkillDetails`（同时支持 wrapped 和 flat 事件），
+在 EventBus 保留路径中只作用于旧版或第三方 ACP 代理仍携带技能正文（或非
+紧凑详情条目，fail-closed）的命令帧。对于这类带正文帧，实时广播和
+`publish()` 返回值仍是完整事件，ring 和两个 compaction journal 保存保留
+原 ID 和元数据的投影，EventBus 的单独槽仅保留最新一份带正文命令事件；
+替换时释放上一份正文，不依赖 journal 淘汰。
 
-断线重放、`snapshotReplay()` 和 `liveJournalSnapshot()` 只在原始 ID 匹配
-的位置恢复最新完整事件。较早的命令事件仍保留命令与名称，但不再保留旧技能
-正文。这是状态重放，不是技能源码历史档案。如果淘汰或重放截断已经移除了
-对应事件，不合成乱序替代事件，继续依赖已有 resync、load 和历史截断机制。
+断线重放、`snapshotReplay()` 和 `liveJournalSnapshot()` 直接从 ring
+返回紧凑命令事件，并只在原始 ID 匹配的位置恢复保留的旧版带正文事件。较早
+的旧版带正文命令事件仍保留命令与名称，但不再保留旧技能正文。这是状态重放，
+不是技能源码历史档案。如果淘汰或重放截断已经移除了对应事件，不合成乱序
+替代事件，继续依赖已有 resync、load 和历史截断机制。
 
-seed 重放采用相同投影，并仅保留最后一个完整命令事件。仅为完整命令快照
-序列化计算槽位字节数，普通历史在 compaction 之前不再额外序列化一次。
-reset 和 close 清空 ring 与最新槽。随后收到不含详情的命令事件时，清除之前的完整槽，避免重新
-出现过期技能正文。不新增协议字段、capability、游标或无 ID 的快照通知。
-浏览器/REST 出口复用同一投影，ACP 出口仍传递最新的完整快照。
+seed 重放采用相同的紧凑/带正文分流逻辑，并至多保留最后一个带正文命令事件。
+仅为带正文命令快照序列化计算槽位字节数，紧凑命令快照与普通历史在
+compaction 之前不再额外序列化一次。reset 和 close 清空 ring 与最新槽。
+随后在 `publish()` 或 `seedReplayEvents()` 中收到不含正文或不含详情的
+命令事件时，清除之前的带正文槽，避免重新出现过期技能正文。不新增协议字段、
+capability、游标或无 ID 的快照通知。浏览器/REST/SDK 出口继续复用
+`omitAvailableSkillDetails` 完整剥离 `_meta.availableSkillDetails`，ACP
+出口原样传递紧凑技能元数据（或旧版带正文帧的单份最新快照）。
 
 ## Ring 字节预算
 
@@ -72,10 +86,15 @@ reset 和 close 清空 ring 与最新槽。随后收到不含详情的命令事�
 
 ## 验证
 
-- Session 的首次、重复、变化、失败、并发、held 和 disposed 发送。
-- 不可变的实时全文发送与轻量 ring/compaction 保留。
-- 仅最新正文恢复到原始 ID，包括 seed 重放和已完成回合快照。
-- ACP/Desktop 初始加载和重连仍拿到最新完整技能详情；SDK/浏览器不暴露正文。
+- Session 的首次、重复、仅改正文、元数据变化、失败、并发、held 和 disposed
+  发送，确认 `_meta.availableSkillDetails` 不含 `body`。
+- 紧凑无正文帧单份入环、零重复快照（`availableCommandsSnapshotBytes: 0`）
+  与单次序列化，以及旧版带正文帧的不可变实时全文发送与轻量 ring/compaction
+  保留。
+- 仅最新正文恢复到原始 ID 及被后续紧凑/无详情更新淘汰，包括混合批次 seed
+  重放和已完成回合快照。
+- ACP/Desktop 初始加载和重连仍拿到紧凑技能元数据（旧版带正文帧保留仅最新
+  正文恢复）；SDK/浏览器不暴露 `availableSkillDetails`。
 - 条数与字节双限、UTF-8 计费、恰好达到上限、超大项例外、reset/close 和
   累计淘汰计数。
 - epoch 不匹配、过旧游标、窗口内连续重放和独立的重放发送预算。

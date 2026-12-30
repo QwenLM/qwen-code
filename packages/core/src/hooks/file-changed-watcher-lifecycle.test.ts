@@ -133,6 +133,74 @@ describe('FileChangedWatcher lifecycle', () => {
     expect(watch).toHaveBeenCalledOnce();
   });
 
+  it('serializes callbacks and aborts the running one while dropping queued events on close', async () => {
+    let signal: AbortSignal | undefined;
+    const notify = vi.fn(
+      async (_file: string, _event: string, currentSignal: AbortSignal) => {
+        signal = currentSignal;
+        await new Promise<void>((resolve) =>
+          currentSignal.addEventListener('abort', () => resolve(), {
+            once: true,
+          }),
+        );
+      },
+    );
+    watcher = new FileChangedWatcher(notify);
+    const registration = watcher.setPaths([root]);
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+    nativeWatchers[0].emit('ready');
+    await registration;
+
+    nativeWatchers[0].emit('all', 'add', path.join(root, 'first.md'));
+    nativeWatchers[0].emit('all', 'add', path.join(root, 'queued.md'));
+    expect(notify).toHaveBeenCalledTimes(1);
+    await watcher.close();
+    expect(signal?.aborted).toBe(true);
+    await watcher.setPaths([root]);
+    nativeWatchers[0].emit('all', 'add', path.join(root, 'late.md'));
+    expect(watch).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards queued events from removed roots while allowing the running callback to finish', async () => {
+    const running = path.join(root, 'running.md');
+    const replacementRoot = path.resolve('replacement');
+    const replacement = path.join(replacementRoot, 'replacement.md');
+    let finishFirst!: () => void;
+    const firstCallback = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    const notify = vi
+      .fn()
+      .mockImplementationOnce(() => firstCallback)
+      .mockResolvedValue(undefined);
+    watcher = new FileChangedWatcher(notify);
+    try {
+      const registration = watcher.setPaths([root]);
+      await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+      nativeWatchers[0].emit('ready');
+      await registration;
+      nativeWatchers[0].emit('all', 'add', running);
+      nativeWatchers[0].emit('all', 'add', path.join(root, 'queued.md'));
+      expect(notify).toHaveBeenCalledTimes(1);
+
+      const reconfigure = watcher.setPaths([replacementRoot]);
+      await vi.waitFor(() => expect(watch).toHaveBeenCalledTimes(2));
+      nativeWatchers[1].emit('ready');
+      await reconfigure;
+      expect(notify.mock.calls[0]![2].aborted).toBe(false);
+      nativeWatchers[1].emit('all', 'add', replacement);
+      finishFirst();
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+      expect(notify.mock.calls.map(([file]) => file)).toEqual([
+        running,
+        replacement,
+      ]);
+    } finally {
+      finishFirst();
+    }
+  });
+
   it('preserves queued events in retained roots when a callback reconfigures paths', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

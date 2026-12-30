@@ -1,8 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   type MockDaemonController,
+  type SessionPrWithRole,
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/bind-session-pr-e2e/project';
@@ -111,7 +112,7 @@ test('binds a URL to the current session and refreshes the badge @smoke', async 
   await expect(row.getByText('#16865')).toBeVisible();
 });
 
-test('resolves a typed number through the workspace PR list @smoke', async ({
+test('resolves a typed number through the PR resolve route', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');
@@ -125,7 +126,7 @@ test('resolves a typed number through the workspace PR list @smoke', async ({
   });
 });
 
-test('asks for the URL when the number is not in the open list @smoke', async ({
+test('asks for the URL when the number cannot be resolved', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');
@@ -136,7 +137,7 @@ test('asks for the URL when the number is not in the open list @smoke', async ({
   expect(metadataPatches()).toHaveLength(0);
 });
 
-test('rejects invalid input without a PATCH @smoke', async ({ page }) => {
+test('rejects invalid input without a PATCH', async ({ page }) => {
   const input = await openBindDialog(page, 'Current fixture');
   await input.fill('not-a-pr');
   await page.getByRole('button', { name: 'Bind', exact: true }).click();
@@ -144,7 +145,7 @@ test('rejects invalid input without a PATCH @smoke', async ({ page }) => {
   expect(metadataPatches()).toHaveLength(0);
 });
 
-test('binds another session through the workspace-scoped route @smoke', async ({
+test('binds another session through the workspace-scoped route', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Other fixture');
@@ -163,9 +164,7 @@ test('binds another session through the workspace-scoped route @smoke', async ({
 // a workspace the session does not belong to, mirroring production's
 // workspace_mismatch. Driven with a raw PATCH because the UI always addresses
 // a session through its own workspace.
-test('rejects a bind routed through the wrong workspace @smoke', async ({
-  page,
-}) => {
+test('rejects a bind routed through the wrong workspace', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const res = await fetch(
       `/workspaces/${encodeURIComponent('/tmp/not-the-session-workspace')}/session/bind-current/metadata`,
@@ -195,7 +194,7 @@ test('rejects a bind routed through the wrong workspace @smoke', async ({
 // with a raw PATCH because the UI's own validation never sends an invalid pr.
 // Pins the rejection branch (a 400→200 flip reds this) and the route-shaped
 // { error, code, field } body the SDK reads.
-test('rejects an invalid pr payload with invalid_metadata @smoke', async ({
+test('rejects an invalid pr payload with invalid_metadata', async ({
   page,
 }) => {
   const result = await page.evaluate(async (cwd: string) => {
@@ -229,7 +228,7 @@ test('rejects an invalid pr payload with invalid_metadata @smoke', async ({
 // AND url), and role:null clears the role. Pins the fixture fidelity the real
 // route guarantees, so a future test asserting production merge behavior is
 // written against the route's semantics.
-test('preserves omitted state/role on re-bind and clears role:null @smoke', async ({
+test('preserves omitted state/role on re-bind and clears role:null', async ({
   page,
 }) => {
   const url = 'https://github.com/example/repo/pull/123';
@@ -248,9 +247,9 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
       },
       { cwd: workspaceCwd, pr },
     );
-  const readPrs = () =>
-    daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')?.prs ??
-    [];
+  const readPrs = (): SessionPrWithRole[] =>
+    (daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')
+      ?.prs as SessionPrWithRole[] | undefined) ?? [];
 
   // A: explicit state + role are stored.
   await patch({ number: 123, url, state: 'open', role: 'review' });
@@ -272,7 +271,7 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
   expect(after[0].role).toBeUndefined();
 });
 
-test('rejects a bind whose workspace segment cannot be decoded @smoke', async ({
+test('rejects a bind whose workspace segment cannot be decoded', async ({
   page,
 }) => {
   // %E0%A4%A is an invalid UTF-8 percent-sequence: decodeURIComponent throws,

@@ -14,7 +14,7 @@ The text view shows the total, per-surface and per-listener counts, and the samp
 
 ## Publication and lifetime
 
-After writing its discovery record, the daemon publishes a versioned companion file in the same private directory. The file name binds the sample to the discovery record's port, PID, start time and PID namespace. The file contains the timestamp and the existing process-wide occupancy counters, including WebSockets that hold listener slots.
+Only a daemon with a local listener writes a discovery record and its versioned companion file. The file name binds the sample to the port, PID, PID namespace, and the current service image's start time. It uses `startedAt` when `serviceStartedAt` is absent. The file contains the timestamp and the existing process-wide occupancy counters, including WebSockets that hold listener slots.
 
 The publisher samples immediately and then every five seconds. It uses an asynchronous same-directory temporary file with mode `0600` and atomic rename. The timer is unreferenced and skips a tick when a write is pending. Write failures leave the last readable sample in place. The daemon's shutdown lifecycle stops the timer, waits for any pending publication, and removes the file, including when the listener closes directly or the daemon restarts for an update. A crash can leave the record and the last sample on disk. Pruning or stopping the daemon through its matching discovery record also removes its companion. A daemon on a reused port reads and writes through its own discovery identity.
 

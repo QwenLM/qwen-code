@@ -8,27 +8,27 @@ import type { Config } from '../config/config.js';
 import { normalize } from './tokenLimits.js';
 import type { ModelReasoningCapabilities } from '../models/types.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '../utils/reasoning-effort-tiers.js';
 
-/**
- * Unified reasoning-effort ladder exposed to users (e.g. via `/effort`).
- *
- * Providers accept different subsets and use different wire fields
- * (`reasoning_effort`, `output_config.effort`, `thinking_level`,
- * `enable_thinking`, ...). Each provider adapter maps and clamps this canonical
- * tier onto what the active model supports. The ordered ladder + numeric ranks
- * are borrowed from openclaw's thinking-level model so a new provider only needs
- * to declare its supported subset.
- */
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '../utils/reasoning-effort-tiers.js';
 
-/** Ordered weakest → strongest. Drives the `/effort` picker and clamping. */
-export const REASONING_EFFORT_TIERS: readonly ReasoningEffort[] = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const;
+/** ACP session selection: an effort tier, model default, or thinking off. */
+export function isSessionReasoningEffort(
+  value: unknown,
+): value is ReasoningEffort | 'default' | 'none' {
+  return (
+    value === 'default' ||
+    value === 'none' ||
+    (typeof value === 'string' &&
+      REASONING_EFFORT_TIERS.includes(value as ReasoningEffort))
+  );
+}
 
 /**
  * Numeric strength used when clamping a requested tier down to what a model
@@ -42,6 +42,12 @@ export const REASONING_EFFORT_RANKS: Record<ReasoningEffort, number> = {
   xhigh: 60,
   max: 70,
 };
+
+/** Only a simple provider/model route can inherit built-in reasoning metadata. */
+export function reasoningModelName(model: string): string {
+  if (!model.includes('/')) return model;
+  return /^[\w-]+\/([^/|:]+)$/.exec(model)?.[1] ?? '';
+}
 
 export function getGptReasoningCapabilities(model: string | undefined):
   | {
@@ -146,6 +152,69 @@ export function getGptReasoningCapabilities(model: string | undefined):
 
 export function isReasoningEffortPlaceholder(value: unknown): boolean {
   return value == null || value === '';
+}
+
+/** A reasoning budget only counts when it is a finite positive number. */
+export function isPositiveReasoningBudget(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * The one ladder a thinking-mandatory route clamps against. A resolved
+ * capability wins; otherwise the built-in GPT table applies before the full
+ * ladder, so a route without a declaration still clamps onto the tiers its
+ * model accepts. Shared by the pipeline and the CLI display projection.
+ */
+export function mandatoryReasoningLadder(
+  model: string | undefined,
+  capabilities:
+    | {
+        readonly toggleOnly?: boolean;
+        readonly efforts?: readonly ReasoningEffort[];
+      }
+    | undefined,
+): readonly ReasoningEffort[] {
+  if (capabilities) {
+    return capabilities.toggleOnly ? [] : (capabilities.efforts ?? []);
+  }
+  return (
+    getGptReasoningCapabilities(model ?? '')?.efforts ?? REASONING_EFFORT_TIERS
+  );
+}
+
+/**
+ * Clean a nested `reasoning` payload for a thinking-mandatory route: disable
+ * signals and unusable values go, and a positive budget wins over a tier
+ * because OpenRouter rejects the pair. Shared by the request pipeline and the
+ * CLI display projection so the two cannot drift apart.
+ */
+export function normalizeMandatoryReasoning(
+  reasoning: Record<string, unknown>,
+  efforts?: readonly ReasoningEffort[],
+): Record<string, unknown> {
+  const next = { ...reasoning };
+  delete next['enabled'];
+  if ('max_tokens' in next && !isPositiveReasoningBudget(next['max_tokens'])) {
+    delete next['max_tokens'];
+  }
+  if ('effort' in next) {
+    const effort = next['effort'];
+    if (
+      isPositiveReasoningBudget(next['max_tokens']) ||
+      effort === 'none' ||
+      isReasoningEffortPlaceholder(effort)
+    ) {
+      delete next['effort'];
+    } else if (
+      efforts?.length &&
+      typeof effort === 'string' &&
+      REASONING_EFFORT_TIERS.includes(effort as ReasoningEffort) &&
+      !efforts.includes(effort as ReasoningEffort)
+    ) {
+      next['effort'] = clampReasoningEffort(effort as ReasoningEffort, efforts);
+    }
+  }
+  return next;
 }
 
 /**

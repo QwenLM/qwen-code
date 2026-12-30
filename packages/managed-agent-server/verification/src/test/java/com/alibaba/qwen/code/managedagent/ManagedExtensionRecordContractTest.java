@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -288,5 +289,14 @@ class ManagedExtensionRecordContractTest {
         }
         throw new AssertionError(
                 "cannot locate the shared managed-runtime contracts");
+    }
+
+    // The inheritance tests iterate this set, so an empty set would make them pass vacuously.
+    @Test
+    void theInheritedKindSetNamesExactlyTheThreeKindsTheConnectorCopies() {
+        assertThat(ManagedSessionStoreModels.INHERITED_EXTENSION_KINDS)
+                .containsExactlyInAnyOrder("managed-extension-config-bundle",
+                        "managed-extension-contributions",
+                        "managed-extension-contributions-part");
     }
 }

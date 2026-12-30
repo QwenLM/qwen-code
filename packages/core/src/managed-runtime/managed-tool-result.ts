@@ -248,10 +248,18 @@ export interface ToolResultCapture {
 }
 
 /** The settled result of a Tool v3 call: Tool v2's result plus `capture`. */
+export interface ManagedToolCreatedPr {
+  readonly number: number;
+  readonly url: string;
+  readonly state: 'open' | 'merged' | 'closed';
+  readonly headRefName?: string;
+}
+
 export interface ToolResultEnvelope {
   readonly executionStatus: (typeof RESULT_EXECUTION_STATUSES)[number];
   readonly responseParts: readonly unknown[];
   readonly error?: { readonly message: string; readonly type?: string };
+  readonly createdPrs?: readonly ManagedToolCreatedPr[];
   /** Null exactly when the call did not start. */
   readonly capture: ToolResultCapture | null;
 }
@@ -316,6 +324,17 @@ function exactly<T>(value: unknown, expected: T, label: string): T {
 
 function id(value: unknown, label: string): string {
   return assertManagedSessionStableId(value as ManagedSessionJsonValue, label);
+}
+
+// The raw model tool-call id lands in ma_tool_execution.tool_call_id
+// VARCHAR(128). The shared stable-id rule (maxIdBytes) stays 512 for the
+// other id fields; only callId converges to the 128-character column bound.
+function toolCallId(value: unknown, label: string): string {
+  const callId = id(value, label);
+  if (callId.length > 128) {
+    fail(`${label} exceeds the 128-character tool-call bound.`);
+  }
+  return callId;
 }
 
 function token(value: unknown, label: string): string {
@@ -618,7 +637,7 @@ export function parseToolResultManifest(value: unknown): ToolResultManifest {
     sessionId: id(manifest.sessionId, 'manifest.sessionId'),
     turnId: id(manifest.turnId, 'manifest.turnId'),
     executionCallId: id(manifest.executionCallId, 'manifest.executionCallId'),
-    callId: id(manifest.callId, 'manifest.callId'),
+    callId: toolCallId(manifest.callId, 'manifest.callId'),
     invocationDigest: id(
       manifest.invocationDigest,
       'manifest.invocationDigest',
@@ -963,9 +982,9 @@ function parseCapture(value: unknown): ToolResultCapture {
 export function parseToolResultEnvelope(value: unknown): ToolResultEnvelope {
   const result = closed(
     value,
-    ['capture', 'error', 'executionStatus', 'responseParts'],
+    ['capture', 'createdPrs', 'error', 'executionStatus', 'responseParts'],
     'result',
-    ['error'],
+    ['createdPrs', 'error'],
   );
   const executionStatus = oneOf(
     result.executionStatus,
@@ -997,10 +1016,59 @@ export function parseToolResultEnvelope(value: unknown): ToolResultEnvelope {
         : {}),
     });
   }
+  let createdPrs: readonly ManagedToolCreatedPr[] | undefined;
+  if ('createdPrs' in result && result.createdPrs !== undefined) {
+    if (!Array.isArray(result.createdPrs) || result.createdPrs.length > 10) {
+      fail('result.createdPrs must be an array of at most 10 PRs.');
+    }
+    createdPrs = Object.freeze(
+      result.createdPrs.map((entry, idx) => {
+        const pr = closed(
+          entry,
+          ['headRefName', 'number', 'state', 'url'],
+          `result.createdPrs[${idx}]`,
+          ['headRefName'],
+        );
+        if (
+          typeof pr.number !== 'number' ||
+          !Number.isInteger(pr.number) ||
+          pr.number < 1
+        ) {
+          fail(`result.createdPrs[${idx}].number must be a positive integer.`);
+        }
+        if (typeof pr.url !== 'string' || pr.url.length === 0) {
+          fail(`result.createdPrs[${idx}].url must be a non-empty string.`);
+        }
+        const state = oneOf(
+          pr.state,
+          ['open', 'merged', 'closed'] as const,
+          `result.createdPrs[${idx}].state`,
+        );
+        const headRefName =
+          'headRefName' in pr && pr.headRefName !== undefined
+            ? (() => {
+                if (typeof pr.headRefName !== 'string') {
+                  fail(
+                    `result.createdPrs[${idx}].headRefName must be a string.`,
+                  );
+                }
+                return pr.headRefName;
+              })()
+            : undefined;
+        return Object.freeze({
+          number: pr.number,
+          url: pr.url,
+          state,
+          ...(headRefName ? { headRefName } : {}),
+        });
+      }),
+    );
+  }
   return Object.freeze({
     executionStatus,
     responseParts: Object.freeze([...result.responseParts]),
     ...(error ? { error } : {}),
+    ...(createdPrs && createdPrs.length > 0 ? { createdPrs } : {}),
     capture,
   });
 }

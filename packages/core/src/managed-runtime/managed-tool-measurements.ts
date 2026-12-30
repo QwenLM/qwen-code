@@ -229,11 +229,7 @@ export async function recordManagedToolMeasurements(
 ): Promise<void> {
   if (!result) return;
   const authority = session.authority;
-  const events = authority.eventsInSequenceRange(
-    1,
-    authority.committedSequence,
-  );
-  const intent = events.find(
+  const intent = authority.findLastEvent(
     (event) =>
       event.kind === 'tool.intent' &&
       event.payload['executionCallId'] === executionCallId,
@@ -254,11 +250,13 @@ export async function recordManagedToolMeasurements(
   };
   const bytes = Buffer.from(JSON.stringify(body));
   parseManagedToolMeasurementEvidence(bytes);
-  const existing = events.find(
-    (event) =>
-      event.kind === 'tool.measured' &&
-      event.payload['executionCallId'] === executionCallId,
-  );
+  const existing = authority
+    .eventsInSequenceRange(intent.sequence, authority.committedSequence)
+    .find(
+      (event) =>
+        event.kind === 'tool.measured' &&
+        event.payload['executionCallId'] === executionCallId,
+    );
   if (existing) {
     const ref = assertManagedSessionDurableRef(
       existing.payload['measurementsRef'],

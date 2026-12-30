@@ -216,7 +216,7 @@ unanimity for M = 4, use the same field.
 ## Boot-time policy validation
 
 `runQwenServe.validatePolicyConfig(policyConfig)`
-(`packages/cli/src/serve/run-qwen-serve.ts`) validates merged `settings.json`
+(`packages/serve/src/run-qwen-serve.ts`) validates merged `settings.json`
 `policy.*` at boot and throws `InvalidPolicyConfigError` for operator mistakes:
 
 - `policy.permissionStrategy` is set but not in the four supported modes. The
@@ -375,8 +375,8 @@ When `bridge.respondToSessionPermission` throws (e.g. malformed vote body), the 
 - `packages/acp-bridge/src/bridgeClient.ts` (uses structural sub-typing on `PermissionMediator`)
 - `packages/acp-bridge/src/bridge.ts` (`respondToSessionPermission` — vote routing and authorization)
 - `packages/acp-bridge/src/bridgeErrors.ts` (`CancelSentinelCollisionError`, `InvalidPermissionOptionError`, `PermissionForbiddenError`, `InvalidClientIdError`)
-- `packages/cli/src/serve/acp-http/dispatch.ts` (`resolveClientResponse` — ACP transport vote path)
-- `packages/cli/src/serve/acp-http/connection-registry.ts` (`AcpConnection.pending` — connection-local request mapping)
-- `packages/cli/src/serve/routes/permission.ts` (REST vote routes)
-- `packages/cli/src/serve/permission-audit.ts` (audit ring + publisher)
+- `packages/serve/src/acp-http/dispatch.ts` (`resolveClientResponse` — ACP transport vote path)
+- `packages/serve/src/acp-http/connection-registry.ts` (`AcpConnection.pending` — connection-local request mapping)
+- `packages/serve/src/routes/permission.ts` (REST vote routes)
+- `packages/serve/src/permission-audit.ts` (audit ring + publisher)
 - Issue: [#4175](https://github.com/QwenLM/qwen-code/issues/4175) F3 series.

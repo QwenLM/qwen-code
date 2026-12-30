@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
         "qwen.managed-agent.harness.enabled=false"
 })
 class ManagedPrWatchServiceTest {
-    private static final String TENANT = "tenant-prwatch-" + UUID.randomUUID();
+    private static final String TENANT = UUID.randomUUID().toString();
     private static final String WORKSPACE = "ws-prwatch";
     private static final String OTHER_WORKSPACE = "ws-prwatch-other";
     private static final String ACTOR = "prwatch-owner";
@@ -121,7 +121,7 @@ class ManagedPrWatchServiceTest {
         channels.register(TENANT, channel, new RegisterChannelRequest(
                 "github", "bot-account", 1, ACTOR, WORKSPACE, ".",
                 new ChannelPolicy("github", "allowlist",
-                        List.of("maintainer"), "followup")));
+                        List.of("maintainer"), "followup"), null));
     }
 
     private String createSession(String workspace) {
@@ -703,7 +703,7 @@ class ManagedPrWatchServiceTest {
                 new RegisterChannelRequest("github", "bot-account", 2, ACTOR,
                         OTHER_WORKSPACE, ".",
                         new ChannelPolicy("github", "allowlist",
-                                List.of("maintainer"), "followup"))))
+                                List.of("maintainer"), "followup"), null)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(409);
                     assertThat(error.getCode())
@@ -921,13 +921,8 @@ class ManagedPrWatchServiceTest {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
