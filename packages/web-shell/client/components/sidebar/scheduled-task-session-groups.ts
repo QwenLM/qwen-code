@@ -80,10 +80,12 @@ export function withScheduledTaskRoots(
         runs.set(session.sessionId, session);
         return { ...session, parentSessionId: undefined };
       });
-      return tree.buildRows(groupSessions).map((row) => {
-        const run = runs.get(row.session.sessionId);
-        return run ? { ...row, session: run } : row;
-      });
+      return tree
+        .buildRows(groupSessions, { revealEditingParent: true })
+        .map((row) => {
+          const run = runs.get(row.session.sessionId);
+          return run ? { ...row, session: run } : row;
+        });
     },
   };
 }

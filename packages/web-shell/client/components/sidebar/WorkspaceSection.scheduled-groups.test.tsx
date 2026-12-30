@@ -46,7 +46,11 @@ const runChild = {
 let root: Root;
 let container: HTMLDivElement;
 
-async function render(sessions: DaemonSessionSummary[], searchQuery = '') {
+async function render(
+  sessions: DaemonSessionSummary[],
+  searchQuery = '',
+  editingSessionId?: string,
+) {
   const client = {
     workspaceByCwd: () => ({
       listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
@@ -64,6 +68,7 @@ async function render(sessions: DaemonSessionSummary[], searchQuery = '') {
           expanded
           sourceType="default"
           searchQuery={searchQuery}
+          editingSessionId={editingSessionId}
           renderSession={(session, options) => (
             <div
               key={session.sessionId}
@@ -141,6 +146,17 @@ describe('WorkspaceSection scheduled tasks', () => {
     act(() => runRow.querySelector('button')!.click());
     expect(rows()).toEqual(['own', 'run', 'run-child']);
     expect(runRow.nextElementSibling?.getAttribute('data-depth')).toBe('1');
+  });
+
+  it('temporarily shows the run and its child during rename', async () => {
+    const sessions = [run, runChild, own];
+    await render(sessions, '', runChild.sessionId);
+    expect(rows()).toEqual(['own', 'run', 'run-child']);
+
+    await render(sessions);
+    expect(rows()).toEqual(['own']);
+    act(() => header().click());
+    expect(rows()).toEqual(['own', 'run']);
   });
 
   it('shows matching runs during a search without opening the task', async () => {
