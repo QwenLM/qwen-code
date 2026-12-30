@@ -16,7 +16,6 @@ export interface SwarmIndexedPost {
   messageType?: SwarmBoardMessageType;
   scope?: string;
   basis?: string;
-  resolvedBySeq?: number;
 }
 
 export interface SwarmBoardSearchOptions {

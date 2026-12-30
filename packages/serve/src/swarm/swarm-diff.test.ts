@@ -286,4 +286,44 @@ describe('inspectWorkerDiff and applyWorkerPatch', () => {
       }),
     ).rejects.toThrow(/not a regular file/i);
   });
+
+  it('rejects applying a patch through a local symlink directory or symlink file in caller worktree', async () => {
+    const outsideDir = path.join(tmpDir, 'outside');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.mkdir(path.join(aliceWorktree, 'src', 'ext'), { recursive: true });
+    await fs.writeFile(
+      path.join(aliceWorktree, 'src', 'ext', 'file.ts'),
+      'export const ext = 1;\n',
+    );
+    await git(aliceWorktree, 'add', 'src/ext/file.ts');
+    await git(aliceWorktree, 'commit', '-m', 'add nested file');
+
+    // Untracked symlink parent directory in caller worktree (`git status -- src/ext/file.ts` ignores it).
+    await fs.symlink(outsideDir, path.join(bobWorktree, 'src', 'ext'));
+    await expect(
+      applyWorkerPatch({
+        callerWorktreePath: bobWorktree,
+        targetBranch: ALICE_BRANCH,
+        paths: ['src/ext/file.ts'],
+        workspaceMode: 'branch',
+      }),
+    ).rejects.toThrow(/through symlink/i);
+    await expect(fs.access(path.join(outsideDir, 'file.ts'))).rejects.toThrow();
+
+    // Direct local symlink file at target path is also rejected.
+    await fs.unlink(path.join(bobWorktree, 'src', 'ext'));
+    await fs.mkdir(path.join(bobWorktree, 'src', 'ext'), { recursive: true });
+    await fs.symlink(
+      path.join(outsideDir, 'target.ts'),
+      path.join(bobWorktree, 'src', 'ext', 'file.ts'),
+    );
+    await expect(
+      applyWorkerPatch({
+        callerWorktreePath: bobWorktree,
+        targetBranch: ALICE_BRANCH,
+        paths: ['src/ext/file.ts'],
+        workspaceMode: 'branch',
+      }),
+    ).rejects.toThrow(/through symlink/i);
+  });
 });

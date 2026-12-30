@@ -136,6 +136,10 @@ export class SwarmBudgetTracker {
   private readonly maxCostUsd?: number;
   private readonly tokenPricing: SwarmTokenPricing;
   private readonly usageByMember = new Map<string, SwarmMemberUsageSnapshot>();
+  private readonly retiredBySession = new Map<
+    string,
+    SwarmMemberUsageSnapshot
+  >();
   private readonly lastWatchdogPromptCounts = new Map<string, number>();
   private readonly pairExchanges = new Map<string, PairExchangeState>();
   private softWarned = false;
@@ -222,6 +226,23 @@ export class SwarmBudgetTracker {
     const rawTotalTools = nonNegativeFinite(stats.tools?.totalCalls);
     const totalToolCalls = Math.max(rawTotalTools, swarmToolCalls);
     const nonSwarmToolCalls = Math.max(0, totalToolCalls - swarmToolCalls);
+
+    const previous = this.usageByMember.get(memberName);
+    if (
+      previous &&
+      previous.sessionId &&
+      stats.sessionId &&
+      previous.sessionId !== stats.sessionId
+    ) {
+      this.retiredBySession.set(
+        `${previous.memberName}\0${previous.sessionId}`,
+        previous,
+      );
+      this.lastWatchdogPromptCounts.delete(memberName);
+    }
+    if (stats.sessionId) {
+      this.retiredBySession.delete(`${memberName}\0${stats.sessionId}`);
+    }
 
     this.usageByMember.set(memberName, {
       memberName,
@@ -576,7 +597,11 @@ export class SwarmBudgetTracker {
     let totalToolCalls = 0;
     let swarmToolCalls = 0;
 
-    for (const snapshot of this.usageByMember.values()) {
+    const allSnapshots = [
+      ...this.retiredBySession.values(),
+      ...this.usageByMember.values(),
+    ];
+    for (const snapshot of allSnapshots) {
       promptTokens += snapshot.promptTokens;
       cachedTokens += snapshot.cachedTokens;
       uncachedPromptTokens += snapshot.uncachedPromptTokens;

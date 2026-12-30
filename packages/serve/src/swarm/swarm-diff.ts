@@ -244,6 +244,33 @@ function parsePorcelainZDirtyPaths(stdout: string): string[] {
   return dirty;
 }
 
+async function assertNoLocalSymlinkComponents(
+  worktreeRoot: string,
+  relativePath: string,
+): Promise<void> {
+  const segments = relativePath.split('/');
+  let current = worktreeRoot;
+  let relSoFar = '';
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    relSoFar = relSoFar ? `${relSoFar}/${segment}` : segment;
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        break;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to apply patch through symlink "${relSoFar}" in caller worktree.`,
+      );
+    }
+  }
+}
+
 /**
  * Inspect `git diff --stat HEAD...<targetBranch>` and optional scoped file
  * diffs using repository-safe Git execution (`NO_EXEC_CONFIG`, `--no-ext-diff`,
@@ -335,6 +362,7 @@ export async function applyWorkerPatch(
   );
 
   for (const filePath of validatedPaths) {
+    await assertNoLocalSymlinkComponents(opts.callerWorktreePath, filePath);
     let stdout: string;
     try {
       ({ stdout } = await runWorktreeStatusNoExec(opts.callerWorktreePath, [

@@ -251,6 +251,22 @@ describe('session-swarm routes', () => {
       code: 'invalid_swarm_budget',
     });
 
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Unknown Budget Key',
+          budget: { max_tokens: 50_000 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_swarm_budget',
+    });
+
     const okRes = await fetch(
       `${baseUrl}/session/sess-secondary/swarm/activate`,
       {

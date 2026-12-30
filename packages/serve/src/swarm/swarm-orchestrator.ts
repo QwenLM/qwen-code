@@ -889,6 +889,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     steeredSeqs: readonly number[],
     advancedDeliveredTo: number | undefined,
     priorDeliveredSeq: number | undefined,
+    priorWaitSince: number | undefined,
     dedupKey: string,
     messageId: string,
   ): Promise<void> {
@@ -904,10 +905,17 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     if (advancedDeliveredTo !== undefined) {
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === memberName);
-        if (m && m.lastDeliveredSeq === advancedDeliveredTo) {
+        if (!m) return;
+        let changed = false;
+        if (m.lastDeliveredSeq === advancedDeliveredTo) {
           m.lastDeliveredSeq = priorDeliveredSeq;
-          m.updatedAt = Date.now();
+          changed = true;
         }
+        if (m.waitSince === advancedDeliveredTo) {
+          m.waitSince = priorWaitSince;
+          changed = true;
+        }
+        if (changed) m.updatedAt = Date.now();
       });
     }
     active.pendingWakeMembers.add(memberName);
@@ -945,6 +953,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const messageId = `swarm:steer:${active.swarmId}:${member.name}:${latestUrgentSeq}`;
     const steerText = buildMidTurnBoardSteerText(member.name, urgentPosts);
     const priorDeliveredSeq = member.lastDeliveredSeq;
+    const priorWaitSince = member.waitSince;
     const urgentSeqSet = new Set(steeredSeqs);
     const hasEarlierUnsteeredQualifying = qualifying.some(
       (p) => p.seq < latestUrgentSeq && !urgentSeqSet.has(p.seq),
@@ -977,6 +986,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
               steeredSeqs,
               advancedDeliveredTo,
               priorDeliveredSeq,
+              priorWaitSince,
               dedupKey,
               messageId,
             ).catch(() => {});
@@ -1128,12 +1138,6 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
     if (!claimed || active.disposed || !active.mcpOwners.has(member.sessionId))
       return false;
-    if (steeredSet) {
-      for (const seq of steeredSet) {
-        if (seq <= latestSeq) steeredSet.delete(seq);
-      }
-      if (steeredSet.size === 0) active.steeredBoardSeqs.delete(memberName);
-    }
     const partition = partitionWakePosts(unseen, posts, member);
     this.emitUpdated(active, head, `wake_${memberName}`);
     try {
@@ -1158,6 +1162,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         }
       });
       throw error;
+    }
+    if (steeredSet) {
+      for (const seq of steeredSet) {
+        if (seq <= latestSeq) steeredSet.delete(seq);
+      }
+      if (steeredSet.size === 0) active.steeredBoardSeqs.delete(memberName);
     }
     return true;
   }
@@ -2955,11 +2965,15 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const pingPong = active.budgetTracker.recordPeerExchange(callerName, to);
     const pingPongWarning = pingPong.triggered ? pingPong.warning : undefined;
 
+    const latestRoster = await active.store.readRoster();
+    const freshTarget = latestRoster.find((m) => m.name === to) ?? target;
     let sessionIdleFallback = false;
-    if (target.state === 'working') {
-      const steerOutcome = await this.trySteerWorkingMember(active, target, [
-        message,
-      ]);
+    if (freshTarget.state === 'working') {
+      const steerOutcome = await this.trySteerWorkingMember(
+        active,
+        freshTarget,
+        [message],
+      );
       if (steerOutcome === 'accepted') {
         this.emitUpdated(
           active,
@@ -3129,11 +3143,17 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       mentionsOnly,
     };
 
-    const unseen = posts.filter((p) => p.seq > waitSince);
+    const steeredSet = active.steeredBoardSeqs.get(callerName);
+    const unseen = posts.filter(
+      (p) => p.seq > waitSince && !steeredSet?.has(p.seq),
+    );
     const qualifying = unseen.filter((p) => qualifiesForMember(p, probeMember));
 
     if (qualifying.length > 0) {
-      const latestSeq = unseen[unseen.length - 1]!.seq;
+      const latestSeq = Math.max(
+        unseen[unseen.length - 1]!.seq,
+        ...(steeredSet ? [...steeredSet] : [0]),
+      );
       const partition = partitionWakePosts(unseen, posts, probeMember);
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === callerName);
@@ -3145,6 +3165,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           if (params.waitingOn) m.waitingOn = [...params.waitingOn];
         }
       });
+      if (steeredSet) {
+        for (const seq of steeredSet) {
+          if (seq <= latestSeq) steeredSet.delete(seq);
+        }
+        if (steeredSet.size === 0) active.steeredBoardSeqs.delete(callerName);
+      }
       return {
         parked: false,
         head,
@@ -3169,6 +3195,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         m.updatedAt = Date.now();
       }
     });
+    if (steeredSet) {
+      for (const seq of steeredSet) {
+        if (seq <= waitSince) steeredSet.delete(seq);
+      }
+      if (steeredSet.size === 0) active.steeredBoardSeqs.delete(callerName);
+    }
     this.emitUpdated(active, head, `park_${callerName}`);
     this.scheduleStallWatchdog(active);
 

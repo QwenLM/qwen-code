@@ -379,4 +379,43 @@ describe('SwarmBudgetTracker', () => {
     expect(resetRound.consecutiveRounds).toBe(1);
     expect(resetRound.triggered).toBe(false);
   });
+
+  it('preserves prior session spend when a member name is reused with a new sessionId', () => {
+    const tracker = new SwarmBudgetTracker({ maxTokens: 100_000 });
+
+    // Original alice session spends 75k tokens across 4 prompts.
+    tracker.recordMemberStats(
+      'alice',
+      'worker',
+      makeStats({
+        sessionId: 'sess-alice-1',
+        promptCount: 4,
+        models: { m: { prompt: 70_000, cached: 50_000, candidates: 5_000 } },
+      }),
+    );
+    expect(tracker.consumeWatchdogPromptDeltas(['alice'])).toEqual({
+      alice: 4,
+    });
+    expect(tracker.getSummary().totalTokens).toBe(75_000);
+
+    // alice is killed and re-added with the same name and a fresh sessionId spending 30k tokens.
+    const evalAfterReuse = tracker.recordMemberStats(
+      'alice',
+      'worker',
+      makeStats({
+        sessionId: 'sess-alice-2',
+        promptCount: 2,
+        models: { m: { prompt: 25_000, cached: 10_000, candidates: 5_000 } },
+      }),
+    );
+
+    // Combined spend is 75k + 30k = 105k -> 100% hard circuit-breaker trips (no bypass!).
+    expect(tracker.getSummary().totalTokens).toBe(105_000);
+    expect(evalAfterReuse.hardTripped).toBe(true);
+    expect(tracker.canAddWorkers().allowed).toBe(false);
+    // Watchdog prompt deltas reset cleanly for the replacement session.
+    expect(tracker.consumeWatchdogPromptDeltas(['alice'])).toEqual({
+      alice: 2,
+    });
+  });
 });

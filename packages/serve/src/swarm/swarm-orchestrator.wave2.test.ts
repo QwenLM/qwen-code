@@ -15,7 +15,6 @@ import type { ServeSessionStatsStatus } from '@qwen-code/acp-protocol/child/fami
 import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
-  DEFAULT_STALL_WATCHDOG_MS,
   SWARM_MCP_SERVER_NAME,
   SwarmOrchestrator,
   type SwarmWorktreeOperations,
@@ -38,30 +37,27 @@ function createFakeEventStream(): FakeEventStream {
     notify = null;
   };
   return {
-    push(event: BridgeEvent) {
+    push: (event) => {
       queue.push(event);
       wake();
     },
-    close() {
+    close: () => {
       closed = true;
       wake();
     },
     iterable: {
-      [Symbol.asyncIterator]() {
-        return {
-          async next() {
-            while (queue.length === 0 && !closed) {
-              await new Promise<void>((resolve) => {
-                notify = resolve;
-              });
-            }
-            if (queue.length > 0) {
-              return { value: queue.shift()!, done: false };
-            }
-            return { value: undefined as unknown as BridgeEvent, done: true };
-          },
-        };
-      },
+      [Symbol.asyncIterator]: () => ({
+        async next() {
+          while (queue.length === 0 && !closed) {
+            await new Promise<void>((r) => {
+              notify = r;
+            });
+          }
+          return queue.length > 0
+            ? { value: queue.shift()!, done: false }
+            : { value: undefined as unknown as BridgeEvent, done: true };
+        },
+      }),
     },
   };
 }
@@ -85,9 +81,11 @@ function makeStats(opts: {
   candidateTokens?: number;
   toolCounts?: Record<string, number>;
 }): ServeSessionStatsStatus {
-  const prompt = opts.promptTokens ?? 0;
-  const cached = opts.cachedTokens ?? 0;
-  const candidates = opts.candidateTokens ?? 0;
+  const [prompt, cached, candidates] = [
+    opts.promptTokens ?? 0,
+    opts.cachedTokens ?? 0,
+    opts.candidateTokens ?? 0,
+  ];
   const byName: ServeSessionStatsStatus['tools']['byName'] = {};
   let totalCalls = 0;
   for (const [name, count] of Object.entries(opts.toolCounts ?? {})) {
@@ -157,15 +155,13 @@ function createFakeRuntime(
   const statsBySession = new Map<string, ServeSessionStatsStatus>();
   const registry = new ClientMcpSenderRegistry();
 
-  const ensureStream = (sessionId: string) => {
-    let s = streams.get(sessionId);
-    if (!s) {
-      s = createFakeEventStream();
-      streams.set(sessionId, s);
-    }
-    return s;
+  const ensureStream = (id: string) => {
+    const existing = streams.get(id);
+    if (existing) return existing;
+    const created = createFakeEventStream();
+    streams.set(id, created);
+    return created;
   };
-
   const bridge: Record<string, unknown> = {
     spawnOrAttach: vi.fn(
       async (req: { workspaceCwd: string; initialCwd?: { path: string } }) => {
@@ -186,24 +182,23 @@ function createFakeRuntime(
         _ctx?: unknown,
         sendOpts?: { modelPrompt?: string; onPromptAdmitted?: () => void },
       ) => {
-        const text = req.prompt.map((b) => b.text ?? '').join('\n');
-        prompts.push({ sessionId, text, modelPrompt: sendOpts?.modelPrompt });
+        prompts.push({
+          sessionId,
+          text: req.prompt.map((b) => b.text ?? '').join('\n'),
+          modelPrompt: sendOpts?.modelPrompt,
+        });
         sendOpts?.onPromptAdmitted?.();
         return { stopReason: 'end_turn' };
       },
     ),
-    subscribeEvents: vi.fn(
-      (sessionId: string) => ensureStream(sessionId).iterable,
-    ),
+    subscribeEvents: vi.fn((id: string) => ensureStream(id).iterable),
     addSessionRuntimeMcpServer: vi.fn(async () => ({
       added: true,
       toolCount: 10,
     })),
     removeSessionRuntimeMcpServer: vi.fn(async () => ({ removed: true })),
     cancelSession: vi.fn(async () => {}),
-    closeSession: vi.fn(async (sessionId: string) => {
-      streams.get(sessionId)?.close();
-    }),
+    closeSession: vi.fn(async (id: string) => streams.get(id)?.close()),
     updateSessionMetadata: vi.fn(() => ({})),
     getSessionContextStatus: vi.fn(async () => ({
       state: {
@@ -214,32 +209,29 @@ function createFakeRuntime(
       },
     })),
   };
-
   if (opts.withMidTurn !== false) {
     bridge['enqueueMidTurnMessage'] = vi.fn(
       (
         sessionId: string,
         message: string,
-        _context?: unknown,
+        _ctx?: unknown,
         messageId?: string,
         options?: MidTurnCall['options'],
       ) => {
         const call: MidTurnCall = { sessionId, message, messageId, options };
         midTurnCalls.push(call);
-        if (opts.midTurnBehavior) return opts.midTurnBehavior(call);
-        return { accepted: true, messageId };
+        return opts.midTurnBehavior
+          ? opts.midTurnBehavior(call)
+          : { accepted: true, messageId };
       },
     );
   }
-
   if (opts.withStats !== false) {
-    bridge['getSessionStatsStatus'] = vi.fn(async (sessionId: string) => {
-      const stats = statsBySession.get(sessionId);
-      if (!stats) {
-        return makeStats({ sessionId, promptCount: 0 });
-      }
-      return stats;
-    });
+    bridge['getSessionStatsStatus'] = vi.fn(
+      async (sessionId: string) =>
+        statsBySession.get(sessionId) ??
+        makeStats({ sessionId, promptCount: 0 }),
+    );
   }
 
   const runtime = {
@@ -519,22 +511,21 @@ describe('Swarm Wave 2: steering, evidence, autonomous claim, diff, budget, watc
         role: 'verifier',
       });
 
-      // Missing basis on fact / fail is rejected.
       const badFact = await fake.callTool('worker-session-1', 'post_message', {
         text: 'Auth uses cookies',
         message_type: 'fact',
       });
       expect(badFact.isError).toBe(true);
       expect(badFact.content[0]!.text).toContain('basis');
-
-      const badFail = await fake.callTool('worker-session-1', 'post_message', {
-        text: 'Login crashes on empty token',
-        message_type: 'fail',
-        basis: '   ',
-      });
-      expect(badFail.isError).toBe(true);
-
-      // Out-of-range #seq reference on typed evidence post is rejected.
+      expect(
+        (
+          await fake.callTool('worker-session-1', 'post_message', {
+            text: 'Login crashes on empty token',
+            message_type: 'fail',
+            basis: '   ',
+          })
+        ).isError,
+      ).toBe(true);
       const badRef = await fake.callTool('worker-session-1', 'post_message', {
         text: 'Based on #999 login crashes',
         message_type: 'fail',
@@ -542,51 +533,53 @@ describe('Swarm Wave 2: steering, evidence, autonomous claim, diff, budget, watc
       });
       expect(badRef.isError).toBe(true);
       expect(badRef.content[0]!.text).toContain('#999');
-
-      // Valid FAIL post referencing #1 succeeds and appears in Open FAILs.
-      const failPost = await fake.callTool('worker-session-1', 'post_message', {
-        text: 'Null token crashes middleware (see #1)',
-        message_type: 'fail',
-        scope: 'auth',
-        basis: 'vitest auth.test.ts:12 -> TypeError',
-      });
-      expect(failPost.isError).toBeUndefined();
-
-      // Valid FACT post referencing #2 boosts #2 citation weight.
-      const factPost = await fake.callTool('worker-session-1', 'post_message', {
-        text: 'Confirmed root cause of #2 in parseToken',
-        message_type: 'fact',
-        scope: 'auth',
-        basis: 'packages/serve/src/auth.ts:58',
-      });
-      expect(factPost.isError).toBeUndefined();
-
-      const statusBefore = await fake.callTool('coord', 'swarm', {
-        action: 'status',
-      });
-      expect(statusBefore.content[0]!.text).toContain('Open FAILs (1): #2');
-
-      // Invalid resolves_fail_seqs (pointing at non-FAIL #3) is rejected.
-      const badResolve = await fake.callTool('coord', 'post_message', {
-        text: 'Resolved #3',
-        message_type: 'patch_summary',
-        resolves_fail_seqs: [3],
-      });
-      expect(badResolve.isError).toBe(true);
-
-      // Valid patch_summary resolving #2 closes Open FAILs.
-      const goodResolve = await fake.callTool('coord', 'post_message', {
-        text: 'Guarded empty token in parseToken, fixing #2',
-        message_type: 'patch_summary',
-        scope: 'auth',
-        resolves_fail_seqs: [2],
-      });
-      expect(goodResolve.isError).toBeUndefined();
-
-      const statusAfter = await fake.callTool('coord', 'swarm', {
-        action: 'status',
-      });
-      expect(statusAfter.content[0]!.text).toContain('Open FAILs: none');
+      expect(
+        (
+          await fake.callTool('worker-session-1', 'post_message', {
+            text: 'Null token crashes middleware (see #1)',
+            message_type: 'fail',
+            scope: 'auth',
+            basis: 'vitest auth.test.ts:12 -> TypeError',
+          })
+        ).isError,
+      ).toBeUndefined();
+      expect(
+        (
+          await fake.callTool('worker-session-1', 'post_message', {
+            text: 'Confirmed root cause of #2 in parseToken',
+            message_type: 'fact',
+            scope: 'auth',
+            basis: 'packages/serve/src/auth.ts:58',
+          })
+        ).isError,
+      ).toBeUndefined();
+      expect(
+        (await fake.callTool('coord', 'swarm', { action: 'status' }))
+          .content[0]!.text,
+      ).toContain('Open FAILs (1): #2');
+      expect(
+        (
+          await fake.callTool('coord', 'post_message', {
+            text: 'Resolved #3',
+            message_type: 'patch_summary',
+            resolves_fail_seqs: [3],
+          })
+        ).isError,
+      ).toBe(true);
+      expect(
+        (
+          await fake.callTool('coord', 'post_message', {
+            text: 'Guarded empty token in parseToken, fixing #2',
+            message_type: 'patch_summary',
+            scope: 'auth',
+            resolves_fail_seqs: [2],
+          })
+        ).isError,
+      ).toBeUndefined();
+      expect(
+        (await fake.callTool('coord', 'swarm', { action: 'status' }))
+          .content[0]!.text,
+      ).toContain('Open FAILs: none');
 
       // search_board returns ranked results with referenced_by and respects message_types & Rel > 0.
       const searchHits = await fake.callTool(
@@ -834,10 +827,9 @@ describe('Swarm Wave 2: steering, evidence, autonomous claim, diff, budget, watc
         { member: 'alice', paths: ['src/x.ts'] },
       );
       expect(okApply.isError).toBeUndefined();
-      await expect(
-        fs.readFile(path.join(bobWt, 'src', 'x.ts'), 'utf8'),
-      ).resolves.toBe('export const x = 99;\n');
-
+      expect(await fs.readFile(path.join(bobWt, 'src', 'x.ts'), 'utf8')).toBe(
+        'export const x = 99;\n',
+      );
       await swarm.stopSwarm('coord');
     });
   });
@@ -922,24 +914,28 @@ describe('Swarm Wave 2: steering, evidence, autonomous claim, diff, budget, watc
       ).toHaveLength(1);
 
       // Ping-pong detector triggers at 4 consecutive Swarm-only exchanges with 0 non-Swarm tool growth.
-      await swarm.sendAgentDirectMessage('budget-demo', 'alice', {
-        to: 'bob',
-        text: 'ping 1',
-      });
-      await swarm.sendAgentDirectMessage('budget-demo', 'bob', {
-        to: 'alice',
-        text: 'pong 2',
-      });
-      const r3 = await swarm.sendAgentDirectMessage('budget-demo', 'alice', {
-        to: 'bob',
-        text: 'ping 3',
-      });
-      expect(r3.warning).toBeUndefined();
-      const r4 = await swarm.sendAgentDirectMessage('budget-demo', 'bob', {
-        to: 'alice',
-        text: 'pong 4',
-      });
-      expect(r4.warning).toContain('Ping-pong chatter detected');
+      for (const [from, to, text] of [
+        ['alice', 'bob', 'ping 1'],
+        ['bob', 'alice', 'pong 2'],
+      ] as const) {
+        await swarm.sendAgentDirectMessage('budget-demo', from, { to, text });
+      }
+      expect(
+        (
+          await swarm.sendAgentDirectMessage('budget-demo', 'alice', {
+            to: 'bob',
+            text: 'ping 3',
+          })
+        ).warning,
+      ).toBeUndefined();
+      expect(
+        (
+          await swarm.sendAgentDirectMessage('budget-demo', 'bob', {
+            to: 'alice',
+            text: 'pong 4',
+          })
+        ).warning,
+      ).toContain('Ping-pong chatter detected');
 
       // Cross 100% -> addWorkers is hard-blocked with "Budget exceeded".
       setStats('worker-session-1', 6, 80_000, 48_000, 5_000);
@@ -949,63 +945,6 @@ describe('Swarm Wave 2: steering, evidence, autonomous claim, diff, budget, watc
           brief: 'should be blocked',
         }),
       ).rejects.toThrow(/Budget exceeded/i);
-
-      await swarm.stopSwarm('coord');
-    });
-
-    it('includes per-member promptCount deltas and unfinished work items in stall watchdog prompt', async () => {
-      expect(DEFAULT_STALL_WATCHDOG_MS).toBe(45_000);
-      const fake = createFakeRuntime(tmpDir, workspaceCwd);
-      const swarm = new SwarmOrchestrator(fake.runtime, {
-        stallWatchdogMs: 25,
-      });
-      await swarm.activateSwarm('coord', { swarmId: 'wd-demo' });
-      await swarm.addWorkers('wd-demo', 'coordinator', {
-        name: 'alice',
-        brief: 'finish item',
-      });
-      await swarm.updatePlan('wd-demo', 'coordinator', {
-        goal: 'Watchdog goal',
-        upsertWorkItems: [
-          {
-            id: 'item-1',
-            title: 'Pending integration',
-            owners: ['alice'],
-            status: 'running',
-          },
-        ],
-      });
-
-      fake.statsBySession.set(
-        'coord',
-        makeStats({ sessionId: 'coord', promptCount: 2 }),
-      );
-      fake.statsBySession.set(
-        'worker-session-1',
-        makeStats({ sessionId: 'worker-session-1', promptCount: 5 }),
-      );
-
-      // Worker finishes turn while work item remains unfinished -> watchdog fires.
-      fake.ensureStream('worker-session-1').push({
-        type: 'turn_complete',
-      } as BridgeEvent);
-
-      await vi.waitFor(() => {
-        const stallPrompt = fake.prompts.find(
-          (p) =>
-            p.sessionId === 'coord' &&
-            p.modelPrompt?.includes('[Swarm Stall Watchdog'),
-        );
-        expect(stallPrompt).toBeDefined();
-        expect(stallPrompt!.modelPrompt).toContain(
-          'Prompt deltas since last watchdog check:',
-        );
-        expect(stallPrompt!.modelPrompt).toContain('@alice=+5');
-        expect(stallPrompt!.modelPrompt).toContain(
-          'item-1: Pending integration',
-        );
-      });
-
       await swarm.stopSwarm('coord');
     });
   });

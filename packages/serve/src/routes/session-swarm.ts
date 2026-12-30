@@ -156,6 +156,8 @@ function readJsonBody(req: Request): Record<string, unknown> {
     : {};
 }
 
+const ALLOWED_ACTIVATE_BUDGET_KEYS = new Set(['maxTokens', 'maxCostUsd']);
+
 function parseActivateBudget(
   raw: unknown,
 ):
@@ -170,6 +172,14 @@ function parseActivateBudget(
     };
   }
   const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_ACTIVATE_BUDGET_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`budget\` field "${key}". Allowed fields: maxTokens, maxCostUsd.`,
+      };
+    }
+  }
   const budget: SwarmActivateBudgetInput = {};
   if (obj['maxTokens'] !== undefined) {
     if (
