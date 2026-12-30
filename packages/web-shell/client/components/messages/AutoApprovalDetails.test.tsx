@@ -13,7 +13,8 @@ import type { ReactNode } from 'react';
 import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { I18nProvider } from '../../i18n';
 import { SubagentDetailsProvider } from '../../subagentDetailsContext';
-import { ToolLine } from './ToolGroup';
+import { MessageItem } from '../MessageItem';
+import { ToolGroup, ToolLine } from './ToolGroup';
 import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
   AutoApprovalBadge,
@@ -82,6 +83,50 @@ describe('agent launch approval', () => {
     status: 'completed' as const,
     autoApproval: snapshot(),
   };
+
+  it('updates a collapsed message when only its approval changes', () => {
+    const row = (result: AutoApprovalSnapshot['result']) => (
+      <MessageItem
+        message={{
+          id: 'group',
+          role: 'tool_group',
+          tools: [
+            {
+              ...tool,
+              toolName: 'run_shell_command',
+              autoApproval: snapshot({ result }),
+            },
+          ],
+        }}
+      />
+    );
+    const view = render(row('reviewing'));
+    const badge = () =>
+      view.querySelector('[data-testid="auto-approval-status"]');
+    expect(badge()?.textContent).toContain('Reviewing');
+    act(() =>
+      mounted
+        .at(-1)!
+        .root.render(
+          <I18nProvider language="en">{row('approved')}</I18nProvider>,
+        ),
+    );
+    expect(badge()?.textContent).toContain('Approved');
+  });
+
+  it('keeps the launch review reachable from a disabled group summary', () => {
+    const view = render(
+      <ToolGroup
+        tools={[{ ...tool, status: 'failed', subagentSessionReady: false }]}
+      />,
+    );
+    expect(view.querySelector('button[aria-disabled="true"]')).not.toBeNull();
+    const details = view.querySelector('details');
+    expect(details).not.toBeNull();
+    act(() => details!.querySelector('summary')!.click());
+    expect(details!.open).toBe(true);
+    expect(details!.textContent).toContain('fast-model');
+  });
 
   it('shows a badge and expands the launch review inline', () => {
     const view = render(<ToolLine tool={tool} />);

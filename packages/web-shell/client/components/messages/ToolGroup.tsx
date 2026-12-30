@@ -1653,6 +1653,22 @@ function renderWithSessionLinks(
   return parts.length === 1 ? parts[0] : <>{parts}</>;
 }
 
+function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
+  const { t } = useI18n();
+  const reason = getSubagentDetailsUnavailableReason(tool);
+  if (
+    !tool.autoApproval ||
+    (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
+  )
+    return null;
+  return (
+    <details className={styles.lineDetail}>
+      <summary>{t('autoApproval.title')}</summary>
+      <AutoApprovalDetails snapshot={tool.autoApproval} />
+    </details>
+  );
+}
+
 export const ToolLine = memo(function ToolLine({
   tool,
   sourceRecordIds,
@@ -1865,13 +1881,7 @@ export const ToolLine = memo(function ToolLine({
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
       tool.autoApproval &&
-      (unavailableReason === 'subagent.failed' ||
-        unavailableReason === 'subagent.cancelled') && (
-        <details className={styles.lineDetail}>
-          <summary>{t('autoApproval.title')}</summary>
-          <AutoApprovalDetails snapshot={tool.autoApproval} />
-        </details>
-      );
+      unavailableReason && <UnavailableLaunchReview tool={tool} />;
     if (subagentDetails && !hideHeader) {
       return (
         <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
@@ -2858,6 +2868,11 @@ export const ToolGroup = memo(function ToolGroup({
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>
+          {import.meta.env.MODE !== 'transcript' &&
+            singleTool?.autoApproval &&
+            !(compactToolLines && showGroupContent) && (
+              <AutoApprovalBadge snapshot={singleTool.autoApproval} />
+            )}
           <span
             className={
               showGroupContent
@@ -2869,6 +2884,12 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          unavailableReason &&
+          singleSubagent?.autoApproval && (
+            <UnavailableLaunchReview tool={singleSubagent} />
+          )}
         <TeamOpenActionRow
           tools={tools}
           workspaceCwd={workspaceCwd}
