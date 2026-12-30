@@ -3054,6 +3054,8 @@ ${v.url}`
     v?.path
       ? `ワークスペースにファイルが見つかりません · ${v.path}`
       : 'ワークスペースにファイルが見つかりません',
+  'turnOutputs.continueEditing': '編集を続ける',
+  'turnOutputs.editCurrentSource': '現在のソースを編集',
   'sidebar.label': 'ワークスペースサイドバー',
   'sidebar.home': 'ホーム',
   'sidebar.channelSettings': '設定',

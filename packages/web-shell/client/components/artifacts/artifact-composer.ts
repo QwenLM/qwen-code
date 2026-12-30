@@ -8,7 +8,7 @@ import {
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { DaemonFileScope } from './daemon-workspace-files';
 
-export type ArtifactComposerReveal = (focus?: () => void) => void;
+export type ArtifactComposerReveal = (focus?: () => void) => boolean;
 
 export function useArtifactComposerReveal({
   artifactPanelOpenRef,
@@ -29,13 +29,15 @@ export function useArtifactComposerReveal({
 }) {
   return useCallback(
     (focus = () => editorRef.current?.focus()) => {
-      if (useFloatingArtifactPanel && artifactPanelOpenRef.current) {
+      const deferred = useFloatingArtifactPanel && artifactPanelOpenRef.current;
+      if (deferred) {
         panelComposerFocusRef.current = focus;
         closeArtifactPanel();
       } else {
         setArtifactPanelFullscreen(false);
       }
       expandMobileComposerIfCollapsed();
+      return deferred;
     },
     [
       artifactPanelOpenRef,
@@ -65,6 +67,7 @@ export function useArtifactFileReference({
         FILE_PROVIDER_ID,
         sanitizeAtMentionItem({
           id: `file:${path}`,
+          targetPath: path,
           label: path.split('/').at(-1) ?? path,
           description: path,
           kind: 'insert',
@@ -73,16 +76,18 @@ export function useArtifactFileReference({
         fileReferenceInsertText(path),
       );
       if (!tag || !editor) return;
-      revealPanelComposer();
+      const focusDeferred = revealPanelComposer();
       if (
         placement === 'inline' ||
         !editor.getInlineTags?.().some((item) => item.id === tag.id)
       ) {
         editor.addTags([tag], { placement, position: 'end' });
       }
-      requestAnimationFrame(() => {
-        if (editorRef.current === editor) editor.focus();
-      });
+      if (!focusDeferred) {
+        requestAnimationFrame(() => {
+          if (editorRef.current === editor) editor.focus();
+        });
+      }
     },
     [editorRef, revealPanelComposer],
   );

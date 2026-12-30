@@ -797,9 +797,12 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
   const copyAction =
     source?.storage === 'workspace' &&
     canOpenWorkspaceArtifact(source) &&
-    source.canReadContent !== false &&
-    source.contentStatus !== 'unavailable' &&
-    (!linkedSource || downloadable) &&
+    !isArtifactContentReadBlocked(source) &&
+    (!linkedSource ||
+      (downloadable &&
+        linkedSource.state !== 'missing' &&
+        linkedSource.sourceArtifactId === source.id &&
+        linkedSource.workspacePath === path)) &&
     isArtifactPath(path) ? (
       <button
         type="button"

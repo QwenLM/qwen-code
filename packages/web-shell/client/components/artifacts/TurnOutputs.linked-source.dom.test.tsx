@@ -306,10 +306,12 @@ describe('TurnOutputs artifact summaries', () => {
     for (const artifact of [
       { ...current, linkedSource: undefined },
       makeLinkedCard('missing', undefined),
+      makeLinkedCard('current', { ...sourceHtmlArtifact, id: 'different' }),
       makeLinkedCard('current', {
         ...sourceHtmlArtifact,
         canReadContent: false,
       }),
+      { ...sourceHtmlArtifact, contentStatus: 'oversized' },
       { ...sourceHtmlArtifact, storage: 'managed' },
       { ...sourceHtmlArtifact, status: 'missing' },
     ] as WebShellSessionArtifact[]) {

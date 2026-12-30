@@ -20,7 +20,6 @@ export function ArtifactPanelHeaderLeading({
   currentSessionId?: string;
   editTarget?: WebShellSessionArtifact;
   explainTask?: DaemonSessionTaskWithWorkflowStatus | null;
-  onEdit?: (path: string) => void;
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
 }) {
   const { t } = useI18n();

@@ -84,6 +84,34 @@ for (const touch of [false, true]) {
       );
       await page.goto(`/session/${scenario.sessionId}?lang=en`);
       const chat = page.locator('[data-web-shell-message-list]');
+      const notesCard = chat
+        .locator('[class*="artifactSummary"]')
+        .filter({ hasText: 'notes.md' });
+      const copied = await page.evaluate(() => {
+        const values: string[] = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (text: string) => {
+              values.push(text);
+            },
+          },
+        });
+        (window as unknown as { __copiedPaths?: string[] }).__copiedPaths =
+          values;
+        return true;
+      });
+      expect(copied).toBe(true);
+      await notesCard.getByRole('button', { name: 'Copy path' }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __copiedPaths?: string[] })
+                .__copiedPaths ?? [],
+          ),
+        )
+        .toEqual(['my notes.md']);
       const edit = chat.getByRole('button', { name: 'Continue editing' });
       await expect(edit).toBeVisible();
       const editor = page
@@ -125,7 +153,13 @@ for (const touch of [false, true]) {
       }
       await action.click();
       await expect(tags).toContainText(['my notes.md', 'src/page.html']);
-      if (!touch) await expect(preview).toBeVisible();
+      if (touch) {
+        await expect(preview).toBeHidden();
+        await expect(editor).toBeFocused();
+      } else {
+        await expect(preview).toBeVisible();
+        await expect(editor).toBeFocused();
+      }
       await page.screenshot({ path: testInfo.outputPath('draft.png') });
       await tags
         .first()
