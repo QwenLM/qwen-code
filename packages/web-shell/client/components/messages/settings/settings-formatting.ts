@@ -134,6 +134,12 @@ export function resolveValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
 ): unknown {
+  if (setting.key.startsWith('permissions.autoMode.')) {
+    if (setting.type === 'array') return setting.values[scope];
+    return scope === 'user'
+      ? (setting.values.userEffective ?? setting.values.user)
+      : setting.values.effective;
+  }
   if (setting.key === 'voiceModel' || DICTATION_SETTINGS.has(setting.key)) {
     return scope === 'user'
       ? userLevelEffective(setting)

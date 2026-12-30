@@ -95,6 +95,12 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (setting.key.startsWith('permissions.autoMode.')) {
+    return (
+      (scope === 'user' || workspaceSettingsWritable) &&
+      setting.writableScopes?.includes(scope) === true
+    );
+  }
   if (DICTATION_SETTINGS.has(setting.key)) {
     return (
       (scope === 'user' || workspaceSettingsWritable) &&

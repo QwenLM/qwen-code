@@ -133,6 +133,34 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.category.Auto approval': 'Auto approval',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    'Stage 1 · Fast check',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    'Model ID or authType:modelId. Restart the daemon and start a new session to apply changes. Existing sessions do not update.',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    'Stage 2 · Review',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    'Model ID or authType:modelId. Without an override, both stages use the fast model, then the session model.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'Fast check timeout (ms)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'At least 1000 ms. Default: 10000 ms.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'Review timeout (ms)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'At least 1000 ms. Default: 30000 ms.',
+  'settings.label.permissions.autoMode.hints.allow': 'Prefer to allow',
+  'settings.description.permissions.autoMode.hints.allow':
+    'Preferences, not permission rules. One hint per line in this scope. Hints combine across scopes.',
+  'settings.label.permissions.autoMode.hints.softDeny':
+    'Require explicit authorization',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    'Prefer to block unless explicitly authorized. One hint per line. Legacy deny hints still apply.',
+  'settings.label.permissions.autoMode.hints.hardDeny':
+    'Prefer to always block',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    'One hint per line, even for authorized actions. For enforced blocks use permissions.deny.',
   'settings.label.fastModel': 'Fast Model',
   'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
@@ -1828,6 +1856,32 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
   'settings.label.privacy.usageStatisticsEnabled': '启用使用统计',
   'settings.description.privacy.usageStatisticsEnabled': '启用使用统计收集。',
+  'settings.category.Auto approval': 'Auto 自动审批',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    '第一阶段 · 快速判断模型',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    '填写模型 ID 或 authType:modelId。修改后重启守护进程并新建会话，已有会话不会热更新。',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    '第二阶段 · 复核模型',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    '填写模型 ID 或 authType:modelId。两个阶段未指定时优先用快速模型，其次用会话模型。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '快速判断超时（毫秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '至少 1000 毫秒，默认 10000 毫秒。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '复核超时（毫秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '至少 1000 毫秒，默认 30000 毫秒。',
+  'settings.label.permissions.autoMode.hints.allow': '倾向允许',
+  'settings.description.permissions.autoMode.hints.allow':
+    '偏好不是权限硬规则。每行一条，只编辑当前作用域，各层提示会合并。',
+  'settings.label.permissions.autoMode.hints.softDeny': '要求明确授权',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    '未明确授权时倾向拒绝，每行一条。旧版 deny 提示仍生效。',
+  'settings.label.permissions.autoMode.hints.hardDeny': '倾向始终拒绝',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    '即使已授权也建议拒绝，每行一条。强制拒绝请使用 permissions.deny。',
   'settings.label.fastModel': '快速模型',
   'settings.description.fastModel':
     '用于生成提示建议和推测执行的模型。留空则使用主模型。较小/更快的模型（例如 qwen3-coder-flash）可以降低延迟和成本。',
@@ -2635,6 +2689,34 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить статистику использования',
   'settings.description.privacy.usageStatisticsEnabled':
     'Включить сбор статистики использования. Отключение этой настройки также останавливает обновление каталога models.dev.',
+  'settings.category.Auto approval': 'Автоодобрение',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    'Этап 1 · Быстрая проверка',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    'ID модели или authType:modelId. Перезапустите демон и создайте сеанс. Активные сеансы не обновляются.',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    'Этап 2 · Повторная проверка',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    'ID модели или authType:modelId. По умолчанию оба этапа используют быструю модель, затем модель сеанса.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'Тайм-аут быстрой проверки (мс)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'Минимум 1000 мс. По умолчанию 10000 мс.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'Тайм-аут повторной проверки (мс)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'Минимум 1000 мс. По умолчанию 30000 мс.',
+  'settings.label.permissions.autoMode.hints.allow': 'Желательно разрешать',
+  'settings.description.permissions.autoMode.hints.allow':
+    'Предпочтения, не строгие правила. По одной подсказке на строку. Подсказки разных уровней объединяются.',
+  'settings.label.permissions.autoMode.hints.softDeny':
+    'Запрашивать явное разрешение',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    'Без разрешения лучше отклонять. По одной подсказке на строку. Старые подсказки deny сохраняются.',
+  'settings.label.permissions.autoMode.hints.hardDeny':
+    'Желательно всегда отклонять',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    'Даже при наличии разрешения. По одной подсказке на строку. Для строгого запрета используйте permissions.deny.',
   'settings.label.fastModel': 'Быстрая модель',
   'settings.description.fastModel':
     'Модель для подсказок ввода и спекулятивного исполнения. Оставьте пустым, чтобы использовать основную. Более маленькая/быстрая модель (например qwen3-coder-flash) снижает задержку и стоимость.',

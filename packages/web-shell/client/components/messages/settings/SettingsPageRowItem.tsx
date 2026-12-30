@@ -184,6 +184,7 @@ function SettingControl({
   disabled,
   invalid,
   onSetValue,
+  onReset,
   onSubDialog,
   onLanguageChange,
   onOutputLanguageChange,
@@ -197,6 +198,7 @@ function SettingControl({
 }: {
   setting: DaemonSettingDescriptor;
   unsetBadgeId: string | undefined;
+  onReset?: () => void;
   scope: Scope;
   disabled: boolean;
   invalid: boolean;
@@ -415,11 +417,13 @@ function SettingControl({
       name={setting.key}
       label={formatSettingLabel(setting, t)}
       type={
-        setting.type === 'integer'
-          ? 'integer'
-          : setting.type === 'number'
-            ? 'number'
-            : 'text'
+        setting.key.startsWith('permissions.autoMode.hints.')
+          ? 'hints'
+          : setting.type === 'integer'
+            ? 'integer'
+            : setting.type === 'number'
+              ? 'number'
+              : 'text'
       }
       value={value}
       placeholder={
@@ -436,7 +440,9 @@ function SettingControl({
           ? undefined
           : 'w-[min(220px,50vw)] max-md:w-full'
       }
-      onCommit={(next) => onSetValue(setting.key, next)}
+      onCommit={(next) =>
+        next === undefined ? onReset?.() : onSetValue(setting.key, next)
+      }
       onValidationError={(err) => setFieldError(setting.key, err, true)}
       onClearError={() => clearFieldError(setting.key)}
       onClearValidationError={() => clearLocalFieldError(scopedKey)}
@@ -965,6 +971,7 @@ export function SettingsPageRowItem({
             <SettingControl
               setting={setting}
               unsetBadgeId={unsetBadgeId}
+              onReset={canReset ? () => onUnsetValue(setting.key) : undefined}
               scope={scope}
               disabled={disabled}
               invalid={Boolean(fieldErrors[`${scope}:${setting.key}`])}
