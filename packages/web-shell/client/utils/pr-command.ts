@@ -490,13 +490,49 @@ export async function executeDirectPrCommand(
     };
   }
 
+  let knownPrs = beforePrs;
+  const bindingCanonical = canonicalSessionPrBindingUrl(binding.url);
+  const hasSameBinding = (
+    prs: readonly DaemonSessionPrInfo[] | undefined,
+  ): boolean =>
+    prs?.some(
+      (existing) =>
+        existing.number === binding.number &&
+        canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,
+    ) === true;
+  if (!hasSameBinding(knownPrs)) {
+    try {
+      const workspaceClient = client.workspaceByCwd(
+        workspaceCwd,
+      ) as unknown as {
+        listWorkspaceSessionsPage?: (options?: {
+          pageSize?: number;
+        }) => Promise<{
+          sessions?: Array<{
+            sessionId?: string;
+            prs?: DaemonSessionPrInfo[];
+          }>;
+        }>;
+      };
+      const page = await workspaceClient.listWorkspaceSessionsPage?.({
+        pageSize: 100,
+      });
+      const stored = page?.sessions?.find(
+        (session) => session?.sessionId === sessionId,
+      )?.prs;
+      if (Array.isArray(stored) && stored.length > 0) {
+        knownPrs = [...(knownPrs ?? []), ...stored];
+      }
+    } catch {
+      // Live status was unavailable; proceed with the resolved binding.
+    }
+  }
   try {
     // Address the captured sessionId explicitly instead of reading the active
     // session ref, so switching sessions while `gh` runs cannot mutate another
     // session. Use the workspace-qualified route when supported and fall back
     // to the owner-resolved route on older daemons.
-    const bindingCanonical = canonicalSessionPrBindingUrl(binding.url);
-    const existingSame = beforePrs?.find(
+    const existingSame = knownPrs?.find(
       (existing) =>
         existing.number === binding.number &&
         canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,

@@ -287,6 +287,7 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
 
 function createHarness(opts?: {
   prs?: DaemonSessionPrInfo[];
+  fallbackPrs?: DaemonSessionPrInfo[];
   worktreePath?: string;
   statusError?: Error;
   features?: string[];
@@ -324,6 +325,13 @@ function createHarness(opts?: {
     workspaceGitHubResolvePullRequest,
     workspaceGitHubPullRequests,
     updateSessionMetadata,
+    ...(opts?.fallbackPrs
+      ? {
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [{ sessionId: 'sess-1', prs: opts.fallbackPrs }],
+          }),
+        }
+      : {}),
   }));
   const legacyUpdateSessionMetadata = vi.fn(
     async (
@@ -710,6 +718,41 @@ describe('executeDirectPrCommand', () => {
     });
     expect(otherRepo.message).toBe(
       'Bound PR #42 to this session: https://github.com/other/repo/pull/42',
+    );
+  });
+
+  it('reuses a stored www URL when live status is unavailable', async () => {
+    const stored = 'https://www.github.com/qwenlm/qwen-code/pull/42';
+    const h = createHarness({
+      statusError: new Error('offline'),
+      fallbackPrs: [{ number: 42, url: stored, state: 'open' }],
+    });
+    h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/QwenLM/qwen-code/pull/42',
+      state: 'open',
+    });
+
+    const res = await executeDirectPrCommand({
+      rawArgs: '42',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(res.message).toBe(
+      'PR #42 is already bound to this session: https://github.com/QwenLM/qwen-code/pull/42',
+    );
+    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: expect.objectContaining({ number: 42, url: stored }),
+      },
+      undefined,
     );
   });
 
