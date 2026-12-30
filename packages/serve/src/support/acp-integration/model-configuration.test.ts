@@ -42,6 +42,7 @@ import {
   type ModelReasoningConfiguration,
   isReasoningSelectionSupported,
   resolvePersistedReasoningConfigState,
+  restoreFixedReasoningSelection,
 } from './model-configuration.js';
 
 describe('default reasoning configuration', () => {
@@ -1151,6 +1152,24 @@ describe('model configuration manifest', () => {
 
     expect(live.reasoning).toBe(false);
   });
+
+  it('enables a toggle-only model on default despite a configured default-off state', () => {
+    const live: Partial<ContentGeneratorConfig> = {
+      reasoning: { effort: 'max' },
+    };
+    const rebuildable: Partial<ContentGeneratorConfig> = { ...live };
+    const config = {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({
+        getGenerationConfig: () => rebuildable,
+      }),
+    } as unknown as Config;
+
+    applyReasoningSelection(config, 'default', false, { toggleOnly: true });
+
+    expect(live.reasoning).toEqual({});
+    expect(rebuildable.reasoning).toEqual({});
+  });
 });
 
 describe('GPT raw reasoning reporting', () => {
@@ -2089,5 +2108,72 @@ describe('external reasoning controls', () => {
     expect(getReasoningForDisplay(config, generation)).toEqual({
       effort: 'high',
     });
+  });
+
+  it('keeps fixed request overrides inside system reasoning policy', () => {
+    const generation = {
+      model: 'generic-fixed',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://example.com/v1',
+      reasoning: { effort: 'high' },
+      extra_body: { reasoning_effort: 'high' },
+      samplingParams: { reasoning: { effort: 'high' } },
+    } as unknown as ContentGeneratorConfig;
+    const reasoning = {
+      thinking: true,
+      efforts: ['low', 'high'],
+      defaultEffort: 'low',
+      disableField: 'reasoning_effort',
+    } as const;
+    const config = {
+      getModel: () => generation.model,
+      getAuthType: () => generation.authType,
+      getContentGeneratorConfig: () => generation,
+      getModelsConfig: () => ({ getGenerationConfig: () => generation }),
+      getModelPreferenceKey: () => 'openai/generic-fixed',
+      getResolvedModelConfig: () => ({
+        generationConfig: { reasoning: undefined },
+        capabilities: { reasoning },
+      }),
+    } as unknown as Config;
+    const settings = (enabled: boolean) =>
+      ({
+        merged: { model: { generationConfig: { reasoning: undefined } } },
+        system: {
+          settings: {
+            model: {
+              preferences: {
+                'openai/generic-fixed': { reasoning: { enabled } },
+              },
+            },
+          },
+        },
+      }) as unknown as LoadedSettings;
+
+    expect(
+      restoreFixedReasoningSelection(config, settings(false), 'high'),
+    ).toBe(true);
+    expect(generation.reasoning).toBe(false);
+
+    generation.reasoning = false;
+    expect(restoreFixedReasoningSelection(config, settings(true), 'none')).toBe(
+      true,
+    );
+    expect(generation.reasoning).toBeUndefined();
+
+    generation.reasoning = { effort: 'high' };
+    const legacySettings = {
+      ...settings(false),
+      merged: {
+        model: {
+          reasoningEffort: 'high',
+          generationConfig: { reasoning: undefined },
+        },
+      },
+    } as unknown as LoadedSettings;
+    expect(
+      restoreFixedReasoningSelection(config, legacySettings, undefined),
+    ).toBe(true);
+    expect(generation.reasoning).toBe(false);
   });
 });

@@ -23,6 +23,10 @@ import {
 } from 'react';
 import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 import { cn } from '../../lib/utils';
+import {
+  WEB_SHELL_LANGUAGES,
+  type WebShellLanguage,
+} from '../../i18n-language';
 import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
 import { Button } from '../ui/button';
 import {
@@ -37,7 +41,11 @@ import type {
   PrBarDirectActionResult,
   PrBarDirectActions,
 } from './pr-bar-direct-actions';
-import { prActionTemplateStarter, type PrMessages } from './pr-messages';
+import {
+  prActionTemplateStarter,
+  prMessages,
+  type PrMessages,
+} from './pr-messages';
 import {
   countCodePoints,
   PR_ACTION_TEMPLATE_MAX_CODE_POINTS,
@@ -47,6 +55,11 @@ import {
   PrPromptEditDialog,
   PrUpdateBranchConfirmDialog,
 } from './PrSuggestionBarDialogs';
+import {
+  formatPrConflictBarSummary,
+  prConflictResolvingLabel,
+  type PrConflictBarSummary,
+} from './pr-conflict-bar-state';
 
 const NARROW_BAR_QUERY = '(max-width: 520px)';
 
@@ -72,6 +85,15 @@ function getNarrowBar(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia(NARROW_BAR_QUERY).matches
   );
+}
+
+function inferLanguageFromMessages(
+  text: PrMessages,
+): WebShellLanguage | undefined {
+  for (const candidate of WEB_SHELL_LANGUAGES) {
+    if (prMessages[candidate] === text) return candidate;
+  }
+  return undefined;
 }
 
 function useBarActionGate() {
@@ -151,12 +173,19 @@ export interface PrSuggestionBarProps {
   readonly reasonSummary: string;
   readonly stale: boolean;
   readonly disabled?: boolean;
+  readonly actionsDisabled?: boolean;
   readonly stateKey?: string;
   readonly text: PrMessages;
+  readonly promptText?: PrMessages;
+  readonly language?: WebShellLanguage;
+  readonly conflictSummary?: PrConflictBarSummary;
+  readonly resolvingConflict?: boolean;
   readonly actions: readonly PrSuggestionBarAction[];
   readonly individualActions?: readonly PrSuggestionBarAction[];
   readonly directActions?: PrBarDirectActions;
-  readonly onFill: (action: PrSuggestionBarAction) => boolean;
+  readonly onFill: (
+    action: PrSuggestionBarAction,
+  ) => boolean | Promise<boolean>;
   readonly onInspect?: (button: HTMLButtonElement) => void;
   readonly inspectOpensPanel?: boolean;
   readonly onRefresh?: () => Promise<void>;
@@ -180,8 +209,13 @@ export function PrSuggestionBar({
   reasonSummary,
   stale,
   disabled = false,
+  actionsDisabled = false,
   stateKey,
   text,
+  promptText,
+  language,
+  conflictSummary,
+  resolvingConflict = false,
   actions,
   individualActions,
   directActions,
@@ -213,9 +247,18 @@ export function PrSuggestionBar({
   );
   const effectivePrimaryAction = primaryAction ?? analyzeAction;
   const secondaryAnalyzeAction = primaryAction ? analyzeAction : undefined;
+  const effectiveLanguage = language ?? inferLanguageFromMessages(text) ?? 'en';
+  const formattedConflictSummary = formatPrConflictBarSummary(
+    conflictSummary,
+    effectiveLanguage,
+  );
+  const resolvingLabel = prConflictResolvingLabel(effectiveLanguage);
+  const fullSummary = formattedConflictSummary
+    ? `${reasonSummary} · ${formattedConflictSummary}`
+    : reasonSummary;
   const effectiveStateKey =
     stateKey ??
-    `${prNumber}\0${reasonSummary}\0${effectivePrimaryAction?.kind ?? ''}`;
+    `${prNumber}\0${fullSummary}\0${effectivePrimaryAction?.kind ?? ''}`;
 
   const directUpdateBranch =
     primaryAction?.kind === 'behind' ? directActions?.updateBranch : undefined;
@@ -237,6 +280,7 @@ export function PrSuggestionBar({
   const [directFeedback, setDirectFeedback] =
     useState<PrBarDirectActionResult | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [fillPending, setFillPending] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [modeSwitchConfirm, setModeSwitchConfirm] = useState(false);
   const [edit, setEdit] = useState<
@@ -249,6 +293,18 @@ export function PrSuggestionBar({
   >();
 
   const actionGate = useBarActionGate();
+  const fillAliveRef = useRef(true);
+  const fillInFlightRef = useRef(false);
+  const fillSeqRef = useRef(0);
+  const activeEditRef = useRef<typeof edit>(undefined);
+  useEffect(() => {
+    fillAliveRef.current = true;
+    return () => {
+      fillAliveRef.current = false;
+      fillInFlightRef.current = false;
+      fillSeqRef.current += 1;
+    };
+  }, []);
   const stateKeyRef = useRef(effectiveStateKey);
   stateKeyRef.current = effectiveStateKey;
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -322,6 +378,9 @@ export function PrSuggestionBar({
     setRerunningCi(false);
     setConfirmUpdateOpen(false);
     setSavingTemplate(false);
+    fillSeqRef.current += 1;
+    fillInFlightRef.current = false;
+    setFillPending(false);
     setSaveError(undefined);
     setModeSwitchConfirm(false);
     closeFocusRef.current = 'trigger';
@@ -355,11 +414,18 @@ export function PrSuggestionBar({
 
   const activeEdit =
     edit && edit.stateKey === effectiveStateKey ? edit : undefined;
+  activeEditRef.current = activeEdit;
+  const resolvingPrimary = resolvingConflict && Boolean(primaryAction);
   const isWatchBusy = watchBusy || startingWatch;
   const watchDisabled = disabled || isWatchBusy || isWatchUnavailable;
   const openWatchDisabled = disabled || openingWatch;
   const refreshDisabled = disabled || refreshing;
-  const primaryDisabled = disabled || (isDirectBehindPrimary && updatingBranch);
+  const actionControlsDisabled = disabled || actionsDisabled;
+  const primaryDisabled =
+    actionControlsDisabled ||
+    resolvingPrimary ||
+    fillPending ||
+    (isDirectBehindPrimary && updatingBranch);
   const displayedWatchError =
     watchError !== undefined ? watchError : localWatchError;
   const effectiveWatchLabel = watchLabel ?? text.bar.watch;
@@ -369,15 +435,57 @@ export function PrSuggestionBar({
       ? text.bar.startingWatch
       : `PR #${prNumber}: ${effectiveWatchLabel}`;
 
-  const handleFill = (action: PrSuggestionBarAction): boolean => {
-    const filled = onFill(action);
-    setFillBlocked(!filled);
-    if (filled) {
-      setDirectFeedback(null);
-      setRefreshError(null);
-      setLocalWatchError(null);
+  const handleFill = (
+    action: PrSuggestionBarAction,
+  ): boolean | Promise<boolean> => {
+    if (resolvingConflict && action.kind !== 'analyze') return false;
+    if (fillInFlightRef.current) return false;
+    let result: boolean | Promise<boolean>;
+    try {
+      result = onFill(action);
+    } catch {
+      result = false;
     }
-    return filled;
+    if (typeof result === 'boolean') {
+      setFillBlocked(!result);
+      if (result) {
+        setDirectFeedback(null);
+        setRefreshError(null);
+        setLocalWatchError(null);
+      }
+      return result;
+    }
+    fillInFlightRef.current = true;
+    setFillPending(true);
+    setFillBlocked(false);
+    const seq = ++fillSeqRef.current;
+    return Promise.resolve(result).then(
+      (filled) => {
+        if (seq === fillSeqRef.current) {
+          fillInFlightRef.current = false;
+          if (fillAliveRef.current) {
+            setFillPending(false);
+            setFillBlocked(!filled);
+            if (filled) {
+              setDirectFeedback(null);
+              setRefreshError(null);
+              setLocalWatchError(null);
+            }
+          }
+        }
+        return filled;
+      },
+      () => {
+        if (seq === fillSeqRef.current) {
+          fillInFlightRef.current = false;
+          if (fillAliveRef.current) {
+            setFillPending(false);
+            setFillBlocked(true);
+          }
+        }
+        return false;
+      },
+    );
   };
 
   const handleWatch = () => {
@@ -519,7 +627,7 @@ export function PrSuggestionBar({
   };
 
   const handlePrimaryClick = () => {
-    if (!effectivePrimaryAction) return;
+    if (!effectivePrimaryAction || resolvingPrimary) return;
     if (isDirectBehindPrimary && directUpdateBranch) {
       if (disabled || actionGate.isLocked('updateBranch')) return;
       if (directUpdateBranch.requiresApprovalConfirmation) {
@@ -543,24 +651,45 @@ export function PrSuggestionBar({
   };
 
   const handleFillOnce = () => {
-    if (!activeEdit || disabled || savingTemplate) return;
+    if (!activeEdit || disabled || savingTemplate || fillInFlightRef.current) {
+      return;
+    }
     if (!activeEdit.text.trim()) return;
+    const clickedEdit = activeEdit;
     const rendered = activeEdit.action.renderDraft?.(activeEdit.text) ?? {
       prompt: activeEdit.text,
     };
-    if (handleFill({ ...activeEdit.action, ...rendered })) {
-      closeFocusRef.current = 'composer';
-      setModeSwitchConfirm(false);
-      setEdit(undefined);
-      setSaveError(undefined);
+    const applyResult = (filled: boolean) => {
+      if (!fillAliveRef.current || activeEditRef.current !== clickedEdit) {
+        return;
+      }
+      if (filled) {
+        closeFocusRef.current = 'composer';
+        setModeSwitchConfirm(false);
+        setEdit(undefined);
+        setSaveError(undefined);
+      } else {
+        setSaveError(text.bar.fillBlocked);
+      }
+    };
+    const result = handleFill({ ...activeEdit.action, ...rendered });
+    if (typeof result === 'boolean') {
+      applyResult(result);
     } else {
-      setSaveError(text.bar.fillBlocked);
+      void result.then(applyResult);
     }
   };
 
   const saveTemplateAndFill = (modeSwitchConfirmed = false) => {
     const templateKey = activeEdit?.action.templateKey;
-    if (!activeEdit || !onSaveTemplate || !templateKey || disabled) {
+    if (
+      !activeEdit ||
+      !onSaveTemplate ||
+      !templateKey ||
+      disabled ||
+      savingTemplate ||
+      fillInFlightRef.current
+    ) {
       return;
     }
     const trimmed = activeEdit.text.trim();
@@ -577,6 +706,7 @@ export function PrSuggestionBar({
     const guard = actionGate.begin('saveTemplate');
     if (!guard) return;
     const { action } = activeEdit;
+    const editAtClick = activeEdit;
     const targetStateKey = effectiveStateKey;
     setSavingTemplate(true);
     setSaveError(undefined);
@@ -587,19 +717,34 @@ export function PrSuggestionBar({
       pending = Promise.reject(error);
     }
     void pending
-      .then(() => {
+      .then(async () => {
         if (!guard.isCurrent() || stateKeyRef.current !== targetStateKey) {
           return;
         }
         const rendered = action.renderDraft?.(trimmed) ?? { prompt: trimmed };
-        if (handleFill({ ...action, ...rendered })) {
-          closeFocusRef.current = 'composer';
-          setEdit((current) =>
-            current?.stateKey === targetStateKey ? undefined : current,
-          );
-          setSaveError(undefined);
+        const applyResult = (filled: boolean) => {
+          if (
+            !fillAliveRef.current ||
+            stateKeyRef.current !== targetStateKey ||
+            activeEditRef.current !== editAtClick
+          ) {
+            return;
+          }
+          if (filled) {
+            closeFocusRef.current = 'composer';
+            setEdit((current) =>
+              current?.stateKey === targetStateKey ? undefined : current,
+            );
+            setSaveError(undefined);
+          } else {
+            setSaveError(text.bar.fillBlocked);
+          }
+        };
+        const fillResult = handleFill({ ...action, ...rendered });
+        if (typeof fillResult === 'boolean') {
+          applyResult(fillResult);
         } else {
-          setSaveError(text.bar.fillBlocked);
+          applyResult(await fillResult);
         }
       })
       .catch((error: unknown) => {
@@ -627,7 +772,10 @@ export function PrSuggestionBar({
   const runPendingMenuAction = (pending: PendingMenuAction): boolean => {
     if (pending.kind === 'fill') {
       if (disabled) return false;
-      return handleFill(pending.action);
+      const result = handleFill(pending.action);
+      if (typeof result === 'boolean') return result;
+      void result;
+      return true;
     }
     handleOpenWatch();
     return true;
@@ -637,8 +785,8 @@ export function PrSuggestionBar({
     ? text.bar.openPrPanel
     : text.bar.inspectPr;
   const summaryTitle = stale
-    ? `${reasonSummary} · ${inspectLabel} · ${text.bar.staleHint}`
-    : `${reasonSummary} · ${inspectLabel}`;
+    ? `${fullSummary} · ${inspectLabel} · ${text.bar.staleHint}`
+    : `${fullSummary} · ${inspectLabel}`;
   const refreshLabel = refreshing ? text.bar.refreshing : text.bar.refresh;
 
   const summaryContent = (
@@ -663,6 +811,34 @@ export function PrSuggestionBar({
       <span data-web-shell-pr-suggestion-reason="" className="min-w-0 truncate">
         {reasonSummary}
       </span>
+      {formattedConflictSummary && (
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">
+            ·
+          </span>
+          <span
+            data-web-shell-pr-suggestion-conflict-summary=""
+            className="min-w-0 truncate tabular-nums text-muted-foreground"
+          >
+            {formattedConflictSummary}
+          </span>
+        </>
+      )}
+      {resolvingConflict && !primaryAction && (
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">
+            ·
+          </span>
+          <span
+            role="status"
+            data-web-shell-pr-suggestion-resolving=""
+            className="inline-flex shrink-0 items-center gap-1 text-muted-foreground"
+          >
+            <Spinner className="size-3 shrink-0" />
+            <span>{resolvingLabel}</span>
+          </span>
+        </>
+      )}
       {stale && !isNarrow && (
         <ClockIcon className="size-3 shrink-0 opacity-65" aria-hidden="true" />
       )}
@@ -672,33 +848,43 @@ export function PrSuggestionBar({
   const primaryIsStandaloneAnalyze = Boolean(
     !primaryAction && effectivePrimaryAction && !hasMoreMenu,
   );
-  const primaryTitle = isDirectBehindPrimary
-    ? updatingBranch
-      ? text.bar.updatingBranch
-      : effectivePrimaryAction?.shortLabel
-    : effectivePrimaryAction?.label;
+  const primaryTitle = resolvingPrimary
+    ? resolvingLabel
+    : isDirectBehindPrimary
+      ? updatingBranch
+        ? text.bar.updatingBranch
+        : effectivePrimaryAction?.shortLabel
+      : effectivePrimaryAction?.label;
   const primaryAriaLabel = effectivePrimaryAction
-    ? isDirectBehindPrimary
-      ? `PR #${prNumber}: ${updatingBranch ? text.bar.updatingBranch : effectivePrimaryAction.shortLabel}`
-      : `PR #${prNumber}: ${effectivePrimaryAction.label}`
+    ? resolvingPrimary
+      ? `PR #${prNumber}: ${resolvingLabel}`
+      : isDirectBehindPrimary
+        ? `PR #${prNumber}: ${updatingBranch ? text.bar.updatingBranch : effectivePrimaryAction.shortLabel}`
+        : `PR #${prNumber}: ${effectivePrimaryAction.label}`
     : undefined;
-  const primaryContent =
-    isDirectBehindPrimary && updatingBranch ? (
-      <>
-        <Spinner className="size-3" />
-        <span>{text.bar.updatingBranch}</span>
-      </>
-    ) : (
-      effectivePrimaryAction?.shortLabel
-    );
+  const primaryContent = resolvingPrimary ? (
+    <>
+      <Spinner className="size-3" />
+      <span>{resolvingLabel}</span>
+    </>
+  ) : isDirectBehindPrimary && updatingBranch ? (
+    <>
+      <Spinner className="size-3" />
+      <span>{text.bar.updatingBranch}</span>
+    </>
+  ) : (
+    effectivePrimaryAction?.shortLabel
+  );
 
   return (
     <div
       role="group"
-      aria-label={`PR #${prNumber}: ${reasonSummary}`}
+      aria-label={`PR #${prNumber}: ${fullSummary}`}
+      aria-busy={resolvingConflict ? 'true' : undefined}
       data-web-shell-pr-suggestion-bar=""
       data-pr-number={prNumber}
       data-stale={stale ? 'true' : undefined}
+      data-resolving-conflict={resolvingConflict ? 'true' : undefined}
       data-compact={isNarrow ? 'true' : undefined}
       className={cn(
         'mb-1.5 flex min-w-0 flex-col gap-1 rounded-lg border border-border/70 bg-muted/35 py-1 text-xs text-muted-foreground transition-colors',
@@ -720,7 +906,7 @@ export function PrSuggestionBar({
               'flex min-w-0 flex-1 cursor-pointer items-center overflow-hidden rounded-md border-0 bg-transparent py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]',
               isNarrow ? 'gap-1 px-0' : 'gap-1.5 px-0.5',
             )}
-            aria-label={`PR #${prNumber}: ${reasonSummary} — ${inspectLabel}`}
+            aria-label={`PR #${prNumber}: ${fullSummary} — ${inspectLabel}`}
             title={summaryTitle}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
@@ -733,7 +919,7 @@ export function PrSuggestionBar({
         ) : (
           <div
             data-web-shell-pr-suggestion-summary=""
-            title={stale ? text.bar.staleHint : reasonSummary}
+            title={stale ? text.bar.staleHint : fullSummary}
             className={cn(
               'flex min-w-0 flex-1 items-center overflow-hidden py-0.5',
               isNarrow ? 'gap-1 px-0' : 'gap-1.5 px-0.5',
@@ -778,7 +964,7 @@ export function PrSuggestionBar({
               type="button"
               variant="ghost"
               size="xs"
-              disabled={disabled}
+              disabled={actionControlsDisabled}
               title={secondaryAnalyzeAction.label}
               aria-label={`PR #${prNumber}: ${secondaryAnalyzeAction.label}`}
               data-web-shell-pr-suggestion-action={secondaryAnalyzeAction.kind}
@@ -807,6 +993,9 @@ export function PrSuggestionBar({
                 aria-label={primaryAriaLabel}
                 data-web-shell-pr-suggestion-action={
                   effectivePrimaryAction.kind
+                }
+                data-web-shell-pr-suggestion-resolving={
+                  resolvingConflict ? '' : undefined
                 }
                 data-direct-action={
                   isDirectBehindPrimary ? 'update-branch' : undefined
@@ -842,7 +1031,10 @@ export function PrSuggestionBar({
                     type="button"
                     variant="outline"
                     size="icon-xs"
-                    disabled={primaryDisabled}
+                    disabled={
+                      actionControlsDisabled ||
+                      (primaryDisabled && !foldAnalyzeInMenu)
+                    }
                     title={text.bar.moreOptions}
                     aria-label={text.bar.moreOptions}
                     data-web-shell-pr-suggestion-more=""
@@ -885,6 +1077,7 @@ export function PrSuggestionBar({
                   {splitFixActions.map((action) => (
                     <DropdownMenuItem
                       key={action.kind}
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={action.kind}
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -899,6 +1092,7 @@ export function PrSuggestionBar({
                   ))}
                   {deepAction && (
                     <DropdownMenuItem
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={deepAction.kind}
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -913,6 +1107,7 @@ export function PrSuggestionBar({
                   )}
                   {isDirectBehindPrimary && primaryAction && (
                     <DropdownMenuItem
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={
                         primaryAction.kind
                       }
@@ -965,7 +1160,7 @@ export function PrSuggestionBar({
                   )}
                   {directRerunCi && (
                     <DropdownMenuItem
-                      disabled={disabled || rerunningCi}
+                      disabled={primaryDisabled || rerunningCi}
                       data-web-shell-pr-suggestion-menu-rerun-ci=""
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -985,7 +1180,7 @@ export function PrSuggestionBar({
                   )}
                   {canEditPrimaryPrompt && primaryAction && (
                     <DropdownMenuItem
-                      disabled={disabled}
+                      disabled={actionControlsDisabled || resolvingPrimary}
                       data-web-shell-pr-suggestion-edit=""
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -998,7 +1193,10 @@ export function PrSuggestionBar({
                           action: primaryAction,
                           text:
                             primaryAction.templateText ??
-                            prActionTemplateStarter(text, primaryAction.kind),
+                            prActionTemplateStarter(
+                              promptText ?? text,
+                              primaryAction.kind,
+                            ),
                         });
                       }}
                     >
@@ -1068,6 +1266,9 @@ export function PrSuggestionBar({
               title={primaryTitle}
               aria-label={primaryAriaLabel}
               data-web-shell-pr-suggestion-action={effectivePrimaryAction.kind}
+              data-web-shell-pr-suggestion-resolving={
+                resolvingConflict ? '' : undefined
+              }
               data-direct-action={
                 isDirectBehindPrimary ? 'update-branch' : undefined
               }
@@ -1235,6 +1436,7 @@ export function PrSuggestionBar({
         value={activeEdit?.text ?? ''}
         disabled={disabled}
         saving={savingTemplate}
+        filling={fillPending}
         canSaveTemplate={Boolean(
           onSaveTemplate && activeEdit?.action.templateKey,
         )}

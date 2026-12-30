@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonChannelStartupRequest,
   DaemonChannelUpsertRequest,
@@ -56,21 +56,33 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
+  const [errorWorkspaces] = useState(() => new WeakMap<Error, string>());
+  const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
-    const data = workspaceClient
-      ? await Promise.all([
-          workspaceClient.workspaceChannelTypes(),
-          workspaceClient.workspaceChannels(),
-        ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
-      : await actions.loadChannels();
-    return {
-      ...data,
-      workspaceCwd,
-    };
-  }, [actions, workspaceClient, workspaceCwd]);
+    const seq = ++loadSeqRef.current;
+    try {
+      const data = workspaceClient
+        ? await Promise.all([
+            workspaceClient.workspaceChannelTypes(),
+            workspaceClient.workspaceChannels(),
+          ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
+        : await actions.loadChannels();
+      return {
+        ...data,
+        workspaceCwd,
+      };
+    } catch (error) {
+      const normalized =
+        error instanceof Error ? error : new Error(String(error));
+      if (seq === loadSeqRef.current) {
+        errorWorkspaces.set(normalized, workspaceCwd);
+      }
+      throw normalized;
+    }
+  }, [actions, errorWorkspaces, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -211,7 +223,10 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       ? { catalog: current.catalog, snapshot: current.snapshot }
       : undefined,
     loading: resource.loading,
-    error: resource.error,
+    error:
+      resource.error && errorWorkspaces.get(resource.error) === workspaceCwd
+        ? resource.error
+        : undefined,
     reload,
     catalog: current?.catalog ?? [],
     snapshot: current?.snapshot,

@@ -350,12 +350,12 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   sectionRoundPolicy: '轮次默认策略与自动预压缩（autofixPr）',
   centralDriverLabel: '启用中央自动调度（centralDriver）',
   centralDriverDescription:
-    '由 Daemon 中央调度器统一派发 PR 监听事件并受全局并发闸门控制。',
+    '由 Daemon 中央调度器统一派发 PR 监视事件并受全局并发闸门控制。',
   maxConcurrentRoundsLabel: '最大并发修复轮次',
   maxConcurrentRoundsDescription:
     '跨工作区同时进行的 PR 自动修复轮次上限（1–16）。',
   onMergedLabel: 'PR 合入后动作',
-  onMergedDescription: '检测到监听的 PR 已合入后执行的自动收尾动作。',
+  onMergedDescription: '检测到监视中的 PR 已合入后执行的自动收尾动作。',
   onMergedNotifyOnly: '仅通知（notify_only）',
   onMergedSafeCloseout: '安全收尾：归档会话并清理 worktree（safe_closeout）',
   deleteMergedBranchLabel: '安全收尾时删除已合入本地分支',
@@ -416,11 +416,11 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
     '2. 对当前 PR 做多轮无方向自审和对抗审计，直至连续两轮无新问题；\n' +
     '3. 在本地构造真实环境（非纯 mock）验证通过后再推送。',
   charCount: (count, max) => `${count} / ${max}`,
-  auditOnStartLabel: '启动监听时主动审计（auditOnStart）',
+  auditOnStartLabel: '启动监视时主动审计（auditOnStart）',
   auditOnStartDescription:
     '即使暂无外部 CI 报错或评审评论，也在首轮主动触发一次自审。',
   maxPushesLabel: '最大自动推送次数',
-  maxPushesDescription: '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+  maxPushesDescription: '单次 /autofix-pr 监视允许的自动推送上限（1–100）。',
   autoCompressBeforeRoundLabel: '轮次边界自动预压缩',
   autoCompressBeforeRoundDescription:
     '新一轮 PR 修复派发前，若会话空闲且上下文占比达到下方阈值，自动先触发一次压缩。',
@@ -460,12 +460,12 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
   sectionRoundPolicy: '輪次預設策略與自動預壓縮（autofixPr）',
   centralDriverLabel: '啟用中央自動排程（centralDriver）',
   centralDriverDescription:
-    '由 Daemon 中央排程器統一派發 PR 監聽事件並受全域併發閘門控制。',
+    '由 Daemon 中央排程器統一派發 PR 監視事件並受全域併發閘門控制。',
   maxConcurrentRoundsLabel: '最大併發修復輪次',
   maxConcurrentRoundsDescription:
     '跨工作區同時執行的 PR 自動修復輪次上限（1–16）。',
   onMergedLabel: 'PR 合入後動作',
-  onMergedDescription: '偵測到監聽中的 PR 已合入後執行的收尾動作。',
+  onMergedDescription: '偵測到監視中的 PR 已合入後執行的收尾動作。',
   onMergedNotifyOnly: '僅通知（notify_only）',
   onMergedSafeCloseout: '安全收尾：封存會話並清理 worktree（safe_closeout）',
   deleteMergedBranchLabel: '安全收尾時刪除已合入本地分支',
@@ -518,11 +518,11 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
     '1. 處理目前 PR 的所有未解決評審評論、CI 報錯與合併衝突；\n' +
     '2. 對目前 PR 執行多輪無方向自審與對抗審計，直至連續兩輪無新問題；\n' +
     '3. 在本地建構真實環境（非純 mock）驗證通過後再推送。',
-  auditOnStartLabel: '啟動監聽時主動審計（auditOnStart）',
+  auditOnStartLabel: '啟動監視時主動審計（auditOnStart）',
   auditOnStartDescription:
     '即使暫無外部 CI 報錯或評審評論，也在首輪主動觸發一次自審。',
   maxPushesLabel: '最大自動推送次數',
-  maxPushesDescription: '單次 /autofix-pr 監聽允許的自動推送上限（1–100）。',
+  maxPushesDescription: '單次 /autofix-pr 監視允許的自動推送上限（1–100）。',
   autoCompressBeforeRoundLabel: '輪次邊界自動預壓縮',
   autoCompressBeforeRoundDescription:
     '新一輪 PR 修復派發前，若會話閒置且上下文占比達到下方門檻，自動先觸發一次壓縮。',

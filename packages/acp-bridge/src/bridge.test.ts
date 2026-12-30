@@ -65,9 +65,15 @@ import {
   BridgeChannelClosedError,
   BridgeTimeoutError,
   SessionRestoreTimeoutError,
+  createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import type {
+  MemoryImportPlanParams,
+  MemoryImportPlanResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -1025,6 +1031,7 @@ describe('createAcpSessionBridge', () => {
         'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         'qwen.videoArtifacts': true,
+        'qwen.recoveredShellReportsAck': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 
@@ -3075,9 +3082,8 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3089,20 +3095,26 @@ describe('createAcpSessionBridge', () => {
   });
 
   it('starts a workspace-owned channel for import consolidation without a chat session', async () => {
-    const proposal = {
-      decision: 'skip',
-      reason: 'No durable knowledge.',
-      documents: [],
+    const id = 'a'.repeat(64);
+    const proposal: MemoryImportPlanResult = {
+      items: [
+        {
+          id,
+          decision: 'skip',
+          reason: 'No durable knowledge.',
+          documents: [],
+        },
+      ],
     };
-    const input = {
+    const input: MemoryImportPlanParams = {
       scope: 'project',
-      source: 'Synthetic historical context',
+      sources: [{ id, content: 'Synthetic historical context' }],
       existing: [],
     };
     const handle = makeChannel({
       extMethodImpl: async (method) =>
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan
-          ? proposal
+          ? { ...proposal }
           : {},
     });
     const channelFactory = vi.fn().mockResolvedValue(handle.channel);
@@ -3272,9 +3284,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3284,9 +3295,8 @@ describe('createAcpSessionBridge', () => {
     expect(handle.killed).toBe(true);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3330,9 +3340,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3342,9 +3351,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.preheat({ keepAliveMs: 600_000 });
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3546,14 +3554,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'disable', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3633,14 +3640,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'authenticate', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3702,7 +3708,7 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
@@ -3710,9 +3716,8 @@ describe('createAcpSessionBridge', () => {
     );
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3776,7 +3781,7 @@ describe('createAcpSessionBridge', () => {
     );
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     expect(handle.killed).toBe(true);
     expect(toolsRequests).toBe(2);
@@ -32338,8 +32343,18 @@ describe('createAcpSessionBridge', () => {
       await expect(
         bridge.closeSession(session.sessionId, undefined, {
           requireIdle: true,
+          requireAgentClose: true,
+          skipTitleReanchor: true,
         }),
       ).resolves.toBeUndefined();
+      expect(handle.agent.extMethodCalls.at(-1)).toMatchObject({
+        method: 'qwen/control/session/close',
+        params: {
+          requireFlush: true,
+          onlyIfUnheld: true,
+          skipTitleReanchor: true,
+        },
+      });
       expect(bridge.sessionCount).toBe(0);
       await bridge.shutdown();
     });
@@ -36937,7 +36952,7 @@ describe('preheat', () => {
     await expect(
       bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceSkills,
-        () => ({ initialized: false, skills: [] }),
+        () => createIdleWorkspaceSkillsStatus(WS_A),
       ),
     ).resolves.toMatchObject({ initialized: true, runtimeEpoch: 1 });
 
@@ -37177,7 +37192,7 @@ describe('preheat', () => {
       await bridge.preheat({ keepAliveMs: 600_000 });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
       await vi.advanceTimersByTimeAsync(0);
@@ -37257,7 +37272,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       await vi.advanceTimersByTimeAsync(50);
 
@@ -37300,7 +37315,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
 

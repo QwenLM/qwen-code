@@ -28,7 +28,7 @@ import {
   MD_LINK_PATTERN,
   MD_LINK_CAPTURE,
 } from '../utils/osc8.js';
-import { unescapeMarkdownDollars } from '../utils/inline-math.js';
+import { unescapeMarkdownLinkLabel } from '../utils/inline-math.js';
 
 export {
   osc8Open,
@@ -71,9 +71,8 @@ export function renderMarkdownLink(
   url: string,
   canHyperlink: boolean,
 ): Osc8LinkRender {
-  // Ink unescapes backslash-dollars in BOTH branches before use (the
-  // math-enabled markdown pipeline emits '\$' labels routinely).
-  const renderedLabel = unescapeMarkdownDollars(label);
+  // Ink unescapes CommonMark punctuation escapes in link labels in both branches.
+  const renderedLabel = unescapeMarkdownLinkLabel(label);
   const wrap = shouldWrapMarkdownLink(url, canHyperlink);
   if (!wrap) {
     return {

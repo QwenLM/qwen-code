@@ -46,6 +46,10 @@ import {
   type FetchGitHubPullRequestsResult,
   type GitHubPullRequestListState,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchGitHubPullRequestDiscussionSummary,
+  type FetchGitHubPullRequestDiscussionSummaryResult,
+} from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
@@ -70,6 +74,8 @@ import {
 import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const DEFAULT_DISCUSSION_CACHE_TTL_MS = 30_000;
+const MAX_DISCUSSION_CACHE_ENTRIES = 100;
 const DEFAULT_STALE_TTL_MS = 300_000;
 const DEFAULT_FILES_CACHE_TTL_MS = 30_000;
 const MAX_PR_LIST_CACHE_ENTRIES = 64;
@@ -559,6 +565,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
     /** Fresh TTL for the cached PR list. Defaults to 60s. */
     cacheTtlMs?: number;
+    /** Coalescing/refresh window for the cached PR discussion. Defaults to 30s. */
+    discussionCacheTtlMs?: number;
     /** Stale-while-revalidate window after fresh TTL expiry. Defaults to 5min (0 when cacheTtlMs is 0). */
     staleTtlMs?: number;
     /** Fresh TTL for the cached PR files route. Defaults to 30s. */
@@ -619,6 +627,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     0,
     deps.filesStaleTtlMs ?? (filesTtlMs === 0 ? 0 : DEFAULT_STALE_TTL_MS),
   );
+  const discussionTtlMs =
+    deps.discussionCacheTtlMs ?? DEFAULT_DISCUSSION_CACHE_TTL_MS;
   const maxCacheEntries = Math.max(
     1,
     deps.maxCacheEntries ?? MAX_PR_LIST_CACHE_ENTRIES,
@@ -1844,6 +1854,306 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       } catch (err) {
         if (sendGenerationClosedError(res, err)) return;
         if (res.writableEnded || res.destroyed) return;
+        deps.sendBridgeError(res, err, { route });
+      }
+    },
+  );
+
+  interface DiscussionCacheEntry {
+    expiresAt: number;
+    result: Extract<
+      FetchGitHubPullRequestDiscussionSummaryResult,
+      { kind: 'ok' }
+    >;
+    seq: number;
+  }
+  const discussionCache = new Map<string, DiscussionCacheEntry>();
+  const latestDiscussionKeySeq = new Map<string, number>();
+  const inFlightDiscussion = new Map<
+    string,
+    {
+      seq: number;
+      promise: Promise<FetchGitHubPullRequestDiscussionSummaryResult>;
+    }
+  >();
+  let discussionSeq = 0;
+
+  const getPrDiscussion = (
+    workspaceId: string,
+    cwd: string,
+    number: number,
+    env: Readonly<Record<string, string | undefined>> | undefined,
+    repo: string | undefined,
+    forceRefresh: boolean,
+  ): Promise<FetchGitHubPullRequestDiscussionSummaryResult> => {
+    const key = `${workspaceId}\0${cwd}\0${number}\0${repo ?? ''}`;
+    const now = Date.now();
+    if (!forceRefresh) {
+      const cached = discussionCache.get(key);
+      if (cached) {
+        if (now < cached.expiresAt) {
+          return Promise.resolve(cached.result);
+        }
+        discussionCache.delete(key);
+      }
+      const existing = inFlightDiscussion.get(key);
+      if (existing) {
+        return existing.promise;
+      }
+    }
+
+    const seq = ++discussionSeq;
+    latestDiscussionKeySeq.delete(key);
+    latestDiscussionKeySeq.set(key, seq);
+    while (latestDiscussionKeySeq.size > MAX_DISCUSSION_CACHE_ENTRIES * 2) {
+      const oldestSeqKey = latestDiscussionKeySeq.keys().next().value;
+      if (oldestSeqKey === undefined) break;
+      latestDiscussionKeySeq.delete(oldestSeqKey);
+    }
+    const promise = fetchGitHubPullRequestDiscussionSummary(
+      cwd,
+      number,
+      env,
+      repo,
+    );
+    const entry = { seq, promise };
+    inFlightDiscussion.set(key, entry);
+    promise.then(
+      (result) => {
+        if (inFlightDiscussion.get(key) === entry) {
+          inFlightDiscussion.delete(key);
+        }
+        const newestSeq = latestDiscussionKeySeq.get(key) ?? 0;
+        if (seq < newestSeq) {
+          return;
+        }
+        if (result.kind === 'ok') {
+          const prev = discussionCache.get(key);
+          if (!prev || prev.seq < seq) {
+            discussionCache.delete(key);
+            discussionCache.set(key, {
+              expiresAt: Date.now() + discussionTtlMs,
+              result,
+              seq,
+            });
+            while (discussionCache.size > MAX_DISCUSSION_CACHE_ENTRIES) {
+              const oldestKey = discussionCache.keys().next().value;
+              if (oldestKey === undefined) break;
+              discussionCache.delete(oldestKey);
+            }
+          }
+        } else {
+          const prev = discussionCache.get(key);
+          if (prev && prev.seq < seq) {
+            discussionCache.delete(key);
+          }
+        }
+      },
+      () => {
+        if (inFlightDiscussion.get(key) === entry) {
+          inFlightDiscussion.delete(key);
+        }
+        const newestSeq = latestDiscussionKeySeq.get(key) ?? 0;
+        if (seq < newestSeq) {
+          return;
+        }
+        const prev = discussionCache.get(key);
+        if (prev && prev.seq < seq) {
+          discussionCache.delete(key);
+        }
+      },
+    );
+    return promise;
+  };
+
+  app.get(
+    '/workspaces/:workspace/github/prs/:number/discussion-summary',
+    async (req, res) => {
+      applyReadHeaders(res);
+      const route =
+        'GET /workspaces/:workspace/github/prs/:number/discussion-summary';
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry,
+        req,
+        res,
+      );
+      if (!runtime) return;
+      if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
+
+      const rawNumber = req.params['number'];
+      if (
+        typeof rawNumber !== 'string' ||
+        !BARE_PR_NUMBER_PATTERN.test(rawNumber)
+      ) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: 'PR number must be a positive integer',
+          status: 400,
+        });
+        return;
+      }
+      const number = Number(rawNumber);
+
+      const rawRefresh = req.query['refresh'];
+      let forceRefresh = false;
+      if (rawRefresh !== undefined) {
+        if (typeof rawRefresh !== 'string') {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'refresh must be "1", "true", "0", or "false"',
+            status: 400,
+          });
+          return;
+        }
+        if (rawRefresh === '1' || rawRefresh === 'true') {
+          forceRefresh = true;
+        } else if (
+          rawRefresh !== '' &&
+          rawRefresh !== '0' &&
+          rawRefresh !== 'false'
+        ) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'refresh must be "1", "true", "0", or "false"',
+            status: 400,
+          });
+          return;
+        }
+      }
+
+      const cwd = await resolveSessionManagedGitCwdForRoute(
+        req,
+        res,
+        runtime,
+        route,
+        deps.sendBridgeError,
+      );
+      if (cwd === undefined) return;
+
+      const rawRepo = req.query['repo'];
+      let repo: string | undefined;
+      if (rawRepo !== undefined) {
+        if (typeof rawRepo !== 'string' || rawRepo === '') {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'repo must be a non-empty [host/]owner/repo slug',
+            status: 400,
+          });
+          return;
+        }
+        repo = rawRepo;
+      }
+
+      const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
+      if (repoHost !== undefined) {
+        const hostAllowed = await isAllowedPrSelectorHost(
+          repoHost,
+          cwd,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        if (!hostAllowed) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
+      }
+
+      try {
+        const result = await getPrDiscussion(
+          runtime.workspaceId,
+          cwd,
+          number,
+          runtime.env.effectiveEnv,
+          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
+          forceRefresh,
+        );
+        runtime.generationGuard?.assertOpen();
+        switch (result.kind) {
+          case 'ok':
+            sendJsonWithWeakEtag(req, res, {
+              v: 1,
+              workspaceCwd: runtime.workspaceCwd,
+              available: true,
+              discussion: result.discussion,
+            });
+            return;
+          case 'not_a_repo':
+            sendJsonWithWeakEtag(req, res, {
+              v: 1,
+              workspaceCwd: runtime.workspaceCwd,
+              available: false,
+            });
+            return;
+          case 'not_found':
+            res.status(404).json({
+              error: 'Pull request not found',
+              code: 'github_pr_not_found',
+              status: 404,
+            });
+            return;
+          case 'cli_unavailable':
+            res.status(502).json({
+              error:
+                'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.',
+              code: 'github_cli_unavailable',
+              status: 502,
+            });
+            return;
+          case 'failed': {
+            if (result.reason === 'invalid_repo') {
+              res.status(400).json({
+                errorKind: 'parse_error',
+                error: 'repo must be a valid [host/]owner/repo slug',
+                status: 400,
+              });
+              return;
+            }
+            debugLogger.debug('GitHub PR discussion failed', {
+              workspaceCwd: runtime.workspaceCwd,
+              gitRoot: result.gitRoot,
+              message: result.message,
+            });
+            const error = sweepAbsolutePaths(
+              sanitizeMessage(
+                sanitizeMessage(
+                  redactKnownValue(result.message, result.binary),
+                  runtime.workspaceCwd,
+                ),
+                result.gitRoot,
+              ),
+            ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
+            res.status(502).json({
+              error,
+              code: 'github_pr_discussion_failed',
+              status: 502,
+            });
+            return;
+          }
+          default:
+            throw new Error(
+              `unexpected fetchGitHubPullRequestDiscussionSummary result: ${JSON.stringify(result)}`,
+            );
+        }
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
         deps.sendBridgeError(res, err, { route });
       }
     },

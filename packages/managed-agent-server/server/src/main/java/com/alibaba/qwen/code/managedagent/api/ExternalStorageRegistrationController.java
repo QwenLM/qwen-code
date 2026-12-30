@@ -72,6 +72,39 @@ public final class ExternalStorageRegistrationController {
                 .body(store.registerExternalStorage(tenant, input.idempotencyKey(), registration));
     }
 
+    public record UpdateCapabilitiesRequest(String providerId, String tenantWorkspaceId,
+            Boolean foregroundShellSupported, String requestId) {
+    }
+
+    @PostMapping(value = "/internal/managed-workspaces/v1/storage:update-capabilities", consumes = "application/json")
+    public ResponseEntity<ExternalStorageRegistrationStore.CapabilityUpdateReceipt> updateCapabilities(
+            HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.setHeader("Cache-Control", "no-store");
+        requireOperator(request);
+        String tenant = request.getHeader(TenantContextFilter.HEADER);
+        byte[] bytes = request.getInputStream().readNBytes(16385);
+        if (bytes.length > 16384) {
+            throw new RuntimeBrokerException(413, "payload_too_large",
+                    "Capability update payload exceeds the limit.", false);
+        }
+        UpdateCapabilitiesRequest input;
+        try {
+            input = json.readValue(bytes, UpdateCapabilitiesRequest.class);
+            if (input == null
+                    || input.foregroundShellSupported() == null
+                    || input.requestId() != null && !input.requestId().matches("[\\x21-\\x7e]{1,128}")) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IOException | IllegalArgumentException error) {
+            throw new RuntimeBrokerException(400, "invalid_external_storage_capability_update",
+                    "Invalid external storage capability update.", false);
+        }
+        RequestIdFilter.useClientId(request, response, input.requestId());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                store.updateExternalStorageCapabilities(
+                        tenant, input.providerId(), input.tenantWorkspaceId(), input.foregroundShellSupported()));
+    }
+
     public record MaterializeRequest(String registeredAliasId, String displayName, String ownerActorId,
             String idempotencyKey, String requestId, List<InstructionTexts.InstructionFile> instructionFiles) {
     }

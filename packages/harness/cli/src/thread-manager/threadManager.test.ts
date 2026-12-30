@@ -1106,6 +1106,21 @@ describe('能力路由', () => {
     expect(h.sessions[0]!.setGoal).toHaveBeenCalledWith(ctx, goal);
   });
 
+  it('routes retry skips only to the requested live session', async () => {
+    const h = makeHarness();
+    await open(h);
+    await open(h, 'sess-2');
+    const skipRetryDelay = vi.fn(() => ({ skipped: true }));
+    Object.assign(h.sessions[1]!, { skipRetryDelay });
+    await expect(h.manager.skipRetryDelay('sess-2')).resolves.toEqual({
+      skipped: true,
+    });
+    await expect(h.manager.skipRetryDelay('unknown')).rejects.toThrow(
+      'Unknown session: unknown',
+    );
+    expect(skipRetryDelay).toHaveBeenCalledOnce();
+  });
+
   it('带可选参数的能力也原样透传', async () => {
     const h = makeHarness();
     await open(h);

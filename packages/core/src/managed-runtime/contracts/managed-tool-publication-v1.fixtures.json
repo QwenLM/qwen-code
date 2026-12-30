@@ -255,6 +255,34 @@
       "payloadJson": "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\",\"is_monitor\":true,\"max_events\":1.5}}",
       "requestDigest": "sha256:ffdb53168a65e0e0d5835317178e5804f11cb4bb218767743fe8d18a23247de2",
       "argsDigest": "sha256:86af41b3a6163755b9c0ddf30077ec33fd82a2375eacd87b909dcddd3c9d7a88"
+    },
+    {
+      "id": "shell-managed-environment",
+      "valid": true,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printenv\",\"managedEnvironment\":{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}}}",
+      "requestDigest": "sha256:80d46299b5d073958cfeb85c29d3324537e130af3749be0d7e4652b791f54dae",
+      "argsDigest": "sha256:e6262061f80d34ed6f55e31191c5a304f9020e9437866d620d8a0d31a97ffdc7"
+    },
+    {
+      "id": "monitor-managed-environment",
+      "valid": true,
+      "payloadJson": "{\"toolName\":\"monitor\",\"input\":{\"command\":\"printenv\",\"managedEnvironment\":{\"PROJECT_ID\":\"alpha\"}}}",
+      "requestDigest": "sha256:50d7bf11122318b54944fdc167d52b652707b79a48a16f5cfbd4e9ff1b46f631",
+      "argsDigest": "sha256:056f43845206e48c6cab07403cd8bc96f6541c785d3595b08db70e5ecd3b8592"
+    },
+    {
+      "id": "shell-managed-environment-refused-name",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printenv\",\"managedEnvironment\":{\"PATH\":\"/tmp\"}}}",
+      "requestDigest": "sha256:5d28da776f4f2f8c2ace80a179c716278797f895c1addfacfbf14f6b0da110ac",
+      "argsDigest": "sha256:ef3fde1d8251082343b1641d587c82b2e28bdd4187aafae56909712643230709"
+    },
+    {
+      "id": "monitor-managed-environment-wrong-type",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"monitor\",\"input\":{\"command\":\"printenv\",\"managedEnvironment\":{\"PROJECT_ID\":7}}}",
+      "requestDigest": "sha256:ee0b1787dbe0fabfb09a60f48c927e5eb3a70a9ad0484a1f6159c18b162df6bb",
+      "argsDigest": "sha256:37556144b239a214af3542e0ab851daf88e47771af0ba7a2f03a8ad05efcc4bf"
     }
   ],
   "bindingDigest": "0e9e44f23047cf18a9347b86e3fcd05e2d58748530cac6b044fc390341f78fe8",

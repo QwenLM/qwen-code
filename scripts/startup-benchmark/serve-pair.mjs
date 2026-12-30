@@ -66,7 +66,94 @@ async function healthy({ url, token }) {
   return response.status === 200 && body.status === 'ok';
 }
 
-export async function measure(mode) {
+function archiveRss(pid, archive) {
+  try {
+    const smaps = fs.readFileSync(`/proc/${pid}/smaps`, 'utf8');
+    let total = 0;
+    const mappings = smaps.split(/(?=^[\da-f]+-[\da-f]+ )/m);
+    for (const mapping of mappings) {
+      const header = mapping.split('\n', 1)[0];
+      const rss = /^Rss:\s+(\d+) kB$/m.exec(mapping);
+      if (!/^[\da-f]+-[\da-f]+ /.test(header) || !rss) return null;
+      if (header.endsWith(` ${archive}`)) total += Number(rss[1]);
+    }
+    return total;
+  } catch {
+    return null;
+  }
+}
+
+async function observeCds(rootPid, cache, readyAt) {
+  const deadline = performance.now() + 60000;
+  const unknown =
+    cache === 'cold'
+      ? { training: 'unknown', archivePresent: null }
+      : { archivePresent: null, hit: null, archiveRssKiB: null };
+  let archivePresent = null;
+  while (performance.now() < deadline) {
+    const pids = processTree(rootPid).map((p) => p.pid);
+    if (!pids.includes(rootPid)) return unknown;
+    let trainer = false;
+    const services = [];
+    try {
+      for (const pid of pids) {
+        const args = fs
+          .readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+          .split('\0');
+        if (args.some((arg) => arg.startsWith('-XX:ArchiveClassesAtExit='))) {
+          trainer = true;
+          continue;
+        }
+        const jar = args[args.indexOf('-jar') + 1];
+        if (
+          path.basename(args[0]) === 'java' &&
+          /^\/state\/data\/runtime-cache\/[^/]+\/app\/server\.jar$/.test(jar)
+        ) {
+          services.push({
+            pid,
+            archive: path.resolve(jar, '../../application.jsa'),
+          });
+        }
+      }
+      if (services.length !== 1) return unknown;
+      const { pid, archive } = services[0];
+      const stat = fs.lstatSync(archive, { throwIfNoEntry: false });
+      archivePresent = !!stat?.isFile() && stat.size > 0;
+      if (cache === 'warm') {
+        const archiveRssKiB = archiveRss(pid, archive);
+        return {
+          archivePresent,
+          archiveRssKiB,
+          hit: archiveRssKiB === null ? null : archiveRssKiB > 0,
+        };
+      }
+    } catch (error) {
+      if (cache === 'warm' || error.code !== 'ENOENT') return unknown;
+      await delay(250);
+      continue;
+    }
+    // Only the fresh cold state makes publication evidence of this run's training.
+    if (performance.now() >= deadline) break;
+    if (archivePresent && !trainer) {
+      const rssMiB = rssMb(pids);
+      const sampledAt = performance.now();
+      if (sampledAt >= deadline) break;
+      if (!rssMiB) throw new Error('Missing post-CDS RSS');
+      return {
+        training: 'completed',
+        archivePresent,
+        afterReadyMs: Math.round(sampledAt - readyAt),
+        rssMiB,
+        processes: pids.length,
+      };
+    }
+    await delay(250);
+  }
+  if (cache !== 'cold' || archivePresent === null) return unknown;
+  return { training: 'timeout', archivePresent };
+}
+
+export async function measure(mode, cdsCache) {
   const args = [
     '/app/dist/cli.js',
     'serve',
@@ -105,6 +192,11 @@ export async function measure(mode) {
       if (!pids.includes(child.pid) || !idleRssMiB || !(await healthy(url)))
         throw new Error('Not healthy at idle');
       sample = { readyMs, idleRssMiB, processes: pids.length };
+      if (mode === 'managed-only' && cdsCache) {
+        sample.cds = await observeCds(child.pid, cdsCache, start + readyMs);
+        if (!(await healthy(url)))
+          throw new Error('Not healthy after CDS observation');
+      }
       break;
     }
     if (!sample) throw new Error('No ready line');
@@ -120,7 +212,7 @@ export async function measure(mode) {
   return sample;
 }
 
-export function sandboxArgs(state, runtime, java, mode) {
+export function sandboxArgs(state, runtime, java, mode, cdsCache) {
   const mounts = [
     ['/usr', '/usr'],
     ['/lib', '/lib'],
@@ -160,8 +252,9 @@ export function sandboxArgs(state, runtime, java, mode) {
     '/node/bin/node',
     '--input-type=module',
     '-e',
-    "import {measure} from '/app/scripts/startup-benchmark/serve-pair.mjs'; console.log(JSON.stringify(await measure(process.argv[1])))",
+    "import {measure} from '/app/scripts/startup-benchmark/serve-pair.mjs'; console.log(JSON.stringify(await measure(process.argv[1], process.argv[2])))",
     mode,
+    ...(cdsCache ? [cdsCache] : []),
   ];
 }
 
@@ -225,7 +318,13 @@ async function run() {
       controller.signal.throwIfAborted();
       const sandbox = spawn(
         '/usr/bin/bwrap',
-        sandboxArgs(state, runtime, java, mode),
+        sandboxArgs(
+          state,
+          runtime,
+          java,
+          mode,
+          process.argv.includes('--post-cds') ? cache : undefined,
+        ),
         {
           timeout: 210000,
           killSignal: 'SIGKILL',

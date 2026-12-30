@@ -42,7 +42,11 @@ import {
 } from './hosted-harness-contract.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+  type HostedWorkspaceBrokerOptions,
+} from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
   HostedToolRecoveryRequiredError,
@@ -179,6 +183,7 @@ const state = vi.hoisted(() => ({
   ownershipReleases: [] as Array<Record<string, unknown>>,
   ownershipTransitions: [] as string[],
   ingestRequests: [] as Array<Record<string, unknown>>,
+  ingestFault: undefined as (() => Error | undefined) | undefined,
   ownershipReleaseFault: undefined as
     | ((
         request: Record<string, unknown>,
@@ -214,6 +219,8 @@ const state = vi.hoisted(() => ({
   memory: vi.fn(),
   authorizeLifecycle: vi.fn(async () => undefined),
   authorizeOrdinary: vi.fn(async (_kind?: 'legacy-close') => undefined),
+  /** What the Store answers for a Turn the Harness started, by input. */
+  shellEnvironments: new Map<string, Record<string, string | null>>(),
   approvalSelections: new Map<
     string,
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
@@ -454,6 +461,8 @@ vi.mock(
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
         },
+        shellEnvironment: async (inputId: string) =>
+          state.shellEnvironments.get(inputId),
         skillGrants: async () => {
           state.skillGrantQueries.push(options.sessionKey.sessionId);
           return state.skillGrantAuthorizations.get(
@@ -500,6 +509,8 @@ vi.mock(
           request: Record<string, unknown> & { throughSequence: number },
         ) => {
           state.ingestRequests.push(request);
+          const fault = state.ingestFault?.();
+          if (fault) throw fault;
           if (request['end'] !== undefined)
             state.ownershipTransitions.push(`ingest:${String(request['end'])}`);
           return {
@@ -675,6 +686,7 @@ beforeEach(({ task }) => {
     HostedWorkspaceBroker.prototype,
     'resolveCapabilities',
   ).mockResolvedValue();
+  state.shellEnvironments.clear();
   state.approvalSelections.clear();
   state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
@@ -1201,6 +1213,7 @@ async function setupHostedTextSession() {
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
   state.ingestRequests.length = 0;
+  state.ingestFault = undefined;
   state.ownershipReleaseFault = undefined;
   state.wakeStamps.length = 0;
   state.assertWritable.mockReset();
@@ -1279,3 +1292,14 @@ export {
   setupHostedTextSession,
   useHostedTextSession,
 };
+
+/** The Broker refuses to release a Runtime of a closing v2 Session unless the
+ * request carries the Session's lifecycle claim. */
+export function requireLifecycleClaim(broker: HostedWorkspaceBroker): void {
+  const options = Reflect.get(
+    broker,
+    'options',
+  ) as HostedWorkspaceBrokerOptions;
+  if (!options.lifecycleAuthority?.())
+    throw new HostedWorkspaceBrokerRejection(409, 'runtime_admission_closed');
+}

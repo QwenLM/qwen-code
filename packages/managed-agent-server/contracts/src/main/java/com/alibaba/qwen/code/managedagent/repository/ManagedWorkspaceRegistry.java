@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
@@ -90,7 +91,17 @@ public interface ManagedWorkspaceRegistry {
     }
 
     public record WorkspaceSummary(String workspaceId, String displayName,
-            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory) {
+            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public WorkspaceSummary {
+            gitOperations = gitOperations == null ? List.of() : List.copyOf(gitOperations);
+        }
+
+        public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession,
+                String defaultCwdRelative, boolean canSelectDirectory) {
+            this(workspaceId, displayName, state, canCreateSession, defaultCwdRelative, canSelectDirectory, List.of());
+        }
+
         public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession) {
             this(workspaceId, displayName, state, canCreateSession, ".", false);
         }

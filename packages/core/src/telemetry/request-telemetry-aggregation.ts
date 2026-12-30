@@ -107,7 +107,6 @@ export interface AggregatePerRequestTelemetryOptions {
   readonly maxTimingSamples?: number;
   readonly maxFailureSamples?: number;
   readonly maxAttempts?: number;
-  readonly turnIdByPromptId?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -181,17 +180,9 @@ function isNonNegativeSafeInt(value: unknown): value is number {
 function normalizeRecordUsage(
   record: OtelLlmRequestRecord,
 ): GenerateContentResponseUsageMetadata | undefined {
-  const hasOutputTokens = isNonNegativeSafeInt(record.outputTokens);
-  const candidatesTokens = isNonNegativeSafeInt(record.candidatesTokens)
-    ? record.candidatesTokens
-    : hasOutputTokens
-      ? record.outputTokens
-      : undefined;
   if (
     !isNonNegativeSafeInt(record.inputTokens) &&
-    candidatesTokens === undefined &&
-    !isNonNegativeSafeInt(record.cachedTokens) &&
-    !isNonNegativeSafeInt(record.thoughtsTokens)
+    !isNonNegativeSafeInt(record.cachedTokens)
   ) {
     return undefined;
   }
@@ -199,14 +190,8 @@ function normalizeRecordUsage(
     ...(isNonNegativeSafeInt(record.inputTokens)
       ? { promptTokenCount: record.inputTokens }
       : {}),
-    ...(candidatesTokens !== undefined
-      ? { candidatesTokenCount: candidatesTokens }
-      : {}),
     ...(isNonNegativeSafeInt(record.cachedTokens)
       ? { cachedContentTokenCount: record.cachedTokens }
-      : {}),
-    ...(isNonNegativeSafeInt(record.thoughtsTokens)
-      ? { thoughtsTokenCount: record.thoughtsTokens }
       : {}),
   };
 }
@@ -261,8 +246,6 @@ export function aggregatePerRequestTelemetry(
 
   let timingSamplesTruncated = Boolean(options.truncated);
   let lastMainModel: string | undefined;
-  const resolvePublicTurnId = (promptId: string): string =>
-    options.turnIdByPromptId?.get(promptId) ?? promptId;
   const mainTurnIds = new Set<string>();
   for (const record of completed) {
     if (
@@ -270,7 +253,7 @@ export function aggregatePerRequestTelemetry(
       record.promptId &&
       !isInternalPromptId(record.promptId)
     ) {
-      mainTurnIds.add(resolvePublicTurnId(record.promptId));
+      mainTurnIds.add(record.promptId);
     }
   }
   const seenTurns = new Set<string>();
@@ -283,12 +266,9 @@ export function aggregatePerRequestTelemetry(
     const isAuxiliaryTimingPrompt = isAuxiliaryTimingPromptId(record.promptId);
 
     if (!isInternalPrompt) {
-      const candidateTurnId = record.promptId
-        ? resolvePublicTurnId(record.promptId)
-        : undefined;
       const publicTurnId =
-        candidateTurnId && mainTurnIds.has(candidateTurnId)
-          ? candidateTurnId
+        record.promptId && mainTurnIds.has(record.promptId)
+          ? record.promptId
           : undefined;
       if (publicTurnId && !seenTurns.has(publicTurnId)) {
         seenTurns.add(publicTurnId);

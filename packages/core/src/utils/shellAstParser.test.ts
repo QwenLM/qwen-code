@@ -76,6 +76,43 @@ describe('isShellCommandReadOnlyAST', () => {
     }
   });
 
+  it.each([
+    'ls\n\\rm -rf src',
+    'ls -la | cat\n\\rm -rf src\nls',
+    'ls # note\n\\rm -rf src',
+    'echo a \\\r\nrm -rf src',
+    'ls <<\\\r\n\r\nrm -rf src\n',
+    'echo "$ $(rm -rf src)"',
+    'echo "costs $\n$(rm -rf src)"',
+    "cat <<'E'# $(rm -rf src)\nE",
+    "cat <<'E' \\ # $(rm -rf src)\nE",
+    'find . `` -delete',
+    'find . ` `-delete',
+    'sort a `` -o b',
+    'find . -delete<<E\nE',
+    'ls;find . -delete<<-E\nE\n',
+    "ls &&\n  sort a -ob<<'E'\nE",
+  ])('does not trust a tree that hides a command: %j', async (command) => {
+    expect(await classifyShellCommandSafety(command)).toBe('unknown');
+  });
+
+  it('keeps ordinary multi-line reads read-only', async () => {
+    await expectReadOnly(
+      true,
+      'ls\ncat a\n\ngit status',
+      'grep -n \\\n  foo \\\n  a.txt\nls',
+      'echo "one\n\\two\n$HOME"\nls',
+      "grep -e 'a\n\\b' a.txt",
+      "cat <<'E'\nuse \\rm # x\nE\nls",
+      'cat<<E\na\nE',
+      'cat a<<-E\na\nE\nls',
+      "grep -n '```' a.md",
+      'ls |\n  sort',
+      'ls &&\n  cat a',
+      'echo "$HOME costs 5 $"',
+    );
+  });
+
   it('keeps literal twins of issue #8582 read-only', async () => {
     await expectReadOnly(
       true,

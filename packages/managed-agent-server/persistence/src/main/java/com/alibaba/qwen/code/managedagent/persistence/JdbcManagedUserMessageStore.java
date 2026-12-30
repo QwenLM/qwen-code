@@ -151,9 +151,15 @@ public class JdbcManagedUserMessageStore
             }
         }
         Long revision = verifiedRevision;
-        return lockedQuery.execute(status -> commandLocked(tenant, actor, session, key, command,
+        CommandOutcome outcome = lockedQuery.execute(status -> commandLocked(tenant, actor, session, key, command,
                 gated ? revision : null));
+        if (outcome.notifySendNow()) {
+            agents.requestUserMessageSendNow(tenant, session);
+        }
+        return outcome.snapshot();
     }
+
+    private record CommandOutcome(Snapshot snapshot, boolean notifySendNow) { }
 
     private boolean newCommand(String tenant, String actor, String session, String key) {
         return jdbc.queryForList("SELECT request_digest FROM ma_user_message_command"
@@ -175,7 +181,7 @@ public class JdbcManagedUserMessageStore
         }
     }
 
-    private Snapshot commandLocked(String tenant, String actor, String session, String key, Command command,
+    private CommandOutcome commandLocked(String tenant, String actor, String session, String key, Command command,
             Long verifiedRevision) {
         LockedSession locked = lockSessionRow(tenant, session);
         String status = locked.status();
@@ -192,7 +198,7 @@ public class JdbcManagedUserMessageStore
             if (!digest.equals(replay.getFirst().getKey())) {
                 throw conflict("idempotency_conflict");
             }
-            return decode(replay.getFirst().getValue(), Snapshot.class);
+            return new CommandOutcome(decode(replay.getFirst().getValue(), Snapshot.class), false);
         }
         agents.authorizeUserMessages(tenant, actor, session);
         requireActiveAndEnsureQueue(tenant, session, status);
@@ -200,6 +206,7 @@ public class JdbcManagedUserMessageStore
             throw conflict("unsupported_feature");
         }
         reconcile(tenant, session);
+        boolean notifySendNow = false;
         switch (command.action()) {
             case "submit" -> {
                 requireWorktreeReady(tenant, session, verifiedRevision);
@@ -257,6 +264,22 @@ public class JdbcManagedUserMessageStore
                         turn, tenant, session);
                 bumpQueueRevision(tenant, session);
             }
+            case "send_now" -> {
+                if (!agents.supportsUserMessageSendNow()) {
+                    throw conflict("unsupported_feature");
+                }
+                if (command.messageId() != null || command.expectedRevision() != null || command.input() != null) {
+                    throw refusal("invalid_request", "send_now does not accept message mutation fields.");
+                }
+                Snapshot current = snapshot(tenant, session);
+                if (current.paused()) {
+                    throw conflict("user_message_queue_paused");
+                }
+                boolean hasQueued = current.messages().stream()
+                        .anyMatch(message -> "queued".equals(message.state()));
+                String turnStatus = latestTurn(tenant, session).getOrDefault("status", "");
+                notifySendNow = hasQueued && ("ACCEPTED".equals(turnStatus) || "RUNNING".equals(turnStatus));
+            }
             default -> throw refusal("invalid_request", "Unknown user message action.");
         }
         Snapshot result = snapshot(tenant, session);
@@ -264,7 +287,7 @@ public class JdbcManagedUserMessageStore
                 + " VALUES (?, ?, ?, ?, ?, ?)", tenant, session,
                 key,
                 actor, digest, encode(result));
-        return result;
+        return new CommandOutcome(result, notifySendNow);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

@@ -47,6 +47,7 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from '../hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -694,6 +695,7 @@ export function runSettleProjection(
         }),
       );
       session.eventIngests?.get(promptId)?.wake();
+      await planHostedChannelReply(session, promptId);
       if (brokerOptions) await retryHostedCleanup(session, brokerOptions);
     });
     liftRecoveryBlock(session);
@@ -831,6 +833,17 @@ export function registerHostedCancellationRoutes(
       }
     }
     res.sendStatus(204);
+  });
+  app.post('/session/:id/user-messages:send-now', (req, res) => {
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
+    if (!session) return error(res, 404, 'hosted_session_not_found');
+    const active = session.active;
+    const requested =
+      active !== undefined &&
+      active.nonAbortable === undefined &&
+      active.sendQueuedUserMessagesNow?.() === true;
+    res.status(200).json({ sessionId: req.params['id'], requested });
   });
   app.post('/session/:id/actions/:requestId/resolve', (req, res) => {
     const session = identity(req, sessions);

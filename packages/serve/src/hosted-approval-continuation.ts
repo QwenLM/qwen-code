@@ -35,7 +35,10 @@ import {
 
 import { isHostedMemoryTool } from './hosted-memory-session.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-broker.js';
-import { isHostedConfigScopedOwner } from './hosted-hook-session.js';
+import {
+  isHostedActivationHookOwner,
+  isHostedConfigScopedOwner,
+} from './hosted-hook-session.js';
 import { isHostedDurableMcpOwner } from './hosted-mcp-session.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { readHostedTurnApprovalSelection } from './hosted-approval-selection.js';
@@ -210,6 +213,11 @@ export async function readHostedApprovalContinuation(
   const hooksPlan = plan.calls.some((item) =>
     Object.hasOwn(item ?? {}, 'hookResults'),
   );
+  const publicPlanExit =
+    plan.calls.length === 1 &&
+    plan.calls[0]?.call?.name === 'exit_plan_mode' &&
+    (await readHostedTurnApprovalSelection(session, promptId))?.planMode ===
+      true;
   if (plan.runtime === null) {
     if (
       plan.commandStep ||
@@ -233,10 +241,14 @@ export async function readHostedApprovalContinuation(
           plan.calls[0]?.call?.name !== 'ask_user_question')) ||
       // A Hooks or MCP Session's batch runs on the durable MCP owner or a
       // config-scoped one; any other batch on its Turn's Runtime session.
+      // A single public plan exit also records an activation-scoped Hook owner
+      // so live approval verification can prove the batch; parking and cold
+      // takeover still refuse that owner.
       (!plan.commandStep &&
         !(
           isHostedDurableMcpOwner(runtimeSessionId) ||
           isHostedConfigScopedOwner(runtimeSessionId) ||
+          (publicPlanExit && isHostedActivationHookOwner(runtimeSessionId)) ||
           (!hooksPlan && runtimeSessionId === hostedRuntimeSessionId(promptId))
         )) ||
       !/^[1-9][0-9]{0,18}$/u.test(plan.runtime.generation) ||
@@ -348,11 +360,6 @@ export async function readHostedApprovalContinuation(
   const runtimeIds = new Set<string>();
   const partIndexes = new Set<number>();
   const inputs = [];
-  const publicPlanExit =
-    plan.calls.length === 1 &&
-    plan.calls[0].call?.name === 'exit_plan_mode' &&
-    (await readHostedTurnApprovalSelection(session, promptId))?.planMode ===
-      true;
   const questionBatch =
     plan.calls.length === 1 && plan.calls[0].call?.name === 'ask_user_question';
   if (

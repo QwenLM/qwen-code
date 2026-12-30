@@ -24,6 +24,8 @@ export function parseRetryAfterMs(
       : undefined;
   }
 
+  // Date.parse accepts negative and fractional numbers as calendar dates.
+  if (Number.isFinite(Number(trimmed))) return undefined;
   const retryAtMs = Date.parse(trimmed);
   if (!Number.isFinite(retryAtMs)) return undefined;
   return Math.max(0, retryAtMs - nowMs);

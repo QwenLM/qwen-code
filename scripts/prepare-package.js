@@ -24,6 +24,7 @@ import os from 'node:os';
 import {
   NPM_BUN_OPTIONAL_DEPENDENCIES,
   NPM_OPENTUI_NATIVE_ASSETS,
+  OPENTUI_COMMON_ASSETS,
   prepareNpmOpenTuiAssets,
   stageOpenTuiPackages,
 } from './opentui-package-assets.js';
@@ -54,14 +55,17 @@ const TEST_FILE_RE = /\.(test|spec)\.(d\.)?[mc]?[jt]s(\.map)?$/;
 // Shipped Web Shell workspace file browsing/previews and PR panel asset growth
 // pushed the 2026-12-25 nightly release run 51848154511 at e514f8ac2219 to
 // 172,159,631 bytes (and tui-parity run 51835588887 at 3e4f082a8fc7 to
-// 172,159,479 bytes). 168 MiB leaves 4,001,137 bytes to the cap.
-const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 168 * 1024 * 1024;
+// 172,159,479 bytes). 168 MiB left 4,001,137 bytes to the cap.
+// Continued first-party Web Shell and renderer growth pushed main's 2026-12-28
+// E2E docker-sandbox prepare run 52304702855 at 9d3da31b53 to 176,234,855
+// bytes, over the cap. 172 MiB leaves 4,120,217 bytes to the cap.
+const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 172 * 1024 * 1024;
 // Host-runtime builds (`--host-runtime`, npmDistribution: false) retain all
 // cross-platform binaries in dist/vendor (~26 MiB) that npm distribution splits
 // into per-platform optional packages. On 2026-12-25, bc78b8c5a67c reached
 // 172,082,182 bytes in managed-runtime packaging, exceeding the then-164 MiB
 // npm cap. Track host-runtime separately at 180 MiB (188,743,680 bytes) so the
-// npm tarball budget stays strict at 168 MiB while giving host-runtime builds
+// npm tarball budget stays strict at 172 MiB while giving host-runtime builds
 // ~15.9 MiB of headroom.
 const DEFAULT_MAX_HOST_RUNTIME_UNPACKED_BYTES = 180 * 1024 * 1024;
 const PACKAGE_TEXT_FILE_RE =
@@ -541,6 +545,7 @@ function verifyBundleArtifacts(rootDir, distDir) {
   const requiredPaths = [
     path.join(distDir, 'cli.js'),
     path.join(distDir, 'execution-worker.js'),
+    path.join(distDir, 'managed-workspace-github-identity.mjs'),
     path.join(distDir, 'mem0', 'main.js'),
     path.join(distDir, 'mem0', 'write-confirmation.js'),
     path.join(distDir, 'worker-gateway', 'cli.js'),
@@ -611,6 +616,7 @@ function copyLocales(rootDir, distDir) {
   const localesDestDir = path.join(distDir, 'locales');
 
   if (fs.existsSync(localesSourceDir)) {
+    fs.rmSync(localesDestDir, { recursive: true, force: true });
     copyRecursiveSync(localesSourceDir, localesDestDir);
     console.log('Copied locales folder');
   } else {
@@ -632,6 +638,7 @@ function copyExtensionExamples(rootDir, distDir) {
   const extensionExamplesDestDir = path.join(distDir, 'examples');
 
   if (fs.existsSync(extensionExamplesDir)) {
+    fs.rmSync(extensionExamplesDestDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, extensionExamplesDestDir);
     console.log('Copied extension examples folder');
   } else {
@@ -820,6 +827,7 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'cli-entry.js',
       'cli.js',
       'execution-worker.js',
+      'managed-workspace-github-identity.mjs',
       // Worker thread entry loaded by FzfWorkerHandle at runtime via
       // `resolveBundleDir(import.meta.url)` + `path.join(dir, 'fzfWorker.js')`.
       // Must ship in the tarball or the @-picker silently falls back to the
@@ -843,15 +851,6 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'examples',
       'bundled',
       'web-shell',
-      ...(npmDistribution
-        ? [
-            'opentui-assets/@opentui/core',
-            'opentui-assets/web-tree-sitter',
-            ...Object.keys(NPM_OPENTUI_NATIVE_ASSETS).map(
-              (name) => `opentui-assets/${name}`,
-            ),
-          ]
-        : []),
     ],
     config: rootPackageJson.config,
     dependencies: {},
@@ -1255,6 +1254,21 @@ function stageNativePlatformPackages(rootDir, distDir) {
           }
         }
 
+        // OpenTUI resolves the library and every parser asset under one root.
+        const renderer = `@opentui/core-${spec.id}`;
+        const library = NPM_OPENTUI_NATIVE_ASSETS[renderer];
+        if (library) {
+          for (const key of [
+            ...OPENTUI_COMMON_ASSETS,
+            `${renderer}/${library}`,
+          ]) {
+            const file = path.join('opentui-assets', key);
+            const dest = path.join(pkgDir, file);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(path.join(distDir, file), dest);
+          }
+        }
+
         const licenseSrc = path.join(rootDir, 'LICENSE');
         if (fs.existsSync(licenseSrc)) {
           fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
@@ -1273,7 +1287,12 @@ function stageNativePlatformPackages(rootDir, distDir) {
           license: rootPackageJson.license,
           os: [spec.os],
           cpu: [spec.cpu],
-          files: ['vendor', 'LICENSE', 'README.md'],
+          files: [
+            'vendor',
+            ...(library ? ['opentui-assets'] : []),
+            'LICENSE',
+            'README.md',
+          ],
           engines: rootPackageJson.engines,
         };
         fs.writeFileSync(

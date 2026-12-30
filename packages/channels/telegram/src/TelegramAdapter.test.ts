@@ -421,7 +421,7 @@ describe('TelegramChannel', () => {
       await handler({
         message: {
           message_id: 1,
-          from: { id: 1, first_name: 'User' },
+          from: { id: 1, first_name: 'Bot', is_bot: true },
           chat: { id: 1, type: 'private' },
           caption: '/review inspect this',
           [kind]: { file_id: 'file-1', file_name: 'input.bin' },
@@ -430,6 +430,7 @@ describe('TelegramChannel', () => {
         reply: vi.fn(),
       });
       const preparation = channel.inboundPreparations[0]!;
+      expect(preparation.envelope.inputSource).toBe('automated');
       preparation.envelope.text = 'inspect this';
       await preparation.prepare();
       expect(preparation.envelope.text).toMatch(/^inspect this/);
@@ -817,7 +818,7 @@ describe('TelegramChannel', () => {
     await photoHandler?.({
       message: {
         message_id: 1,
-        from: { id: 1, first_name: 'User' },
+        from: { id: 1, first_name: 'Bot', is_bot: true },
         chat: { id: 2, type: 'private' },
         photo: [{ file_id: 'photo-1' }],
       },
@@ -826,11 +827,57 @@ describe('TelegramChannel', () => {
     });
 
     expect(channel.inboundPreparations).toHaveLength(1);
+    expect(channel.inboundPreparations[0]?.envelope.inputSource).toBe(
+      'automated',
+    );
     expect(bot.api.getFile).not.toHaveBeenCalled();
     const prepare = channel.inboundPreparations[0]?.prepare;
     expect(prepare).toEqual(expect.any(Function));
     await prepare?.();
     expect(bot.api.getFile).toHaveBeenCalledWith('photo-1');
+  });
+
+  it('preserves the source of Telegram text updates', async () => {
+    const channel = createChannel();
+    const bot = installFakeBot(channel);
+    const inbound = vi
+      .spyOn(channel, 'handleInbound')
+      .mockResolvedValue(undefined);
+    vi.spyOn(process, 'once').mockReturnValue(process);
+    await channel.connect();
+    const handleText = bot.on.mock.calls.find(
+      ([event]) => event === 'message:text',
+    )?.[1] as (ctx: unknown) => Promise<void>;
+    const person = { id: 1, first_name: 'Person', is_bot: false };
+    const robot = { id: 2, first_name: 'Robot', is_bot: true };
+    const chat = { id: -3, type: 'supergroup' };
+    const fixtures = [
+      { from: person },
+      { from: robot, reply_to_message: { from: { id: 123 } } },
+      { from: robot, sender_chat: chat },
+      { from: robot, sender_chat: { id: -4 } },
+      { from: person, via_bot: robot },
+      {
+        from: robot,
+        sender_chat: { id: -4 },
+        is_automatic_forward: true,
+      },
+    ];
+    for (const [index, fixture] of fixtures.entries()) {
+      await handleText({
+        message: { message_id: index + 1, text: 'Hello', chat, ...fixture },
+        reply: vi.fn(),
+      });
+    }
+
+    expect(inbound.mock.calls.map(([input]) => input.inputSource)).toEqual([
+      undefined,
+      'automated',
+      undefined,
+      undefined,
+      undefined,
+      'automated',
+    ]);
   });
 
   it('handles /start locally', async () => {

@@ -13,8 +13,10 @@ import {
 } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
   applyReasoningEffort,
+  clampReasoningEffort,
   getGptReasoningCapabilities,
   REASONING_EFFORT_TIERS,
+  setGeneratorReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
@@ -47,6 +49,10 @@ export function isHostedReasoningEffortSupported(
   config: Pick<Config, 'getResolvedModelConfig'>,
   generation: ContentGeneratorConfig,
   effort: ReasoningEffort,
+  catalogSelection?: Pick<
+    HostedModelSelection,
+    'reasoningEfforts' | 'hostCatalog'
+  >,
 ): boolean {
   if (generation.reasoning === false) return false;
   const resolved = resolveReasoningForModel(
@@ -59,6 +65,12 @@ export function isHostedReasoningEffortSupported(
     getGenericEffortOverride(generation, resolved) !== undefined
   )
     return false;
+  if (catalogSelection?.reasoningEfforts !== undefined) {
+    return catalogSelection.reasoningEfforts.includes(effort);
+  }
+  if (catalogSelection?.hostCatalog === true) {
+    return false;
+  }
   if (
     !isReasoningSelectionSupported(
       generation.model,
@@ -98,10 +110,17 @@ export function isHostedReasoningEffortSupported(
 export function applyHostedReasoningEffort(
   config: Config,
   effort: ReasoningEffort | undefined,
+  catalogSelection?: Pick<
+    HostedModelSelection,
+    'reasoningEfforts' | 'hostCatalog'
+  >,
 ): void {
   if (effort === undefined) return;
   const active = config.getContentGeneratorConfig?.();
-  if (!active || !isHostedReasoningEffortSupported(config, active, effort)) {
+  if (
+    !active ||
+    !isHostedReasoningEffortSupported(config, active, effort, catalogSelection)
+  ) {
     throw new HostedReasoningEffortUnsupportedError();
   }
   clearReasoningRequestOverrides(active, config);
@@ -110,11 +129,48 @@ export function applyHostedReasoningEffort(
   }
 }
 
+/**
+ * Puts the launching Turn's effort on the config of a child's own model, as the
+ * nearest tier that model supports. A model that supports none keeps its own
+ * setting and drops a tier inherited from the parent's model.
+ */
+export function applyNearestHostedReasoningEffort(
+  config: Config,
+  generation: ContentGeneratorConfig,
+  effort: ReasoningEffort,
+): void {
+  const supported = REASONING_EFFORT_TIERS.filter((tier) =>
+    isHostedReasoningEffortSupported(config, generation, tier),
+  );
+  if (supported.length === 0) {
+    if (generation.reasoning === config.getContentGeneratorConfig().reasoning)
+      setGeneratorReasoningEffort(generation, undefined);
+    return;
+  }
+  clearReasoningRequestOverrides(generation, config);
+  setGeneratorReasoningEffort(
+    generation,
+    clampReasoningEffort(effort, supported),
+  );
+}
+
 export interface HostedModelSelection {
   modelId: string;
   revision: number;
   reasoningEffort?: ReasoningEffort;
+  contextWindowSize?: number;
+  reasoningEfforts?: ReasoningEffort[];
+  hostCatalog?: boolean;
 }
+
+const ALLOWED_SELECTION_KEYS = new Set([
+  'modelId',
+  'revision',
+  'reasoningEffort',
+  'contextWindowSize',
+  'reasoningEfforts',
+  'hostCatalog',
+]);
 
 export function parseHostedModelSelection(
   value: unknown,
@@ -125,11 +181,11 @@ export function parseHostedModelSelection(
   const selection = value as Record<string, unknown>;
   const keys = Object.keys(selection);
   const hasEffort = Object.hasOwn(selection, 'reasoningEffort');
+  const hasWindow = Object.hasOwn(selection, 'contextWindowSize');
+  const hasEfforts = Object.hasOwn(selection, 'reasoningEfforts');
+  const hasHostCatalog = Object.hasOwn(selection, 'hostCatalog');
   if (
-    keys.some(
-      (key) =>
-        key !== 'modelId' && key !== 'revision' && key !== 'reasoningEffort',
-    ) ||
+    keys.some((key) => !ALLOWED_SELECTION_KEYS.has(key)) ||
     typeof selection['modelId'] !== 'string' ||
     !selection['modelId'].trim() ||
     Buffer.byteLength(selection['modelId']) > 512 ||
@@ -149,10 +205,54 @@ export function parseHostedModelSelection(
       throw new Error('Invalid Hosted model selection.');
     reasoningEffort = rawEffort as ReasoningEffort;
   }
+  let contextWindowSize: number | undefined;
+  if (hasWindow) {
+    const rawWindow = selection['contextWindowSize'];
+    if (
+      typeof rawWindow !== 'number' ||
+      !Number.isSafeInteger(rawWindow) ||
+      rawWindow < 1
+    )
+      throw new Error('Invalid Hosted model selection.');
+    contextWindowSize = rawWindow;
+  }
+  let reasoningEfforts: ReasoningEffort[] | undefined;
+  if (hasEfforts) {
+    const rawEfforts = selection['reasoningEfforts'];
+    if (
+      !Array.isArray(rawEfforts) ||
+      rawEfforts.length === 0 ||
+      rawEfforts.some(
+        (tier) =>
+          typeof tier !== 'string' ||
+          !REASONING_EFFORT_TIERS.includes(tier as ReasoningEffort),
+      ) ||
+      new Set(rawEfforts).size !== rawEfforts.length
+    )
+      throw new Error('Invalid Hosted model selection.');
+    reasoningEfforts = [...(rawEfforts as ReasoningEffort[])];
+  }
+  let hostCatalog: boolean | undefined;
+  if (hasHostCatalog) {
+    if (typeof selection['hostCatalog'] !== 'boolean')
+      throw new Error('Invalid Hosted model selection.');
+    if (selection['hostCatalog']) hostCatalog = true;
+  }
+  if (
+    reasoningEffort !== undefined &&
+    ((reasoningEfforts !== undefined &&
+      !reasoningEfforts.includes(reasoningEffort)) ||
+      (hostCatalog === true && reasoningEfforts === undefined))
+  ) {
+    throw new Error('Invalid Hosted model selection.');
+  }
   return {
     modelId: selection['modelId'],
     revision: selection['revision'],
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(hostCatalog ? { hostCatalog: true } : {}),
   };
 }
 

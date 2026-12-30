@@ -10,6 +10,7 @@ import {
   INBOX_AGENT_PR_SIGNALS,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
+import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import {
   clusterInboxEvents,
   dedupeInboxEvents,
@@ -194,7 +195,10 @@ export function renderPlaybookPrompt(
     : 'the pull request';
   switch (playbookId) {
     case 'resolve_pr_conflict':
-      return `Fetch the latest base branch, merge or rebase ${prRef} to resolve merge conflicts cleanly, run targeted verification checks, and report the result.`;
+      return buildPrConflictResolutionPrompt(
+        numbers.length > 0 ? { numbers } : {},
+        'en',
+      );
     case 'investigate_pr_ci':
       return `Inspect the failing CI checks on ${prRef}, diagnose the root cause from logs, apply a minimal fix if it is a real regression, verify locally, and report the outcome.`;
     case 'address_pr_review':

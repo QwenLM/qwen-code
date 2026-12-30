@@ -67,6 +67,7 @@ export interface HostHandoff {
   displayName?: string;
   /** Composer text to restore on the new host (attachments cannot carry). */
   draftText?: string;
+  suppressSessionSuggestion?: boolean;
 }
 
 export interface DaemonTargetController {
@@ -108,13 +109,17 @@ function activeUrlOrigin(): string {
   return getDaemonBaseUrl() || pageOrigin();
 }
 
-function applyFocusToUrl(target: FocusHostTarget): void {
+function applyFocusToUrl(
+  target: FocusHostTarget,
+  clearInboxEvent: boolean,
+): void {
   const url = new URL(window.location.href);
   // The previous host's session surface dies here: keeping /session/<id>
   // (or a workspace param) from another daemon loads a session that does
   // not exist on the new host ("workspace not found", 400s).
   url.searchParams.delete('workspace');
   url.searchParams.delete('context');
+  if (clearInboxEvent) url.searchParams.delete('inboxEvent');
   if (target.origin === pageOrigin()) {
     url.searchParams.delete('daemon');
   } else {
@@ -142,6 +147,19 @@ export function DaemonTargetProvider({
     () => new Set([pageOrigin(), activeUrlOrigin(), ...getFanoutOrigins()]),
     [],
   );
+  useEffect(() => {
+    const onPopState = () => {
+      const origin = activeUrlOrigin();
+      if (origin === activeOrigin) return;
+      if (origin === pageOrigin() || coveredOrigins.has(origin)) {
+        setActiveOrigin(origin);
+      } else {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [activeOrigin, coveredOrigins]);
   const [pendingHandoffState, setPendingHandoffState] = useState<
     HostHandoff | undefined
   >(undefined);
@@ -166,7 +184,7 @@ export function DaemonTargetProvider({
       // the URL rewrite would still delete workspace/context params of the
       // CURRENT session and visibly refresh the shell for nothing.
       if (origin === activeOrigin && !target.workspaceId) return;
-      applyFocusToUrl({ ...target, origin });
+      applyFocusToUrl({ ...target, origin }, origin !== activeOrigin);
       setActiveOrigin(origin);
     },
     [activeOrigin, coveredOrigins],
