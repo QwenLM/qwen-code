@@ -222,10 +222,10 @@ class CloneRelayTest {
         var relay = liveRelay();
         var client = mock(SocketChannel.class);
         var other = new UnixDomainPrincipal(() -> "other", WORKER.group());
-        when(client.getOption(ExtendedSocketOptions.SO_PEERCRED)).thenReturn(other, WORKER);
+        when(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
+                .thenReturn(other, WORKER, WORKER, WORKER);
         assertThat(relay.canAdmit(client, 8)).isFalse();
-        verify(client, never()).getOption(ExtendedSocketOptions.SO_PEERCRED);
-        assertThat(relay.canAdmit(client, 7)).isFalse();
+        assertThat(relay.canAdmit(client, 8)).isFalse();
         assertThat(relay.canAdmit(client, 7)).isTrue();
         relay.revoke();
         assertThat(relay.canAdmit(client, 7)).isFalse();

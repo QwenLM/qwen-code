@@ -33,6 +33,7 @@ final class CloneRelay {
     private final UnixDomainPrincipal worker;
     private final Inet4Address github;
     private final LongSupplier clock;
+    private boolean peerRefused;
     private double dialTokens = DIAL_BURST;
     private long dialRefill;
 
@@ -63,7 +64,7 @@ final class CloneRelay {
     }
 
     private static void sessionEnded(String reason) {
-        LOG.log(System.Logger.Level.INFO, "clone relay session ended: {0}", reason);
+        LOG.log(System.Logger.Level.DEBUG, "clone relay session ended: {0}", reason);
     }
 
     private static void closeChannels(SocketChannel client, SocketChannel upstream) {
@@ -122,13 +123,24 @@ final class CloneRelay {
         return true;
     }
 
-    boolean canAdmit(SocketChannel client, int active) throws IOException {
-        if (active >= 8) {
-            sessionEnded("capacity");
+    boolean canAdmit(SocketChannel client, int active) {
+        boolean peer;
+        try {
+            peer = worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED));
+        } catch (IOException unavailable) {
+            peer = false;
+        }
+        if (!peer) {
+            if (!peerRefused) {
+                peerRefused = true;
+                LOG.log(System.Logger.Level.WARNING, "clone relay refused: peer");
+            } else {
+                LOG.log(System.Logger.Level.DEBUG, "clone relay refused: peer");
+            }
             return false;
         }
-        if (!worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED))) {
-            sessionEnded("peer");
+        if (active >= 8) {
+            sessionEnded("capacity");
             return false;
         }
         return live();
