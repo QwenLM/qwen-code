@@ -161,6 +161,8 @@ interface ToolGroupMessageProps {
   summaryRef?: React.Ref<DOMElement>;
   /** Highlight the header row on mouse hover in both collapsed and expanded states. */
   headerHovered?: boolean;
+  /** Subtle hint shown on the expanded tool header when hovered. */
+  collapseHint?: string;
 }
 
 const HiddenToolDetailsSummary: React.FC<{
@@ -235,6 +237,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   expandHint,
   summaryRef,
   headerHovered = false,
+  collapseHint,
 }) => {
   const config = useConfig();
   const showToolCallArgs = useShowToolCallArgs();
@@ -618,15 +621,11 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
           headerHovered && collapsibleTools.length === 0 && index === 0;
         return (
           <Box key={tool.callId} flexDirection="column" minHeight={1}>
-            <Box
-              flexDirection="row"
-              alignItems="center"
-              backgroundColor={
-                highlightHeader ? theme.background.surface : undefined
-              }
-            >
+            <Box flexDirection="row" alignItems="center">
               <ToolMessage
                 {...tool}
+                headerHovered={highlightHeader}
+                collapseHint={highlightHeader ? collapseHint : undefined}
                 availableTerminalHeight={availableTerminalHeightPerToolMessage}
                 contentWidth={contentWidth}
                 emphasis={

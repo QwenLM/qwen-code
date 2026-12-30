@@ -1499,8 +1499,10 @@ function ThinkingRow({
   modRows?: TranscriptViewProps['modRows'];
   thoughtVisibility: ThoughtVisibility;
 }) {
+  const renderer = useRenderer();
   const [clickedOpen, setClickedOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
   // ink resolves a thought as the global ctrl+O toggle or its own clicked-open
   // head id, so switching the global back off leaves a hand-opened thought open.
   const expanded = allExpanded || clickedOpen;
@@ -1540,17 +1542,52 @@ function ThinkingRow({
   return (
     <box
       flexDirection="column"
-      onMouseUp={() => {
-        if (item.done) setClickedOpen((v) => !v);
+      onMouseOver={() => {
+        if (item.done) setHovered(true);
+      }}
+      onMouseOut={() => setHovered(false)}
+      onMouseDown={(event?: { button?: number; x?: number; y?: number }) => {
+        if (!item.done) return;
+        if (event && event.button !== undefined && event.button !== 0) {
+          pressRef.current = null;
+          return;
+        }
+        pressRef.current =
+          event && typeof event.x === 'number' && typeof event.y === 'number'
+            ? { x: event.x, y: event.y }
+            : { x: -1, y: -1 };
+      }}
+      onMouseUp={(event?: {
+        button?: number;
+        x?: number;
+        y?: number;
+        isDragging?: boolean;
+      }) => {
+        const press = pressRef.current;
+        pressRef.current = null;
+        if (!item.done) return;
+        if (event) {
+          if (event.button !== undefined && event.button !== 0) return;
+          if (event.isDragging) return;
+          if (
+            press &&
+            press.x >= 0 &&
+            typeof event.x === 'number' &&
+            typeof event.y === 'number' &&
+            (event.x !== press.x || event.y !== press.y)
+          ) {
+            return;
+          }
+        }
+        if ((renderer as { hasSelection?: boolean } | null)?.hasSelection) {
+          return;
+        }
+        setClickedOpen((v) => !v);
       }}
     >
       <box
         flexDirection="row"
         backgroundColor={hovered && item.done ? C.hover : undefined}
-        onMouseOver={() => {
-          if (item.done) setHovered(true);
-        }}
-        onMouseOut={() => setHovered(false)}
       >
         <text fg={hovered && item.done ? C.text : meta.color}>
           {meta.icon} {meta.label}
@@ -1597,8 +1634,10 @@ function ToolCard({
   awaitingApproval: boolean;
   shellFocus?: 'available' | 'focused';
 }) {
+  const renderer = useRenderer();
   const [clickedOpen, setClickedOpen] = useState(false);
   const [headerHovered, setHeaderHovered] = useState(false);
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (
@@ -1665,17 +1704,54 @@ function ToolCard({
   // re-render drops, so a collapsed branch of its own shape would leave its
   // glyph box's width stuck on the reconciled header row and clip the title.
   return (
-    <box flexDirection="column">
+    <box
+      flexDirection="column"
+      onMouseOver={() => {
+        if (canToggle) setHeaderHovered(true);
+      }}
+      onMouseOut={() => setHeaderHovered(false)}
+      onMouseDown={(event?: { button?: number; x?: number; y?: number }) => {
+        if (!canToggle) return;
+        if (event && event.button !== undefined && event.button !== 0) {
+          pressRef.current = null;
+          return;
+        }
+        pressRef.current =
+          event && typeof event.x === 'number' && typeof event.y === 'number'
+            ? { x: event.x, y: event.y }
+            : { x: -1, y: -1 };
+      }}
+      onMouseUp={(event?: {
+        button?: number;
+        x?: number;
+        y?: number;
+        isDragging?: boolean;
+      }) => {
+        const press = pressRef.current;
+        pressRef.current = null;
+        if (!canToggle) return;
+        if (event) {
+          if (event.button !== undefined && event.button !== 0) return;
+          if (event.isDragging) return;
+          if (
+            press &&
+            press.x >= 0 &&
+            typeof event.x === 'number' &&
+            typeof event.y === 'number' &&
+            (event.x !== press.x || event.y !== press.y)
+          ) {
+            return;
+          }
+        }
+        if ((renderer as { hasSelection?: boolean } | null)?.hasSelection) {
+          return;
+        }
+        setClickedOpen((v) => !v);
+      }}
+    >
       <box
         flexDirection="row"
         backgroundColor={headerHovered && canToggle ? C.hover : undefined}
-        onMouseOver={() => {
-          if (canToggle) setHeaderHovered(true);
-        }}
-        onMouseOut={() => setHeaderHovered(false)}
-        onMouseUp={() => {
-          if (canToggle) setClickedOpen((v) => !v);
-        }}
       >
         <box width={STATUS_INDICATOR_WIDTH}>
           <text fg={status.color} attributes={status.strikethrough ? 128 : 0}>

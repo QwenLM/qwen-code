@@ -87,7 +87,6 @@ import type { MouseEvent } from '../utils/mouse.js';
 import { hyperlinkAtCell } from '../utils/hyperlink-at.js';
 import { getScreenBuffer } from '../selection/screen-buffer.js';
 import { terminalToGrid, snapWideChar } from '../selection/selection-coords.js';
-import { MULTI_CLICK_MS } from '../selection/use-text-selection.js';
 import {
   measureElementPosition,
   layoutRowForEvent,
@@ -309,13 +308,6 @@ export const CollapsibleToolGroupMessage: React.FC<
   const { expandedBatchIds, toggleBatch } = useToolDetailsExpanded();
   const ref = useRef<DOMElement>(null);
   const pressRef = useRef<{ col: number; row: number } | null>(null);
-  const lastClickRef = useRef<{
-    col: number;
-    row: number;
-    time: number;
-    count: number;
-  } | null>(null);
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { rows: terminalHeight } = useTerminalSize();
   const { stdout } = useStdout();
   const mouseTrackingEnabled = useMouseTrackingEnabled();
@@ -340,33 +332,6 @@ export const CollapsibleToolGroupMessage: React.FC<
       setLocallyExpanded((value) => !value);
     }
   }, [expansionKey, toggleBatch]);
-  const canCollapse = isActive && clickable && expanded && !props.isPending;
-  const collapseStateRef = useRef({ canCollapse, expansionKey, toggleBatch });
-  collapseStateRef.current = { canCollapse, expansionKey, toggleBatch };
-  const cancelPendingCollapse = useCallback(() => {
-    if (collapseTimerRef.current !== null) {
-      clearTimeout(collapseTimerRef.current);
-      collapseTimerRef.current = null;
-    }
-  }, []);
-  const armPendingCollapse = useCallback(() => {
-    cancelPendingCollapse();
-    collapseTimerRef.current = setTimeout(() => {
-      collapseTimerRef.current = null;
-      const current = collapseStateRef.current;
-      if (!current.canCollapse || current.expansionKey !== expansionKey) return;
-      if (expansionKey) {
-        current.toggleBatch(expansionKey);
-      } else {
-        setLocallyExpanded(false);
-      }
-    }, MULTI_CLICK_MS);
-  }, [cancelPendingCollapse, expansionKey]);
-
-  useEffect(
-    () => cancelPendingCollapse,
-    [cancelPendingCollapse, canCollapse, expansionKey],
-  );
 
   useMouseEvents(
     useCallback(
@@ -375,36 +340,24 @@ export const CollapsibleToolGroupMessage: React.FC<
           event.name.startsWith('scroll-') ||
           (event.name.endsWith('-press') && event.name !== 'left-press')
         ) {
-          cancelPendingCollapse();
           pressRef.current = null;
-          lastClickRef.current = null;
           return;
         }
         if (!canToggle || !ref.current) return;
-        if (event.name === 'move') {
-          const metrics = measureElementPosition(ref.current);
-          const hoverCol = event.col - 1;
-          const hoverRow = layoutRowForEvent(
-            ref.current,
-            event.row,
-            terminalHeight,
-          );
-          const insideHeader =
-            hoverCol >= metrics.x &&
-            hoverCol < metrics.x + metrics.width &&
-            (collapsed
-              ? hoverRow >= metrics.y && hoverRow < metrics.y + metrics.height
-              : hoverRow === metrics.y);
-          setHovered((prev) => (prev === insideHeader ? prev : insideHeader));
-          if (event.button === 'none') return;
-          cancelPendingCollapse();
-          if (lastClickRef.current?.count === 1) {
-            lastClickRef.current = null;
-          }
-          if (!pressRef.current) return;
-        }
         const col = event.col - 1;
         const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
+        const metrics = measureElementPosition(ref.current);
+        const isInsideBounds =
+          col >= metrics.x &&
+          col < metrics.x + metrics.width &&
+          row >= metrics.y &&
+          row < metrics.y + metrics.height;
+        if (event.name === 'move') {
+          setHovered((prev) =>
+            prev === isInsideBounds ? prev : isInsideBounds,
+          );
+          if (event.button === 'none' || !pressRef.current) return;
+        }
         const buffer = getScreenBuffer(stdout);
         const point = snapWideChar(
           buffer?.frame,
@@ -429,45 +382,18 @@ export const CollapsibleToolGroupMessage: React.FC<
         }
         if (event.name !== 'left-press' && event.name !== 'left-release') {
           pressRef.current = null;
-          lastClickRef.current = null;
           return;
         }
-        const metrics = measureElementPosition(ref.current);
-        const isInsideBounds =
-          col >= metrics.x &&
-          col < metrics.x + metrics.width &&
-          row >= metrics.y &&
-          row < metrics.y + metrics.height;
-        const isInside = isInsideBounds && (collapsed || row === metrics.y);
         if (event.name === 'left-press') {
-          if (isInsideBounds) cancelPendingCollapse();
-          if (!isInside) {
-            pressRef.current = null;
-            lastClickRef.current = null;
-            return;
-          }
-          pressRef.current = { col: point.x, row: point.y };
-          const now = Date.now();
-          const previous = lastClickRef.current;
-          const near =
-            previous !== null &&
-            previous.row === point.y &&
-            Math.abs(previous.col - point.x) <= 1 &&
-            now - previous.time < MULTI_CLICK_MS;
-          lastClickRef.current = {
-            col: point.x,
-            row: point.y,
-            time: now,
-            count: near ? Math.min(previous.count + 1, 3) : 1,
-          };
+          pressRef.current = isInsideBounds
+            ? { col: point.x, row: point.y }
+            : null;
           return;
         }
         const press = pressRef.current;
         pressRef.current = null;
-        if (isInside && press?.col === point.x && press.row === point.y) {
-          if (lastClickRef.current?.count !== 1) return;
+        if (isInsideBounds && press?.col === point.x && press.row === point.y) {
           if (getFrameController(stdout)?.getSelection()) {
-            lastClickRef.current = null;
             return;
           }
           if (props.isPending && expanded) return;
@@ -477,18 +403,11 @@ export const CollapsibleToolGroupMessage: React.FC<
             row,
           );
           if (url) return;
-          if (collapsed) {
-            toggleExpanded();
-          } else {
-            armPendingCollapse();
-          }
+          toggleExpanded();
         }
       },
       [
-        armPendingCollapse,
         canToggle,
-        cancelPendingCollapse,
-        collapsed,
         terminalHeight,
         props.isPending,
         stdout,
@@ -518,6 +437,11 @@ export const CollapsibleToolGroupMessage: React.FC<
         {...props}
         hideDetails={collapsed || compact}
         headerHovered={hovered && clickable}
+        collapseHint={
+          !collapsed && canToggle && clickable && !props.isPending
+            ? 'click to collapse'
+            : undefined
+        }
         expandHint={
           collapsed
             ? clickable
