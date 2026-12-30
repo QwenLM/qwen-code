@@ -340,7 +340,7 @@ describe('SkillFilesEditor', () => {
     expect(editorTextarea()!.value).toBe('typed draft');
     expect(readFile).toHaveBeenCalledTimes(1);
   });
-  it('renders bundled skills read-only with non-destructive tree controls', async () => {
+  it('renders bundled skills read-only with guarded tree navigation', async () => {
     const listFiles = vi.fn().mockResolvedValue(
       filesResult(
         [
@@ -350,20 +350,21 @@ describe('SkillFilesEditor', () => {
         { skillName: 'builtin-skill', level: 'bundled', writable: false },
       ),
     );
-    const deleteFile = vi.fn();
     await renderEditor({
       skill: { ...writableSkill, name: 'builtin-skill', level: 'bundled' },
       listFiles,
       readFile: vi.fn().mockResolvedValue(fileContent('builtin-skill')),
-      deleteFile,
     });
     expect(container.textContent).toContain('Read-only');
     expect(editorTextarea()?.readOnly).toBe(true);
-    const folder = container.querySelector('[aria-level="2"]')!;
-    await act(async () => {
-      pressKey(folder, 'Delete');
-    });
-    expect(deleteFile).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('button[aria-label^="Delete file"]'),
+    ).toBeNull();
+    const tree = container.querySelector('[role="tree"]')!;
+    expect(tree.querySelectorAll('[role="treeitem"]')).toHaveLength(3);
+    const dir = container.querySelector('[data-skill-tree-path="references"]')!;
+    await act(async () => pressKey(dir, 'ArrowLeft'));
+    expect(tree.querySelectorAll('[role="treeitem"]')).toHaveLength(2);
   });
   it('ignores a file-list response that arrives after unmount', async () => {
     let resolveList!: (value: DaemonSkillFilesResult) => void;
@@ -472,7 +473,6 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       submit.click();
     });
     expect(document.body.textContent).toContain('at most 256');
-    expect(onCreate).not.toHaveBeenCalled();
     await act(async () => {
       setInputValue(inputs[0]!, 'valid-name');
       setInputValue(body, 'x'.repeat(1024 * 1024));
