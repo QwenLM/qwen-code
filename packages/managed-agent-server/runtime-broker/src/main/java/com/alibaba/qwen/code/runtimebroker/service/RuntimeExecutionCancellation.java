@@ -154,10 +154,11 @@ final class RuntimeExecutionCancellation {
                                     return CompletableFuture.completedFuture(
                                             requested);
                                 }
-                                return RuntimeExecutionExternalShell.discardUnused(
+                                safeStage(() -> RuntimeExecutionExternalShell.discardUnused(
                                         publicationVerifier, executionRepository,
-                                        context, requested, null)
-                                        .handle((ignored, error) -> requested);
+                                        context, requested, null))
+                                        .whenComplete((ignored, error) -> {});
+                                return CompletableFuture.completedFuture(requested);
                             }
                         } finally {
                             context.unlock();
