@@ -184,6 +184,7 @@ it.each([
   [400, 'workflow_invalid_params', 'definition and inputs'],
   [409, 'session_busy', 'busy'],
   [503, 'system_overloaded', 'busy'],
+  [503, 'acp_child_capacity_exhausted', 'busy'],
   [403, 'forbidden', 'Access denied'],
   [404, 'session_not_found', 'session'],
   [404, 'session_closing', 'session'],

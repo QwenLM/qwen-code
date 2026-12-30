@@ -47,7 +47,8 @@ export function classifyWorkflowStartError(error: unknown): WorkflowStartError {
     return 'startSession';
   if (
     (status === 409 && code === 'session_busy') ||
-    (status === 503 && code === 'system_overloaded')
+    (status === 503 &&
+      (code === 'system_overloaded' || code === 'acp_child_capacity_exhausted'))
   ) {
     return 'startBusy';
   }

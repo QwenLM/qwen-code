@@ -149,6 +149,7 @@ export function WorkflowRunsPage({
     void reload();
     return () => {
       reloadGenerationRef.current += 1;
+      startGenerationRef.current += 1;
     };
   }, [reload]);
 

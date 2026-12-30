@@ -162,6 +162,14 @@ describe('saved workflow preview', () => {
       await act(async () => render());
       expect(confirm().disabled).toBe(false);
       expect(dialog.querySelector('textarea')!.value).toBe('"keep me"');
+      connection.supportedCommands = {
+        workflowToolFeatures: { runSavedArgs: false },
+      };
+      await act(async () => render());
+      await act(async () => {
+        host.querySelector('button')!.click();
+      });
+      expect(run).not.toHaveBeenCalled();
     } finally {
       connection.supportedCommands = {
         workflowToolFeatures: { runSavedArgs: true },
