@@ -1012,7 +1012,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_330;
+// Web Shell Artifacts B3 (#23166: transcript-reachable linked-source notice
+// rendering in TurnOutputs.tsx and the three turnOutputs.* source/preview keys
+// in the transcript-inlined EN/ZH-CN/AR catalogs) measures 2,196,597 injected
+// JS bytes on Linux Node 22.23.4 against 2,196,030 on stacked base aa0d87a3e129
+// (+567 JS bytes; component CSS 2,076,297 vs 2,076,165, +132 bytes), with the
+// forbidden-input guard passing and third-party top inputs unchanged. Re-track
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_597;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
