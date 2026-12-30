@@ -106,7 +106,7 @@ function childStatusOf(
 ): SessionTreeChildStatus {
   if (
     child.isWaitingForPermission ||
-    child.pendingInteractions?.some((request) => request.kind === 'approval')
+    child.pendingInteractions?.some((request) => request.kind === 'permission')
   )
     return 'approval';
   if (

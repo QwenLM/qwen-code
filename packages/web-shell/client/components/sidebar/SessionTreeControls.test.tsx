@@ -1003,7 +1003,13 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     update({
       hasActivePrompt: true,
       pendingInteractions: [
-        { kind: 'approval', requestId: 'req', toolName: 'run_shell_command' },
+        {
+          kind: 'permission',
+          requestId: 'req',
+          createdAt: '2026-01-01T00:00:00Z',
+          action: { title: 'run_shell_command' },
+          options: [],
+        },
       ],
     });
     expect(toggle.dataset.childStatus).toBe('approval');
