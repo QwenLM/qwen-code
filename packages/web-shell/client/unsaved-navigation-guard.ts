@@ -51,10 +51,10 @@ function dispatchNavigationWithGuard(
 
 export function runNavigationWithGuard(
   proceed: () => void,
-  onCancel?: () => void,
+  onCancel?: (reason?: 'busy') => void,
 ): boolean {
   return dispatchNavigationWithGuard(proceed, (reason) => {
-    if (reason !== 'busy') onCancel?.();
+    onCancel?.(reason);
   });
 }
 

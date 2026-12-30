@@ -25768,10 +25768,11 @@ export function App({
       }
     },
     [showChat],
-    (_id, controlledId) => {
+    (reason, _id, controlledId) => {
       if (!controlledId) return;
       prevControlledCustomItemIdRef.current = controlledId;
-      onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+      if (reason === 'user')
+        onActiveCustomSidebarItemChange?.(activeCustomPanelId);
     },
   );
   const handleSelectCustomSidebarItem = useCallback(

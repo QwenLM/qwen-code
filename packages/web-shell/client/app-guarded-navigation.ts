@@ -29,7 +29,7 @@ type PluginsTab = 'extensions' | 'mcp' | 'skills';
 export function useGuardedCallback<Args extends unknown[]>(
   callback: (...args: Args) => void,
   deps: DependencyList,
-  onCancel?: (...args: Args) => void,
+  onCancel?: (reason: 'user' | 'busy', ...args: Args) => void,
 ): (...args: Args) => void {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const guarded = useCallback(callback, deps);
@@ -39,7 +39,9 @@ export function useGuardedCallback<Args extends unknown[]>(
     (...args: Args) => {
       runNavigationWithGuard(
         () => guarded(...args),
-        () => cancelRef.current?.(...args),
+        (reason) => {
+          cancelRef.current?.(reason === 'busy' ? 'busy' : 'user', ...args);
+        },
       );
     },
     [guarded],
