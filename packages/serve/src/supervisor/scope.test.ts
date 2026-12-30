@@ -617,3 +617,52 @@ it('resolves and triages Anthropic protocol routes with matching registryRouteKe
     reason: 'Draft only',
   });
 });
+
+it('threads configured worktree.root into readSelectedSnapshot to reject detached custom worktrees', async () => {
+  await mkdir(join(row.workspaceCwd, '.qwen'), { recursive: true });
+  await writeFile(
+    join(row.workspaceCwd, '.qwen', 'settings.json'),
+    JSON.stringify({ worktree: { root: 'agents/worktrees' } }),
+  );
+  const detachedCustomWt = join(
+    row.workspaceCwd,
+    'agents',
+    'worktrees',
+    'detached',
+  );
+  const wtRecords = [
+    {
+      type: 'user',
+      provenance: 'real_user',
+      message: { role: 'user', parts: [{ text: 'Detached worktree prompt' }] },
+    },
+    {
+      type: 'assistant',
+      provenance: 'assistant_output',
+      message: { role: 'model', parts: [{ text: 'Detached worktree reply' }] },
+    },
+  ];
+  await writeFile(
+    file,
+    wtRecords
+      .map(
+        (rec) =>
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            timestamp: row.createdAt,
+            sessionId,
+            cwd: detachedCustomWt,
+            ...rec,
+          }) + '\n',
+      )
+      .join(''),
+  );
+  const { readAuthorizedScope } = createSupervisorScope();
+  const scope = await readAuthorizedScope(runtime, selection, signal);
+  expect(scope?.sessions[0]).toMatchObject({
+    sessionId,
+    incomplete: true,
+  });
+  expect(scope?.sessions[0]?.lastReply).toBeUndefined();
+});

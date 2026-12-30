@@ -191,9 +191,10 @@ async function readScope(
     return;
   const model = resolveModel(runtime, modelServiceId);
   if (!model) return;
+  const worktreeRoot = readRuntimeWorktreeRoot(runtime).normalized;
   const service = new SessionService(workspaceCwd, {
     runtimeBaseDir,
-    worktreeRoot: readRuntimeWorktreeRoot(runtime).normalized,
+    worktreeRoot,
   });
   const chats = dirname(service.getSessionTranscriptPath(sessionIds[0]));
   const project = dirname(chats);
@@ -288,7 +289,14 @@ async function readScope(
     if (continuation === undefined || !available()) return;
     if (continuation) row.needsContinuation = true;
     sessions.push(
-      await readSelectedSnapshot(workspaceId, chats, row, cache, signal),
+      await readSelectedSnapshot(
+        workspaceId,
+        chats,
+        row,
+        cache,
+        signal,
+        worktreeRoot,
+      ),
     );
     const latest = await regularFile(path);
     if (

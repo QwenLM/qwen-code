@@ -21,7 +21,10 @@ import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
-import { parseWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { isValidSessionId } from '../support/config/session-id.js';
 import {
   redactHandoffText,
@@ -212,7 +215,11 @@ function recordCwdMatchesRow(
   }
   if (
     worktreeRoot === INVALID_WORKTREE_ROOT_SENTINEL ||
-    !isWithinRoot(recordCwd, row.workspaceCwd)
+    !isWithinRoot(recordCwd, row.workspaceCwd) ||
+    isWithinRoot(
+      recordCwd,
+      join(row.workspaceCwd, ...DEFAULT_WORKTREE_ROOT_SEGMENTS),
+    )
   ) {
     return false;
   }

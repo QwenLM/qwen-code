@@ -424,7 +424,7 @@ it('projects subdirectory and worktree-subdirectory dialogue while rejecting una
   });
   row.worktree = undefined;
 
-  // Unattached default and custom worktree roots are rejected.
+  // Unattached default worktree root is rejected under both default and custom worktree.root.
   const detachedWorktree = join(
     row.workspaceCwd,
     '.qwen',
@@ -439,7 +439,20 @@ it('projects subdirectory and worktree-subdirectory dialogue while rejecting una
   expect(
     (await readSelectedSnapshot('secondary', chats, row)).lastReply,
   ).toBeUndefined();
+  expect(
+    (
+      await readSelectedSnapshot(
+        'secondary',
+        chats,
+        row,
+        undefined,
+        undefined,
+        'agents/worktrees',
+      )
+    ).lastReply,
+  ).toBeUndefined();
 
+  // Custom worktree.root rejects detached custom worktrees while keeping ordinary subdirs projected.
   const customDetached = join(
     row.workspaceCwd,
     'agents',
@@ -463,6 +476,26 @@ it('projects subdirectory and worktree-subdirectory dialogue while rejecting una
       )
     ).lastReply,
   ).toBeUndefined();
+
+  await writeFile(
+    file,
+    record('user', 'sub goal custom', { cwd: subdir }) +
+      record('assistant', 'sub reply custom', { cwd: subdir }),
+  );
+  expect(
+    await readSelectedSnapshot(
+      'secondary',
+      chats,
+      row,
+      undefined,
+      undefined,
+      'agents/worktrees',
+    ),
+  ).toMatchObject({
+    incomplete: false,
+    goal: 'sub goal custom',
+    lastReply: 'sub reply custom',
+  });
 });
 
 it('does not reuse a reply across boundaries, invalid sources, unfinished turns or corruption', async () => {
