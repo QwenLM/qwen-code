@@ -536,10 +536,11 @@ export function getToolDescription(
 ): string {
   if (isSkillToolName(tool.toolName)) {
     const name = tool.args?.skill;
+    // Mirror SKILL_NAME_PATTERN in core/src/skills/types.ts without importing core.
     return typeof name === 'string' &&
-      /^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,127}$/u.test(name) &&
-      !/^(?:sk-|gh[pousr]_|github_pat_)/i.test(name)
-      ? name
+      /^[\p{L}\p{N}_:.-]+$/u.test(name) &&
+      !SKILL_CREDENTIAL.test(name)
+      ? truncateText(name, 128)
       : '';
   }
   if (tool.toolName === GENERATED_UI_TOOL_NAME) {
@@ -802,30 +803,49 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
-// ACP sends resultDisplay as rawOutput. History content can instead contain
-// model-only instructions, so never use it as a fallback for Skill.
+// Screen the provider families in daemon-status-export before clipping either field.
+const SKILL_CREDENTIAL =
+  /(?:gh[pousr]_|github_pat_|npm_)[\w-]{16}|glpat-|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|[sr]k_(?:live|test)_|\bsk-|eyJ[\w-]{10}/i;
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function normalizeSkillText(text: string) {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+// ACP rawOutput carries resultDisplay, not a guarantee of shareability.
+// Never fall back to model content or include free-form output in portable HTML.
 function skillDisplay(tool: ACPToolCall): string {
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return '';
   const text = tool.rawOutput;
   if (
     tool.status !== 'completed' ||
     tool.wasCancelled ||
     typeof text !== 'string' ||
     text.length > 1024 ||
-    !/^[\p{L}\p{M}\p{N} .,，。、！？()（）!?-]+$/u.test(text) ||
-    /password|secret|token|bearer|api[ -]?key|sk-|skill\.md|[a-z0-9]{32}/i.test(
+    SKILL_CREDENTIAL.test(text) ||
+    // Even when replay omits args, quoted output may contain a truncated query.
+    /["“‘]/.test(text) ||
+    /password|secret|token|bearer|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
     )
   )
     return '';
+  const normalized = normalizeSkillText(text);
   for (const value of [tool.args?.args, tool.args?.query]) {
+    if (typeof value !== 'string') continue;
+    const needle = normalizeSkillText(value);
+    if (!needle) continue;
     if (
-      typeof value === 'string' &&
-      value.trim() &&
-      text.includes(value.trim())
+      normalized === needle ||
+      (needle.length >= 4 && normalized.includes(needle))
     )
       return '';
   }
-  return truncateText(text.trim(), 64);
+  const preview = truncateText(text.trim(), 64);
+  return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’—–…-]+$/u.test(preview)
+    ? preview
+    : '';
 }
 
 export function getToolResultSummary(tool: ACPToolCall): string {

@@ -1,0 +1,127 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../adapters/types';
+import {
+  getToolDescription,
+  getToolResultSummary,
+  getToolSummaryDescription,
+} from './toolFormatting';
+
+const call: ACPToolCall = {
+  callId: '1',
+  toolName: 'Skill',
+  status: 'completed',
+  rawOutput: 'Review changes',
+};
+
+it.each([
+  'AKIA',
+  'ASIA',
+  'glpat-',
+  'xoxb-',
+  'ghp_',
+  'github_pat_',
+  'npm_',
+  'AIza',
+  'rk_live_',
+  'sk_test_',
+  'sk-proj-',
+  'eyJ',
+])('screens %s credentials in both fields before clipping', (prefix) => {
+  const value = prefix + 'A'.repeat(20);
+  const tool = {
+    ...call,
+    args: { skill: `ns:${value}` },
+    rawOutput: `Use ${value} for uploads`,
+  };
+  expect(getToolResultSummary(tool)).toBe('');
+  expect(getToolDescription(tool)).toBe('');
+  expect(getToolSummaryDescription(tool)).toBe('');
+});
+
+it.each([
+  'password reset',
+  'secret value',
+  'token value',
+  'Bearer abc',
+  'api_key',
+  'sk-test',
+  'SKILL.md',
+  'a'.repeat(32),
+  'a '.repeat(513),
+  'a\u202eb',
+  '/repo/private',
+  'C:\\Users',
+  'text\nbody',
+  'review: /home/example',
+  'No skills matched the query "abc".',
+])('omits suspect output %#', (rawOutput) => {
+  expect(
+    getToolResultSummary({ ...call, rawOutput, args: { query: 'abc' } }),
+  ).toBe('');
+});
+
+it.each([
+  'Task-based workflow',
+  'Risk-based review',
+  'Delegated to command: review',
+  `Read the user's notes; review changes.`,
+])('keeps ordinary punctuation: %s', (rawOutput) => {
+  expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
+});
+
+it('keeps the bundled review description bounded', () => {
+  const rawOutput =
+    'Review local changes, files or PRs for correctness, security and performance. Use --resume only for interrupted reviews at an unmoved head (a re-review after new commits is a plain `/review <pr-number>`).';
+  expect(getToolResultSummary({ ...call, rawOutput })).toBe(
+    rawOutput.slice(0, 64) + '...',
+  );
+});
+
+it.each(['args', 'query'])(
+  'normalizes %s echoes but preserves incidental digits',
+  (key) => {
+    const summary = (value: string, rawOutput: string) =>
+      getToolResultSummary({ ...call, args: { [key]: value }, rawOutput });
+    expect(summary('Check  the\tdiff', 'Please CHECK the diff')).toBe('');
+    expect(summary('1', 'Step 1 of 3')).toBe('Step 1 of 3');
+    expect(summary('1', '1')).toBe('');
+    expect(
+      summary('private query made longer', 'Result: "private query..."'),
+    ).toBe('');
+    expect(summary('a', 'Task-based workflow')).toBe('Task-based workflow');
+    expect(summary('  ', 'Review')).toBe('Review');
+  },
+);
+
+it('matches core identifiers and bounds display rather than rejecting long names', () => {
+  const name = (skill: unknown) =>
+    getToolDescription({ ...call, args: { skill } });
+  for (const value of ['.review', ':ns-skill', 'ghp_helper', 'a'.repeat(128)])
+    expect(name(value)).toBe(value);
+  expect(name('a'.repeat(129))).toBe('a'.repeat(128) + '...');
+  for (const value of [undefined, 42, '../private', 'sk-test'])
+    expect(name(value)).toBe('');
+});
+
+it('only displays successful results', () => {
+  for (const status of ['failed', 'pending', 'in_progress'] as const)
+    expect(getToolResultSummary({ ...call, status })).toBe('');
+  expect(getToolResultSummary({ ...call, wasCancelled: true })).toBe('');
+});
+
+it('omits free text in the portable HTML renderer', () => {
+  vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+  try {
+    expect(
+      getToolSummaryDescription({ ...call, args: { skill: 'review' } }),
+    ).toBe('review');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
