@@ -658,6 +658,8 @@ export async function rebuildToolRegistryOnOverride(
 export interface ApprovalModeOverrideHandle {
   config: Config;
   cleanup: () => void;
+  acquireAutoApprovalOverride: () => void;
+  releaseAutoApprovalOverride: () => void;
 }
 
 export interface ApprovalModeOverrideOptions {
@@ -739,7 +741,12 @@ export async function createApprovalModeOverride(
   mode: ApprovalMode,
   options: ApprovalModeOverrideOptions = {},
 ): Promise<ApprovalModeOverrideHandle> {
-  const { config: override, cleanup } = deriveApprovalModeConfig(base, mode, {
+  const {
+    config: override,
+    cleanup,
+    acquireAutoApprovalOverride,
+    releaseAutoApprovalOverride,
+  } = deriveApprovalModeConfig(base, mode, {
     hooks: options.externalExecutor
       ? {
           acquireAutoApprovalOverride: () => false,
@@ -755,7 +762,12 @@ export async function createApprovalModeOverride(
     installSessionWorkflowRevisionWriteThrough(override, base);
     applyPersistedCliFlagOverrides(override, options.persistedCliFlags);
     await rebuildToolRegistryOnOverride(override, base);
-    return { config: override, cleanup };
+    return {
+      config: override,
+      cleanup,
+      acquireAutoApprovalOverride,
+      releaseAutoApprovalOverride,
+    };
   } catch (error) {
     cleanup();
     throw error;
@@ -3807,12 +3819,21 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           worktreeConfig,
         );
       }
-      const { config: agentConfig, cleanup } = await createApprovalModeOverride(
+      const {
+        config: agentConfig,
+        cleanup,
+        acquireAutoApprovalOverride,
+      } = await createApprovalModeOverride(
         executionConfig,
         resolvedApprovalMode,
         { externalExecutor: subagentConfig.executor !== undefined },
       );
       restoreParentPM = cleanup;
+      // Resident in-process children hold the AUTO rule-strip lease for the
+      // duration of each turn, not across idle time and not for the whole
+      // runtime lifetime (R1-7). The first turn starts already leased (the
+      // override acquires on creation); a hot continuation re-acquires at the
+      // top of bgBody and the finally releases it again.
       if (unattendedFixes) markUnattendedFixConfig(agentConfig);
 
       // Date.now() alone collides when two parallel background agents of the
@@ -4325,7 +4346,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           this.params.isolation !== 'worktree' &&
           (!subagentConfig.hooks ||
             Object.keys(subagentConfig.hooks).length === 0);
+        // External executors never acquire the parent's AUTO rule-strip lease
+        // (`createApprovalModeOverride` passes acquire → false for them), so
+        // counting them as lease-dependent would withhold residency and send
+        // follow-ups down the transcript-revival path, which refuses every
+        // external executor permanently (R1-7).
         const needsAutoPermissionLease = () =>
+          subagentConfig.executor === undefined &&
           agentConfig.getApprovalMode() === ApprovalMode.AUTO &&
           this.config.getApprovalMode() !== ApprovalMode.AUTO;
         let runtimeDisposed = false;
@@ -4388,6 +4415,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           let shouldFireStartHook = fireStartHook;
           turnRunning = true;
           try {
+            if (needsAutoPermissionLease()) {
+              acquireAutoApprovalOverride();
+            }
             while (true) {
               if (shouldFireStartHook) {
                 // The resident chat's system instruction was rendered on its
@@ -4514,8 +4544,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               }
 
               if (terminateMode === AgentTerminateMode.GOAL) {
-                keepResident =
-                  residentRegistered && !needsAutoPermissionLease();
+                keepResident = residentRegistered;
                 if (!keepResident) {
                   registry.unregisterResidentAgent(
                     hookOpts.agentId,
@@ -4702,10 +4731,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             if (!canStayResident || disposeRequested || runtimeDisposed) {
               return 'fallback';
             }
-            if (needsAutoPermissionLease()) {
-              requestRuntimeDisposal();
-              return 'fallback';
-            }
 
             const currentEntry = registry.get(hookOpts.agentId);
             if (!registry.canStartBackgroundAgent(currentEntry?.model)) {
@@ -4777,7 +4802,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           },
           dispose: requestRuntimeDisposal,
         };
-        if (canStayResident && !needsAutoPermissionLease()) {
+        if (canStayResident) {
           registry.registerResidentAgent(hookOpts.agentId, residentController);
           residentRegistered = true;
         }

@@ -30,6 +30,8 @@ import {
 } from './__tests__/session-test-fixture.js';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
 
@@ -2599,7 +2601,18 @@ describe('Session', () => {
       settingsApprovalMode: undefined,
       effectiveMode: ApprovalMode.DEFAULT,
       restricted: false,
-      revision: 0,
+      explicitlyChosen: false,
+      expected: 'auto',
+    },
+    {
+      name: 'reload-converged default with no operator choice',
+      settingsApprovalMode: undefined,
+      effectiveMode: ApprovalMode.DEFAULT,
+      restricted: false,
+      explicitlyChosen: false,
+      // A reload transition bumps the revision; it must not read as an
+      // explicit operator choice (R1-5).
+      revision: 1,
       expected: 'auto',
     },
     {
@@ -2607,7 +2620,7 @@ describe('Session', () => {
       settingsApprovalMode: 'plan',
       effectiveMode: ApprovalMode.PLAN,
       restricted: false,
-      revision: 0,
+      explicitlyChosen: false,
       expected: 'plan',
     },
     {
@@ -2615,7 +2628,7 @@ describe('Session', () => {
       settingsApprovalMode: 'default',
       effectiveMode: ApprovalMode.DEFAULT,
       restricted: false,
-      revision: 0,
+      explicitlyChosen: false,
       expected: 'default',
     },
     {
@@ -2623,7 +2636,7 @@ describe('Session', () => {
       settingsApprovalMode: 'plan',
       effectiveMode: ApprovalMode.YOLO,
       restricted: false,
-      revision: 1,
+      explicitlyChosen: true,
       expected: 'plan',
     },
     {
@@ -2631,7 +2644,7 @@ describe('Session', () => {
       settingsApprovalMode: undefined,
       effectiveMode: ApprovalMode.DEFAULT,
       restricted: false,
-      revision: 1,
+      explicitlyChosen: true,
       expected: 'default',
     },
     {
@@ -2639,7 +2652,7 @@ describe('Session', () => {
       settingsApprovalMode: 'plan',
       effectiveMode: ApprovalMode.DEFAULT,
       restricted: true,
-      revision: 0,
+      explicitlyChosen: false,
       expected: 'default',
     },
   ])(
@@ -2648,9 +2661,29 @@ describe('Session', () => {
       settingsApprovalMode,
       effectiveMode,
       restricted,
+      explicitlyChosen,
       revision,
       expected,
+    }: {
+      settingsApprovalMode: string | undefined;
+      effectiveMode: ApprovalMode;
+      restricted: boolean;
+      explicitlyChosen: boolean;
+      revision?: number;
+      expected: string;
     }) => {
+      const workspace = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-scheduled-approval-'),
+      );
+      fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+      if (settingsApprovalMode !== undefined) {
+        fs.writeFileSync(
+          path.join(workspace, '.qwen', 'settings.json'),
+          JSON.stringify({ tools: { approvalMode: settingsApprovalMode } }),
+        );
+      }
+      vi.stubEnv('QWEN_HOME', path.join(workspace, 'home'));
+      mockConfig.getTargetDir = vi.fn().mockReturnValue(workspace);
       const annotateRunSession = vi.fn().mockResolvedValue(undefined);
       const scheduler = {
         hasPendingWork: true,
@@ -2681,32 +2714,33 @@ describe('Session', () => {
       mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
       mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(effectiveMode);
-      mockConfig.getApprovalModeRevision = vi.fn().mockReturnValue(revision);
+      mockConfig.isApprovalModeExplicitlyChosen = vi
+        .fn()
+        .mockReturnValue(explicitlyChosen);
+      mockConfig.getApprovalModeRevision = vi
+        .fn()
+        .mockReturnValue(revision ?? 0);
       mockConfig.isSafeMode = vi.fn().mockReturnValue(restricted);
       mockConfig.getBareMode = vi.fn().mockReturnValue(false);
-      if (settingsApprovalMode !== undefined) {
-        Object.assign(mockSettings.merged, {
-          tools: { approvalMode: settingsApprovalMode },
-        });
-      } else {
-        // Ensure a prior case's pin does not leak into a later no-pin case.
-        Object.assign(mockSettings.merged, { tools: {} });
-      }
       vi.mocked(mockClient.extMethod).mockResolvedValueOnce({
         sessionId: 'child-session',
       });
 
-      session.startCronScheduler();
+      try {
+        session.startCronScheduler();
 
-      await vi.waitFor(() => {
-        expect(mockClient.extMethod).toHaveBeenCalledWith(
-          SERVE_CONTROL_EXT_METHODS.createSubSession,
-          expect.objectContaining({
-            approvalMode: expected,
-            callerSessionId: 'test-session-id',
-          }),
-        );
-      });
+        await vi.waitFor(() => {
+          expect(mockClient.extMethod).toHaveBeenCalledWith(
+            SERVE_CONTROL_EXT_METHODS.createSubSession,
+            expect.objectContaining({
+              approvalMode: expected,
+              callerSessionId: 'test-session-id',
+            }),
+          );
+        });
+      } finally {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
     },
   );
 

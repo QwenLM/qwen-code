@@ -8117,7 +8117,7 @@ describe('loadCliConfig approval mode', () => {
     process.argv = ['node', 'script.js', '--acp'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   it('honors --approval-mode on --acp sessions', async () => {
@@ -8130,7 +8130,7 @@ describe('loadCliConfig approval mode', () => {
     ];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO_EDIT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO_EDIT);
   });
 
   it('honors settings-sourced approvalMode on --acp sessions', async () => {
@@ -8140,7 +8140,61 @@ describe('loadCliConfig approval mode', () => {
       tools: { approvalMode: 'yolo' },
     } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
+  });
+
+  it('records an explicit --approval-mode default as an operator choice, even on ACP', async () => {
+    process.argv = ['node', 'script.js', '--acp', '--approval-mode', 'default'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+    expect(config.isApprovalModeExplicitlyChosen()).toBe(true);
+  });
+
+  it('does not mark the implicit ACP default or a settings-sourced mode as explicitly chosen', async () => {
+    process.argv = ['node', 'script.js', '--acp'];
+    const implicit = await loadCliConfig(
+      {},
+      await parseArguments(),
+      undefined,
+      [],
+    );
+    expect(implicit.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+    expect(implicit.isApprovalModeExplicitlyChosen()).toBe(false);
+
+    const settings = {
+      tools: { approvalMode: 'yolo' },
+    } as unknown as Settings;
+    const pinned = await loadCliConfig(
+      settings,
+      await parseArguments(),
+      undefined,
+      [],
+    );
+    expect(pinned.getApprovalMode()).toBe(ApprovalMode.YOLO);
+    expect(pinned.isApprovalModeExplicitlyChosen()).toBe(false);
+  });
+
+  it('honors --approvalMode camelCase and marks it explicitly chosen', async () => {
+    process.argv = ['node', 'script.js', '--approvalMode=default'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+    expect(config.isApprovalModeExplicitlyChosen()).toBe(true);
+  });
+
+  it('marks --yolo and -y as explicitly chosen', async () => {
+    for (const flag of ['--yolo', '-y']) {
+      process.argv = ['node', 'script.js', flag];
+      const config = await loadCliConfig(
+        {},
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
+      expect(config.isApprovalModeExplicitlyChosen()).toBe(true);
+    }
   });
 
   it('should set PLAN approval mode when --approval-mode=plan', async () => {

@@ -10,9 +10,12 @@ import { parseApprovalModeValue } from '../config/approval-mode-value.js';
 export type ResolveUnattendedAcpChildApprovalModeOptions = {
   /**
    * True when an operator chose the live mode — a process-level
-   * `--approval-mode` / `--yolo`, or a `session/set_mode` / session-approval
-   * ext write — as opposed to the implicit ACP ask-permissions birth default.
-   * Only the implicit birth default is elevated to AUTO.
+   * `qwen --acp --approval-mode` / `--yolo` choice, or a `session/set_mode` /
+   * session-approval ext write — as opposed to the implicit ACP ask-permissions
+   * birth default. Only the implicit birth default is elevated to AUTO; an
+   * explicit `tools.approvalMode` pin still wins over the flag on this shared
+   * resolver path (R1-10). `qwen serve` exposes no `--approval-mode` flag;
+   * configure its workspaces through `tools.approvalMode`.
    *
    * The caller must read `Config.isApprovalModeExplicitlyChosen()`, which is
    * recorded where the choice is made. Deriving it from

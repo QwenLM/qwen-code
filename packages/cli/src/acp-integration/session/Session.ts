@@ -373,10 +373,7 @@ import {
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../../runtime/scheduled-task-run.js';
-import {
-  hasExplicitApprovalModeCliArg,
-  resolveUnattendedAcpChildApprovalMode,
-} from '../../runtime/unattended-acp-child-approval-mode.js';
+import { resolveUnattendedAcpChildApprovalMode } from '../../runtime/unattended-acp-child-approval-mode.js';
 // Single source of truth shared with the daemon-side answerer (BridgeClient),
 // so a rename can't desync caller and answerer into a silent -32601 latch.
 import {
@@ -474,6 +471,7 @@ import type {
   AgentSideConnection,
 } from '@agentclientprotocol/sdk';
 import {
+  loadSettings,
   readSettingsSnapshot,
   SettingScope,
   type LoadedSettings,
@@ -3975,6 +3973,63 @@ export class Session implements SessionContext {
    * tool await — safe because the ACP channel supports concurrent bidirectional
    * in-flight requests and prompts serialize per-session, not per-child.
    */
+  /**
+   * The `tools.approvalMode` pin as the workspace file holds it *now*.
+   *
+   * `this.getSettings()` is the `LoadedSettings` snapshot this session was
+   * constructed with, and `workspaceReload` never refreshes it — the reload
+   * converges each live session's *mode* while its own settings object keeps
+   * returning the value it booted with. Reading the pin from that snapshot
+   * keeps dispatching a mode the operator has already changed on disk: a
+   * daemon session created under a `yolo` pin would keep sending `yolo` to
+   * fires and to `create_sub_session` after the file was locked down to
+   * `default` (R1-2). The daemon-route resolver already reads the pin fresh
+   * at dispatch time; this is the same rule for the session-side sites.
+   *
+   * Fails closed: an unreadable file reports `unreadable`, which the caller
+   * turns into DEFAULT rather than an elevation (R3-7).
+   */
+  #readWorkspaceApprovalModePin(): { pin?: string; unreadable: boolean } {
+    try {
+      const loaded = loadSettings(this.config.getTargetDir(), {
+        skipLoadEnvironment: true,
+        // Never repair the operator's file from a background read: the
+        // recovery path copies it aside and truncates the original to `{}`,
+        // which would read as "no pin" and elevate to AUTO (R1-4).
+        preserveInvalidWorkspaceSettings: true,
+      });
+      const value = loaded.merged.tools?.approvalMode;
+      return typeof value === 'string' && value.trim().length > 0
+        ? { pin: value, unreadable: false }
+        : { unreadable: false };
+    } catch {
+      return { unreadable: true };
+    }
+  }
+
+  /**
+   * Approval mode for an unattended child this session dispatches (a cron
+   * fire, or a model-facing `create_sub_session`), which has nobody attached
+   * to answer `session/request_permission`.
+   */
+  #resolveUnattendedChildApprovalMode(): ApprovalMode {
+    const { pin, unreadable } = this.#readWorkspaceApprovalModePin();
+    if (unreadable) return ApprovalMode.DEFAULT;
+    return resolveUnattendedAcpChildApprovalMode(
+      this.config.getApprovalMode(),
+      pin,
+      this.config.isSafeMode?.() === true ||
+        this.config.getBareMode?.() === true,
+      {
+        // Recorded where the choice is made (argv at boot, `session/set_mode`
+        // and the session-approval ext write at runtime) — never derived from
+        // `getApprovalModeRevision()`, which the reload path also moves (R1-5).
+        explicitlyChosen:
+          this.config.isApprovalModeExplicitlyChosen?.() === true,
+      },
+    );
+  }
+
   #registerSubSessionSpawner(): void {
     if (
       process.env[QWEN_CODE_SERVE_ENV] !== '1' ||
@@ -4006,26 +4061,13 @@ export class Session implements SessionContext {
     this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
-        const resp = await request(
-          SERVE_CONTROL_EXT_METHODS.createSubSession,
-          {
-            ...subSessionCreateParams(req),
-            // Unattended model-facing create_sub_session has nobody attached
-            // to answer session/request_permission. Same honor-pin / elevate-
-            // implicit-DEFAULT policy as scheduled-task fires (R1-3).
-            approvalMode: resolveUnattendedAcpChildApprovalMode(
-              this.config.getApprovalMode(),
-              this.getSettings().merged.tools?.approvalMode,
-              this.config.isSafeMode?.() === true ||
-                this.config.getBareMode?.() === true,
-              {
-                explicitlyChosen:
-                  (this.config.getApprovalModeRevision?.() ?? 0) > 0 ||
-                  hasExplicitApprovalModeCliArg(),
-              },
-            ),
-          },
-        );
+        const resp = await request(SERVE_CONTROL_EXT_METHODS.createSubSession, {
+          ...subSessionCreateParams(req),
+          // Unattended model-facing create_sub_session has nobody attached
+          // to answer session/request_permission. Same honor-pin / elevate-
+          // implicit-DEFAULT policy as scheduled-task fires (R1-3).
+          approvalMode: this.#resolveUnattendedChildApprovalMode(),
+        });
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
             'create_sub_session: bridge returned non-string sessionId',
@@ -10925,17 +10967,7 @@ export class Session implements SessionContext {
           // restricted safe/bare sessions). Only elevate the implicit ACP
           // ask-permissions boot default (DEFAULT with no settings pin) to
           // AUTO so the child does not park forever on its first write.
-          approvalMode: resolveUnattendedAcpChildApprovalMode(
-            this.config.getApprovalMode(),
-            this.getSettings().merged.tools?.approvalMode,
-            this.config.isSafeMode?.() === true ||
-              this.config.getBareMode?.() === true,
-            {
-              explicitlyChosen:
-                (this.config.getApprovalModeRevision?.() ?? 0) > 0 ||
-                hasExplicitApprovalModeCliArg(),
-            },
-          ),
+          approvalMode: this.#resolveUnattendedChildApprovalMode(),
           ...(job.id
             ? {
                 sourceType: SCHEDULED_TASK_RUN_SOURCE_TYPE,
@@ -13198,6 +13230,11 @@ export class Session implements SessionContext {
         `Unknown approval mode: ${params.modeId}`,
       );
     }
+    // A client picked this mode, so it is an operator choice even when it
+    // equals the mode the session already runs: `setApprovalMode` bumps its
+    // revision only on a real transition, and unattended children must not
+    // read "nobody chose this" from a same-mode no-op (R1-5).
+    this.config.markApprovalModeExplicitlyChosen?.();
     this.#applyApprovalMode(approvalMode);
   }
 

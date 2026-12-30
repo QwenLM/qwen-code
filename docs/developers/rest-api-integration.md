@@ -363,13 +363,20 @@ children boot **Ask Permissions** (`default`) when that key is unset, so writes
 and non-read-only shell emit `permission_request`. The TUI and headless CLI
 still default to `auto` unless the key is pinned. Unattended scheduled-task
 children honor an operator pin (`plan` / `default` / `auto` / …) and only
-elevate the implicit ACP ask-default to `auto`, so a fire with nobody attached
-does not wait forever for a vote. An untrusted workspace folder is forced down
-to `default` (ask), which is why one deployment sees these events and another
-sees none, and `GET /capabilities` reports the vote-mediation policy rather
-than the approval mode, so preflight will not tell you which posture you are
-in. If your integration depends on approval gating, pin `tools.approvalMode`
-explicitly and decide up front how it answers.
+elevate the implicit ACP ask-default to `auto`. A `default` pin — or safe/bare
+mode — leaves a fire on ask: with no permission timeout it blocks until
+cancelled, so set `--permission-response-timeout-ms` if nobody will answer.
+Model-facing `create_sub_session` children of an attended session are treated
+the same way: an implicit ACP default is derived to `auto`, so their writes
+emit no `permission_request` even though a host is attached; an explicit pin or
+process-level `--approval-mode` choice is not elevated. For an untrusted
+workspace folder the unattended resolver derives `auto` as usual, the child's
+trust gate rejects it, and the spawn fails rather than running on ask. That is
+why one deployment sees these events and another sees none, and
+`GET /capabilities` reports the vote-mediation policy rather than the approval
+mode, so preflight will not tell you which posture you are in. If your
+integration depends on approval gating, pin `tools.approvalMode` explicitly and
+decide up front how it answers.
 
 Answer on the session-scoped route: it reaches the owning workspace whenever
 exactly one live runtime owns the session, and never falls back to the primary

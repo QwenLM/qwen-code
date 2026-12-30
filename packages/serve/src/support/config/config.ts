@@ -1581,6 +1581,12 @@ export async function loadCliConfig(
   // AUTO fall-through below is a built-in default, not a request, so an
   // untrusted folder must not claim it overrode something the caller never set.
   let approvalModeRequested = false;
+  // Whether the PROCESS chose the mode (`--approval-mode` / `--yolo`), as
+  // opposed to the settings file or a built-in default. Unattended ACP
+  // children and the reload fold need to tell an operator's explicit choice
+  // from a derived default (R1-3, R1-5).
+  const approvalModeFromArgv =
+    argv.approvalMode !== undefined || argv.yolo === true;
   if (argv.approvalMode) {
     approvalMode = parseApprovalModeValue(argv.approvalMode);
     approvalModeRequested = true;
@@ -2463,6 +2469,7 @@ export async function loadCliConfig(
       ? Array.from(excludedMcpServers)
       : undefined,
     approvalMode,
+    approvalModeExplicitlyChosen: approvalModeFromArgv,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,

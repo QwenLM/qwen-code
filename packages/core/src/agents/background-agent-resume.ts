@@ -1002,6 +1002,8 @@ export class BackgroundAgentResumeService {
       );
       const activeAgentConfig = approvalOverride.config;
       const activeRestoreParentPM = approvalOverride.cleanup;
+      const acquireAutoApprovalOverride =
+        approvalOverride.acquireAutoApprovalOverride;
       agentConfig = activeAgentConfig;
       restoreParentPM = activeRestoreParentPM;
       if (target.isFork) {
@@ -1280,7 +1282,13 @@ export class BackgroundAgentResumeService {
         meta.isolation !== 'worktree' &&
         (!target.subagentConfig?.hooks ||
           Object.keys(target.subagentConfig.hooks).length === 0);
+      // External executors never acquire the parent's AUTO rule-strip lease
+      // (`createApprovalModeOverride` passes acquire → false for them), so the
+      // residency gate must not treat them as lease-dependent: that would send
+      // follow-ups to transcript revival, which refuses every external
+      // executor permanently (R1-7).
       const needsAutoPermissionLease = () =>
+        target.subagentConfig?.executor === undefined &&
         activeAgentConfig.getApprovalMode() === 'auto' &&
         this.config.getApprovalMode() !== 'auto';
       let runtimeDisposed = false;
@@ -1332,6 +1340,9 @@ export class BackgroundAgentResumeService {
         let shouldFireStartHook = fireStartHook;
         turnRunning = true;
         try {
+          if (needsAutoPermissionLease()) {
+            acquireAutoApprovalOverride();
+          }
           while (true) {
             if (shouldFireStartHook) {
               // The resident chat's system instruction was rendered on its
@@ -1394,7 +1405,7 @@ export class BackgroundAgentResumeService {
                 continue;
               }
 
-              keepResident = residentRegistered && !needsAutoPermissionLease();
+              keepResident = residentRegistered;
               if (!keepResident) {
                 registry.unregisterResidentAgent(
                   meta.agentId,
@@ -1524,10 +1535,6 @@ export class BackgroundAgentResumeService {
           if (!canStayResident || disposeRequested || runtimeDisposed) {
             return 'fallback';
           }
-          if (needsAutoPermissionLease()) {
-            requestRuntimeDisposal();
-            return 'fallback';
-          }
 
           if (!registry.canStartBackgroundAgent(meta.model)) {
             return 'capacity_wait';
@@ -1597,7 +1604,7 @@ export class BackgroundAgentResumeService {
         },
         dispose: requestRuntimeDisposal,
       };
-      if (canStayResident && !needsAutoPermissionLease()) {
+      if (canStayResident) {
         registry.registerResidentAgent(meta.agentId, residentController);
         residentRegistered = true;
       }

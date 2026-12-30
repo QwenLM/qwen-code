@@ -2222,7 +2222,11 @@ function readCoreSettingValues(
  * loadCliConfig derives for ACP sessions — so a key deletion reaches live
  * sessions on reload instead of pinning a stale privileged mode until daemon
  * restart. AUTO would auto-approve in-workspace writes with no
- * session/request_permission, which is not the ACP boot default.
+ * session/request_permission, which is not the ACP boot default. When the
+ * process chose its mode explicitly (`--approval-mode` / `--yolo`), a missing
+ * key instead folds to undefined ("do not converge"): the settings file has
+ * no opinion, and converging on DEFAULT would silently revoke the operator's
+ * argv choice (R1-3).
  * A PRESENT but unparseable value returns undefined: boot rejects that file
  * outright (loadCliConfig has no catch around parseApprovalModeValue), so
  * folding it to DEFAULT would silently change the approval gate for every
@@ -2230,9 +2234,12 @@ function readCoreSettingValues(
  * the file is corrected. Restricted (safe/bare) sessions ignore the file at
  * boot entirely; the reload loop converges them on DEFAULT separately.
  */
-function foldReloadApprovalMode(raw: unknown): ApprovalMode | undefined {
+function foldReloadApprovalMode(
+  raw: unknown,
+  explicitProcessChoice = false,
+): ApprovalMode | undefined {
   if (!raw) {
-    return ApprovalMode.DEFAULT;
+    return explicitProcessChoice ? undefined : ApprovalMode.DEFAULT;
   }
   if (typeof raw === 'string') {
     try {
@@ -2242,6 +2249,16 @@ function foldReloadApprovalMode(raw: unknown): ApprovalMode | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Whether the process selected its approval mode explicitly on the command
+ * line. Mirrors loadCliConfig's boot precedence (`--approval-mode` before
+ * `--yolo`); the parsed args are authoritative, so camelCase spellings and
+ * the `-y` alias are covered without re-scanning raw argv (R1-3, R1-5).
+ */
+function hasExplicitProcessApprovalMode(argv: CliArgs): boolean {
+  return Boolean(argv.approvalMode) || argv.yolo === true;
 }
 
 /**
@@ -14215,6 +14232,13 @@ class QwenAgent implements Agent {
           throw err;
         }
         const current = config.getApprovalMode();
+        // The daemon applied a mode this session did not derive itself — a
+        // spawn/attach `approvalMode`, an operator `POST /session`, or a
+        // cross-workspace join. Record the choice where it is made: a
+        // same-mode application leaves no trace in `approvalModeRevision`,
+        // and unattended children must not read "nobody chose this" from it
+        // (R1-5).
+        config.markApprovalModeExplicitlyChosen?.();
         if (current === 'plan') {
           if (previous !== 'plan') {
             session.clearActiveTodoPlanRevision();
@@ -16853,14 +16877,18 @@ class QwenAgent implements Agent {
 
         // Fold a missing key to the fresh-session default (DEFAULT for ACP;
         // restricted sessions also converge on DEFAULT per session below) so
-        // a key deletion reaches live sessions too. A present-but-invalid
-        // value folds to undefined instead: boot rejects that file, so
-        // reload must not converge live sessions on it either, and the
-        // undefined is never recorded as converged.
+        // a key deletion reaches live sessions too. When the process mode was
+        // chosen explicitly on argv, a missing key means the file has no
+        // opinion and live sessions must keep their argv-derived mode (R1-3).
+        // A present-but-invalid value folds to undefined instead: boot rejects
+        // that file, so reload must not converge live sessions on it either,
+        // and the undefined is never recorded as converged.
+        const rawReloadApprovalMode = newMerged.tools?.approvalMode;
         const reloadedApprovalMode = foldReloadApprovalMode(
-          newMerged.tools?.approvalMode,
+          rawReloadApprovalMode,
+          hasExplicitProcessApprovalMode(this.argv),
         );
-        if (reloadedApprovalMode === undefined) {
+        if (reloadedApprovalMode === undefined && rawReloadApprovalMode) {
           debugLogger.warn(
             'reload: tools.approvalMode holds a value boot would reject; live sessions keep their current modes until the file is corrected',
           );

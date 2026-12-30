@@ -145,11 +145,11 @@ qwen --approval-mode default
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude shell, monitor, `edit`, and `write_file` tools by default.
+Headless runs use the same startup defaults. Auto is the default for standard text-input headless runs, and both headless Auto and Ask Permissions apply the same non-interactive denylist: shell, monitor, `edit`, and `write_file` tools are excluded by default.
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol.
+With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages answered with `can_use_tool` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport.
 
 To run in Ask Permissions Mode explicitly:
 
@@ -195,7 +195,7 @@ Auto-Edit Mode instructs Qwen Code to automatically approve file edits while req
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 
-A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which run in Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
+A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which run in Auto (classifier-mediated) by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has calls that still need confirmation denied.
 
 ### When to use Auto-Accept Edits Mode
 
