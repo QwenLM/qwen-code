@@ -89,7 +89,17 @@ describe('managed-workspace-github follow-up fixes', () => {
   it('returns a redacted string for a failed batch item', async () => {
     const url = 'https://github.com/org/repo/pull/91';
     mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
-      new Map([[url, { kind: 'failed', message: 'failed with test-token' }]]),
+      new Map([
+        [
+          url,
+          {
+            kind: 'failed',
+            message: `failed at ${rootDir}/out and /tmp/gh-bin/gh with test-token`,
+            binary: '/tmp/gh-bin/gh',
+            gitRoot: rootDir,
+          },
+        ],
+      ]),
     );
     mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
       new Map(),
@@ -106,14 +116,20 @@ describe('managed-workspace-github follow-up fixes', () => {
       rootIdentity,
     );
     expect(result['results']).toMatchObject([
-      { url, kind: 'failed', message: 'failed with <redacted>' },
+      {
+        url,
+        kind: 'failed',
+        message: 'failed at <workspace>/out and <path> with <redacted>',
+      },
     ]);
   });
 
   it('returns a redacted string for a failed files operation', async () => {
     mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
       kind: 'failed',
-      message: 'files failed with test-token',
+      message: `files failed at ${rootDir}/a and /tmp/gh-bin/gh with test-token`,
+      binary: '/tmp/gh-bin/gh',
+      gitRoot: rootDir,
     });
     const result = await runManagedWorkspaceGitHub(
       rootDir,
@@ -128,7 +144,7 @@ describe('managed-workspace-github follow-up fixes', () => {
     );
     expect(result).toMatchObject({
       kind: 'failed',
-      message: 'files failed with <redacted>',
+      message: 'files failed at <workspace>/a and <path> with <redacted>',
     });
   });
 
