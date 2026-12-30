@@ -3021,6 +3021,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   const scope = useContext(ToolDetailsActionContext);
   const registerCollapsedTurn = useCallback(
     (node: HTMLDivElement | null) => {
+      if (import.meta.env.MODE === 'transcript') return;
       if (node) scope?.collapsedTurns.set(turnCollapse.turnId, node);
       else scope?.collapsedTurns.delete(turnCollapse.turnId);
     },

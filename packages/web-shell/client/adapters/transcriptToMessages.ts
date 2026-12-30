@@ -1326,9 +1326,11 @@ export function transcriptBlocksToDaemonMessages(
           projectedToolCall.toolCallId = original.toolCallId;
           projectedToolCall.generatedUiToolCallId = original.toolCallId;
         }
-        const backgroundAgentUpdate = backgroundAgentTaskUpdates.get(
-          projectedToolCall.toolCallId ?? projectedToolCall.callId,
-        );
+        const backgroundAgentUpdate = isSubAgentToolCall(projectedToolCall)
+          ? backgroundAgentTaskUpdates.get(
+              projectedToolCall.toolCallId ?? projectedToolCall.callId,
+            )
+          : undefined;
         const toolCall = projectTerminalBackgroundAgentTool(
           projectedToolCall,
           backgroundAgentUpdate?.status,
@@ -1338,7 +1340,7 @@ export function transcriptBlocksToDaemonMessages(
         if (toolBlock.serverTimestamp !== undefined) {
           serverStartTimes.set(toolCall.callId, toolBlock.serverTimestamp);
         }
-        if (backgroundAgentUpdate && isSubAgentToolCall(toolCall)) {
+        if (backgroundAgentUpdate) {
           toolCall.backgroundResultPending =
             backgroundAgentUpdate.awaitingProcessing;
         }

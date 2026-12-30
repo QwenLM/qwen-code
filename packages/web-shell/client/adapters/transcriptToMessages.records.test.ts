@@ -120,39 +120,47 @@ describe('per-tool records identity', () => {
     expect(input[1]).toMatchObject({ toolCallId: 'X' });
   });
 
-  it('applies the producer notification to the background agent, not a prior read', () => {
-    const messages = transcriptBlocksToDaemonMessages([
-      tool('first', 'X', 'one'),
-      block({ kind: 'user', id: 'u', text: 'again' }),
-      block({
-        ...tool('second', 'X', 'two'),
-        toolName: 'agent',
-        background: true,
-        rawOutput: { status: 'background' },
-      }),
-      block({
-        kind: 'status',
-        id: 'done',
-        source: 'background_task_completed',
-        text: 'done',
-        data: {
-          kind: 'agent',
-          taskId: 'bg',
-          status: 'completed',
-          toolUseId: 'X',
-        },
-      }),
-    ]);
-    const calls = messages.flatMap((m) =>
-      m.role === 'tool_group' ? m.tools : [],
-    );
-    expect(calls[0].backgroundResultPending).toBeUndefined();
-    expect(calls[1]).toMatchObject({
-      toolCallId: 'X',
-      status: 'completed',
-      backgroundResultPending: true,
-    });
-  });
+  it.each(['completed', 'failed', 'cancelled'])(
+    'applies the %s producer notification to the background agent, not a prior read',
+    (status) => {
+      const messages = transcriptBlocksToDaemonMessages([
+        block({ ...tool('first', 'X', 'one'), rawOutput: 'original' }),
+        block({ kind: 'user', id: 'u', text: 'again' }),
+        block({
+          ...tool('second', 'X', 'two'),
+          toolName: 'agent',
+          background: true,
+          rawOutput: { status: 'background' },
+        }),
+        block({
+          kind: 'status',
+          id: 'done',
+          source: 'background_task_completed',
+          text: 'done',
+          data: {
+            kind: 'agent',
+            taskId: 'bg',
+            status,
+            toolUseId: 'X',
+          },
+        }),
+      ]);
+      const calls = messages.flatMap((m) =>
+        m.role === 'tool_group' ? m.tools : [],
+      );
+      expect(calls[0]).toMatchObject({
+        status: 'completed',
+        rawOutput: 'original',
+      });
+      expect(calls[0].backgroundResultPending).toBeUndefined();
+      expect(calls[1]).toMatchObject({
+        toolCallId: 'X',
+        status: status === 'failed' ? 'failed' : 'completed',
+        ...(status === 'cancelled' && { rawOutput: { status: 'cancelled' } }),
+        backgroundResultPending: true,
+      });
+    },
+  );
 
   it('does not absorb a later recorded call into a rejected permission', () => {
     const messages = transcriptBlocksToDaemonMessages([
