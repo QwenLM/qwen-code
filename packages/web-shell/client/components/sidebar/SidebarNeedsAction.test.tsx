@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { SessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import {
+  installSidebarDomShims,
+  makeSidebarSession,
+} from '../../test/sidebarHarness';
+import { SidebarNeedsAction } from './SidebarNeedsAction';
+
+installSidebarDomShims();
+const host = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+afterEach(() => act(() => root.unmount()));
+
+function mount(
+  sessions: DaemonSessionSummary[],
+  cached: DaemonSessionSummary[] = [],
+) {
+  const store = new SessionCatalogStore({} as DaemonClient);
+  vi.spyOn(store, 'peekWorkspaceSessions').mockImplementation((cwd) =>
+    cached.filter((s) => s.workspaceCwd === cwd),
+  );
+  const onOpen = vi.fn();
+  root = createRoot(host);
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <SidebarNeedsAction
+          store={store}
+          cwds={['/tmp/project', '/b']}
+          sessions={sessions}
+          canOpen={(s) => s.sessionId !== 'denied'}
+          onOpen={onOpen}
+        />
+      </I18nProvider>,
+    ),
+  );
+  return { store, onOpen };
+}
+
+it('keeps equal ids in different workspaces and navigates only to the chosen session', () => {
+  const a = makeSidebarSession('same', {
+    isWaitingForUserQuestion: true,
+    hasActivePrompt: true,
+  });
+  const b = makeSidebarSession('same', {
+    workspaceCwd: '/b',
+    isWaitingForPermission: true,
+  });
+  const { onOpen } = mount(
+    [makeSidebarSession('resume', { needsContinuation: true }), a],
+    [a, b],
+  );
+  const [toggle, first, second, last] = host.querySelectorAll('button');
+  expect(toggle.textContent).toContain('Needs your attention3');
+  expect(first.textContent).toContain('Input');
+  expect(second.textContent).toContain('Approval');
+  expect(last.textContent).toContain('Continue');
+  act(() => toggle.click());
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  act(() => toggle.click());
+  act(() => host.querySelectorAll('button')[2].click());
+  expect(onOpen.mock.calls).toEqual([[b]]);
+});
+
+it('hides inactive, ambiguous, retrying and inaccessible rows', () => {
+  const wait = { isWaitingForPermission: true };
+  mount([
+    makeSidebarSession('ordinary'),
+    makeSidebarSession('ambiguous', { hasTurnError: true }),
+    makeSidebarSession('busy', {
+      needsContinuation: true,
+      hasActivePrompt: true,
+    }),
+    makeSidebarSession('retry', {
+      needsContinuation: true,
+      retryStatus: { attempt: 1, maxRetries: 3, delayMs: 100, retryAt: 123 },
+    }),
+    makeSidebarSession('unknown', { ...wait, workspaceCwd: '/untrusted' }),
+    makeSidebarSession('archived', { ...wait, isArchived: true }),
+    makeSidebarSession('denied', wait),
+  ]);
+  expect(host.childElementCount).toBe(0);
+});
+
+it('removes resolved, unavailable and deleted waits without refetching', () => {
+  const cwd = '/tmp/project';
+  const { store } = mount([
+    makeSidebarSession('a', { isWaitingForPermission: true }),
+  ]);
+  expect(host.textContent).toContain('Approval');
+  let release: () => void;
+  act(() => {
+    release = store.retainWorkspaceLiveState(cwd);
+  });
+  act(() => {
+    store.applyLiveState(cwd, [
+      {
+        sessionId: 'a',
+        clientCount: 1,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+      },
+    ]);
+  });
+  expect(host.textContent).toContain('Approval');
+  act(() => {
+    store.applyLiveState(cwd, []);
+  });
+  expect(host.childElementCount).toBe(0);
+  act(() => store.markWorkspaceLiveStateUnavailable(cwd));
+  expect(host.childElementCount).toBe(0);
+  act(() => {
+    store.applyLiveState(cwd, [
+      {
+        sessionId: 'a',
+        clientCount: 1,
+        hasActivePrompt: true,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: true,
+      },
+    ]);
+  });
+  expect(host.textContent).toContain('Input');
+  act(() => store.recordLiveStateError(cwd, new Error('offline')));
+  expect(host.childElementCount).toBe(0);
+  act(() => store.clearLiveStateError(cwd));
+  expect(host.textContent).toContain('Input');
+  act(() => store.markSessionsDeleted(['a'], cwd));
+  expect(host.childElementCount).toBe(0);
+  act(() => release());
+});

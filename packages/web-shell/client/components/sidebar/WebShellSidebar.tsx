@@ -270,6 +270,7 @@ import {
   selectEventInboxWorkspaceCwds,
   useEventInboxBadgeAttentionCount,
 } from '../event-inbox/event-inbox-attention';
+import { SidebarNeedsAction } from './SidebarNeedsAction';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
@@ -3908,6 +3909,11 @@ export function WebShellSidebar({
     }
     return undefined;
   }, [completedUnreadIds, getIdentityForSession, statusSessions]);
+  const canOpenAttentionSession = useCallback(
+    (session: DaemonSessionSummary) =>
+      canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session)),
+    [canUseWorkspaceQualifiedActions, resolveSessionWorkspaceScope],
+  );
   const eventInboxAttentionCount = useEventInboxBadgeAttentionCount({
     client: workspace.client,
     enabled: eventInboxNavigationEnabled,
@@ -10522,6 +10528,29 @@ export function WebShellSidebar({
               isCloseBlocked={isCollapsedCloseBlocked}
               onPendingGroupClose={invalidateGroupCatalogRequests}
             >
+              {actionQueue &&
+                daemonAvailable &&
+                !connection.error &&
+                !connection.catchingUp &&
+                !error && (
+                  <SidebarNeedsAction
+                    store={getSessionCatalogStore(workspace.client)}
+                    cwds={liveStateWorkspaceCwds}
+                    sessions={statusSessions}
+                    canOpen={canOpenAttentionSession}
+                    onOpen={(session) => {
+                      setPendingRecentCreation(null);
+                      setSelectedSessionRow(null);
+                      setHomePreviewOpen(false);
+                      setCollapsedSessionsOpen(false);
+                      handleLoadSession(
+                        session.sessionId,
+                        session.workspaceCwd,
+                        session.artifactCount,
+                      );
+                    }}
+                  />
+                )}
               {!channelNavigationEnabled &&
                 !liveView &&
                 showSessionSourceSwitch &&
