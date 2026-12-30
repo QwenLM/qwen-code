@@ -89,6 +89,40 @@ test('deferred records survive a backward clock step and reject excess retry win
   await assert.rejects(restart(), /Invalid slot state/);
 });
 
+test('rejects malformed deferred records at every validation boundary', async (t) => {
+  const { path, record, restart } = await setup(t);
+  const base = record.deferred;
+  const day = 24 * 60 * 60 * 1000;
+  const invalid = [
+    { ...record, uncertain: true },
+    { ...record, deferred: { ...base, updatedAt: base.since - 1 } },
+    {
+      ...record,
+      deferred: {
+        ...base,
+        updatedAt: base.since + 8 * day,
+        retryAt: base.since + 8 * day + 1000,
+      },
+    },
+    {
+      ...record,
+      deferred: {
+        ...base,
+        updatedAt: undefined,
+        retryAt: base.since + 8 * day,
+      },
+    },
+    { ...record, deferred: { ...base, attempts: 0 } },
+    { ...record, deferred: { ...base, attempts: 5 } },
+    { ...record, deferred: { ...base, attempts: 1.5 } },
+    { ...record, deferred: { ...base, retryAt: base.since } },
+  ];
+  for (const state of invalid) {
+    await writeFile(path, JSON.stringify(state));
+    await assert.rejects(restart(), /Invalid slot state/);
+  }
+});
+
 test('stale legacy deferred records remain recoverable after deferred rewrite', async (t) => {
   const { path, record, read, restart } = await setup(t);
   await writeFile(
@@ -101,6 +135,42 @@ test('stale legacy deferred records remain recoverable after deferred rewrite', 
   await assert.rejects(restart(), { issue: 'timeout', retryAt: 1060000 });
   assert.equal((await read()).deferred.updatedAt, 1000000);
   await assert.rejects(restart(), { issue: 'timeout', retryAt: 1060000 });
+});
+
+test('legacy deferred records from a later retry remain recoverable after upgrade', async (t) => {
+  const { f, path, record, restart } = await setup(t);
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: { since: 1000000, attempts: 4, retryAt: 1760000 },
+    }),
+  );
+  t.mock.timers.tick(700000);
+  await assert.rejects(restart(), { issue: 'timeout', retryAt: 1760000 });
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: {
+        since: 1000000,
+        attempts: 4,
+        retryAt: 9_000_000_000_000_000,
+      },
+    }),
+  );
+  await assert.rejects(restart(), /Invalid slot state/);
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: { since: 1000000, attempts: 4, retryAt: 1760000 },
+    }),
+  );
+  t.mock.timers.tick(60000);
+  f.setRunner({ ...f.runnerList()[0], busy: false });
+  await restart();
+  assert.deepEqual(f.runnerList(), []);
 });
 
 test('new slot records are scoped before the JIT request', async (t) => {

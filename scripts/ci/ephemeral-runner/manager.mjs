@@ -1046,7 +1046,7 @@ export function createManager(config, dependencies = {}) {
           Number.isSafeInteger(busy.retryAt) &&
           busy.retryAt > busy.since &&
           (busy.updatedAt === undefined
-            ? busy.retryAt - busy.since <= 660000
+            ? busy.retryAt <= now + clockSkew + 60000
             : Number.isSafeInteger(busy.updatedAt) &&
               busy.updatedAt >= busy.since &&
               busy.updatedAt < busy.retryAt &&
