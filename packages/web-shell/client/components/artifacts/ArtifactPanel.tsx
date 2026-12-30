@@ -1865,6 +1865,7 @@ export function ArtifactPanel({
                 previewData={activeTab.previewData}
                 previewMimeType={activeTab.previewMimeType}
                 previewOnly={activeTab.previewOnly}
+                showWorkbenchSourceControl={!canPreviewAttachment}
                 showDownloadBar={
                   Boolean(activeWorkspaceActions) &&
                   !activeTab.previewOnly &&
@@ -4867,6 +4868,8 @@ function WorkspaceFilePreview({
         data={previewData}
         mimeType={previewMimeType}
         previewKind={previewKind}
+        showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+        showWorkbenchSourceControl={showWorkbenchSourceControl}
         onLoadError={onLoadError}
       />
     );
@@ -4918,14 +4921,14 @@ function WorkspaceFilePreview({
     previewContent,
     previewOnly,
     onLoadError,
-    showWorkbenchRefreshControl,
-    showWorkbenchSourceControl,
   };
   const preview =
     resolvedPreviewKind === 'html' ? (
       <HtmlArtifactPreview
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
+        showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+        showWorkbenchSourceControl={showWorkbenchSourceControl}
       />
     ) : resolvedPreviewKind === 'markdown' ? (
       <MarkdownArtifactPreview
@@ -4971,6 +4974,8 @@ function AttachmentBlobPreview({
   data,
   mimeType,
   previewKind,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -4978,6 +4983,8 @@ function AttachmentBlobPreview({
   data: Blob;
   mimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -5009,6 +5016,8 @@ function AttachmentBlobPreview({
       data={data}
       mimeType={resolvedMimeType}
       previewKind={previewKind}
+      showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+      showWorkbenchSourceControl={showWorkbenchSourceControl}
       onLoadError={onLoadError}
     />
   );
@@ -5020,6 +5029,8 @@ function TextAttachmentPreview({
   data,
   mimeType,
   previewKind,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -5027,6 +5038,8 @@ function TextAttachmentPreview({
   data: Blob;
   mimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -5060,6 +5073,8 @@ function TextAttachmentPreview({
       previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
+      showWorkbenchRefreshControl={showWorkbenchRefreshControl}
+      showWorkbenchSourceControl={showWorkbenchSourceControl}
     />
   );
 }
@@ -5345,12 +5360,12 @@ function HtmlArtifactPreview({
           workspacePath={workspacePath}
           workspaceActions={workspaceActions}
         >
-          {() => (
+          {(large) => (
             <HtmlArtifactPreviewSurface
               content={content}
               workspacePath={workspacePath}
               showRefreshControl={showWorkbenchRefreshControl}
-              showSourceControl={showWorkbenchSourceControl}
+              showSourceControl={large ? false : showWorkbenchSourceControl}
               renderSource={(source) => (
                 <FileArtifactPreview
                   workspacePath={workspacePath}
@@ -5451,7 +5466,7 @@ function LargeDocumentPreview({
   sizeBytes?: number;
   workspacePath: string;
   workspaceActions?: ArtifactWorkspaceActions;
-  children: () => ReactNode;
+  children: (large: boolean) => ReactNode;
 }) {
   const { t } = useI18n();
   const [renderedContent, setRenderedContent] = useState<string | null>(null);
@@ -5460,7 +5475,7 @@ function LargeDocumentPreview({
       (sizeBytes ?? new TextEncoder().encode(content).byteLength) > 1024 * 1024,
     [content, sizeBytes],
   );
-  if (!large) return children();
+  if (!large) return children(false);
   const rendered = renderedContent === content;
   return (
     <div className="absolute inset-3 flex min-h-0 flex-col gap-2">
@@ -5477,7 +5492,7 @@ function LargeDocumentPreview({
       </div>
       <div className="relative min-h-0 flex-1 overflow-auto">
         {rendered ? (
-          children()
+          children(true)
         ) : (
           <FileArtifactPreview
             workspacePath={workspacePath}

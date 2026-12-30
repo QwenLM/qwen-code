@@ -63,6 +63,7 @@ import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_AR } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_AR } from './components/artifacts/artifact-list-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_AR } from './components/artifacts/html-preview-workbench-messages.js';
 
 export const AR: Messages = {
   ...(import.meta.env.MODE === 'transcript'
@@ -153,6 +154,7 @@ export const AR: Messages = {
   ...SWARM_PANEL_MESSAGES_AR,
   ...ARTIFACT_LIST_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,
@@ -161,15 +163,4 @@ export const AR: Messages = {
   'user.sentFromByPerson': 'أرسلها شخص',
   'sidebar.sessionPrOpenExternal': (v) =>
     `فتح طلب السحب #${v?.number ?? ''} على GitHub`,
-  'artifact.previewDesktop': 'سطح المكتب',
-  'artifact.previewTablet': 'جهاز لوحي',
-  'artifact.previewMobile': 'هاتف',
-  'artifact.previewCustom': 'مخصص',
-  'artifact.previewViewport': 'نافذة المعاينة',
-  'artifact.previewWidth': 'العرض (بكسل)',
-  'artifact.previewHeight': 'الارتفاع (بكسل)',
-  'artifact.previewScale': 'المقياس',
-  'artifact.previewFit': 'ملاءمة اللوحة',
-  'artifact.previewStatus': (v) =>
-    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
 };

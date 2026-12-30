@@ -1331,24 +1331,16 @@ button.treeRow:hover {
   border-block: 1px solid var(--border);
   padding-block: 6px;
   color: var(--muted-foreground);
-  font-size: var(--web-shell-text-xs, 12px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .htmlWorkbenchCustomControls label {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.htmlWorkbenchCustomControls input[type='number'] {
-  width: 78px;
-  min-height: 32px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 6px;
-  background: var(--background);
-  color: var(--foreground);
-  font: inherit;
 }
 
 .htmlWorkbenchToolbar > .htmlWorkbenchScale {
@@ -1383,7 +1375,10 @@ button.treeRow:hover {
   flex: 0 0 auto;
   margin: 0;
   color: var(--muted-foreground);
-  font-size: var(--web-shell-text-xs, 12px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .htmlWorkbenchStage {

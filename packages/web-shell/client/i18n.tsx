@@ -27,6 +27,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARTIFACT_LIST_MESSAGES_EN } from './components/artifacts/artifact-list-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_EN } from './components/artifacts/html-preview-workbench-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -1262,17 +1263,6 @@ const EN: Messages = {
   'artifact.previewFailed': (v) =>
     `Could not load preview: ${v?.message ?? ''}`,
   'artifact.showSource': 'Show source',
-  'artifact.previewDesktop': 'Desktop',
-  'artifact.previewTablet': 'Tablet',
-  'artifact.previewMobile': 'Mobile',
-  'artifact.previewCustom': 'Custom',
-  'artifact.previewViewport': 'Preview viewport',
-  'artifact.previewWidth': 'Width (px)',
-  'artifact.previewHeight': 'Height (px)',
-  'artifact.previewScale': 'Scale',
-  'artifact.previewFit': 'fit to panel',
-  'artifact.previewStatus': (v) =>
-    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': 'Artifact',
   'artifact.automationSnapshot': 'Automation Snapshot',
   'artifact.field.type': 'Type',
@@ -6660,6 +6650,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_EN,
 };
 
 export const TOOL_SUMMARY_KEYS = Object.keys(EN).filter((key) =>

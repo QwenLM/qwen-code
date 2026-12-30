@@ -91,15 +91,23 @@ Desktop 保持流式布局。Tablet 和 Mobile 是固定逻辑视口，在可横
 
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.module.css`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewSurface.tsx`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewWorkbench.tsx`
+- `packages/web-shell/client/components/artifacts/html-preview-workbench-messages.ts`
+- `packages/web-shell/client/components/artifacts/html-preview-workbench-messages.transcript-stub.ts`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewWorkbench.test.tsx`
 - `packages/web-shell/client/i18n.tsx`
 - `packages/web-shell/client/i18n-zh-cn.ts`
-- `packages/web-shell/client/components/artifacts/ArtifactPanel.html-preview.test.tsx`
+- `packages/web-shell/client/i18n-zh-tw.ts`
+- `packages/web-shell/client/i18n-ru.ts`
+- `packages/web-shell/client/i18n-ar.ts`
+- `packages/web-shell/client/i18n-ja.ts`
+- `packages/web-shell/vite.lib.config.ts`
 - `packages/web-shell/client/e2e/web-shell.artifact-html-preview.spec.ts`
-- `.qwen/e2e-tests/web-shell-artifact-html-preview-workbench.md`
 - `docs/design/web-shell-artifact-html-preview-workbench.md`
 - `docs/design/web-shell-artifact-html-preview-workbench.zh-CN.md`
 
-除非已有 catalog parity 检查要求每个 lazy locale 都提供新 key，否则不修改其他 locale catalog；如果确实需要，应向每个 catalog 添加语义一致的 key，而不是在运行时回退到 English。
+交互工作台文案独立存放在 `html-preview-workbench-messages.ts`，并配套空 `.transcript-stub.ts` 接入 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS`，保证所有支持语言都有完整翻译，同时 `--mode transcript` 导出包体积保持在预算内。
 
 ## 约束与风险
 

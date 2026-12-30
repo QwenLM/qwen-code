@@ -62,6 +62,7 @@ import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
 import { ARTIFACT_EDIT_MESSAGES_ZH_TW } from './components/artifacts/artifact-edit-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_ZH_TW } from './components/artifacts/html-preview-workbench-messages.js';
 
 type MessageValue =
   | string
@@ -1144,17 +1145,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'artifact.registrationFailed': (v) => `無法新增匯出檔案：${v?.message ?? ''}`,
   'artifact.previewFailed': (v) => `無法載入預覽：${v?.message ?? ''}`,
   'artifact.showSource': '顯示原始碼',
-  'artifact.previewDesktop': '桌面',
-  'artifact.previewTablet': '平板',
-  'artifact.previewMobile': '手機',
-  'artifact.previewCustom': '自訂',
-  'artifact.previewViewport': '預覽視口',
-  'artifact.previewWidth': '寬度（px）',
-  'artifact.previewHeight': '高度（px）',
-  'artifact.previewScale': '縮放',
-  'artifact.previewFit': '符合面板',
-  'artifact.previewStatus': (v) =>
-    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': '產物',
   'artifact.automationSnapshot': '自動化快照',
   'artifact.field.type': '類型',
@@ -8326,6 +8316,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SWARM_PANEL_MESSAGES_ZH_TW,
   ...ARTIFACT_LIST_MESSAGES_ZH_TW,
   ...ARTIFACT_EDIT_MESSAGES_ZH_TW,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

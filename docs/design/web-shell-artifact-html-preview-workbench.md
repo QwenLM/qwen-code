@@ -91,15 +91,23 @@ Large HTML files continue to use `LargeDocumentPreview`: source is shown by defa
 
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.module.css`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewSurface.tsx`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewWorkbench.tsx`
+- `packages/web-shell/client/components/artifacts/html-preview-workbench-messages.ts`
+- `packages/web-shell/client/components/artifacts/html-preview-workbench-messages.transcript-stub.ts`
+- `packages/web-shell/client/components/artifacts/HtmlArtifactPreviewWorkbench.test.tsx`
 - `packages/web-shell/client/i18n.tsx`
 - `packages/web-shell/client/i18n-zh-cn.ts`
-- `packages/web-shell/client/components/artifacts/ArtifactPanel.html-preview.test.tsx`
+- `packages/web-shell/client/i18n-zh-tw.ts`
+- `packages/web-shell/client/i18n-ru.ts`
+- `packages/web-shell/client/i18n-ar.ts`
+- `packages/web-shell/client/i18n-ja.ts`
+- `packages/web-shell/vite.lib.config.ts`
 - `packages/web-shell/client/e2e/web-shell.artifact-html-preview.spec.ts`
-- `.qwen/e2e-tests/web-shell-artifact-html-preview-workbench.md`
 - `docs/design/web-shell-artifact-html-preview-workbench.md`
 - `docs/design/web-shell-artifact-html-preview-workbench.zh-CN.md`
 
-Other locale catalogs are not changed unless the existing catalog parity checks require a new key in every lazy locale; if so, add the same semantic keys to each catalog rather than falling back to English at runtime.
+Interactive workbench copy lives in `html-preview-workbench-messages.ts` with an empty `.transcript-stub.ts` wired into `TRANSCRIPT_STUBS` in `vite.lib.config.ts`, so every supported locale catalog receives full translations while `--mode transcript` HTML exports stay within their bundle budget.
 
 ## Constraints and risks
 

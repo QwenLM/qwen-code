@@ -78,6 +78,7 @@ import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_ZH } from './components/artifacts/html-preview-workbench-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1279,17 +1280,6 @@ export const ZH: Messages = {
   'artifact.registrationFailed': (v) => `无法添加导出文件：${v?.message ?? ''}`,
   'artifact.previewFailed': (v) => `无法加载预览：${v?.message ?? ''}`,
   'artifact.showSource': '显示源码',
-  'artifact.previewDesktop': '桌面',
-  'artifact.previewTablet': '平板',
-  'artifact.previewMobile': '手机',
-  'artifact.previewCustom': '自定义',
-  'artifact.previewViewport': '预览视口',
-  'artifact.previewWidth': '宽度（px）',
-  'artifact.previewHeight': '高度（px）',
-  'artifact.previewScale': '缩放',
-  'artifact.previewFit': '适应面板',
-  'artifact.previewStatus': (v) =>
-    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': '产物',
   'artifact.automationSnapshot': '自动化快照',
   'artifact.field.type': '类型',
@@ -6283,4 +6273,5 @@ export const ZH: Messages = {
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_ZH,
 };

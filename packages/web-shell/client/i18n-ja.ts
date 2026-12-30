@@ -31,6 +31,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
+import { HTML_PREVIEW_WORKBENCH_MESSAGES_JA } from './components/artifacts/html-preview-workbench-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -1192,17 +1193,6 @@ ${v.url}`
   'artifact.previewFailed': (v) =>
     `プレビューを読み込めませんでした: ${v?.message ?? ''}`,
   'artifact.showSource': 'ソースを表示',
-  'artifact.previewDesktop': 'デスクトップ',
-  'artifact.previewTablet': 'タブレット',
-  'artifact.previewMobile': 'モバイル',
-  'artifact.previewCustom': 'カスタム',
-  'artifact.previewViewport': 'プレビューのビューポート',
-  'artifact.previewWidth': '幅 (px)',
-  'artifact.previewHeight': '高さ (px)',
-  'artifact.previewScale': '倍率',
-  'artifact.previewFit': 'パネルに合わせる',
-  'artifact.previewStatus': (v) =>
-    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': 'アーティファクト',
   'artifact.automationSnapshot': '自動化スナップショット',
   'artifact.field.type': '種類',
@@ -6579,4 +6569,5 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
   ...CHAT_NOISE_MODE_MESSAGES_JA,
   ...REPLY_QUOTE_MESSAGES_JA,
+  ...HTML_PREVIEW_WORKBENCH_MESSAGES_JA,
 };

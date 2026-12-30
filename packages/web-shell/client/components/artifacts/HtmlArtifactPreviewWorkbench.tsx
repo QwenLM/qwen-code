@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { RotateCwIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
@@ -75,18 +81,20 @@ export function HtmlArtifactPreviewWorkbench({
     ? `${fixedSize.width} × ${fixedSize.height}px`
     : t('artifact.previewFit');
   const commitCustomWidth = (draft: string) => {
-    const value = Number(draft);
+    const trimmed = draft.trim();
+    const value = trimmed === '' ? Number.NaN : Number(trimmed);
     const next = Number.isFinite(value)
-      ? clamp(value, MIN_CUSTOM_WIDTH, MAX_CUSTOM_WIDTH)
+      ? clamp(Math.round(value), MIN_CUSTOM_WIDTH, MAX_CUSTOM_WIDTH)
       : customWidth;
     setCustomWidth(next);
     setCustomWidthDraft(String(next));
     setViewport('custom');
   };
   const commitCustomHeight = (draft: string) => {
-    const value = Number(draft);
+    const trimmed = draft.trim();
+    const value = trimmed === '' ? Number.NaN : Number(trimmed);
     const next = Number.isFinite(value)
-      ? clamp(value, MIN_CUSTOM_HEIGHT, MAX_CUSTOM_HEIGHT)
+      ? clamp(Math.round(value), MIN_CUSTOM_HEIGHT, MAX_CUSTOM_HEIGHT)
       : customHeight;
     setCustomHeight(next);
     setCustomHeightDraft(String(next));
@@ -232,6 +240,7 @@ export function HtmlArtifactPreviewWorkbench({
               fixedSize
                 ? {
                     width: `${fixedSize.width * scaleFactor}px`,
+                    maxWidth: 'none',
                     height: `${fixedSize.height * scaleFactor}px`,
                   }
                 : undefined

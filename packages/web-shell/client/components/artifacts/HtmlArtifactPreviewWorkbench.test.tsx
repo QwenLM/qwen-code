@@ -1,10 +1,60 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonSessionArtifact } from '@qwen-code/sdk';
 import { I18nProvider } from '../../i18n';
+import {
+  ArtifactPanel,
+  type ArtifactPanelTab,
+  type ArtifactWorkspaceActions,
+} from './ArtifactPanel';
 import { HtmlArtifactPreviewWorkbench } from './HtmlArtifactPreviewWorkbench';
+import * as workbenchMessages from './html-preview-workbench-messages';
+import * as workbenchMessagesStub from './html-preview-workbench-messages.transcript-stub';
+
+vi.mock(
+  '@qwen-code/web-shell/daemon-react-sdk',
+  async (importOriginal: () => Promise<Record<string, unknown>>) => ({
+    ...(await importOriginal()),
+    useActions: () => ({
+      cancelTask: vi.fn(),
+      getTasks: vi.fn(),
+      getTaskRuntime: vi.fn(),
+    }),
+    useWorkspace: () => ({
+      capabilities: {
+        features: [] as string[],
+        workspaceCwd: '/workspace',
+        workspaces: [
+          {
+            id: 'ws-1',
+            cwd: '/workspace',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+      client: {
+        workspaceByCwd: vi.fn(),
+        readSessionArtifactContent: vi.fn(),
+      },
+    }),
+    useConnection: () => ({
+      sessionId: 'active-session',
+      clientId: 'active-viewer',
+    }),
+    useWorkspaceActions: () => ({}),
+  }),
+);
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -144,6 +194,40 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     });
     expect(container.textContent).toContain('1234 × 768px');
 
+    // Empty/whitespace draft preserves prior width; out-of-range/fractional rounds and clamps cleanly.
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(width, '   ');
+      width.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      width.focus();
+      width.blur();
+    });
+    expect(width.value).toBe('1234');
+    expect(container.textContent).toContain('1234 × 768px');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(width, '1440.4');
+      width.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      width.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(width.value).toBe('1440');
+    const frameBox = container.querySelector<HTMLElement>(
+      '[data-testid="html-preview-frame"]',
+    );
+    expect(frameBox?.style.width).toBe('1440px');
+    expect(frameBox?.style.maxWidth).toBe('none');
+
     const scale = container.querySelector<HTMLInputElement>(
       'input[aria-label="Scale"]',
     )!;
@@ -156,6 +240,7 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     });
     await flush();
     expect(container.querySelector('output')?.textContent).toBe('75%');
+    expect(frameBox?.style.width).toBe('1080px');
   });
 
   it('hides outer-owned source and refresh controls', async () => {
@@ -196,5 +281,177 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     expect(container.querySelector('iframe')).not.toBe(firstFrame);
     expect(container.textContent).toContain('桌面');
     expect(firstFrame?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
+  it('hides the workbench source toggle when outer attachment preview or large-document toggle owns source', async () => {
+    const html = '<!doctype html><html><body><p>Attachment</p></body></html>';
+    const makeActions = (content: string): ArtifactWorkspaceActions => ({
+      listDirectory: vi.fn(async () => ({
+        path: '',
+        entries: [],
+        truncated: false,
+      })),
+      stat: vi.fn(async () => ({
+        type: 'file' as const,
+        sizeBytes: content.length,
+        modifiedMs: 1,
+      })),
+      readWorkspaceFile: vi.fn(async () => ({
+        content,
+        encoding: 'utf-8',
+        truncated: false,
+      })),
+      readFileBytes: vi.fn(async () => ({
+        data: '',
+        bytesRead: 0,
+        sizeBytes: content.length,
+        eof: true,
+      })),
+    });
+
+    const attachmentTab: ArtifactPanelTab = {
+      id: 'file:attachment-html',
+      kind: 'file',
+      title: 'report.html',
+      workspacePath: 'report.html',
+      previewContent: html,
+      previewMimeType: 'text/html',
+      previewOnly: true,
+      workspaceCwd: '/workspace',
+      workspaceId: 'ws-1',
+    };
+    const attachmentContainer = document.createElement('div');
+    document.body.appendChild(attachmentContainer);
+    const attachmentRoot = createRoot(attachmentContainer);
+    mounted.push({ root: attachmentRoot, container: attachmentContainer });
+    act(() =>
+      attachmentRoot.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            tabs={[attachmentTab]}
+            activeTabId={attachmentTab.id}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+            workspaceActions={makeActions(html)}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await flush();
+    const outerAttachmentToggle =
+      attachmentContainer.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview"]',
+      );
+    expect(outerAttachmentToggle).not.toBeNull();
+    act(() => {
+      outerAttachmentToggle?.click();
+    });
+    await flush();
+    expect(
+      attachmentContainer.querySelector(
+        '[data-testid="html-preview-workbench"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      attachmentContainer.querySelector(
+        '[data-testid="html-preview-source-toggle"]',
+      ),
+    ).toBeNull();
+
+    const largeHtml = `<!doctype html><html><body>${'x'.repeat(1024 * 1024 + 32)}</body></html>`;
+    const largeArtifact: DaemonSessionArtifact = {
+      id: 'artifact-html-large',
+      title: 'landing.html',
+      kind: 'html',
+      storage: 'workspace',
+      status: 'available',
+      source: 'tool',
+      workspacePath: 'landing.html',
+      mimeType: 'text/html',
+      sizeBytes: largeHtml.length,
+      createdAt: '2026-12-30T00:00:00.000Z',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+    };
+    const largeTab: ArtifactPanelTab = {
+      id: 'artifact:artifact-html-large',
+      kind: 'artifact',
+      title: 'landing.html',
+      artifactId: largeArtifact.id,
+      previewContent: largeHtml,
+      workspaceCwd: '/workspace',
+      workspaceId: 'ws-1',
+    };
+    const largeContainer = document.createElement('div');
+    document.body.appendChild(largeContainer);
+    const largeRoot = createRoot(largeContainer);
+    mounted.push({ root: largeRoot, container: largeContainer });
+    act(() =>
+      largeRoot.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[largeArtifact]}
+            tabs={[largeTab]}
+            activeTabId={largeTab.id}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+            workspaceActions={makeActions(largeHtml)}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await flush();
+    const renderFullButton = Array.from(
+      largeContainer.querySelectorAll('button'),
+    ).find((button) => button.textContent?.includes('Render full preview'));
+    expect(renderFullButton).toBeDefined();
+    act(() => {
+      renderFullButton?.click();
+    });
+    await flush();
+    expect(
+      largeContainer.querySelector('[data-testid="html-preview-workbench"]'),
+    ).not.toBeNull();
+    expect(
+      largeContainer.querySelector(
+        '[data-testid="html-preview-source-toggle"]',
+      ),
+    ).toBeNull();
+    expect(
+      largeContainer.querySelector('[data-testid="html-preview-refresh"]'),
+    ).not.toBeNull();
+  });
+
+  it('stubs interactive HTML workbench messages in transcript builds', () => {
+    expect(Object.keys(workbenchMessagesStub).sort()).toEqual(
+      Object.keys(workbenchMessages).sort(),
+    );
+    for (const exportMap of Object.values(workbenchMessagesStub)) {
+      expect(exportMap).toEqual({});
+    }
+    const viteConfig = readFileSync(
+      resolve(import.meta.dirname, '../../../vite.lib.config.ts'),
+      'utf8',
+    );
+    const start = viteConfig.indexOf(
+      'export const TRANSCRIPT_STUBS = new Map(',
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = viteConfig.indexOf(');', start);
+    const stubMap = viteConfig.slice(start, end);
+    expect(stubMap).toContain(
+      "'./client/components/artifacts/html-preview-workbench-messages.ts'",
+    );
+    expect(stubMap).toContain(
+      "'./client/components/artifacts/html-preview-workbench-messages.transcript-stub.ts'",
+    );
   });
 });

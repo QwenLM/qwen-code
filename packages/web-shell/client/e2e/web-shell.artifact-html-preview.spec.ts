@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, test, type Page } from './utils/test';
 import {
   assistantTextEvent,
@@ -170,11 +176,15 @@ test.describe('HTML artifact preview workbench', () => {
     await workbench.getByTestId('html-preview-viewport-custom').click();
     const width = workbench.getByLabel('宽度（px）');
     const height = workbench.getByLabel('高度（px）');
-    await width.fill('1234');
+    await width.fill('1440');
     await height.fill('900');
     await width.press('Enter');
     await height.press('Enter');
-    await expect(workbench).toContainText('1234 × 900px');
+    await expect(workbench).toContainText('1440 × 900px');
+    const customBox = await workbench
+      .getByTestId('html-preview-frame')
+      .boundingBox();
+    expect(customBox?.width).toBeCloseTo(1440, 0);
     const outerSource = page.getByRole('button', { name: '源码' });
     await expect(outerSource).toBeVisible();
     await outerSource.click();
