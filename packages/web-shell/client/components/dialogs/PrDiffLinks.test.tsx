@@ -621,7 +621,6 @@ describe('PR layer diff', () => {
       ],
       [up, { ...up, sessionId: 'extra' }, target],
       [up, target, { ...target, sessionId: 'extra' }],
-      [up, { ...target, prs: [mainDelivery, mainDelivery] }],
     ])
       expect(
         detail(sessions, selectedMain)?.querySelectorAll('a'),
@@ -852,6 +851,63 @@ describe('PR layer diff', () => {
       expect(root.querySelectorAll('a')).toHaveLength(1);
     },
   );
+
+  it('keeps compare for a cross-repo target when the workspace catalog is empty', () => {
+    const other = 'https://github.com/other/repo';
+    const otherUp = {
+      ...up,
+      prs: [{ ...lower, number: 1, url: `${other}/pull/1` }],
+    };
+    const otherDown = {
+      ...down,
+      prs: [
+        {
+          ...lower,
+          number: 2,
+          url: `${other}/pull/2`,
+          headRefName: 'upper',
+          baseRefName: 'lower',
+          activity: { ...lower.activity, headSha: head },
+        },
+      ],
+    };
+    const selected = {
+      ...pr,
+      number: 2,
+      url: `${other}/pull/2`,
+      headRefName: 'upper',
+      baseRefName: 'lower',
+      headSha: head,
+    };
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={selected}
+          repo="github.com/other/repo"
+          workspaceCwd="/repo"
+          sessions={[otherUp, otherDown]}
+          listedPrs={[]}
+          listedPrsComplete
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(3);
+  });
+
+  it('deduplicates identical active bindings but keeps conflicting snapshots ambiguous', () => {
+    const duplicateUp = { ...up, prs: [up.prs![0]!, up.prs![0]!] };
+    expect(detail([duplicateUp, down])?.querySelectorAll('a')).toHaveLength(3);
+    const duplicateDown = { ...down, prs: [down.prs![0]!, down.prs![0]!] };
+    expect(detail([up, duplicateDown])?.querySelectorAll('a')).toHaveLength(3);
+    const conflictingUp = {
+      ...up,
+      prs: [up.prs![0]!, { ...up.prs![0]!, headRefName: 'other' }],
+    };
+    expect(detail([conflictingUp, down])?.querySelectorAll('a')).toHaveLength(
+      1,
+    );
+  });
 
   it('does not treat a complete foreign-repo catalog as missing evidence', () => {
     const foreignListed = [

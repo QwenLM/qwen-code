@@ -554,6 +554,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
 
   it('publishes the session half when only journal activity is partial', async () => {
     const prUrl = 'https://github.com/org/repo/pull/77';
+    const journalOnlyUrl = 'https://github.com/org/repo/pull/78';
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
         workspaceByCwd: () => ({
@@ -581,7 +582,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       },
       actions: {
         listPrLinks: vi.fn().mockResolvedValue({
-          links: [],
+          links: [{ url: journalOnlyUrl, sessionId: 'jsess' }],
           partial: true,
           bindingsPartial: false,
         }),
@@ -597,6 +598,9 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
       { sessionId: 'sess-1', label: 'Primary task' },
     ]);
+    expect(result.current.linksByPrUrl.get(journalOnlyUrl)).toEqual([
+      { sessionId: 'jsess', label: 'jsess' },
+    ]);
     expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
       mergeable: 'conflicting',
     });
@@ -608,33 +612,25 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     const listPrLinks = vi
       .fn()
       .mockResolvedValueOnce({
-        links: [{ url: prUrl, sessionId: 'sess-1' }],
+        links: [
+          {
+            url: prUrl,
+            sessionId: 'jsess',
+            activity: {
+              observedAt: '2026-12-29T00:00:00.000Z',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
         partial: false,
       })
       .mockResolvedValueOnce({ links: [], partial: true });
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
         workspaceByCwd: () => ({
-          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
-            sessions: [
-              {
-                sessionId: 'sess-1',
-                workspaceCwd: '/repo',
-                displayName: 'Primary task',
-                prs: [
-                  {
-                    number: 77,
-                    url: prUrl,
-                    state: 'open',
-                    activity: {
-                      observedAt: '2026-12-29T00:00:00.000Z',
-                      mergeable: 'conflicting',
-                    },
-                  },
-                ],
-              },
-            ],
-          }),
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
         }),
       },
       actions: { listPrLinks },
@@ -649,7 +645,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       await Promise.resolve();
     });
     expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
-      { sessionId: 'sess-1', label: 'Primary task' },
+      { sessionId: 'jsess', label: 'jsess' },
     ]);
 
     rerender({ refreshNonce: 1 });
@@ -658,7 +654,7 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       await Promise.resolve();
     });
     expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
-      { sessionId: 'sess-1', label: 'Primary task' },
+      { sessionId: 'jsess', label: 'jsess' },
     ]);
     expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
       mergeable: 'conflicting',
@@ -962,6 +958,67 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     });
     expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
     expect(result.current.stackSessions?.[0]?.prs).toEqual([]);
+  });
+
+  it('preserves prior bindings when an incomplete session row omits prs', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const bound = {
+      sessionId: 's',
+      workspaceCwd: '/repo',
+      displayName: 'Bound task',
+      prs: [
+        {
+          number: 77,
+          url: prUrl,
+          source: 'create',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-29T00:00:00.000Z',
+            mergeable: 'conflicting',
+          },
+        },
+      ],
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [bound] })
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 's',
+            workspaceCwd: '/repo',
+            displayName: 'Bound task',
+          },
+        ],
+        truncated: true,
+      });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 's', label: 'Bound task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+    expect(result.current.stackSessions?.[0]?.prs).toHaveLength(1);
   });
 
   it('caps session page walks and keeps the stack catalog unavailable', async () => {

@@ -113,6 +113,46 @@ type LayerPr = Pick<
   'state' | 'headRefName' | 'baseRefName'
 >;
 
+function normalizedBindingBranch(value: unknown) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed ? trimmed.replace(/^origin\//, '') : '';
+}
+
+function sameBindingActivity(
+  first: DaemonSessionPrInfo['activity'],
+  second: DaemonSessionPrInfo['activity'],
+) {
+  if (!first && !second) return true;
+  if (!first || !second) return false;
+  const firstSha =
+    typeof first.headSha === 'string' ? first.headSha.trim().toLowerCase() : '';
+  const secondSha =
+    typeof second.headSha === 'string'
+      ? second.headSha.trim().toLowerCase()
+      : '';
+  return (
+    firstSha === secondSha &&
+    first.checks === second.checks &&
+    first.reviewDecision === second.reviewDecision &&
+    first.mergeable === second.mergeable
+  );
+}
+
+function sameBindingSnapshot(
+  first: DaemonSessionPrInfo,
+  second: DaemonSessionPrInfo,
+) {
+  return (
+    (first.state ?? 'open') === (second.state ?? 'open') &&
+    normalizedBindingBranch(first.headRefName) ===
+      normalizedBindingBranch(second.headRefName) &&
+    normalizedBindingBranch(first.baseRefName) ===
+      normalizedBindingBranch(second.baseRefName) &&
+    sameBindingActivity(first.activity, second.activity)
+  );
+}
+
 function resolveLayer(
   sessions: readonly DaemonSessionSummary[],
   url: string,
@@ -128,7 +168,7 @@ function resolveLayer(
       .filter((bound) => isDelivery(bound) && isActiveBinding(bound.state))
       .map((bound) => ({ ...bound })),
   }));
-  const bindings = deliveries.flatMap((session) =>
+  const rawBindings = deliveries.flatMap((session) =>
     (session.prs ?? []).map((bound) => {
       const parsed = bindingIdentity(bound);
       return {
@@ -139,6 +179,25 @@ function resolveLayer(
       };
     }),
   );
+  const bindings: typeof rawBindings = [];
+  const seenBindings = new Map<string, DaemonSessionPrInfo>();
+  const conflictingBindings = new Set<string>();
+  for (const binding of rawBindings) {
+    if (!binding.key) {
+      bindings.push(binding);
+      continue;
+    }
+    const key = `${binding.session.sessionId}\u0000${binding.key}`;
+    const existing = seenBindings.get(key);
+    if (existing) {
+      if (sameBindingSnapshot(existing, binding.bound)) continue;
+      conflictingBindings.add(key);
+      bindings.push(binding);
+      continue;
+    }
+    seenBindings.set(key, binding.bound);
+    bindings.push(binding);
+  }
   const targets = bindings.filter((b) => b.key === url);
   if (!targets.length) return;
   if (targets.length !== 1) return null;
@@ -280,6 +339,14 @@ function resolveLayer(
     );
     if (matches.length !== 1 || matches[0]!.bound !== up) return null;
   }
+  const upBinding = bindings.find(({ bound }) => bound === up);
+  if (
+    upBinding?.key &&
+    conflictingBindings.has(
+      `${upBinding.session.sessionId}\u0000${upBinding.key}`,
+    )
+  )
+    return null;
   const upHead = branchName(up.headRefName);
   if (
     !isActiveBinding(up.state) ||
@@ -394,6 +461,10 @@ export function PrDiffLinks({
     headRefName: matchingDecision?.headRefName ?? pr.headRefName,
     baseRefName: matchingDecision?.baseRefName ?? pr.baseRefName,
   };
+  const effectiveListedComplete =
+    repo !== undefined && listedPrs.length === 0 && listedPrsComplete === true
+      ? undefined
+      : listedPrsComplete;
   const layer = sessions
     ? resolveLayer(
         sessions.filter(
@@ -404,7 +475,7 @@ export function PrDiffLinks({
         url,
         current,
         listedPrs,
-        listedPrsComplete,
+        effectiveListedComplete,
       )
     : undefined;
   const compare = `https://${parsed.repoSlug}/compare/`;

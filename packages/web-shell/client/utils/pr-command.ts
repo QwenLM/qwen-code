@@ -309,26 +309,50 @@ export async function executeDirectPrCommand(
     }
     const targetCanonical =
       parsed.kind === 'unbind-url'
-        ? canonicalSessionPrUrl(parsed.url)
+        ? canonicalSessionPrBindingUrl(parsed.url)
         : undefined;
     const matchesTarget = (entry: DaemonSessionPrInfo): boolean =>
       entry.number === parsed.number &&
       (targetCanonical === undefined ||
-        canonicalSessionPrUrl(entry.url) === targetCanonical);
+        canonicalSessionPrBindingUrl(entry.url) === targetCanonical);
     const unbindPr =
       parsed.kind === 'unbind-url'
         ? { number: parsed.number, url: parsed.url }
         : { number: parsed.number };
+    const runUnbind = (request: { number: number; url?: string }) =>
+      supportsWorkspaceQualified
+        ? client
+            .workspaceByCwd(workspaceCwd)
+            .updateSessionMetadata(sessionId, { unbindPr: request }, clientId)
+        : client.updateSessionMetadata(
+            sessionId,
+            { unbindPr: request },
+            clientId,
+          );
     try {
       // Do not gate on `GET /session/:id/status`: live bridge `prs` can lag
       // out-of-band sidecar bindings (`gh pr create`, child CLI `/pr`). Let
       // the metadata PATCH perform the authoritative sidecar removal and
       // report the removed PR via `unboundPr`.
-      const updated = supportsWorkspaceQualified
-        ? await client
-            .workspaceByCwd(workspaceCwd)
-            .updateSessionMetadata(sessionId, { unbindPr }, clientId)
-        : await client.updateSessionMetadata(sessionId, { unbindPr }, clientId);
+      let updated = await runUnbind(unbindPr);
+      if (
+        parsed.kind === 'unbind-url' &&
+        Array.isArray(updated.prs) &&
+        targetCanonical !== undefined
+      ) {
+        const equivalent = updated.prs.find(
+          (entry) =>
+            entry.number === parsed.number &&
+            canonicalSessionPrBindingUrl(entry.url) === targetCanonical &&
+            entry.url !== parsed.url,
+        );
+        if (equivalent) {
+          updated = await runUnbind({
+            number: parsed.number,
+            url: equivalent.url,
+          });
+        }
+      }
       if (!Array.isArray(updated.prs) || updated.prs.some(matchesTarget)) {
         return {
           message: t('prCommand.unbindFailed', { number: parsed.number }),
@@ -471,22 +495,25 @@ export async function executeDirectPrCommand(
     // session ref, so switching sessions while `gh` runs cannot mutate another
     // session. Use the workspace-qualified route when supported and fall back
     // to the owner-resolved route on older daemons.
+    const bindingCanonical = canonicalSessionPrBindingUrl(binding.url);
+    const existingSame = beforePrs?.find(
+      (existing) =>
+        existing.number === binding.number &&
+        canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,
+    );
+    const requestBinding = existingSame
+      ? { ...binding, url: existingSame.url }
+      : binding;
     const updated = supportsWorkspaceQualified
       ? await client
           .workspaceByCwd(workspaceCwd)
-          .updateSessionMetadata(sessionId, { pr: binding }, clientId)
+          .updateSessionMetadata(sessionId, { pr: requestBinding }, clientId)
       : await client.updateSessionMetadata(
           sessionId,
-          { pr: binding },
+          { pr: requestBinding },
           clientId,
         );
-    const targetCanonical = canonicalSessionPrUrl(binding.url);
-    const wasAlreadyBound =
-      beforePrs?.some(
-        (existing) =>
-          existing.number === binding.number &&
-          canonicalSessionPrUrl(existing.url) === targetCanonical,
-      ) === true;
+    const wasAlreadyBound = existingSame !== undefined;
     return {
       message: wasAlreadyBound
         ? t('prCommand.alreadyBound', {

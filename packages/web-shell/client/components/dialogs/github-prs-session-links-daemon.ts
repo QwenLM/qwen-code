@@ -31,6 +31,26 @@ function isSessionSummary(value: unknown): value is DaemonSessionSummary {
   return typeof session.sessionId === 'string' && session.sessionId.length > 0;
 }
 
+function mergeObservedSession(
+  prior: DaemonSessionSummary | undefined,
+  observed: DaemonSessionSummary,
+): DaemonSessionSummary {
+  if (!prior) return observed;
+  return {
+    ...prior,
+    ...observed,
+    ...(observed.prs === undefined && prior.prs !== undefined
+      ? { prs: prior.prs }
+      : {}),
+    ...(observed.worktree === undefined && prior.worktree !== undefined
+      ? { worktree: prior.worktree }
+      : {}),
+    ...(observed.branch === undefined && prior.branch !== undefined
+      ? { branch: prior.branch }
+      : {}),
+  };
+}
+
 /**
  * Daemon-only hook: indexes the current workspace's session↔PR links through
  * `useWorkspace`. Kept out of the daemon-free `github-prs-session-links` module
@@ -254,20 +274,30 @@ export function useWorkspacePrSessionLinks(
           }
           sessionTitlesRef.current = titles;
           if (sessionsAuthoritative) {
-            sessionCatalogRef.current = sessions;
+            const priorById = new Map(
+              sessionCatalogRef.current.map((session) => [
+                session.sessionId,
+                session,
+              ]),
+            );
+            const merged = sessions.map((session) =>
+              mergeObservedSession(priorById.get(session.sessionId), session),
+            );
+            sessionCatalogRef.current = merged;
             setSnapshot({
               client,
               workspaceCwd,
-              sessions,
+              sessions: merged,
               complete: true,
             });
           } else {
             const observed = new Map(
               sessions.map((session) => [session.sessionId, session]),
             );
-            const merged = sessionCatalogRef.current.map(
-              (session) => observed.get(session.sessionId) ?? session,
-            );
+            const merged = sessionCatalogRef.current.map((session) => {
+              const next = observed.get(session.sessionId);
+              return next ? mergeObservedSession(session, next) : session;
+            });
             const known = new Set(merged.map((session) => session.sessionId));
             for (const session of sessions) {
               if (known.has(session.sessionId)) continue;
