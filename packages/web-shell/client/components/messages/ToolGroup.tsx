@@ -1214,7 +1214,7 @@ function SingleToolSummary(props: {
           ? t('toolGroup.live.running')
           : t('toolGroup.runningPrefix').trim()
       : '';
-  const action = waiting && pendingMcpAction(tool);
+  const action = waiting && pendingMcpAction(tool, t);
   if (action)
     return (
       <>
@@ -2668,7 +2668,9 @@ export const ToolGroup = memo(function ToolGroup({
       ? undefined
       : thoughts?.find((thought) => thought.isStreaming);
   const animateSummary =
-    (!waiting && foreground.length > 0) || streamingThought !== undefined;
+    (waiting
+      ? foreground.some((tool) => tool.status !== 'pending')
+      : foreground.length > 0) || streamingThought !== undefined;
   // A detached agent gets neither the running shimmer nor a ticking timer, so
   // without a marker its card is indistinguishable from a finished one. The
   // marker is CSS-only and only fills the gap where nothing else on the row
@@ -2920,7 +2922,7 @@ export const ToolGroup = memo(function ToolGroup({
                     );
                     if (isAskUserQuestionToolName(tool.toolName)) return action;
                     if (tool.status === 'pending')
-                      return `${t('toolGroup.live.waiting')} ${pendingMcpAction(tool) ?? action}`;
+                      return `${t('toolGroup.live.waiting')} ${pendingMcpAction(tool, t) ?? action}`;
                     return (
                       formatMcpToolSummary(tool, t)?.text ??
                       `${t('toolGroup.live.running')} ${action}`

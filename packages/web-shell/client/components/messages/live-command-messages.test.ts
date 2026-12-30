@@ -29,6 +29,16 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       'runningCommands.live.waiting',
       'toolGroup.live.running',
       'toolGroup.live.waiting',
+      'toolSummary.browser.click.pending',
+      'toolSummary.browser.close.pending',
+      'toolSummary.browser.fill.pending',
+      'toolSummary.browser.listPages.pending',
+      'toolSummary.browser.open.pending',
+      'toolSummary.browser.screenshot.pending',
+      'toolSummary.browser.script.pending',
+      'toolSummary.browser.selectPage.pending',
+      'toolSummary.browser.snapshot.pending',
+      'toolSummary.browser.wait.pending',
     ]);
     for (const [name, pack] of [
       ['zh-CN', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-CN']],

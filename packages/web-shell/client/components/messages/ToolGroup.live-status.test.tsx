@@ -41,10 +41,11 @@ function render(
   tools: ACPToolCall[],
   thinking = false,
   mode: TranscriptRenderMode = 'interactive',
+  language: 'en' | 'zh-CN' = 'en',
 ) {
   act(() =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <TranscriptRenderModeProvider value={mode}>
           <ToolGroup
             tools={tools}
@@ -136,6 +137,9 @@ it('distinguishes a queued action alongside a running one', () => {
   ]);
   expect(button.textContent).toContain('Running ReadFile sample.ts');
   expect(button.textContent).toContain('Waiting ReadFile b.ts');
+  expect(
+    button.querySelector('[class*="chatSummaryTextActive"]'),
+  ).not.toBeNull();
   expect(button.querySelector('time')).toBeNull();
 });
 
@@ -160,6 +164,7 @@ it('labels an all-pending group without timing it', () => {
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('sample.ts');
   expect(button.textContent).toContain('b.ts');
+  expect(button.querySelector('[class*="chatSummaryTextActive"]')).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -186,12 +191,27 @@ it('keeps parallel actions visible without assigning one elapsed time to both', 
   expect(button.querySelector('time')).toBeNull();
 });
 
+it('localizes a queued browser action alone and alongside a running call', () => {
+  const click = {
+    ...read,
+    toolName: 'mcp__browser__click',
+    callId: 'click',
+    status: 'pending' as const,
+  };
+  for (const tools of [[click], [read, click]]) {
+    const button = render(tools, false, 'interactive', 'zh-CN');
+    expect(button.textContent).toContain('等待中 点击页面元素');
+    expect(button.textContent).not.toContain('browser.click');
+    expect(button.querySelector('time')).toBeNull();
+  }
+});
+
 it('keeps the semantic MCP verb once and stops summary timing on expansion', () => {
   const tool = { ...read, toolName: 'mcp__browser__click' };
   const button = render([{ ...tool, status: 'pending' }]);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).not.toContain('Clicking');
-  expect(button.textContent).toContain('browser.click');
+  expect(button.textContent).toContain('Waiting Click page element');
   expect(button.textContent).not.toContain('mcp__');
   render([{ ...tool, status: 'pending', args: { title: 'Select item' } }]);
   expect(button.textContent).toContain('Select item');
