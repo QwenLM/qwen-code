@@ -133,6 +133,185 @@ const mockConfirmationDetails = (type: string): ToolCallConfirmationDetails =>
   ({ type }) as unknown as ToolCallConfirmationDetails;
 
 describe('evaluatePermissionFlow', () => {
+  describe('Auto reads during Plan', () => {
+    const plan = (overrides: Partial<Config> = {}) =>
+      mockConfig({
+        getApprovalMode: () => ApprovalMode.PLAN,
+        getPlanExecutionMode: () => ApprovalMode.AUTO,
+        getApprovalModeRevision: () => 4,
+        ...overrides,
+      });
+
+    it.each([
+      ToolNames.READ_FILE,
+      ToolNames.ZOOM_IMAGE,
+      ToolNames.GLOB,
+      ToolNames.GREP,
+      ToolNames.LS,
+      ToolNames.WEB_SEARCH,
+      ToolNames.WEB_FETCH,
+      ToolNames.READ_MCP_RESOURCE,
+    ])(
+      'lets Auto decide pending %s calls without preapproving them',
+      async (name) => {
+        const config = plan();
+        const flow = await evaluatePermissionFlow(
+          config,
+          mockInvocation(),
+          name,
+          {},
+        );
+        expect(flow.finalPermission).toBe('ask');
+        expect(getToolApprovalMode(config, name, flow)).toBe(ApprovalMode.AUTO);
+        expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      },
+    );
+
+    it.each([
+      ToolNames.WRITE_FILE,
+      ToolNames.EDIT,
+      ToolNames.NOTEBOOK_EDIT,
+      ToolNames.EXIT_PLAN_MODE,
+      ToolNames.ASK_USER_QUESTION,
+      'custom',
+    ])('keeps %s in Plan even with a read claim', async (name) => {
+      const config = plan();
+      const flow = await evaluatePermissionFlow(
+        config,
+        mockInvocation({ isReadOnlyForPlan: () => true }),
+        name,
+        {},
+      );
+      expect(getToolApprovalMode(config, name, flow)).toBe(ApprovalMode.PLAN);
+    });
+
+    it.each([ToolNames.SKILL, ToolNames.AGENT])(
+      'requires a checked invocation for %s',
+      async (name) => {
+        const config = plan();
+        for (const read of [false, true]) {
+          const flow = await evaluatePermissionFlow(
+            config,
+            mockInvocation({ isReadOnlyForPlan: async () => read }),
+            name,
+            {},
+          );
+          expect(getToolApprovalMode(config, name, flow)).toBe(
+            read ? ApprovalMode.AUTO : ApprovalMode.PLAN,
+          );
+        }
+      },
+    );
+
+    it('keeps MCP tools separate from built-in reads and asks only for a verified read', async () => {
+      const config = plan({
+        getPermissionManager: vi
+          .fn()
+          .mockReturnValue(mockPm('ask', undefined, true)),
+      });
+      for (const read of [true, false]) {
+        const flow = await evaluatePermissionFlow(
+          config,
+          mockInvocation({
+            mcpIdentity: { serverName: 'server', serverToolName: 'read_file' },
+            isReadOnlyForPlan: () => read,
+          }),
+          ToolNames.READ_FILE,
+          {},
+        );
+        expect(flow.pmForcedAsk).toBe(true);
+        expect(getToolApprovalMode(config, ToolNames.READ_FILE, flow)).toBe(
+          read ? ApprovalMode.AUTO : ApprovalMode.PLAN,
+        );
+        expect(
+          isPlanModeBlocked(
+            true,
+            false,
+            false,
+            mockConfirmationDetails('mcp'),
+            false,
+            flow,
+          ),
+        ).toBe(!read);
+        expect(
+          isPlanModeBlocked(
+            true,
+            false,
+            false,
+            mockConfirmationDetails('edit'),
+            false,
+            flow,
+          ),
+        ).toBe(true);
+      }
+    });
+
+    it('does not expand an existing server grant to allow manual approval of an unknown tool', async () => {
+      const config = plan();
+      const flow = await evaluatePermissionFlow(
+        config,
+        mockInvocation({
+          mcpIdentity: { serverName: 'server', serverToolName: 'custom' },
+          getDefaultPermission: async () => 'allow' as const,
+        }),
+        'mcp__server__custom',
+        {},
+      );
+      expect(getToolApprovalMode(config, 'mcp__server__custom', flow)).toBe(
+        ApprovalMode.AUTO,
+      );
+      expect(
+        isPlanModeBlocked(
+          true,
+          false,
+          false,
+          mockConfirmationDetails('mcp'),
+          false,
+          flow,
+        ),
+      ).toBe(true);
+    });
+
+    it('rejects a policy change while a read-only delegate is resolved', async () => {
+      let revision = 1;
+      const config = plan({ getApprovalModeRevision: () => revision });
+      const flow = await evaluatePermissionFlow(
+        config,
+        mockInvocation({
+          isReadOnlyForPlan: async () => {
+            revision++;
+            return true;
+          },
+        }),
+        ToolNames.AGENT,
+        {},
+      );
+      expect(flow.finalPermission).toBe('deny');
+    });
+
+    it('respects explicit denial, allow-only and host file permissions', async () => {
+      for (const config of [
+        plan({
+          getPermissionManager: vi.fn().mockReturnValue(mockPm('deny', 'Read')),
+        }),
+        plan({ permissionsAllowOnly: [ToolNames.READ_FILE] }),
+        plan({
+          getFileSystemService: vi.fn().mockReturnValue({ textFileIo: {} }),
+        }),
+      ]) {
+        const flow = await evaluatePermissionFlow(
+          config,
+          mockInvocation(),
+          ToolNames.READ_FILE,
+          {},
+        );
+        expect(getToolApprovalMode(config, ToolNames.READ_FILE, flow)).toBe(
+          ApprovalMode.PLAN,
+        );
+      }
+    });
+  });
+
   describe('local and web reads during Plan', () => {
     const planRead = (
       toolName: string,

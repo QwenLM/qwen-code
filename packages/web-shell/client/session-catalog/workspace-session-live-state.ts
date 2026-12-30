@@ -87,7 +87,7 @@ function isBatchLimitRejectedError(error: unknown): boolean {
   );
 }
 
-function resolveBatchChunkLimit(configured: number | undefined): number {
+export function resolveBatchChunkLimit(configured: number | undefined): number {
   return typeof configured === 'number' &&
     Number.isInteger(configured) &&
     configured >= 1

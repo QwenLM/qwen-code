@@ -428,6 +428,157 @@ class ManagedSchemaCatalogTest {
         org.junit.jupiter.api.Assertions.assertEquals(parsedCanonical, parsedTabIndented);
     }
 
+    @Test
+    void validatesTextColumnMetadataAndRejectsNarrowOrMismatchedTypes() throws Exception {
+        String textTableDdl = """
+                CREATE TABLE ma_text_meta (
+                    id VARCHAR(32) NOT NULL,
+                    payload TEXT NULL,
+                    wide_body LONGTEXT NULL,
+                    CONSTRAINT pk_text_meta PRIMARY KEY (id)
+                ) ENGINE=InnoDB;
+                """;
+        var parsed = ManagedSchemaDdlParser.parse(textTableDdl);
+        var tables = java.util.Set.of("ma_text_meta");
+        var url = "jdbc:h2:mem:catalog-text-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url);
+                var stmt = raw.createStatement()) {
+            stmt.execute(textTableDdl);
+            ManagedSchemaCatalog.validate(raw, parsed, tables, false);
+
+            // Narrow VARCHAR fails the TEXT capacity floor on H2 as well.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload VARCHAR(8192) NULL");
+            var narrowError = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(raw, parsed, tables, false));
+            assertTrue(narrowError.getMessage().contains("Managed schema body capacity differs: ma_text_meta.payload"),
+                    narrowError.getMessage());
+
+            // Non-character column fails compatibleType.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload BIGINT NULL");
+            var incompatibleError = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(raw, parsed, tables, false));
+            assertTrue(incompatibleError.getMessage().contains("Managed schema column type differs: ma_text_meta.payload"),
+                    incompatibleError.getMessage());
+
+            // Restore TEXT and verify simulated MySQL metadata accepts TEXT (16383 utf8mb4 chars)
+            // and rejects LONGTEXT, MEDIUMTEXT, TINYTEXT, VARCHAR for TEXT, as well as TEXT for LONGTEXT.
+            stmt.execute("ALTER TABLE ma_text_meta MODIFY COLUMN payload TEXT NULL");
+            ManagedSchemaCatalog.validate(
+                    mySqlTextProxy(raw, "TEXT", java.sql.Types.LONGVARCHAR, 16_383,
+                            "LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE),
+                    parsed, tables, false);
+
+            for (Object[] badPayload : new Object[][] {
+                    {"LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE, "storage type differs"},
+                    {"MEDIUMTEXT", java.sql.Types.LONGVARCHAR, 4_194_303, "storage type differs"},
+                    {"VARCHAR", java.sql.Types.VARCHAR, 16_383, "storage type differs"},
+                    {"TINYTEXT", java.sql.Types.VARCHAR, 63, "capacity differs"}
+            }) {
+                var mismatch = assertThrows(SQLException.class,
+                        () -> ManagedSchemaCatalog.validate(
+                                mySqlTextProxy(raw, (String) badPayload[0], (int) badPayload[1], (int) badPayload[2],
+                                        "LONGTEXT", java.sql.Types.LONGVARCHAR, Integer.MAX_VALUE),
+                                parsed, tables, false));
+                assertTrue(mismatch.getMessage().contains((String) badPayload[3]),
+                        badPayload[0] + ": " + mismatch.getMessage());
+            }
+
+            var narrowedLongtext = assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validate(
+                            mySqlTextProxy(raw, "TEXT", java.sql.Types.LONGVARCHAR, 16_383,
+                                    "TEXT", java.sql.Types.LONGVARCHAR, 16_383),
+                            parsed, tables, false));
+            assertTrue(narrowedLongtext.getMessage().contains("Managed schema body capacity differs: ma_text_meta.wide_body"),
+                    narrowedLongtext.getMessage());
+        }
+    }
+
+    private static Connection mySqlTextProxy(
+            Connection raw,
+            String payloadTypeName,
+            int payloadDataType,
+            int payloadSize,
+            String wideTypeName,
+            int wideDataType,
+            int wideSize) {
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+                ManagedSchemaCatalogTest.class.getClassLoader(),
+                new Class<?>[] {DatabaseMetaData.class},
+                (proxy, method, args) -> {
+                    if ("getDatabaseProductName".equals(method.getName())) {
+                        return "MySQL";
+                    }
+                    if ("getDatabaseProductVersion".equals(method.getName())) {
+                        return "8.4.11";
+                    }
+                    if ("getColumns".equals(method.getName())) {
+                        java.sql.ResultSet rs = (java.sql.ResultSet) invoke(method, raw.getMetaData(), args);
+                        return Proxy.newProxyInstance(
+                                ManagedSchemaCatalogTest.class.getClassLoader(),
+                                new Class<?>[] {java.sql.ResultSet.class},
+                                (rsProxy, rsMethod, rsArgs) -> {
+                                    if (("getString".equals(rsMethod.getName()) || "getInt".equals(rsMethod.getName()))
+                                            && rsArgs != null && rsArgs.length == 1 && rsArgs[0] instanceof String col) {
+                                        String columnName = rs.getString("COLUMN_NAME");
+                                        if ("payload".equalsIgnoreCase(columnName)) {
+                                            if ("TYPE_NAME".equals(col)) {
+                                                return payloadTypeName;
+                                            }
+                                            if ("DATA_TYPE".equals(col)) {
+                                                return payloadDataType;
+                                            }
+                                            if ("COLUMN_SIZE".equals(col)) {
+                                                return payloadSize;
+                                            }
+                                        }
+                                        if ("wide_body".equalsIgnoreCase(columnName)) {
+                                            if ("TYPE_NAME".equals(col)) {
+                                                return wideTypeName;
+                                            }
+                                            if ("DATA_TYPE".equals(col)) {
+                                                return wideDataType;
+                                            }
+                                            if ("COLUMN_SIZE".equals(col)) {
+                                                return wideSize;
+                                            }
+                                        }
+                                    }
+                                    return invoke(rsMethod, rs, rsArgs);
+                                });
+                    }
+                    return invoke(method, raw.getMetaData(), args);
+                });
+        return (Connection) Proxy.newProxyInstance(
+                ManagedSchemaCatalogTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("getMetaData".equals(method.getName())) {
+                        return metadata;
+                    }
+                    if ("prepareStatement".equals(method.getName())) {
+                        String sql = (String) args[0];
+                        if ("SELECT @@SESSION.sql_mode".equals(sql)) {
+                            args[0] = "SELECT 'STRICT_TRANS_TABLES'";
+                        } else if ("SELECT @@SESSION.transaction_isolation".equals(sql)) {
+                            args[0] = "SELECT 'READ-COMMITTED'";
+                        } else if (sql.startsWith("SELECT TABLE_NAME, ENGINE")) {
+                            args[0] = "SELECT TABLE_NAME, 'InnoDB' AS ENGINE FROM INFORMATION_SCHEMA.TABLES"
+                                    + " WHERE TABLE_SCHEMA = ?";
+                        } else if (sql.contains("COLUMN_TYPE, COLLATION_NAME, GENERATION_EXPRESSION")) {
+                            args[0] = "SELECT TABLE_NAME, COLUMN_NAME, 'varchar(32)' AS COLUMN_TYPE,"
+                                    + " 'utf8mb4_bin' AS COLLATION_NAME, GENERATION_EXPRESSION"
+                                    + " FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?";
+                        } else if (sql.contains("INFORMATION_SCHEMA.STATISTICS")) {
+                            args[0] = "SELECT TABLE_NAME, 'PRIMARY' AS INDEX_NAME, 0 AS NON_UNIQUE,"
+                                    + " 1 AS SEQ_IN_INDEX, 'id' AS COLUMN_NAME, CAST(NULL AS INT) AS SUB_PART"
+                                    + " FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?"
+                                    + " AND LOWER(TABLE_NAME) = 'ma_text_meta'";
+                        }
+                    }
+                    return invoke(method, raw, args);
+                });
+    }
+
     private static Connection fixture(boolean enforcedColumn) throws SQLException {
         Connection data = DriverManager.getConnection("jdbc:h2:mem:catalog-" + UUID.randomUUID());
         try (var statement = data.createStatement()) {

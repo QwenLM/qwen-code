@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.BrokerServiceTestAccess;
+import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -40,6 +42,8 @@ import static com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord.State.UNKN
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -58,6 +62,7 @@ class ExternalShellTakeoverTest {
             ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
     private final List<RuntimeBrokerService> brokers = new ArrayList<>();
     private final List<String> started = new CopyOnWriteArrayList<>();
+    private final List<String> channels = new CopyOnWriteArrayList<>();
     private final List<String> cancelled = new CopyOnWriteArrayList<>();
     private final Map<String, Map<String, Object>> answers = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> published = new ConcurrentHashMap<>();
@@ -120,6 +125,31 @@ class ExternalShellTakeoverTest {
 
         finish(call, "success");
         assertPublished(call, "success");
+        assertEquals(List.of(call), started);
+    }
+
+    @Test
+    void withdrawnEvidenceAllowsTakeoverButNoNewShellChannel() {
+        var first = broker("first");
+        String call = startShell(first, "call");
+        close(first, call);
+        var next = broker("next");
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = next.requireDeploymentEvidence(target);
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        assertTrue(next.isResumable(read(next, call)));
+        String other = prepare(next, "other");
+        evidence.replace(2, null);
+        var denied = assertThrows(CompletionException.class, () -> start(next, other));
+        assertEquals("runtime_deployment_evidence_required",
+                assertInstanceOf(RuntimeBrokerException.class, denied.getCause()).getCode());
+        assertEquals(PREPARED, record(other).getState());
+
+        start(next, call);
+        assertEquals("next", record(call).getDispatchOwner());
+        finish(call, "success");
+        assertPublished(call, "success");
+        assertEquals(List.of(call, call), channels);
         assertEquals(List.of(call), started);
     }
 
@@ -350,6 +380,7 @@ class ExternalShellTakeoverTest {
         var producer = new ExternalShellPublication() {
             public CompletionStage<String> begin(RuntimeLease lease, RuntimeBindingRecord binding,
                     ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                channels.add(execution.getExecutionCallId());
                 return CompletableFuture.completedFuture("channel");
             }
 
@@ -363,6 +394,11 @@ class ExternalShellTakeoverTest {
                     Map<String, Object> result) {
                 published.put(execution.getExecutionCallId(),
                         envelope((String) result.get("executionStatus"), "control-plane-manifest"));
+                return CompletableFuture.completedFuture(null);
+            }
+
+            public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
                 return CompletableFuture.completedFuture(null);
             }
         };
