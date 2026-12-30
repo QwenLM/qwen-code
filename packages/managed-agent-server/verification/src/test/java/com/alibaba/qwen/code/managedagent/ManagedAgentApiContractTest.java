@@ -269,6 +269,8 @@ class ManagedAgentApiContractTest {
                             List.of("SessionEventRequest")),
                     entry(ApiModels.PublicShellEnvironment.class, List.of("PublicShellEnvironment")),
                     entry(ApiModels.UpdateShellEnvironmentRequest.class, List.of("UpdateShellEnvironmentRequest")),
+                    entry(ApiModels.PublicHostInstructions.class, List.of("PublicHostInstructions")),
+                    entry(ApiModels.UpdateHostInstructionsRequest.class, List.of("UpdateHostInstructionsRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
@@ -579,6 +581,63 @@ class ManagedAgentApiContractTest {
         run.put("state", "bogus");
         assertThat(CONTRACT.validate("/components/schemas/PublicAutomationRun", run))
                 .isNotEmpty();
+    }
+
+    @Test
+    void previewSummaryCacheSchemaFieldsBoundsAndCapabilityArePinned() {
+        String preview = "/components/schemas/WebShellPrPreview";
+        assertThat(CONTRACT.node(preview + "/properties/fromCache/type").asText())
+                .isEqualTo("boolean");
+        JsonNode cachedAt = CONTRACT.node(preview + "/properties/cachedAt");
+        assertThat(cachedAt.path("type").asText()).isEqualTo("integer");
+        assertThat(cachedAt.path("format").asText()).isEqualTo("int64");
+        assertThat(cachedAt.path("minimum").isNumber()).isTrue();
+        assertThat(cachedAt.path("minimum").asLong()).isEqualTo(1L);
+        assertOptionalProperties(CONTRACT.node(preview), "fromCache", "cachedAt");
+
+        String summaryRequest = "/components/schemas/WebShellPrPreviewRequest";
+        assertThat(CONTRACT.node(summaryRequest + "/properties/summaryCacheMode/enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of("prefer", "refresh")));
+        assertStringBounds(summaryRequest, "workspaceId", 128);
+        assertStringBounds(summaryRequest, "cwdRelative", 1024);
+        assertStringBounds(summaryRequest, "clientId", 256);
+        assertOptionalProperties(CONTRACT.node(summaryRequest), "summaryCacheMode");
+
+        String checksRequest = "/components/schemas/WebShellPrPreviewChecksRequest";
+        assertStringBounds(checksRequest, "workspaceId", 128);
+        assertStringBounds(checksRequest, "cwdRelative", 1024);
+        assertStringBounds(checksRequest, "clientId", 256);
+        assertStringBounds(checksRequest, "previewId", null);
+        assertThat(CONTRACT.node(checksRequest + "/properties").has("summaryCacheMode"))
+                .isFalse();
+
+        String capabilities = "/components/schemas/WebShellWorkspacePage"
+                + "/properties/capabilities";
+        JsonNode cacheCapability = CONTRACT.node(
+                capabilities + "/properties/githubPrPreviewCache");
+        assertThat(cacheCapability.path("type").asText()).isEqualTo("integer");
+        assertThat(cacheCapability.path("enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of(1)));
+        assertOptionalProperties(CONTRACT.node(capabilities), "githubPrPreviewCache");
+    }
+
+    private void assertStringBounds(String schema, String property, Integer maxLength) {
+        JsonNode node = CONTRACT.node(schema + "/properties/" + property);
+        assertThat(node.path("minLength").asLong()).isEqualTo(1L);
+        if (maxLength == null) {
+            assertThat(node.path("maxLength").isMissingNode()).isTrue();
+        } else {
+            assertThat(node.path("maxLength").asLong()).isEqualTo(maxLength.longValue());
+        }
+    }
+
+    private void assertOptionalProperties(JsonNode schema, String... properties) {
+        for (String property : properties) {
+            assertThat(schema.path("properties").has(property)).isTrue();
+            for (JsonNode requiredName : schema.path("required")) {
+                assertThat(requiredName.asText()).isNotEqualTo(property);
+            }
+        }
     }
 
     @Test
@@ -1035,6 +1094,28 @@ class ManagedAgentApiContractTest {
                 put("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant).principal(actor(tenant))
                         .header(IDEMPOTENCY_KEY, "contract-environment"),
                 "{\"expected_revision\":0,\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+        exchange(drift, "getSessionInstructions", 200,
+                get("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionInstructions", 409,
+                put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                        .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                "{\"expected_revision\":0,\"additional_instructions\":\"Page: Alpha.\"}");
+        // An omitted text must not clear the stored one, and null is never a text.
+        for (String refused : List.of("", ",\"additional_instructions\":null")) {
+            exchange(drift, "replaceSessionInstructions", 400,
+                    put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant)
+                            .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-instructions-refused"),
+                    "{\"expected_revision\":0" + refused + "}");
+        }
+        for (String refused : List.of(
+                "\"agent.session.input.message\",\"input\":[{\"type\":\"input_text\",\"text\":\"hi\"}],"
+                        + "\"additional_instructions\":null",
+                "\"agent.session.cancel\",\"turn_id\":\"turn\",\"additional_instructions\":\"\"")) {
+            exchange(drift, "postSessionEvent", 400,
+                    post("/v1/agents/sessions/{id}/events", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                            .header(IDEMPOTENCY_KEY, "contract-event-instructions"),
+                    "{\"type\":" + refused + "}");
+        }
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1239,13 +1320,17 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-no-harness"),
                     """
-                    {"agent_id":"qwen-code","environment":{},
+                    {"agent_id":"qwen-code","environment":{},"additional_instructions":"",
                      "input":[{"type":"input_text","text":"hi"}]}
                     """);
             exchange(drift, "createSession", 400,
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-environment"),
                     "{\"agent_id\":\"qwen-code\",\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+            exchange(drift, "createSession", 409,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                    "{\"agent_id\":\"qwen-code\",\"additional_instructions\":\"Page: Alpha.\"}");
             exchange(drift, "webShellCreateSession", 503,
                     post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant),
                     """
@@ -4904,11 +4989,13 @@ class ManagedAgentApiContractTest {
     }
 
     private Set<String> jsonProperties(Class<?> type) {
-        return objectMapper.getSerializationConfig()
+        Set<String> names = new TreeSet<>();
+        for (Object property : objectMapper.getSerializationConfig()
                 .introspect(objectMapper.constructType(type))
-                .findProperties().stream()
-                .map(BeanPropertyDefinition::getName)
-                .collect(Collectors.toCollection(TreeSet::new));
+                .findProperties()) {
+            names.add(((BeanPropertyDefinition) property).getName());
+        }
+        return names;
     }
 
     private JsonNode json(String content) throws IOException {

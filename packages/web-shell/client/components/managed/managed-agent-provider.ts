@@ -1010,6 +1010,7 @@ export interface ManagedAgentProvider {
         isDirectory: boolean;
         allowed: boolean;
         canonicalPath?: string;
+        diskFreeBytes?: number;
         reason?: string;
       }>;
       createWorkspace(
@@ -1036,6 +1037,7 @@ export interface ManagedAgentProvider {
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
+      githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;

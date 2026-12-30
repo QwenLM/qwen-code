@@ -3293,6 +3293,18 @@ describe('standalone release packaging', () => {
     }
   });
 
+  it('starts with a clean packaging fixture after interrupted cleanup', () => {
+    const root = ensureMinimalDist();
+    try {
+      const stale = path.join(root, 'dist/debug-cache.tmp');
+      writeFileSync(stale, 'stale');
+      ensureMinimalDist();
+      expect(existsSync(stale)).toBe(false);
+    } finally {
+      restoreMinimalDist(root);
+    }
+  });
+
   itWithZip('rejects unexpected dist assets', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
@@ -5714,6 +5726,7 @@ function ensureMinimalDist({
   includeCliEntry = true,
   includeNpmPackageArtifacts = false,
 } = {}) {
+  restoreMinimalDist(packageFixture);
   for (const file of [
     'package.json',
     'README.md',
