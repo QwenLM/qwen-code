@@ -3,13 +3,19 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.config.ManagedGitCloneConfiguration.CloneCapacity;
 import com.alibaba.qwen.code.managedagent.config.ManagedGitCloneConfiguration.CloneEgress;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitCloneChannel;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -95,6 +101,44 @@ class WorkspaceGitCloneJobsTest {
             throw new IllegalStateException();
         });
         assertThat(unavailable.allows("t", "a")).isFalse();
+    }
+
+    @Test
+    void springContextRoutesCloneJobsAndStartsAndStopsLifecycle() {
+        when(supervisor.available()).thenReturn(true);
+        when(supervisor.hostId()).thenReturn("host");
+        when(supervisor.bootId()).thenReturn("boot");
+        when(store.enabled()).thenReturn(true);
+        var liveChannel = new WorkspaceGitCloneChannel(supervisor, grant.version());
+        var liveJobs = new WorkspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), liveChannel, journal);
+        var config = new ManagedGitCloneConfiguration();
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.register(ManagedWorkspaceGitConfiguration.class);
+            var factory = context.getDefaultListableBeanFactory();
+            factory.registerSingleton("managedJdbcTemplate", mock(JdbcTemplate.class));
+            factory.registerSingleton("managedAgentTransactionManager", mock(PlatformTransactionManager.class));
+            factory.registerSingleton("files", mock(WorkspaceFileStore.class));
+            factory.registerSingleton("registry", mock(JdbcManagedWorkspaceRegistry.class));
+            factory.registerSingleton("guard", mock(WorkspaceStorageGuard.class));
+            factory.registerSingleton("worktrees", mock(WorktreeFiles.class));
+            factory.registerSingleton("workspaceGitCloneJobs", liveJobs);
+            factory.registerSingleton("workspaceGitCloneChannel", liveChannel);
+            factory.registerSingleton("workspaceGitCloneStopVerifier", config.workspaceGitCloneStopVerifier(liveChannel));
+            context.refresh();
+            assertThat(liveJobs.isRunning()).isTrue();
+            var service = context.getBean(WorkspaceGitService.class);
+            assertThat(service).isNotNull();
+            String id = "a".repeat(32);
+            when(journal.get("t", "a", id)).thenReturn(new Entry("t", "a", id, 0, "queued",
+                    Map.of("intent", Map.of("receiptKey", "key"), "evidence", Map.of()), "cloneStart"));
+            var result = service.handle("t", "a", Map.of("operation", "cloneStatus", "jobId", id));
+            assertThat(result).containsEntry("operation", "cloneStatus");
+            assertThat(result.get("data")).isEqualTo(Map.of("v", 1, "jobId", id, "state", "queued"));
+            assertThatThrownBy(() -> service.handle("t", "a", Map.of("operation", "preview")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+        }
+        assertThat(liveJobs.isRunning()).isFalse();
     }
 
     @Test

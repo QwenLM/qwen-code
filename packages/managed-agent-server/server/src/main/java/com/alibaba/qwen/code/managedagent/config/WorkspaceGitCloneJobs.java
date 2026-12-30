@@ -85,6 +85,13 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
     public synchronized void stop() {
         if (scheduler != null) {
             scheduler.shutdownNow();
+            try {
+                if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                    LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone worker did not stop in time.");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
             scheduler = null;
         }
     }

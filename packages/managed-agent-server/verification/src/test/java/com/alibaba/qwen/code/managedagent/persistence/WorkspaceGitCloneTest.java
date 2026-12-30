@@ -24,12 +24,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,6 +42,7 @@ class WorkspaceGitCloneTest {
             "name", " Project ", "url", URL);
     @TempDir Path temp;
     private WorkspaceCreationStore store;
+    private WorkspaceStorageGuard guard;
     private WorkspaceGitClone service;
     private JdbcTemplate jdbc;
     private WorkspaceGitJournal journal;
@@ -74,6 +78,7 @@ class WorkspaceGitCloneTest {
         var fixture = fixture(temp, dataSource());
         fixture.properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
         store = fixture.store(fixture.guard);
+        guard = fixture.guard;
         service = new WorkspaceGitClone(store, fixture.guard, (tenant, actor) -> allowed);
         jdbc = fixture.jdbc;
         journal = new WorkspaceGitJournal(jdbc, new DataSourceTransactionManager(fixture.source), (entry, value) -> value.equals(proof));
@@ -106,11 +111,37 @@ class WorkspaceGitCloneTest {
             allowed = false;
             assertThat(cancelled.getAsBoolean()).isTrue();
             stop(id, false);
+            assertThatThrownBy(this::start).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("clone_denied"));
             return head;
         });
-        assertThat(allowed).isFalse();
         assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
         assertThat(journal.get("t", "a", id).state()).isEqualTo("blocked");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void storeDisabledDuringRunCancelsPollingAndNeverPublishes(boolean workerFails) {
+        var watched = spy(store);
+        var up = new AtomicBoolean(true);
+        doAnswer(invocation -> up.get()).when(watched).enabled();
+        service = new WorkspaceGitClone(watched, guard, (tenant, actor) -> allowed);
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            assertThat(cancelled.getAsBoolean()).isFalse();
+            up.set(false);
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            stop(id, false);
+            if (workerFails) {
+                throw new IllegalStateException("clone aborted");
+            }
+            return checkout(root, url);
+        });
+        up.set(true);
+        assertThat(status(id)).containsEntry("state", workerFails ? "failed" : "blocked").doesNotContainKey("workspaceId");
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
     }
 
     @Test
