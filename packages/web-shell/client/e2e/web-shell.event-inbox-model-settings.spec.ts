@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -56,11 +56,13 @@ async function setupInbox(
   {
     width,
     height,
+    displayName,
     failCasesAfterSave = false,
     holdSave,
   }: {
     width: number;
     height: number;
+    displayName?: string;
     failCasesAfterSave?: boolean;
     holdSave?: Promise<void>;
   },
@@ -81,7 +83,13 @@ async function setupInbox(
           'workspace_session_metadata',
         ],
         workspaces: [
-          { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          {
+            id: 'project',
+            cwd: workspaceCwd,
+            displayName,
+            trusted: true,
+            primary: true,
+          },
         ],
       },
     }),
@@ -175,7 +183,7 @@ async function openModelSettings(page: Page) {
     state: 'visible',
   });
   await page
-    .getByRole('button', { name: 'Model settings', exact: true })
+    .getByRole('button', { name: 'Smart processing settings', exact: true })
     .click();
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
@@ -197,7 +205,64 @@ async function chooseModel(page: Page, label: string, option: string) {
   await expect(page.getByRole('listbox')).toHaveCount(0);
 }
 
-test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
+async function expectFocusAboveActions(control: Locator) {
+  await expect(control).toBeFocused();
+  const { bottom, actionsTop, hit } = await control.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const actions = document.querySelector('[data-inbox-settings-actions]')!;
+    return {
+      bottom: el.closest('label')!.getBoundingClientRect().bottom,
+      actionsTop: actions.getBoundingClientRect().top,
+      hit: el.contains(
+        document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        ),
+      ),
+    };
+  });
+  expect(bottom).toBeLessThanOrEqual(actionsTop);
+  expect(hit).toBe(true);
+}
+
+test('keeps the selected mode visible when model validation grows the action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, { width: 320, height: 700 });
+  await openModelSettings(page);
+  const observe = page.getByRole('radio', { name: 'Simulate only' });
+  await observe.click();
+  await expect(observe).toBeChecked();
+  await expect(
+    page.getByRole('button', { name: /Go to first error/ }),
+  ).toBeVisible();
+  await expectFocusAboveActions(observe);
+});
+
+test('keeps the template project above a wrapped action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, {
+    width: 320,
+    height: 600,
+    displayName: 'project-'.repeat(23),
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-language', 'ru'),
+  );
+  await page.goto('/event-inbox');
+  await page.getByRole('button', { name: 'Настройки умной обработки' }).click();
+  await page.getByRole('tab', { name: 'Политики' }).click();
+  await page.getByRole('button', { name: 'Проверить сбой CI в PR' }).click();
+  const project = page.getByRole('checkbox', { name: /project/ });
+  await expect(project).not.toBeChecked();
+  await expectFocusAboveActions(project);
+  await project.press('Space');
+  await expect(project).toBeChecked();
+  await expectFocusAboveActions(project);
+});
+
+test('Smart processing settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
@@ -224,7 +289,7 @@ for (const viewport of [
   { width: 320, height: 700 },
   { width: 390, height: 740 },
 ]) {
-  test(`Model settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
     browserName,
   }, testInfo) => {
@@ -327,7 +392,44 @@ for (const viewport of [
     await checkTab('Knowledge', ['Add knowledge']);
     await page.getByRole('tab', { name: 'Policies', exact: true }).click();
     await page.getByRole('button', { name: 'Add policy' }).click();
-    await checkTab('Policies', ['Add policy'], true);
+    const attention = page.getByRole('checkbox', { name: 'PR attention' });
+    const ci = page.getByRole('checkbox', { name: 'Failing CI' });
+    await expect(ci).toHaveCount(0);
+    await attention.press('Space');
+    await ci.check();
+    await attention.uncheck();
+    await expect(ci).toBeChecked();
+    await expect(
+      page.getByText('Select PR attention or clear the PR signals.'),
+    ).toBeVisible();
+    await ci.press('Space');
+    await expect(ci).toHaveCount(0);
+    await expect(
+      page.getByRole('group', { name: 'Event kinds' }),
+    ).toBeFocused();
+    await checkTab(
+      'Policies',
+      ['Investigate failing PR CI', 'Add policy'],
+      true,
+    );
+    await page
+      .getByRole('button', { name: 'Investigate failing PR CI' })
+      .click();
+    const templatePolicy = page.getByRole('group', { name: 'Policy 2' });
+    const templateProject = templatePolicy.getByRole('checkbox', {
+      name: 'project · Current project',
+    });
+    await expect(templateProject).toBeFocused();
+    await expect(templateProject).not.toBeChecked();
+    await expect(
+      templatePolicy.getByRole('textbox', { name: 'Policy ID' }),
+    ).toBeHidden();
+    await templateProject.press('Space');
+    await expect(
+      templatePolicy.getByText(
+        'Disabled · project · Current project · PR attention (Failing CI) · Simulate only · Dispatch playbook (Investigate PR CI)',
+      ),
+    ).toBeVisible();
   });
 }
 
@@ -335,7 +437,7 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
 ]) {
-  test(`Model settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
   }, testInfo) => {
     await setupInbox(page, testInfo, viewport);
@@ -386,7 +488,7 @@ for (const viewport of [
   });
 }
 
-test('Model settings does not move a label control when clicking its text @smoke', async ({
+test('Smart processing settings does not move a label control when clicking its text @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
@@ -422,7 +524,7 @@ test('Model settings does not move a label control when clicking its text @smoke
   expect(await panel.evaluate((el) => el.scrollTop)).toBe(scrollTop);
 });
 
-test('Model settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
+test('Smart processing settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
   page,
 }, testInfo) => {
   let releaseSave!: () => void;
@@ -467,7 +569,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
   await patchDone;
 });
 
-test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
+test('Smart processing settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount } = await setupInbox(page, testInfo, {
@@ -510,7 +612,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   expect(patchCount()).toBe(1);
 });
 
-test('Model settings shows one decision list retry across an off to assist save @smoke', async ({
+test('Smart processing settings shows one decision list retry across an off to assist save @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount, setFailCases } = await setupInbox(page, testInfo, {
@@ -529,7 +631,16 @@ test('Model settings shows one decision list retry across an off to assist save 
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
   ).toBeVisible();
-  await page.getByLabel('Mode', { exact: true }).selectOption('assist');
+  const off = page.getByRole('radio', { name: 'Off', exact: true });
+  await expect(off).toBeChecked();
+  await off.focus();
+  for (const name of ['Simulate only', 'Require confirmation']) {
+    const next = page.getByRole('radio', { name });
+    await page.keyboard.down('ArrowDown');
+    await expect(next).toBeFocused();
+    await page.keyboard.up('ArrowDown');
+    await expect(next).toBeChecked();
+  }
   await chooseModel(page, 'Decision model', 'Model 1');
   const patched = page.waitForResponse(
     (response) =>

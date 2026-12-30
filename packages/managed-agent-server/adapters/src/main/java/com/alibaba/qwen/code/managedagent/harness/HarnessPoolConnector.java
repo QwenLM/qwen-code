@@ -816,6 +816,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostInstructions() {
+        return feature(HarnessFeature.HOST_INSTRUCTIONS);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return feature(HarnessFeature.REASONING_EFFORT);
     }

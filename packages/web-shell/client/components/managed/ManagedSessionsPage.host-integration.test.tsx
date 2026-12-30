@@ -665,6 +665,52 @@ describe('ManagedSessionsPage host integration', () => {
     }
   });
 
+  it('routes each managed group to its sidebar slot without duplicating sessions', async () => {
+    provider.workspaceBinding = {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({ supported: true, data: [] }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    };
+    const detail = summary('s1', {
+      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+    });
+    mocks.client.listSessions.mockResolvedValue({ sessions: [detail] });
+    mocks.client.getSession.mockResolvedValue(detail);
+    const nav = document.createElement('aside');
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const selector = '[data-managed-session-id="s1"]';
+    await render('s1', 'en', provider, nav, true, {
+      sidebarHostFilters: {
+        mixed: true,
+        workspaceFilter: 'all',
+        archivedSearchQuery: '',
+        archivedWorkspaceFilter: 'all',
+        useActionSheet: false,
+        workspaceTargets: new Map([['ws-a', slot]]),
+      },
+    });
+    expect(slot.querySelector(selector)).not.toBeNull();
+    expect(slot.textContent).toContain('Managed');
+    expect(nav.querySelector(selector)).toBeNull();
+    await render('s1', 'en', provider, nav, true, {
+      sidebarHostFilters: {
+        mixed: true,
+        workspaceFilter: 'managed:ws-a',
+        archivedSearchQuery: '',
+        archivedWorkspaceFilter: 'all',
+        useActionSheet: false,
+      },
+    });
+    expect(
+      nav.querySelector('[data-managed-workspace="ws-a"]')?.textContent,
+    ).toContain('Managed');
+    expect(slot.childElementCount).toBe(0);
+    expect(nav.querySelector(selector)).not.toBeNull();
+    slot.remove();
+  });
+
   it('keeps managed placeholder copy on the creation screen when host alignment is off', async () => {
     provider.workspaceBinding = {
       agentId: 'agent-a',

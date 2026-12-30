@@ -285,6 +285,7 @@ export function InboxAgent({
   client,
   initial,
   workspaces,
+  currentCwd,
   narrow,
   onClose,
   onEvents = onClose,
@@ -338,6 +339,7 @@ export function InboxAgent({
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   narrow: boolean;
   onClose: () => void;
   allowNumberLink?: boolean;
@@ -936,6 +938,8 @@ export function InboxAgent({
         <InboxScheduler
           client={client}
           models={initial.models}
+          workspaces={workspaces}
+          currentCwd={currentCwd}
           onSettingsDirty={setSettingsDirty}
           onRefreshModels={initial.refresh}
           settingsResetToken={settingsResetToken}
