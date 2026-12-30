@@ -1092,4 +1092,79 @@ describe('searchGlobDirectoryNative', () => {
       ).rejects.toThrow('mid-walk abort');
     },
   );
+
+  it('applies shouldExcludePath before entryLimit and skips lstat on excluded paths in a single pass', async () => {
+    const denied = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        put(repoDir, `denied/secret-${i + 1}.ts`),
+      ),
+    );
+    const visible = await Promise.all(
+      Array.from({ length: 3 }, (_, i) => put(repoDir, `visible-${i + 1}.ts`)),
+    );
+    const deniedDirPrefix = `${path.join(repoDir, 'denied')}${path.sep}`;
+    const shouldExcludePath = (fullPath: string) =>
+      fullPath.startsWith(deniedDirPrefix);
+    const fds = new FileDiscoveryService(repoDir);
+    const signal = new AbortController().signal;
+
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    try {
+      spawnArgv.length = 0;
+      const exact = await searchGlobDirectoryNative(
+        makeSearch({
+          pattern: '**/*.ts',
+          entryLimit: 3,
+          shouldExcludePath,
+        }),
+        fds,
+        signal,
+      );
+      expect(exact).not.toBeNull();
+      expect(spawnArgv).toHaveLength(1);
+      expect(exact!.hitLimit).toBe(false);
+      expect(sortedPaths(exact!.entries)).toEqual(visible.sort());
+
+      const exactLstatTargets = lstatSpy.mock.calls.map(([target]) =>
+        String(target),
+      );
+      for (const deniedPath of denied) {
+        expect(exactLstatTargets).not.toContain(deniedPath);
+      }
+      for (const visiblePath of visible) {
+        expect(exactLstatTargets).toContain(visiblePath);
+      }
+
+      await put(repoDir, 'visible-4.ts');
+      spawnArgv.length = 0;
+      lstatSpy.mockClear();
+
+      const over = await searchGlobDirectoryNative(
+        makeSearch({
+          pattern: '**/*.ts',
+          entryLimit: 3,
+          shouldExcludePath,
+        }),
+        fds,
+        signal,
+      );
+      expect(over).not.toBeNull();
+      expect(spawnArgv).toHaveLength(1);
+      expect(over!.hitLimit).toBe(true);
+      expect(over!.entries).toHaveLength(3);
+      expect(
+        over!.entries.some((entry) =>
+          entry.fullpath().startsWith(deniedDirPrefix),
+        ),
+      ).toBe(false);
+      const overLstatTargets = lstatSpy.mock.calls.map(([target]) =>
+        String(target),
+      );
+      for (const deniedPath of denied) {
+        expect(overLstatTargets).not.toContain(deniedPath);
+      }
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });

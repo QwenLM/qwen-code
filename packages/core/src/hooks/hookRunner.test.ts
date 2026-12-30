@@ -16,6 +16,12 @@ import {
 } from '../extension/turn-resource-work.js';
 import { HookRunner } from './hookRunner.js';
 import {
+  SHELL_GID_ENV,
+  SHELL_UID_ENV,
+  ShellPrivilegeDropError,
+  type ShellPrivilegeDropLaunch,
+} from '../services/shell-privilege-drop.js';
+import {
   createControllableMockProcess,
   createMockProcess,
 } from './command-process.test-helper.js';
@@ -37,6 +43,14 @@ import type {
 
 const mockSpawn = vi.hoisted(() => vi.fn());
 const mockExecFile = vi.hoisted(() => vi.fn());
+const privilegeDropOverride = vi.hoisted(() => ({
+  actual: undefined as
+    | typeof import('../services/shell-privilege-drop.js').applyShellPrivilegeDrop
+    | undefined,
+  current: undefined as
+    | typeof import('../services/shell-privilege-drop.js').applyShellPrivilegeDrop
+    | undefined,
+}));
 const mockDebugLogger = vi.hoisted(() => ({
   isEnabled: () => false,
   debug: vi.fn(),
@@ -44,6 +58,25 @@ const mockDebugLogger = vi.hoisted(() => ({
   warn: vi.fn(),
   error: vi.fn(),
 }));
+
+vi.mock('../services/shell-privilege-drop.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../services/shell-privilege-drop.js')
+    >();
+  privilegeDropOverride.actual = actual.applyShellPrivilegeDrop;
+  return {
+    ...actual,
+    applyShellPrivilegeDrop: (
+      launch: import('../services/shell-privilege-drop.js').ShellPrivilegeDropLaunch,
+      deps?: import('../services/shell-privilege-drop.js').ShellPrivilegeDropDeps,
+    ) =>
+      (privilegeDropOverride.current ?? actual.applyShellPrivilegeDrop)(
+        launch,
+        deps,
+      ),
+  };
+});
 
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual('node:child_process');
@@ -2412,6 +2445,123 @@ describe('HookRunner', () => {
       expect(result.outcome).toBe('success');
       expect(result.isAsync).toBe(true);
       expect(result.success).toBe(true);
+    });
+  });
+
+  describe('shell privilege drop', () => {
+    const dropAsLinuxRoot = (launch: ShellPrivilegeDropLaunch) =>
+      privilegeDropOverride.actual!(launch, {
+        platform: 'linux',
+        getuid: () => 0,
+        geteuid: () => 0,
+        getgid: () => 0,
+        getegid: () => 0,
+        getgroups: () => [0],
+        setprivPath: '/usr/bin/setpriv',
+        passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
+      });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      shellConfigOverride.current = undefined;
+      privilegeDropOverride.current = undefined;
+    });
+
+    it('wraps command hook spawns with setpriv and scrubs operator env', async () => {
+      shellConfigOverride.current = {
+        shell: 'bash',
+        executable: '/bin/bash',
+        argsPrefix: ['-c'],
+      };
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+      vi.stubEnv('QWEN_CODE_REDACT_EXTENSION_PATHS', '1');
+      vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
+      privilegeDropOverride.current = dropAsLinuxRoot;
+
+      const result = await runHook('echo ok');
+
+      expect(result.success).toBe(true);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        '/usr/bin/setpriv',
+        [
+          '--reuid',
+          '1000',
+          '--regid',
+          '1000',
+          '--clear-groups',
+          '--no-new-privs',
+          '--',
+          '/bin/bash',
+          '-c',
+          'echo ok',
+        ],
+        expect.objectContaining({
+          cwd: '/test',
+          env: expect.objectContaining({
+            HOME: '/home/worker',
+            USER: 'worker',
+            LOGNAME: 'worker',
+          }),
+        }),
+      );
+      const spawnedEnv = mockSpawn.mock.calls[0][2].env as NodeJS.ProcessEnv;
+      expect(spawnedEnv[SHELL_UID_ENV]).toBeUndefined();
+      expect(spawnedEnv[SHELL_GID_ENV]).toBeUndefined();
+      expect(spawnedEnv['QWEN_CODE_REDACT_EXTENSION_PATHS']).toBeUndefined();
+      expect(spawnedEnv['QWEN_CODE_PROTECT_EXTENSION_CONTEXT']).toBeUndefined();
+    });
+
+    it('wraps exec-form command hooks and ignores untrusted hookConfig.env attempts to clear privilege drop', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+      privilegeDropOverride.current = dropAsLinuxRoot;
+
+      const result = await runHook(
+        cmd('/usr/bin/env', {
+          args: ['id'],
+          env: {
+            [SHELL_UID_ENV]: '',
+            qwen_code_shell_gid: '',
+            HOOK_CUSTOM: 'yes',
+          },
+        }),
+      );
+
+      expect(result.success).toBe(true);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        '/usr/bin/setpriv',
+        [
+          '--reuid',
+          '1000',
+          '--regid',
+          '1000',
+          '--clear-groups',
+          '--no-new-privs',
+          '--',
+          '/usr/bin/env',
+          'id',
+        ],
+        expect.objectContaining({
+          env: expect.objectContaining({
+            HOOK_CUSTOM: 'yes',
+            HOME: '/home/worker',
+            USER: 'worker',
+            LOGNAME: 'worker',
+          }),
+        }),
+      );
+    });
+
+    it('fails closed without spawning when privilege drop config is invalid', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '0');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+
+      const result = await execute('echo should-not-run');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBeInstanceOf(ShellPrivilegeDropError);
+      expect(mockSpawn).not.toHaveBeenCalled();
     });
   });
 });

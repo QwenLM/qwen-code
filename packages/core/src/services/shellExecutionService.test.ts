@@ -29,6 +29,12 @@ import {
   getShellAbortReasonKind,
   ShellExecutionService,
 } from './shellExecutionService.js';
+import {
+  SHELL_GID_ENV,
+  SHELL_UID_ENV,
+  ShellPrivilegeDropError,
+  type ShellPrivilegeDropLaunch,
+} from './shell-privilege-drop.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
 import { managedShellEnvironmentContext } from '../managed-runtime/managed-shell-environment.js';
 
@@ -75,6 +81,23 @@ const mockGetShellConfiguration = vi.hoisted(() =>
     shell: 'bash',
   }),
 );
+const privilegeDropMocks = vi.hoisted(() => ({
+  actual: undefined as
+    | typeof import('./shell-privilege-drop.js').applyShellPrivilegeDrop
+    | undefined,
+  apply: vi.fn(),
+}));
+
+vi.mock('./shell-privilege-drop.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./shell-privilege-drop.js')>();
+  privilegeDropMocks.actual = actual.applyShellPrivilegeDrop;
+  privilegeDropMocks.apply.mockImplementation(actual.applyShellPrivilegeDrop);
+  return {
+    ...actual,
+    applyShellPrivilegeDrop: privilegeDropMocks.apply,
+  };
+});
 
 vi.mock('@lydell/node-pty', () => ({
   spawn: mockPtySpawn,
@@ -2232,6 +2255,172 @@ describe('ShellExecutionService', () => {
 
       expectDataEvent(createExpectedAnsiOutput(['line 1', 'line 2', 'line 3']));
     });
+  });
+
+  describe('shell privilege drop', () => {
+    const dropAsLinuxRoot = (launchSpec: ShellPrivilegeDropLaunch) =>
+      privilegeDropMocks.actual!(launchSpec, {
+        platform: 'linux',
+        getuid: () => 0,
+        getgid: () => 0,
+        setprivPath: '/usr/bin/setpriv',
+        passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
+      });
+
+    afterEach(() => {
+      if (privilegeDropMocks.actual) {
+        privilegeDropMocks.apply.mockImplementation(privilegeDropMocks.actual);
+      }
+      mockCpSpawn.mockReturnValue(undefined);
+    });
+
+    it('fails closed without falling back to child_process when PTY privilege drop rejects', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '0');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+
+      await expect(exec('echo hi', { usePty: true })).rejects.toThrow(
+        ShellPrivilegeDropError,
+      );
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+      expect(mockCpSpawn).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on Windows PTY without triggering bundled ConPTY fallback', async () => {
+      mockPlatform.mockReturnValue('win32');
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+
+      await expect(exec('echo hi', { usePty: true })).rejects.toThrow(
+        ShellPrivilegeDropError,
+      );
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+      expect(mockCpSpawn).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on child_process path when privilege drop rejects', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '');
+
+      await expect(exec('echo hi', { usePty: false })).rejects.toThrow(
+        ShellPrivilegeDropError,
+      );
+      expect(mockCpSpawn).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      'wraps execute() with setpriv and scrubs operator env when PTY=%s',
+      async (usePty) => {
+        vi.stubEnv(SHELL_UID_ENV, '1000');
+        vi.stubEnv(SHELL_GID_ENV, '1000');
+        vi.stubEnv('QWEN_CODE_REDACT_EXTENSION_PATHS', '1');
+        vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
+        privilegeDropMocks.apply.mockImplementationOnce(dropAsLinuxRoot);
+
+        const child = usePty ? undefined : pipe();
+        const handle = await exec('echo hi', { usePty });
+        const spawnMock = usePty ? mockPtySpawn : mockCpSpawn;
+
+        expect(spawnMock).toHaveBeenCalledWith(
+          '/usr/bin/setpriv',
+          [
+            '--reuid',
+            '1000',
+            '--regid',
+            '1000',
+            '--clear-groups',
+            '--no-new-privs',
+            '--',
+            'bash',
+            '-c',
+            'echo hi',
+          ],
+          expect.objectContaining({
+            cwd: '/test/dir',
+            env: expect.objectContaining({
+              HOME: '/home/worker',
+              USER: 'worker',
+              LOGNAME: 'worker',
+            }),
+          }),
+        );
+        const spawnedEnv = spawnMock.mock.calls[0][2].env as NodeJS.ProcessEnv;
+        expect(spawnedEnv[SHELL_UID_ENV]).toBeUndefined();
+        expect(spawnedEnv[SHELL_GID_ENV]).toBeUndefined();
+        expect(spawnedEnv['QWEN_CODE_REDACT_EXTENSION_PATHS']).toBeUndefined();
+        expect(
+          spawnedEnv['QWEN_CODE_PROTECT_EXTENSION_CONTEXT'],
+        ).toBeUndefined();
+
+        if (usePty) {
+          ptyExit({ exitCode: 0 });
+        } else {
+          child!.emit('exit', 0, null);
+          child!.emit('close', 0, null);
+        }
+        expect((await handle.result).exitCode).toBe(0);
+      },
+    );
+
+    it('keeps setpriv wrapping on child_process fallback after PTY posix_spawnp failure', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '1000');
+      privilegeDropMocks.apply
+        .mockImplementationOnce(dropAsLinuxRoot)
+        .mockImplementationOnce(dropAsLinuxRoot);
+      mockPtySpawn.mockImplementationOnce(() => {
+        throw new Error('posix_spawnp failed.');
+      });
+      const child = pipe();
+
+      const handle = await exec('echo hi', { usePty: true });
+      expect(mockCpSpawn).toHaveBeenCalledWith(
+        '/usr/bin/setpriv',
+        [
+          '--reuid',
+          '1000',
+          '--regid',
+          '1000',
+          '--clear-groups',
+          '--no-new-privs',
+          '--',
+          'bash',
+          '-c',
+          'echo hi',
+        ],
+        expect.objectContaining({ cwd: '/test/dir' }),
+      );
+      child.emit('exit', 0, null);
+      child.emit('close', 0, null);
+      const result = await handle.result;
+      expect(result.executionMethod).toBe('child_process');
+      expect(result.exitCode).toBe(0);
+    });
+
+    it.each([false, true])(
+      'leaves executeLaunch() unaffected when PTY=%s even if privilege drop env is invalid',
+      async (pty) => {
+        vi.stubEnv(SHELL_UID_ENV, '0');
+        vi.stubEnv(SHELL_GID_ENV, '1000');
+
+        const child = pipe();
+        const input = launch();
+        const handle = await launchWith(input, pty);
+
+        expect(privilegeDropMocks.apply).not.toHaveBeenCalled();
+        expect(pty ? mockPtySpawn : mockCpSpawn).toHaveBeenCalledWith(
+          input.executable,
+          input.args,
+          expect.objectContaining({ cwd: input.cwd, env: input.env }),
+        );
+        if (pty) {
+          ptyExit({ exitCode: 0 });
+        } else {
+          child.emit('exit', 0, null);
+          child.emit('close', 0, null);
+        }
+        expect((await handle.result).exitCode).toBe(0);
+      },
+    );
   });
 });
 

@@ -475,6 +475,34 @@ describe('createMemoryScopedAgentConfig', () => {
         scopedPm({ allowShell: true }).getToolRegistrationStatus(SHELL),
       ).resolves.toBe('registered');
     });
+
+    it('delegates hasReadDenyRules and isFileReadDenied when present, defaults to false otherwise', () => {
+      const targetPath = path.join(projectRoot, 'ext', 'QWEN.md');
+      const otherPath = path.join(projectRoot, 'ext', 'README.md');
+      const baseWithState = {
+        deniedPath: targetPath,
+        hasReadDenyRules() {
+          return this.deniedPath.length > 0;
+        },
+        isFileReadDenied(filePath: string) {
+          return filePath === this.deniedPath;
+        },
+      };
+      const delegated = scopedPm(undefined, baseWithState);
+
+      expect(delegated.hasReadDenyRules()).toBe(true);
+      expect(delegated.isFileReadDenied(targetPath)).toBe(true);
+      expect(delegated.isFileReadDenied(otherPath)).toBe(false);
+
+      expect(scopedPm().hasReadDenyRules()).toBe(false);
+      expect(scopedPm().isFileReadDenied(targetPath)).toBe(false);
+
+      const legacy = scopedPm(undefined, {
+        isToolEnabled: vi.fn().mockResolvedValue(true),
+      });
+      expect(legacy.hasReadDenyRules()).toBe(false);
+      expect(legacy.isFileReadDenied(targetPath)).toBe(false);
+    });
   });
 });
 

@@ -239,6 +239,10 @@ export const directoryCommand: SlashCommand = {
                   ),
                 );
               } else if (config.shouldLoadMemoryFromIncludeDirectories()) {
+                const redactedDisplayPaths =
+                  config.getRedactedExtensionDisplayPaths?.();
+                const redactedExtensionRoots =
+                  config.getRedactedExtensionRoots?.();
                 const {
                   memoryContent,
                   fileCount,
@@ -254,7 +258,13 @@ export const directoryCommand: SlashCommand = {
                   context.services.settings.merged.context?.importFormat ||
                     'tree',
                   config.getContextRuleExcludes(),
-                  { extensionRuleSources: config.getExtensionRuleSources() },
+                  {
+                    extensionRuleSources: config.getExtensionRuleSources(),
+                    ...(redactedDisplayPaths ? { redactedDisplayPaths } : {}),
+                    ...(redactedExtensionRoots
+                      ? { redactedExtensionRoots }
+                      : {}),
+                  },
                 );
                 config.setUserMemory(memoryContent);
                 config.setMemoryFileCount(fileCount);

@@ -17,6 +17,7 @@ import { ToolErrorType } from './tool-error.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { shortenPath } from '../utils/paths.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('LSTool', () => {
   let lsTool: LSTool;
@@ -494,5 +495,133 @@ describe('LSTool', () => {
         expect(params.path).toBe(dirWithSpace);
       },
     );
+  });
+
+  describe('Read deny rule filtering', () => {
+    const readDenyRule = (absPath: string) =>
+      `Read(//${absPath.replace(/\\/g, '/').replace(/^\/+/, '')})`;
+
+    const toolWithDeny = (permissionsDeny: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => permissionsDeny,
+        getProjectRoot: () => tempRootDir,
+        getCwd: () => tempRootDir,
+      });
+      pm.initialize();
+      return toolWith({ getPermissionManager: () => pm });
+    };
+
+    it('filters denied QWEN.md while keeping sibling files visible', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir);
+      await writeFiles(extDir, {
+        'QWEN.md': 'secret',
+        'README.md': 'public',
+      });
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(tempRootDir, 'ext', '**', 'QWEN.md')),
+      ]);
+      const result = await run({ path: extDir }, tool);
+
+      expect(result.llmContent).toContain('README.md');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.returnDisplay).toBe('Listed 1 item(s)');
+    });
+
+    it('reports directory as empty when all entries are denied', async () => {
+      const extDir = path.join(tempRootDir, 'only-denied');
+      await fs.mkdir(extDir);
+      await writeFiles(extDir, { 'QWEN.md': 'secret' });
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(extDir, '**', 'QWEN.md')),
+      ]);
+      const result = await run({ path: extDir }, tool);
+
+      expect(result.llmContent).toBe(`Directory ${extDir} is empty.`);
+      expect(result.returnDisplay).toBe('Directory is empty.');
+    });
+
+    it('filters symlink pointing to a denied QWEN.md', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir);
+      const deniedFile = path.join(extDir, 'QWEN.md');
+      const linkFile = path.join(extDir, 'alias.md');
+      await fs.writeFile(deniedFile, 'secret');
+      await fs.symlink(deniedFile, linkFile, 'file');
+      await fs.writeFile(path.join(extDir, 'notes.md'), 'public');
+
+      const baseline = await run({ path: extDir }, toolWithDeny([]));
+      expect(baseline.llmContent).toContain('alias.md');
+
+      const tool = toolWithDeny([readDenyRule(deniedFile)]);
+      const result = await run({ path: extDir }, tool);
+
+      expect(result.llmContent).toContain('notes.md');
+      expect(result.llmContent).not.toContain('alias.md');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.returnDisplay).toBe('Listed 1 item(s)');
+    });
+
+    it('filters denied subdirectories for /** and exact rules', async () => {
+      const globDeniedDir = path.join(tempRootDir, 'secret-glob');
+      const exactDeniedDir = path.join(tempRootDir, 'secret-exact');
+      const publicDir = path.join(tempRootDir, 'public-dir');
+      await fs.mkdir(globDeniedDir);
+      await fs.mkdir(exactDeniedDir);
+      await fs.mkdir(publicDir);
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(globDeniedDir, '**')),
+        readDenyRule(exactDeniedDir),
+      ]);
+      const result = await run({ path: tempRootDir }, tool);
+
+      expect(result.llmContent).toContain('[DIR] public-dir');
+      expect(result.llmContent).not.toContain('secret-glob');
+      expect(result.llmContent).not.toContain('secret-exact');
+      expect(result.returnDisplay).toBe('Listed 1 item(s)');
+    });
+
+    it('leaves behavior unchanged without Read deny rules', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir);
+      await writeFiles(extDir, { 'QWEN.md': 'visible' });
+
+      const tool = toolWithDeny(['Bash(rm *)']);
+      const result = await run({ path: extDir }, tool);
+
+      expect(result.llmContent).toContain('QWEN.md');
+      expect(result.returnDisplay).toBe('Listed 1 item(s)');
+    });
+
+    it('does not throw when PermissionManager omits read-deny methods', async () => {
+      const extDir = path.join(tempRootDir, 'partial-pm');
+      await fs.mkdir(extDir);
+      await writeFiles(extDir, { 'README.md': 'public' });
+
+      const withoutHasMethod = toolWith({
+        getPermissionManager: () => ({
+          hasRelevantRules: () => false,
+        }),
+      });
+      const result1 = await run({ path: extDir }, withoutHasMethod);
+      expect(result1.error).toBeUndefined();
+      expect(result1.llmContent).toContain('README.md');
+      expect(result1.returnDisplay).toBe('Listed 1 item(s)');
+
+      const withoutDenyCheck = toolWith({
+        getPermissionManager: () => ({
+          hasReadDenyRules: () => true,
+        }),
+      });
+      const result2 = await run({ path: extDir }, withoutDenyCheck);
+      expect(result2.error).toBeUndefined();
+      expect(result2.llmContent).toContain('README.md');
+      expect(result2.returnDisplay).toBe('Listed 1 item(s)');
+    });
   });
 });

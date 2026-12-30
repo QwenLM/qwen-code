@@ -35,7 +35,9 @@ type MemoryScopedPermissionManager = Pick<
   | 'findMatchingDenyRule'
   | 'getToolRegistrationStatus'
   | 'hasMatchingAskRule'
+  | 'hasReadDenyRules'
   | 'hasRelevantRules'
+  | 'isFileReadDenied'
   | 'isToolDisabledByCoreToolsAllowList'
   | 'isToolEnabled'
 >;
@@ -521,6 +523,12 @@ export function createMemoryScopedAgentConfig(
     },
     hasMatchingAskRule(ctx: PermissionCheckContext): boolean {
       return basePm?.hasMatchingAskRule(ctx) ?? false;
+    },
+    hasReadDenyRules(): boolean {
+      return basePm?.hasReadDenyRules?.() ?? false;
+    },
+    isFileReadDenied(filePath: string): boolean {
+      return basePm?.isFileReadDenied?.(filePath) ?? false;
     },
     findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
       const scoped = getScopedDenyRule(

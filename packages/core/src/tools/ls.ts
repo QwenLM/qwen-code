@@ -180,7 +180,17 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       const files = await fs.readdir(this.params.path);
       signal.throwIfAborted();
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
-      if (files.length === 0) {
+      const permissionManager = this.config.getPermissionManager?.();
+      const visibleFiles =
+        files.length > 0 && permissionManager?.hasReadDenyRules?.()
+          ? files.filter(
+              (file) =>
+                !permissionManager.isFileReadDenied?.(
+                  path.resolve(this.params.path, file),
+                ),
+            )
+          : files;
+      if (visibleFiles.length === 0) {
         // Changed error message to be more neutral for LLM
         return {
           llmContent: `Directory ${this.params.path} is empty.`,
@@ -189,7 +199,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         };
       }
 
-      const relativePaths = files.map((file) =>
+      const relativePaths = visibleFiles.map((file) =>
         path.relative(
           this.config.getTargetDir(),
           path.join(this.params.path, file),

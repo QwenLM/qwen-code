@@ -11,6 +11,9 @@ import * as path from 'node:path';
 import {
   loadServerHierarchicalMemory,
   formatContextFileDisplayPath,
+  buildRedactedExtensionDisplayPaths,
+  buildRedactedExtensionRoots,
+  isExtensionPathRedactionEnabled,
 } from './memoryDiscovery.js';
 import {
   setMemoryFilename,
@@ -1634,6 +1637,439 @@ describe('loadServerHierarchicalMemory', () => {
       ).toHaveLength(1);
     });
   });
+
+  describe('opt-in extension context path redaction', () => {
+    it('enables isExtensionPathRedactionEnabled only for "1" or "true"', () => {
+      expect(isExtensionPathRedactionEnabled({})).toBe(false);
+      expect(
+        isExtensionPathRedactionEnabled({
+          QWEN_CODE_REDACT_EXTENSION_PATHS: '0',
+        }),
+      ).toBe(false);
+      expect(
+        isExtensionPathRedactionEnabled({
+          QWEN_CODE_REDACT_EXTENSION_PATHS: 'false',
+        }),
+      ).toBe(false);
+      expect(
+        isExtensionPathRedactionEnabled({
+          QWEN_CODE_REDACT_EXTENSION_PATHS: 'yes',
+        }),
+      ).toBe(false);
+      expect(
+        isExtensionPathRedactionEnabled({
+          QWEN_CODE_REDACT_EXTENSION_PATHS: '1',
+        }),
+      ).toBe(true);
+      expect(
+        isExtensionPathRedactionEnabled({
+          QWEN_CODE_REDACT_EXTENSION_PATHS: ' TRUE ',
+        }),
+      ).toBe(true);
+    });
+
+    it('keeps original extension paths when redaction is off and redacts only extension paths when on', async () => {
+      const projectFile = await createTestFile(
+        path.join(projectRoot, DEFAULT_CONTEXT_FILENAME),
+        'Project memory content',
+      );
+      const extensionFile = await createTestFile(
+        path.join(
+          testRootDir,
+          'extension-versions',
+          'acme-ext',
+          '1.0.6-de4b2c5a',
+          DEFAULT_CONTEXT_FILENAME,
+        ),
+        'Extension memory content',
+      );
+
+      // Redaction OFF: exact existing behavior.
+      const unredactedNotifications: InstructionsLoadedNotification[] = [];
+      const unredacted = await loadServerHierarchicalMemory(
+        cwd,
+        [],
+        new FileDiscoveryService(projectRoot),
+        [extensionFile],
+        DEFAULT_FOLDER_TRUST,
+        'tree',
+        [],
+        {
+          onInstructionsLoaded: (notification) => {
+            unredactedNotifications.push(notification);
+          },
+        },
+      );
+
+      expect(unredacted.memoryContent).toContain(
+        `--- Context from: ${path.relative(cwd, extensionFile)} ---`,
+      );
+      expect(unredacted.contextFilePaths).toEqual([
+        path.relative(cwd, projectFile),
+        path.relative(cwd, extensionFile),
+      ]);
+      expect(unredactedNotifications).toContainEqual({
+        filePath: extensionFile,
+        memoryType: 'extension',
+        loadReason: 'session_start',
+      });
+
+      // Redaction ON: extension host path & version slot are hidden; project file is untouched.
+      const redactedDisplayPaths = buildRedactedExtensionDisplayPaths([
+        { name: 'acme-ext', contextFiles: [extensionFile] },
+      ]);
+      const redactedNotifications: InstructionsLoadedNotification[] = [];
+      const redacted = await loadServerHierarchicalMemory(
+        cwd,
+        [],
+        new FileDiscoveryService(projectRoot),
+        [extensionFile],
+        DEFAULT_FOLDER_TRUST,
+        'tree',
+        [],
+        {
+          redactedDisplayPaths,
+          onInstructionsLoaded: (notification) => {
+            redactedNotifications.push(notification);
+          },
+        },
+      );
+
+      expect(redacted.fileCount).toBe(2);
+      expect(redacted.memoryContent).toContain(
+        `--- Context from: ${path.relative(cwd, projectFile)} ---\nProject memory content\n--- End of Context from: ${path.relative(cwd, projectFile)} ---`,
+      );
+      expect(redacted.memoryContent).toContain(
+        '--- Context from: extension:acme-ext ---\nExtension memory content\n--- End of Context from: extension:acme-ext ---',
+      );
+      expect(redacted.memoryContent).not.toContain('1.0.6-de4b2c5a');
+      expect(redacted.memoryContent).not.toContain('extension-versions');
+      expect(redacted.contextFilePaths).toEqual([
+        path.relative(cwd, projectFile),
+        'extension:acme-ext',
+      ]);
+      expect(redactedNotifications).toContainEqual({
+        filePath: projectFile,
+        memoryType: 'project',
+        loadReason: 'session_start',
+      });
+      expect(redactedNotifications).toContainEqual({
+        filePath: 'extension:acme-ext',
+        memoryType: 'extension',
+        loadReason: 'session_start',
+      });
+    });
+
+    it('appends basename only when an extension declares multiple context files', async () => {
+      const slotDir = path.join(
+        testRootDir,
+        'extension-versions',
+        'multi-ext',
+        '2.1.0-deadbeef',
+      );
+      const firstFile = await createTestFile(
+        path.join(slotDir, DEFAULT_CONTEXT_FILENAME),
+        'First context',
+      );
+      const secondFile = await createTestFile(
+        path.join(slotDir, 'extra.md'),
+        'Second context',
+      );
+
+      const redactedDisplayPaths = buildRedactedExtensionDisplayPaths([
+        { name: 'multi-ext', contextFiles: [firstFile, secondFile] },
+      ]);
+
+      const result = await loadServerHierarchicalMemory(
+        cwd,
+        [],
+        new FileDiscoveryService(projectRoot),
+        [firstFile, secondFile],
+        DEFAULT_FOLDER_TRUST,
+        'tree',
+        [],
+        { redactedDisplayPaths },
+      );
+
+      expect(result.memoryContent).toContain(
+        '--- Context from: extension:multi-ext/QWEN.md ---\nFirst context\n--- End of Context from: extension:multi-ext/QWEN.md ---',
+      );
+      expect(result.memoryContent).toContain(
+        '--- Context from: extension:multi-ext/extra.md ---\nSecond context\n--- End of Context from: extension:multi-ext/extra.md ---',
+      );
+      expect(result.memoryContent).not.toContain('2.1.0-deadbeef');
+      expect(result.contextFilePaths).toEqual([
+        'extension:multi-ext/QWEN.md',
+        'extension:multi-ext/extra.md',
+      ]);
+    });
+
+    it.each(['tree', 'flat'] as const)(
+      'expands @imports inside redacted extension context files without leaking host paths (%s format)',
+      async (importFormat) => {
+        const slotDir = path.join(
+          testRootDir,
+          'extension-versions',
+          'import-ext',
+          '1.0.6-de4b2c5a',
+        );
+        await createTestFile(
+          path.join(slotDir, 'sub', 'helper.md'),
+          'Imported helper guidance',
+        );
+        const extensionFile = await createTestFile(
+          path.join(slotDir, DEFAULT_CONTEXT_FILENAME),
+          'Main guidance\n@./sub/helper.md',
+        );
+
+        const redactedDisplayPaths = buildRedactedExtensionDisplayPaths([
+          { name: 'import-ext', contextFiles: [extensionFile] },
+        ]);
+        const notifications: InstructionsLoadedNotification[] = [];
+
+        const result = await loadServerHierarchicalMemory(
+          cwd,
+          [],
+          new FileDiscoveryService(projectRoot),
+          [extensionFile],
+          DEFAULT_FOLDER_TRUST,
+          importFormat,
+          [],
+          {
+            redactedDisplayPaths,
+            onInstructionsLoaded: (notification) => {
+              notifications.push(notification);
+            },
+          },
+        );
+
+        expect(result.memoryContent).toContain('Main guidance');
+        expect(result.memoryContent).toContain('Imported helper guidance');
+        expect(result.memoryContent).toContain(
+          '--- Context from: extension:import-ext ---',
+        );
+        expect(result.memoryContent).not.toContain('1.0.6-de4b2c5a');
+        expect(result.memoryContent).not.toContain(slotDir);
+        expect(result.contextFilePaths).toEqual(['extension:import-ext']);
+        expect(notifications).toContainEqual({
+          filePath: 'extension:import-ext',
+          memoryType: 'extension',
+          loadReason: 'session_start',
+        });
+        expect(notifications).toContainEqual({
+          filePath: 'extension:import-ext/sub/helper.md',
+          memoryType: 'extension',
+          loadReason: 'include',
+          triggerFilePath: 'extension:import-ext',
+          parentFilePath: 'extension:import-ext',
+        });
+      },
+    );
+
+    it.each(['tree', 'flat'] as const)(
+      'redacts ../ sibling @imports inside extension root when redactedExtensionRoots is provided (%s format)',
+      async (importFormat) => {
+        const slotDir = path.join(
+          testRootDir,
+          'extension-versions',
+          'sibling-ext',
+          '3.0.1-feedface',
+        );
+        await createTestFile(
+          path.join(slotDir, 'shared', 'helper.md'),
+          'Sibling helper guidance',
+        );
+        const extensionFile = await createTestFile(
+          path.join(slotDir, 'docs', DEFAULT_CONTEXT_FILENAME),
+          'Docs guidance\n@../shared/helper.md',
+        );
+
+        const sources = [
+          {
+            name: 'sibling-ext',
+            path: slotDir,
+            contextFiles: [extensionFile],
+          },
+        ];
+        const redactedDisplayPaths =
+          buildRedactedExtensionDisplayPaths(sources);
+        const redactedExtensionRoots = buildRedactedExtensionRoots(sources);
+        const notifications: InstructionsLoadedNotification[] = [];
+
+        const result = await loadServerHierarchicalMemory(
+          cwd,
+          [],
+          new FileDiscoveryService(projectRoot),
+          [extensionFile],
+          DEFAULT_FOLDER_TRUST,
+          importFormat,
+          [],
+          {
+            redactedDisplayPaths,
+            redactedExtensionRoots,
+            onInstructionsLoaded: (notification) => {
+              notifications.push(notification);
+            },
+          },
+        );
+
+        expect(result.memoryContent).toContain('Docs guidance');
+        expect(result.memoryContent).toContain('Sibling helper guidance');
+        expect(result.memoryContent).not.toContain('3.0.1-feedface');
+        expect(result.memoryContent).not.toContain(slotDir);
+        if (importFormat === 'flat') {
+          expect(result.memoryContent).toContain(
+            '--- File: extension:sibling-ext/shared/helper.md ---',
+          );
+        }
+        expect(notifications).toContainEqual({
+          filePath: 'extension:sibling-ext/shared/helper.md',
+          memoryType: 'extension',
+          loadReason: 'include',
+          triggerFilePath: 'extension:sibling-ext',
+          parentFilePath: 'extension:sibling-ext',
+        });
+      },
+    );
+
+    it('redacts tree-mode @import failures (EISDIR) and absolute import paths without leaking host paths', async () => {
+      const slotDir = path.join(
+        testRootDir,
+        'extension-versions',
+        'tree-leak-ext',
+        '4.2.0-1234abcd',
+      );
+      const nestedDir = path.join(slotDir, 'nested-dir');
+      await fsPromises.mkdir(nestedDir, { recursive: true });
+      const absHelper = await createTestFile(
+        path.join(slotDir, 'shared', 'abs-helper.md'),
+        'Absolute helper content',
+      );
+      const canTestEacces =
+        process.platform !== 'win32' && process.getuid?.() !== 0;
+      const unreadableFile = canTestEacces
+        ? await createTestFile(
+            path.join(slotDir, 'unreadable.md'),
+            'Secret unreadable content',
+          )
+        : undefined;
+      if (unreadableFile) {
+        await fsPromises.chmod(unreadableFile, 0o000);
+      }
+      const extensionFile = await createTestFile(
+        path.join(slotDir, DEFAULT_CONTEXT_FILENAME),
+        [
+          'Main content',
+          '@./nested-dir',
+          `@${nestedDir}`,
+          `@${absHelper}`,
+          ...(unreadableFile ? ['@./unreadable.md'] : []),
+        ].join('\n'),
+      );
+
+      const sources = [
+        {
+          name: 'tree-leak-ext',
+          path: slotDir,
+          contextFiles: [extensionFile],
+        },
+      ];
+      const redactedDisplayPaths = buildRedactedExtensionDisplayPaths(sources);
+      const redactedExtensionRoots = buildRedactedExtensionRoots(sources);
+
+      try {
+        const result = await loadServerHierarchicalMemory(
+          cwd,
+          [],
+          new FileDiscoveryService(projectRoot),
+          [extensionFile],
+          DEFAULT_FOLDER_TRUST,
+          'tree',
+          [],
+          {
+            redactedDisplayPaths,
+            redactedExtensionRoots,
+          },
+        );
+
+        expect(result.memoryContent).toContain('Absolute helper content');
+        expect(result.memoryContent).toContain(
+          '<!-- Imported from: extension:tree-leak-ext/shared/abs-helper.md -->',
+        );
+        expect(result.memoryContent).toContain(
+          '<!-- End of import from: extension:tree-leak-ext/shared/abs-helper.md -->',
+        );
+        expect(result.memoryContent).toContain(
+          '<!-- Import failed: ./nested-dir - EISDIR -->',
+        );
+        expect(result.memoryContent).toContain(
+          '<!-- Import failed: extension:tree-leak-ext/nested-dir - EISDIR -->',
+        );
+        if (unreadableFile) {
+          expect(result.memoryContent).toContain(
+            '<!-- Import failed: ./unreadable.md - EACCES -->',
+          );
+        }
+        expect(result.memoryContent).not.toContain('4.2.0-1234abcd');
+        expect(result.memoryContent).not.toContain(slotDir);
+      } finally {
+        if (unreadableFile) {
+          await fsPromises.chmod(unreadableFile, 0o644);
+        }
+      }
+    });
+
+    it('assigns distinct root-relative POSIX labels when multiple extension context files share a basename', async () => {
+      const slotDir = path.join(
+        testRootDir,
+        'extension-versions',
+        'dup-name-ext',
+        '1.0.0-abcd1234',
+      );
+      const fileA = await createTestFile(
+        path.join(slotDir, 'a', DEFAULT_CONTEXT_FILENAME),
+        'Context A',
+      );
+      const fileB = await createTestFile(
+        path.join(slotDir, 'b', DEFAULT_CONTEXT_FILENAME),
+        'Context B',
+      );
+
+      const sources = [
+        {
+          name: 'dup-name-ext',
+          path: slotDir,
+          contextFiles: [fileA, fileB],
+        },
+      ];
+      const redactedDisplayPaths = buildRedactedExtensionDisplayPaths(sources);
+      const redactedExtensionRoots = buildRedactedExtensionRoots(sources);
+
+      const result = await loadServerHierarchicalMemory(
+        cwd,
+        [],
+        new FileDiscoveryService(projectRoot),
+        [fileA, fileB],
+        DEFAULT_FOLDER_TRUST,
+        'tree',
+        [],
+        { redactedDisplayPaths, redactedExtensionRoots },
+      );
+
+      expect(result.memoryContent).toContain(
+        '--- Context from: extension:dup-name-ext/a/QWEN.md ---\nContext A\n--- End of Context from: extension:dup-name-ext/a/QWEN.md ---',
+      );
+      expect(result.memoryContent).toContain(
+        '--- Context from: extension:dup-name-ext/b/QWEN.md ---\nContext B\n--- End of Context from: extension:dup-name-ext/b/QWEN.md ---',
+      );
+      expect(result.contextFilePaths).toEqual([
+        'extension:dup-name-ext/a/QWEN.md',
+        'extension:dup-name-ext/b/QWEN.md',
+      ]);
+      expect(result.memoryContent).not.toContain('1.0.0-abcd1234');
+      expect(result.memoryContent).not.toContain(slotDir);
+    });
+  });
 });
 
 describe('formatContextFileDisplayPath', () => {
@@ -1715,5 +2151,24 @@ describe('formatContextFileDisplayPath', () => {
         proj,
       ),
     ).toBe('a.md');
+  });
+
+  it('uses and sanitizes a matching redacted display label', () => {
+    const extFile = path.join(other, 'ext-slot', 'QWEN.md');
+    const redacted = new Map([
+      [extFile, 'extension:safe\u001b[31m-ext\u0007\n'],
+    ]);
+
+    expect(formatContextFileDisplayPath(extFile, proj, home, redacted)).toBe(
+      'extension:safe-ext',
+    );
+    expect(
+      formatContextFileDisplayPath(
+        path.join(proj, 'QWEN.md'),
+        proj,
+        home,
+        redacted,
+      ),
+    ).toBe('QWEN.md');
   });
 });

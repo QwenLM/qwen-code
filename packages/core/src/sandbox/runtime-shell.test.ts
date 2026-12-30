@@ -6,12 +6,34 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import {
+  SHELL_GID_ENV,
+  SHELL_UID_ENV,
+  ShellPrivilegeDropError,
+  type ShellPrivilegeDropLaunch,
+} from '../services/shell-privilege-drop.js';
 import { executeRuntimeShell } from './runtime-shell.js';
 import { executeSandbox } from './execute-sandbox.js';
 import { ShellExecutionService } from '../services/shellExecutionService.js';
 import { assertShellSandboxCwd } from './runtime-shell-policy.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 
+type PrivilegeDropModule = typeof import('../services/shell-privilege-drop.js');
+const privilegeDropMocks = vi.hoisted(() => ({
+  actual: undefined as
+    | PrivilegeDropModule['applyShellPrivilegeDrop']
+    | undefined,
+  apply: vi.fn(),
+}));
+vi.mock('../services/shell-privilege-drop.js', async (importOriginal) => {
+  const actual = await importOriginal<PrivilegeDropModule>();
+  privilegeDropMocks.actual = actual.applyShellPrivilegeDrop;
+  privilegeDropMocks.apply.mockImplementation(actual.applyShellPrivilegeDrop);
+  return {
+    ...actual,
+    applyShellPrivilegeDrop: privilegeDropMocks.apply,
+  };
+});
 vi.mock('./execute-sandbox.js', () => ({ executeSandbox: vi.fn() }));
 vi.mock('./runtime-shell-policy.js', () => ({
   assertShellSandboxCwd: vi.fn(),
@@ -40,7 +62,12 @@ describe('runtime shell dispatch', () => {
   const callback = vi.fn();
   const signal = new AbortController().signal;
   beforeEach(() => vi.clearAllMocks());
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    if (privilegeDropMocks.actual) {
+      privilegeDropMocks.apply.mockImplementation(privilegeDropMocks.actual);
+    }
+  });
 
   it('preserves the legacy service and all options without policy', async () => {
     const options = { streamStdout: true };
@@ -147,6 +174,84 @@ describe('runtime shell dispatch', () => {
         false,
       ),
     ).rejects.toThrow('setup failed');
+    expect(ShellExecutionService.execute).not.toHaveBeenCalled();
+  });
+
+  it('applies shell privilege drop and scrubs operator env on the sandboxed path', async () => {
+    vi.stubEnv(SHELL_UID_ENV, '1000');
+    vi.stubEnv(SHELL_GID_ENV, '1000');
+    vi.stubEnv('QWEN_CODE_REDACT_EXTENSION_PATHS', '1');
+    vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
+    vi.stubEnv('GH_TOKEN', 'keep-user-token');
+    privilegeDropMocks.apply.mockImplementationOnce(
+      (launch: ShellPrivilegeDropLaunch) =>
+        privilegeDropMocks.actual!(launch, {
+          platform: 'linux',
+          getuid: () => 0,
+          geteuid: () => 0,
+          getgid: () => 0,
+          getegid: () => 0,
+          getgroups: () => [0],
+          setprivPath: '/usr/bin/setpriv',
+          passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
+        }),
+    );
+
+    await executeRuntimeShell(
+      runtime(),
+      'id -u',
+      '/workspace/sub',
+      callback,
+      signal,
+      false,
+    );
+
+    expect(executeSandbox).toHaveBeenCalledOnce();
+    const [, payload] = vi.mocked(executeSandbox).mock.calls[0];
+    expect(payload).toMatchObject({
+      executable: '/usr/bin/setpriv',
+      args: [
+        '--reuid',
+        '1000',
+        '--regid',
+        '1000',
+        '--clear-groups',
+        '--no-new-privs',
+        '--',
+        '/bin/bash',
+        '-c',
+        'id -u',
+      ],
+      cwd: '/workspace/sub',
+      env: {
+        HOME: '/home/worker',
+        USER: 'worker',
+        LOGNAME: 'worker',
+        GH_TOKEN: 'keep-user-token',
+      },
+    });
+    expect(payload.env[SHELL_UID_ENV]).toBeUndefined();
+    expect(payload.env[SHELL_GID_ENV]).toBeUndefined();
+    expect(payload.env['QWEN_CODE_REDACT_EXTENSION_PATHS']).toBeUndefined();
+    expect(payload.env['QWEN_CODE_PROTECT_EXTENSION_CONTEXT']).toBeUndefined();
+  });
+
+  it('fails closed without invoking executeSandbox when privilege drop config is invalid', async () => {
+    vi.stubEnv(SHELL_UID_ENV, '0');
+    vi.stubEnv(SHELL_GID_ENV, '1000');
+
+    await expect(
+      executeRuntimeShell(
+        runtime(),
+        'id -u',
+        '/workspace',
+        callback,
+        signal,
+        false,
+      ),
+    ).rejects.toThrow(ShellPrivilegeDropError);
+
+    expect(executeSandbox).not.toHaveBeenCalled();
     expect(ShellExecutionService.execute).not.toHaveBeenCalled();
   });
 });

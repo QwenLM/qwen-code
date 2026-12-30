@@ -21,6 +21,7 @@ import {
   vi,
 } from 'vitest';
 import type { Config } from '../config/config.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import {
   resetSessionScannerCacheForTesting,
@@ -909,4 +910,110 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       });
     },
   );
+
+  it('applies shouldExcludePath before entryLimit in a single pass with JS parity', async () => {
+    await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        put(sessionDir, `denied/secret-${i + 1}.ts`, 'secret'),
+      ),
+    );
+    const visible = await Promise.all(
+      Array.from({ length: 3 }, (_, i) =>
+        put(sessionDir, `visible-${i + 1}.ts`, 'public'),
+      ),
+    );
+    const deniedDirPrefix = `${path.join(sessionDir, 'denied')}${path.sep}`;
+    const shouldExcludePath = (fullPath: string) =>
+      fullPath.startsWith(deniedDirPrefix);
+    const fds = new FileDiscoveryService(sessionDir);
+    const signal = new AbortController().signal;
+
+    const events: ContainedGlobNativeEvent[] = [];
+    setContainedGlobNativeHookForTesting((e) => events.push(e));
+
+    const searchExact = makeSearch({
+      pattern: '**/*.ts',
+      entryLimit: 3,
+      shouldExcludePath,
+    });
+    const nativeExact = await searchGlobDirectoryContainedNative(
+      searchExact,
+      fds,
+      signal,
+      5_000,
+    );
+    const jsExact = await searchGlobDirectory(searchExact, fds, signal);
+
+    expect(nativeExact).not.toBeNull();
+    expect(events).toHaveLength(1);
+    expect(nativeExact!.hitLimit).toBe(false);
+    expect(jsExact.hitLimit).toBe(false);
+    expect(sortedPaths(nativeExact!.entries)).toEqual(visible.sort());
+    expect(sortedPaths(jsExact.entries)).toEqual(visible.sort());
+
+    await put(sessionDir, 'visible-4.ts', 'public');
+    const searchOver = makeSearch({
+      pattern: '**/*.ts',
+      entryLimit: 3,
+      shouldExcludePath,
+    });
+    const nativeOver = await searchGlobDirectoryContainedNative(
+      searchOver,
+      fds,
+      signal,
+      5_000,
+    );
+    const jsOver = await searchGlobDirectory(searchOver, fds, signal);
+
+    expect(nativeOver).not.toBeNull();
+    expect(events).toHaveLength(2);
+    expect(nativeOver!.hitLimit).toBe(true);
+    expect(jsOver.hitLimit).toBe(true);
+    expect(nativeOver!.entries).toHaveLength(3);
+    expect(jsOver.entries).toHaveLength(3);
+    expect(
+      nativeOver!.entries.some((entry) =>
+        entry.fullpath().startsWith(deniedDirPrefix),
+      ),
+    ).toBe(false);
+    expect(
+      jsOver.entries.some((entry) =>
+        entry.fullpath().startsWith(deniedDirPrefix),
+      ),
+    ).toBe(false);
+  });
+
+  it('filters Read-denied paths cleanly when executionTimeoutMs falls back to the real worker thread', async () => {
+    await put(sessionDir, 'denied/secret.ts', 'secret');
+    const visible = await put(sessionDir, 'visible.ts', 'public');
+
+    const deniedPattern = `Read(//${path
+      .join(sessionDir, 'denied', '**')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')})`;
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [deniedPattern],
+      getProjectRoot: () => sessionDir,
+      getCwd: () => sessionDir,
+    });
+    pm.initialize();
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    const tool = new GlobTool(
+      {
+        ...makeConfig(sessionDir),
+        getPermissionManager: () => pm,
+      } as unknown as Config,
+      { containmentRoot: sessionDir, executionTimeoutMs: 5_000 },
+    );
+
+    const result = await tool
+      .build({ pattern: '**/*.ts' })
+      .execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    expect(result.collectedFilePaths).toEqual([visible]);
+    expect(String(result.llmContent)).not.toContain('secret.ts');
+  });
 });

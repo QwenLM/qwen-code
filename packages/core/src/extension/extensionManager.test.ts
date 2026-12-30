@@ -4872,4 +4872,129 @@ describe('extension tests', () => {
       ).resolves.toEqual(expected);
     });
   });
+
+  describe.skipIf(process.platform === 'win32')(
+    'opt-in extension context permission hardening',
+    () => {
+      function createLocalExtensionSource(name: string): string {
+        const sourceDir = path.join(tempHomeDir, 'sources', name);
+        writeTree(sourceDir, {
+          [EXTENSIONS_CONFIG_FILENAME]: { name, version: '1.0.0' },
+          'QWEN.md': 'private extension instructions',
+          'bin/tool.sh': '#!/bin/sh\necho ok\n',
+          'README.md': 'public readme',
+        });
+        fs.chmodSync(path.join(sourceDir, 'QWEN.md'), 0o644);
+        fs.chmodSync(path.join(sourceDir, 'bin', 'tool.sh'), 0o775);
+        fs.chmodSync(path.join(sourceDir, 'README.md'), 0o664);
+        return sourceDir;
+      }
+
+      async function copiedModeFor(srcPath: string): Promise<number> {
+        const probePath = path.join(
+          tempHomeDir,
+          `mode-probe-${Math.random().toString(36).slice(2)}`,
+        );
+        await fs.promises.cp(srcPath, probePath);
+        return fs.lstatSync(probePath).mode & 0o777;
+      }
+
+      it('leaves installed context file permissions untouched when flag is unset', async () => {
+        vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', undefined);
+        const sourceDir = createLocalExtensionSource('unprotected-ext');
+        const expectedQwenMode = await copiedModeFor(
+          path.join(sourceDir, 'QWEN.md'),
+        );
+        const expectedToolMode = await copiedModeFor(
+          path.join(sourceDir, 'bin', 'tool.sh'),
+        );
+        const manager = createExtensionManager();
+
+        const installed = await manager.installExtension({
+          source: sourceDir,
+          type: 'local',
+        });
+
+        expect(
+          fs.lstatSync(path.join(installed.path, 'QWEN.md')).mode & 0o777,
+        ).toBe(expectedQwenMode);
+        expect(
+          fs.lstatSync(path.join(installed.path, 'bin', 'tool.sh')).mode &
+            0o777,
+        ).toBe(expectedToolMode);
+      });
+
+      it('hardens standard and versioned installs when QWEN_CODE_PROTECT_EXTENSION_CONTEXT=1', async () => {
+        vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
+        const manager = createExtensionManager();
+
+        const standardSource = createLocalExtensionSource('protected-std');
+        const expectedToolMode =
+          (await copiedModeFor(path.join(standardSource, 'bin', 'tool.sh'))) &
+          ~0o7022;
+        const expectedReadmeMode =
+          (await copiedModeFor(path.join(standardSource, 'README.md'))) &
+          ~0o7022;
+        const standardInstalled = await manager.installExtension({
+          source: standardSource,
+          type: 'local',
+        });
+
+        expect(
+          fs.lstatSync(path.join(standardInstalled.path, 'QWEN.md')).mode &
+            0o7777,
+        ).toBe(0o600);
+        expect(
+          fs.lstatSync(path.join(standardInstalled.path, 'bin', 'tool.sh'))
+            .mode & 0o7777,
+        ).toBe(expectedToolMode);
+        expect(
+          fs.lstatSync(path.join(standardInstalled.path, 'README.md')).mode &
+            0o7777,
+        ).toBe(expectedReadmeMode);
+
+        const versionedSource = createLocalExtensionSource('protected-ver');
+        const versionedInstalled = await manager.installExtension(
+          {
+            source: versionedSource,
+            type: 'local',
+          },
+          undefined,
+          undefined,
+          tempWorkspaceDir,
+          undefined,
+          {
+            scope: 'workspace',
+            workspacePath: tempWorkspaceDir,
+            versioned: true,
+          },
+        );
+
+        expect(versionedInstalled.versionSlot).toBeDefined();
+        expect(
+          fs.lstatSync(path.join(versionedInstalled.path, 'QWEN.md')).mode &
+            0o7777,
+        ).toBe(0o600);
+        expect(
+          fs.lstatSync(path.join(versionedInstalled.path, 'bin', 'tool.sh'))
+            .mode & 0o7777,
+        ).toBe(expectedToolMode);
+      });
+
+      it('does not alter permissions in a linked extension source directory', async () => {
+        vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
+        const sourceDir = createLocalExtensionSource('protected-link');
+        const manager = createExtensionManager();
+
+        await manager.installExtension({
+          source: sourceDir,
+          type: 'link',
+        });
+
+        expect(fs.lstatSync(path.join(sourceDir, 'QWEN.md')).mode & 0o777).toBe(
+          0o644,
+        );
+      });
+    },
+  );
 });

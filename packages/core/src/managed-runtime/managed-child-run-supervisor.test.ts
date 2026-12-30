@@ -12,10 +12,39 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookCommandCgroup } from '../hooks/hook-command-cgroup.js';
 import {
+  SHELL_GID_ENV,
+  SHELL_UID_ENV,
+  ShellPrivilegeDropError,
+  type ShellPrivilegeDropLaunch,
+} from '../services/shell-privilege-drop.js';
+import {
   HookCommandIsolationUnavailableError,
   ManagedChildRunProcess,
   ManagedChildRunSupervisor,
 } from './managed-child-run-supervisor.js';
+
+type PrivilegeDropModule = typeof import('../services/shell-privilege-drop.js');
+const privilegeDropOverride = vi.hoisted(() => ({
+  actual: undefined as
+    | PrivilegeDropModule['applyShellPrivilegeDrop']
+    | undefined,
+  current: undefined as
+    | PrivilegeDropModule['applyShellPrivilegeDrop']
+    | undefined,
+}));
+vi.mock('../services/shell-privilege-drop.js', async (importOriginal) => {
+  const actual = await importOriginal<PrivilegeDropModule>();
+  privilegeDropOverride.actual = actual.applyShellPrivilegeDrop;
+  return {
+    ...actual,
+    applyShellPrivilegeDrop: (
+      ...args: Parameters<PrivilegeDropModule['applyShellPrivilegeDrop']>
+    ) =>
+      (privilegeDropOverride.current ?? actual.applyShellPrivilegeDrop)(
+        ...args,
+      ),
+  };
+});
 
 // The prober's membership listing seam: ESM namespace objects reject
 // vi.spyOn, so the unreadable-list simulation rides a module mock whose
@@ -39,6 +68,8 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'child-supervisor-'));
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  privilegeDropOverride.current = undefined;
   vi.restoreAllMocks();
   await rm(directory, { recursive: true, force: true });
 });
@@ -447,6 +478,108 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(supervisor.attach('qwen-bg-x')).toBe(attached);
       expect(attach).toHaveBeenCalledWith('/root', 'qwen-bg-x');
+    });
+
+    it('applies shell privilege drop with operator env precedence and scrubs operator env', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      vi.stubEnv(SHELL_GID_ENV, '1001');
+      privilegeDropOverride.current = (launch: ShellPrivilegeDropLaunch) =>
+        privilegeDropOverride.actual!(launch, {
+          platform: 'linux',
+          getuid: () => 0,
+          geteuid: () => 0,
+          getgid: () => 0,
+          getegid: () => 0,
+          getgroups: () => [0],
+          setprivPath: '/usr/bin/setpriv',
+          passwdReader: () => 'worker:x:1000:1001::/home/worker:/bin/bash\n',
+        });
+
+      const { unit } = await fakeUnit('qwen-bg-priv-drop');
+      vi.spyOn(HookCommandCgroup, 'create').mockReturnValue(unit);
+      const launchSpy = vi.spyOn(HookCommandCgroup.prototype, 'launch');
+      const supervisor = ManagedChildRunSupervisor.create({
+        cgroupRoot: '/root',
+      });
+
+      const proc = await supervisor.start(
+        {
+          unitName: 'qwen-bg-priv-drop',
+          executable: '/bin/sh',
+          args: ['-c', 'echo hi'],
+          env: {
+            PATH: '/bin:/usr/bin',
+            [SHELL_UID_ENV]: '2000',
+            [SHELL_GID_ENV]: '2000',
+            QWEN_CODE_REDACT_EXTENSION_PATHS: '1',
+            QWEN_CODE_PROTECT_EXTENSION_CONTEXT: '1',
+            KEEP_USER_VAR: 'yes',
+          },
+          cwd: directory,
+          onOutput: () => undefined,
+        },
+        { prove: async () => true },
+      );
+
+      expect(launchSpy).toHaveBeenCalledOnce();
+      const [launchedExecutable, launchedArgs, launchedEnv] =
+        launchSpy.mock.calls[0];
+      expect(launchedExecutable).toBe('/usr/bin/setpriv');
+      expect(launchedArgs).toEqual([
+        '--reuid',
+        '1000',
+        '--regid',
+        '1001',
+        '--clear-groups',
+        '--no-new-privs',
+        '--',
+        '/bin/sh',
+        '-c',
+        'echo hi',
+      ]);
+      expect(launchedEnv).toMatchObject({
+        PATH: '/bin:/usr/bin',
+        HOME: '/home/worker',
+        USER: 'worker',
+        LOGNAME: 'worker',
+        KEEP_USER_VAR: 'yes',
+      });
+      expect(launchedEnv[SHELL_UID_ENV]).toBeUndefined();
+      expect(launchedEnv[SHELL_GID_ENV]).toBeUndefined();
+      expect(launchedEnv['QWEN_CODE_REDACT_EXTENSION_PATHS']).toBeUndefined();
+      expect(
+        launchedEnv['QWEN_CODE_PROTECT_EXTENSION_CONTEXT'],
+      ).toBeUndefined();
+
+      proc.child.kill('SIGKILL');
+      if (proc.child.exitCode === null && proc.child.signalCode === null) {
+        await new Promise((resolve) => proc.child.once('exit', resolve));
+      }
+    });
+
+    it('fails closed before creating a cgroup unit when privilege drop config is invalid', async () => {
+      vi.stubEnv(SHELL_UID_ENV, '1000');
+      const createSpy = vi.spyOn(HookCommandCgroup, 'create');
+      const supervisor = ManagedChildRunSupervisor.create({
+        cgroupRoot: '/root',
+      });
+
+      await expect(
+        supervisor.start({
+          unitName: 'qwen-bg-invalid-priv-drop',
+          executable: '/bin/sh',
+          args: ['-c', 'echo hi'],
+          env: {
+            PATH: '/bin:/usr/bin',
+            [SHELL_GID_ENV]: '2000',
+          },
+          cwd: directory,
+          onOutput: () => undefined,
+        }),
+      ).rejects.toThrow(ShellPrivilegeDropError);
+
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(supervisor.size).toBe(0);
     });
   },
 );

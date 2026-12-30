@@ -19,6 +19,7 @@ import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import * as glob from 'glob';
 import type { Path as GlobResultPath } from 'glob';
 import * as ripgrepUtils from '../utils/ripgrepUtils.js';
@@ -1092,6 +1093,369 @@ describe('GlobTool', () => {
         .build({ pattern: '*', path: '~/outside-workspace' })
         .getDefaultPermission();
       expect(permission).toBe('ask');
+    });
+  });
+
+  describe('Read deny rule filtering', () => {
+    const readDenyRule = (absPath: string) =>
+      `Read(//${absPath.replace(/\\/g, '/').replace(/^\/+/, '')})`;
+
+    const toolWithDeny = (
+      permissionsDeny: string[],
+      overrides: Record<string, unknown> = {},
+    ) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => permissionsDeny,
+        getProjectRoot: () => tempRootDir,
+        getCwd: () => tempRootDir,
+      });
+      pm.initialize();
+      return toolWith({ getPermissionManager: () => pm, ...overrides });
+    };
+
+    it('filters denied QWEN.md while keeping sibling files visible', async () => {
+      await mkdirp('ext/v1');
+      await put('ext/v1/QWEN.md', 'secret');
+      await put('ext/v1/README.md', 'public');
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(tempRootDir, 'ext', '**', 'QWEN.md')),
+      ]);
+      const result = await run({ pattern: '**/*.md', path: 'ext' }, tool);
+
+      expectFound(result, 1, 'ext/v1/README.md');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.returnDisplay).toBe('Found 1 matching file(s)');
+      expect(result.resultFilePaths).toEqual([
+        path.join(tempRootDir, 'ext/v1/README.md'),
+      ]);
+    });
+
+    it('returns no-files result when all matched files are denied', async () => {
+      await mkdirp('ext/v1');
+      await put('ext/v1/QWEN.md', 'secret');
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(tempRootDir, 'ext', '**', 'QWEN.md')),
+      ]);
+      const result = await run({ pattern: '*.md', path: 'ext/v1' }, tool);
+
+      expect(result.returnDisplay).toBe('No files found');
+      expect(result.llmContent).toContain('No files found');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.resultFilePaths).toBeUndefined();
+    });
+
+    it('filters symlink pointing to a denied QWEN.md', async () => {
+      await mkdirp('ext');
+      const deniedFile = path.join(tempRootDir, 'ext', 'QWEN.md');
+      const linkFile = path.join(tempRootDir, 'ext', 'alias.md');
+      const siblingFile = path.join(tempRootDir, 'ext', 'notes.md');
+      await fs.writeFile(deniedFile, 'secret');
+      await fs.symlink(deniedFile, linkFile, 'file');
+      await fs.writeFile(siblingFile, 'public');
+
+      // Use JS glob backend so symlinks are yielded before permission filtering.
+      const baseline = await run(
+        { pattern: '*.md', path: 'ext' },
+        toolWithDeny([], { getUseRipgrep: () => false }),
+      );
+      expect(baseline.llmContent).toContain('alias.md');
+
+      const tool = toolWithDeny([readDenyRule(deniedFile)], {
+        getUseRipgrep: () => false,
+      });
+      const result = await run({ pattern: '*.md', path: 'ext' }, tool);
+
+      expectFound(result, 1, 'ext/notes.md');
+      expect(result.llmContent).not.toContain('alias.md');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.resultFilePaths).toEqual([siblingFile]);
+    });
+
+    const mockStreamPaths = (paths: string[]) => {
+      const baseMtimeMs = Date.now();
+      const spy = vi.mocked(glob.globStream);
+      spy.mockImplementation(() => {
+        async function* streamEntries() {
+          for (let index = 0; index < paths.length; index++) {
+            yield {
+              fullpath: () => paths[index],
+              mtimeMs: baseMtimeMs + index,
+            } as unknown as GlobResultPath;
+          }
+        }
+        const iterator = streamEntries();
+        return {
+          [Symbol.asyncIterator]: () => iterator,
+          destroy: vi.fn(() => {
+            void iterator.return?.();
+          }),
+        } as unknown as ReturnType<typeof glob.globStream>;
+      });
+      return () => spy.mockRestore();
+    };
+
+    it('does not throw when PermissionManager omits read-deny methods', async () => {
+      await mkdirp('ext');
+      await put('ext/QWEN.md', 'visible');
+
+      const withoutHasMethod = toolWith({
+        getPermissionManager: () => ({
+          hasRelevantRules: () => false,
+        }),
+      });
+      const result1 = await run(
+        { pattern: '*.md', path: 'ext' },
+        withoutHasMethod,
+      );
+      expect(result1.error).toBeUndefined();
+      expectFound(result1, 1, 'ext/QWEN.md');
+
+      const withoutDenyCheck = toolWith({
+        getPermissionManager: () => ({
+          hasReadDenyRules: () => true,
+        }),
+      });
+      const result2 = await run(
+        { pattern: '*.md', path: 'ext' },
+        withoutDenyCheck,
+      );
+      expect(result2.error).toBeUndefined();
+      expectFound(result2, 1, 'ext/QWEN.md');
+    });
+
+    it('does not let denied files trigger collection-limit truncation or push out visible siblings', async () => {
+      await mkdirp('ext');
+      const deniedPaths = Array.from({ length: 1005 }, (_, i) =>
+        path.join(tempRootDir, 'ext', 'denied', `secret-${i + 1}.md`),
+      );
+      const visiblePaths = [
+        path.join(tempRootDir, 'ext', 'visible-1.md'),
+        path.join(tempRootDir, 'ext', 'visible-2.md'),
+        path.join(tempRootDir, 'ext', 'visible-3.md'),
+      ];
+      const restore = mockStreamPaths([...deniedPaths, ...visiblePaths]);
+
+      try {
+        const tool = toolWithDeny(
+          [readDenyRule(path.join(tempRootDir, 'ext', 'denied', '**'))],
+          { getUseRipgrep: () => false },
+        );
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          run({ pattern: '**/*.md', path: 'ext' }, tool),
+        );
+
+        expectFound(
+          result,
+          3,
+          'ext/visible-1.md',
+          'ext/visible-2.md',
+          'ext/visible-3.md',
+        );
+        expect(result.llmContent).not.toContain('denied');
+        expect(result.llmContent).not.toContain('Found at least');
+        expect(result.llmContent).not.toContain('truncated');
+        expect(result.returnDisplay).toBe('Found 3 matching file(s)');
+        expect(result.resultFilePaths).toHaveLength(3);
+        expect(result.codeModeData).toEqual({
+          paths: expect.arrayContaining(visiblePaths),
+          truncated: false,
+        });
+      } finally {
+        restore();
+      }
+    });
+
+    it('reports non-truncated empty result when only denied files exceed collection limit', async () => {
+      await mkdirp('ext');
+      const deniedPaths = Array.from({ length: 1005 }, (_, i) =>
+        path.join(tempRootDir, 'ext', 'denied', `secret-${i + 1}.md`),
+      );
+      const restore = mockStreamPaths(deniedPaths);
+
+      try {
+        const tool = toolWithDeny(
+          [readDenyRule(path.join(tempRootDir, 'ext', 'denied', '**'))],
+          { getUseRipgrep: () => false },
+        );
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          run({ pattern: '**/*.md', path: 'ext' }, tool),
+        );
+
+        expect(result.returnDisplay).toBe('No files found');
+        expect(result.codeModeData).toEqual({ paths: [], truncated: false });
+      } finally {
+        restore();
+      }
+    });
+
+    it('still truncates when visible files exceed collection limit alongside denied files', async () => {
+      await mkdirp('ext');
+      const deniedPaths = Array.from({ length: 20 }, (_, i) =>
+        path.join(tempRootDir, 'ext', 'denied', `secret-${i + 1}.md`),
+      );
+      const visiblePaths = Array.from({ length: 1005 }, (_, i) =>
+        path.join(tempRootDir, 'ext', `visible-${i + 1}.md`),
+      );
+      const restore = mockStreamPaths([...deniedPaths, ...visiblePaths]);
+
+      try {
+        const tool = toolWithDeny(
+          [readDenyRule(path.join(tempRootDir, 'ext', 'denied', '**'))],
+          { getUseRipgrep: () => false },
+        );
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          run({ pattern: '**/*.md', path: 'ext' }, tool),
+        );
+
+        expect(result.llmContent).toContain('Found at least 1000 file(s)');
+        expect(result.returnDisplay).toBe(
+          'Found at least 1000 matching file(s) (truncated)',
+        );
+        expect(result.collectedFilePaths).toHaveLength(1000);
+        expect(
+          result.collectedFilePaths?.some((p) => p.includes('denied')),
+        ).toBe(false);
+        expect(result.codeModeData).toEqual({
+          paths: result.resultFilePaths,
+          truncated: true,
+        });
+      } finally {
+        restore();
+      }
+    });
+
+    it('filters denied entries in a single pass without retrying or lstat-ing denied files', async () => {
+      await mkdirp('ext');
+      const deniedPaths = Array.from({ length: 1005 }, (_, i) =>
+        path.join(tempRootDir, 'ext', 'denied', `secret-${i + 1}.md`),
+      );
+      const visiblePaths = [
+        path.join(tempRootDir, 'ext', 'visible-1.md'),
+        path.join(tempRootDir, 'ext', 'visible-2.md'),
+      ];
+      const restore = mockStreamPaths([...deniedPaths, ...visiblePaths]);
+      vi.mocked(glob.globStream).mockClear();
+
+      try {
+        const jsTool = toolWithDeny(
+          [readDenyRule(path.join(tempRootDir, 'ext', 'denied', '**'))],
+          { getUseRipgrep: () => false },
+        );
+        const jsResult = await run({ pattern: '**/*.md', path: 'ext' }, jsTool);
+
+        expect(vi.mocked(glob.globStream)).toHaveBeenCalledTimes(1);
+        expectFound(jsResult, 2, 'ext/visible-1.md', 'ext/visible-2.md');
+        expect(jsResult.llmContent).not.toContain('denied');
+      } finally {
+        restore();
+      }
+
+      await mkdirp('ext/native/denied');
+      const nativeDenied = await Promise.all(
+        Array.from({ length: 5 }, async (_, i) => {
+          const rel = `ext/native/denied/secret-${i + 1}.md`;
+          await put(rel, 'secret');
+          return path.join(tempRootDir, rel);
+        }),
+      );
+      const nativeVisible = await Promise.all(
+        Array.from({ length: 2 }, async (_, i) => {
+          const rel = `ext/native/visible-${i + 1}.md`;
+          await put(rel, 'public');
+          return path.join(tempRootDir, rel);
+        }),
+      );
+
+      const lstatSpy = vi.spyOn(fs, 'lstat');
+      try {
+        const pm = new PermissionManager({
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [
+            readDenyRule(
+              path.join(tempRootDir, 'ext', 'native', 'denied', '**'),
+            ),
+          ],
+          getProjectRoot: () => tempRootDir,
+          getCwd: () => tempRootDir,
+        });
+        pm.initialize();
+        const isDeniedSpy = vi.spyOn(pm, 'isFileReadDenied');
+
+        const nativeTool = toolWith({ getPermissionManager: () => pm });
+        const nativeResult = await run(
+          { pattern: '**/*.md', path: 'ext/native' },
+          nativeTool,
+        );
+
+        expectFound(
+          nativeResult,
+          2,
+          'ext/native/visible-1.md',
+          'ext/native/visible-2.md',
+        );
+        // Memoized predicate checks each unique path at most once (single pass
+        // + cached final safety check).
+        expect(isDeniedSpy).toHaveBeenCalledTimes(
+          nativeDenied.length + nativeVisible.length,
+        );
+        const lstatTargets = lstatSpy.mock.calls.map(([target]) =>
+          String(target),
+        );
+        for (const deniedPath of nativeDenied) {
+          expect(lstatTargets).not.toContain(deniedPath);
+        }
+        for (const visiblePath of nativeVisible) {
+          expect(lstatTargets).toContain(visiblePath);
+        }
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    });
+
+    it('does not falsely report collection truncation when denied files follow 1000 visible files', async () => {
+      await mkdirp('ext');
+      const visiblePaths = Array.from({ length: 1000 }, (_, i) =>
+        path.join(tempRootDir, 'ext', `visible-${i + 1}.md`),
+      );
+      const deniedPaths = Array.from({ length: 10 }, (_, i) =>
+        path.join(tempRootDir, 'ext', 'denied', `secret-${i + 1}.md`),
+      );
+      const restore = mockStreamPaths([...visiblePaths, ...deniedPaths]);
+      vi.mocked(glob.globStream).mockClear();
+
+      try {
+        const tool = toolWithDeny(
+          [readDenyRule(path.join(tempRootDir, 'ext', 'denied', '**'))],
+          { getUseRipgrep: () => false },
+        );
+        const result = await run({ pattern: '**/*.md', path: 'ext' }, tool);
+
+        expect(vi.mocked(glob.globStream)).toHaveBeenCalledTimes(1);
+        expect(result.llmContent).toContain('Found 1000 file(s)');
+        expect(result.llmContent).not.toContain('Found at least');
+        expect(result.llmContent).not.toContain('Narrow the pattern or path');
+        expect(result.collectedFilePaths).toHaveLength(1000);
+        expect(
+          result.collectedFilePaths?.some((p) => p.includes('denied')),
+        ).toBe(false);
+      } finally {
+        restore();
+      }
+    });
+
+    it('leaves behavior unchanged without Read deny rules', async () => {
+      await mkdirp('ext');
+      await put('ext/QWEN.md', 'visible');
+
+      const tool = toolWithDeny(['Bash(rm *)']);
+      const result = await run({ pattern: '*.md', path: 'ext' }, tool);
+
+      expectFound(result, 1, 'ext/QWEN.md');
     });
   });
 });

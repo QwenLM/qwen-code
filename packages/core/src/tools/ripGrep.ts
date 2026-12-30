@@ -316,6 +316,25 @@ class GrepToolInvocation extends BaseToolInvocation<
         });
       }
 
+      const permissionManager = this.config.getPermissionManager?.();
+      if (permissionManager?.hasReadDenyRules?.()) {
+        const deniedPathCache = new Map<string, boolean>();
+        allLines = allLines.filter((line) => {
+          const absolutePath = toAbsoluteResultPath(
+            line.filePath,
+            searchPaths,
+            resolvedPathCache,
+          );
+          let denied = deniedPathCache.get(absolutePath);
+          if (denied === undefined) {
+            denied =
+              permissionManager.isFileReadDenied?.(absolutePath) ?? false;
+            deniedPathCache.set(absolutePath, denied);
+          }
+          return !denied;
+        });
+      }
+
       const totalMatches = allLines.length;
       if (totalMatches === 0) {
         if (searchResult.incomplete) {

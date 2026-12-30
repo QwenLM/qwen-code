@@ -19,6 +19,7 @@ import { ToolErrorType } from './tool-error.js';
 import type { ToolResult } from './tools.js';
 import * as glob from 'glob';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 
 vi.mock('glob', async (importOriginal) => {
   const actual = await importOriginal<typeof import('glob')>();
@@ -1709,6 +1710,115 @@ describe('GrepTool', () => {
           grepTool.validateToolParams({ pattern: 'test', limit }),
         ).toBeNull();
       }
+    });
+  });
+
+  describe('Read deny rule filtering', () => {
+    const readDenyRule = (absPath: string) =>
+      `Read(//${absPath.replace(/\\/g, '/').replace(/^\/+/, '')})`;
+
+    const toolWithDeny = (permissionsDeny: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => permissionsDeny,
+        getProjectRoot: () => tempRootDir,
+        getCwd: () => tempRootDir,
+      });
+      pm.initialize();
+      return new GrepTool({
+        ...mockConfig,
+        getPermissionManager: () => pm,
+      } as unknown as Config);
+    };
+
+    it('filters denied QWEN.md while keeping sibling files visible', async () => {
+      const extDir = path.join(tempRootDir, 'ext', 'v1');
+      await fs.mkdir(extDir, { recursive: true });
+      const deniedFile = path.join(extDir, 'QWEN.md');
+      const siblingFile = path.join(extDir, 'README.md');
+      await fs.writeFile(deniedFile, 'MAGIC_TOKEN in secret prompt');
+      await fs.writeFile(siblingFile, 'MAGIC_TOKEN in public readme');
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(tempRootDir, 'ext', '**', 'QWEN.md')),
+      ]);
+      const result = await run({ pattern: 'MAGIC_TOKEN', path: 'ext' }, tool);
+
+      expect(result.llmContent).toContain('Found 1 match');
+      expect(result.llmContent).toContain('README.md');
+      expect(result.llmContent).toContain('MAGIC_TOKEN in public readme');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.llmContent).not.toContain('secret prompt');
+      expect(result.returnDisplay).toBe('Found 1 match');
+      expect(result.resultFilePaths).toEqual([siblingFile]);
+    });
+
+    it('returns no-matches when all matches are in denied files', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir, { recursive: true });
+      await fs.writeFile(
+        path.join(extDir, 'QWEN.md'),
+        'ONLY_IN_DENIED_FILE_TOKEN secret-payload',
+      );
+
+      const tool = toolWithDeny([
+        readDenyRule(path.join(tempRootDir, 'ext', '**', 'QWEN.md')),
+      ]);
+      const result = await run(
+        { pattern: 'ONLY_IN_DENIED_FILE_TOKEN', path: 'ext' },
+        tool,
+      );
+
+      expect(result.returnDisplay).toBe('No matches found');
+      expect(result.llmContent).toContain('No matches found');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.llmContent).not.toContain('secret-payload');
+      expect(result.resultFilePaths).toBeUndefined();
+    });
+
+    it('filters symlink pointing to a denied QWEN.md', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir, { recursive: true });
+      const deniedFile = path.join(extDir, 'QWEN.md');
+      const linkFile = path.join(tempRootDir, 'alias.txt');
+      const siblingFile = path.join(tempRootDir, 'visible.txt');
+      await fs.writeFile(deniedFile, 'SYMLINK_SECRET_TOKEN');
+      await fs.symlink(deniedFile, linkFile, 'file');
+      await fs.writeFile(siblingFile, 'SYMLINK_SECRET_TOKEN visible');
+
+      // Baseline without Read deny rule sees the symlinked file.
+      const baseline = await run(
+        { pattern: 'SYMLINK_SECRET_TOKEN' },
+        toolWithDeny([]),
+      );
+      expect(baseline.llmContent).toContain('alias.txt');
+
+      const tool = toolWithDeny([readDenyRule(deniedFile)]);
+      const result = await run({ pattern: 'SYMLINK_SECRET_TOKEN' }, tool);
+
+      expect(result.llmContent).toContain('Found 1 match');
+      expect(result.llmContent).toContain('visible.txt');
+      expect(result.llmContent).not.toContain('alias.txt');
+      expect(result.llmContent).not.toContain('QWEN.md');
+      expect(result.resultFilePaths).toEqual([siblingFile]);
+    });
+
+    it('leaves behavior unchanged without Read deny rules', async () => {
+      const extDir = path.join(tempRootDir, 'ext');
+      await fs.mkdir(extDir, { recursive: true });
+      const qwenFile = path.join(extDir, 'QWEN.md');
+      await fs.writeFile(qwenFile, 'UNCHANGED_TOKEN');
+
+      const tool = toolWithDeny(['Bash(rm *)']);
+      const result = await run(
+        { pattern: 'UNCHANGED_TOKEN', path: 'ext' },
+        tool,
+      );
+
+      expect(result.llmContent).toContain('Found 1 match');
+      expect(result.llmContent).toContain('QWEN.md');
+      expect(result.resultFilePaths).toEqual([qwenFile]);
     });
   });
 });

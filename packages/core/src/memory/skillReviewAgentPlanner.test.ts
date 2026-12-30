@@ -516,6 +516,32 @@ describe('skill-scoped shim registration-gate delegation (#10075)', () => {
       identity,
     );
   });
+
+  it('hasReadDenyRules and isFileReadDenied delegate when present, default to false otherwise', () => {
+    const targetPath = '/project/ext/QWEN.md';
+    const otherPath = '/project/ext/README.md';
+    const baseWithState = {
+      deniedPath: targetPath,
+      hasReadDenyRules() {
+        return this.deniedPath.length > 0;
+      },
+      isFileReadDenied(filePath: string) {
+        return filePath === this.deniedPath;
+      },
+    };
+    const delegated = pmOver(baseWithState);
+
+    expect(delegated.hasReadDenyRules()).toBe(true);
+    expect(delegated.isFileReadDenied(targetPath)).toBe(true);
+    expect(delegated.isFileReadDenied(otherPath)).toBe(false);
+
+    expect(pmOver(undefined).hasReadDenyRules()).toBe(false);
+    expect(pmOver(undefined).isFileReadDenied(targetPath)).toBe(false);
+
+    const legacy = pmOver({ isToolEnabled: vi.fn().mockResolvedValue(true) });
+    expect(legacy.hasReadDenyRules()).toBe(false);
+    expect(legacy.isFileReadDenied(targetPath)).toBe(false);
+  });
 });
 
 describe('skill review writes in a run that cannot ask', () => {

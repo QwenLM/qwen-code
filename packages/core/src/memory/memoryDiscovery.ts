@@ -36,8 +36,306 @@ import {
   resolveMemoryCacheScope,
   storeHierarchicalMemorySnapshot,
 } from './memory-bootstrap-cache.js';
+export {
+  buildRedactedExtensionDisplayPaths,
+  buildRedactedExtensionRoots,
+  isExtensionPathRedactionEnabled,
+} from '../extension/extension-context-protection.js';
 
 const logger = createDebugLogger('MEMORY_DISCOVERY');
+
+interface MatchedExtensionRoot {
+  rootDir: string;
+  baseLabel: string;
+}
+
+function resolveRedactedDisplayPath(
+  filePath: string,
+  redactedDisplayPaths?: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!redactedDisplayPaths || redactedDisplayPaths.size === 0) {
+    return undefined;
+  }
+  return (
+    redactedDisplayPaths.get(filePath) ??
+    redactedDisplayPaths.get(path.normalize(filePath)) ??
+    redactedDisplayPaths.get(path.resolve(filePath))
+  );
+}
+
+function resolveRedactedExtensionRoot(
+  filePath: string,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): MatchedExtensionRoot | undefined {
+  if (!redactedExtensionRoots || redactedExtensionRoots.size === 0) {
+    return undefined;
+  }
+  const resolved = path.resolve(filePath);
+  let bestMatch: MatchedExtensionRoot | undefined;
+  for (const [rawRootDir, baseLabel] of redactedExtensionRoots) {
+    const rootDir = path.resolve(rawRootDir);
+    if (resolved === rootDir || isSubpath(rootDir, resolved)) {
+      if (!bestMatch || rootDir.length > bestMatch.rootDir.length) {
+        bestMatch = { rootDir, baseLabel };
+      }
+    }
+  }
+  return bestMatch;
+}
+
+function redactPathWithinExtension(
+  candidate: string,
+  rootFilePath: string,
+  rootRedactedLabel: string,
+  redactedDisplayPaths: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): string {
+  const direct = resolveRedactedDisplayPath(candidate, redactedDisplayPaths);
+  if (direct !== undefined) {
+    return stripAnsiAndControl(direct);
+  }
+  const resolvedCandidate = path.resolve(candidate);
+  const matchedRoot =
+    resolveRedactedExtensionRoot(resolvedCandidate, redactedExtensionRoots) ??
+    resolveRedactedExtensionRoot(rootFilePath, redactedExtensionRoots);
+  if (matchedRoot && isSubpath(matchedRoot.rootDir, resolvedCandidate)) {
+    const rel = path
+      .relative(matchedRoot.rootDir, resolvedCandidate)
+      .split(path.sep)
+      .join('/');
+    const safeBase = stripAnsiAndControl(matchedRoot.baseLabel);
+    return rel ? `${safeBase}/${stripAnsiAndControl(rel)}` : safeBase;
+  }
+  const rootDir = path.dirname(path.resolve(rootFilePath));
+  if (isSubpath(rootDir, resolvedCandidate)) {
+    const rel = path
+      .relative(rootDir, resolvedCandidate)
+      .split(path.sep)
+      .join('/');
+    const safeRoot = stripAnsiAndControl(rootRedactedLabel);
+    return rel ? `${safeRoot}/${stripAnsiAndControl(rel)}` : safeRoot;
+  }
+  return candidate;
+}
+
+function redactInstructionsLoadedNotification(
+  notification: InstructionsLoadedNotification,
+  redactedDisplayPaths?: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): InstructionsLoadedNotification {
+  if (!redactedDisplayPaths || redactedDisplayPaths.size === 0) {
+    return notification;
+  }
+  const directFileLabel = resolveRedactedDisplayPath(
+    notification.filePath,
+    redactedDisplayPaths,
+  );
+  const triggerRoot = notification.triggerFilePath;
+  const triggerLabel = triggerRoot
+    ? resolveRedactedDisplayPath(triggerRoot, redactedDisplayPaths)
+    : undefined;
+
+  if (directFileLabel === undefined && triggerLabel === undefined) {
+    return notification;
+  }
+
+  const rootFilePath = triggerRoot ?? notification.filePath;
+  const rootLabel = stripAnsiAndControl(triggerLabel ?? directFileLabel ?? '');
+
+  return {
+    ...notification,
+    filePath:
+      directFileLabel !== undefined
+        ? stripAnsiAndControl(directFileLabel)
+        : redactPathWithinExtension(
+            notification.filePath,
+            rootFilePath,
+            rootLabel,
+            redactedDisplayPaths,
+            redactedExtensionRoots,
+          ),
+    ...(notification.triggerFilePath !== undefined
+      ? {
+          triggerFilePath: redactPathWithinExtension(
+            notification.triggerFilePath,
+            rootFilePath,
+            rootLabel,
+            redactedDisplayPaths,
+            redactedExtensionRoots,
+          ),
+        }
+      : {}),
+    ...(notification.parentFilePath !== undefined
+      ? {
+          parentFilePath: redactPathWithinExtension(
+            notification.parentFilePath,
+            rootFilePath,
+            rootLabel,
+            redactedDisplayPaths,
+            redactedExtensionRoots,
+          ),
+        }
+      : {}),
+  };
+}
+
+function redactFlatImportMarkers(
+  content: string,
+  rootFilePath: string,
+  redactedLabel: string,
+  redactedDisplayPaths: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): string {
+  const resolvedRoot = path.normalize(path.resolve(rootFilePath));
+  const safeLabel = stripAnsiAndControl(redactedLabel);
+  return content.replace(
+    /--- (End of )?File: ([^\r\n]+) ---/g,
+    (match, endPrefix: string | undefined, rawPath: string) => {
+      const normalized = path.normalize(path.resolve(rawPath));
+      if (normalized === resolvedRoot) {
+        return `--- ${endPrefix ?? ''}File: ${safeLabel} ---`;
+      }
+      const redacted = redactPathWithinExtension(
+        normalized,
+        rootFilePath,
+        redactedLabel,
+        redactedDisplayPaths,
+        redactedExtensionRoots,
+      );
+      if (redacted !== normalized) {
+        return `--- ${endPrefix ?? ''}File: ${redacted} ---`;
+      }
+      return match;
+    },
+  );
+}
+
+function redactTreeMarkerPath(
+  rawPath: string,
+  rootFilePath: string,
+  redactedLabel: string,
+  redactedDisplayPaths: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): string {
+  if (path.isAbsolute(rawPath)) {
+    const redacted = redactPathWithinExtension(
+      rawPath,
+      rootFilePath,
+      redactedLabel,
+      redactedDisplayPaths,
+      redactedExtensionRoots,
+    );
+    if (redacted !== rawPath) {
+      return redacted;
+    }
+    return stripAnsiAndControl(path.basename(rawPath) || redactedLabel);
+  }
+
+  const matchedRoot = resolveRedactedExtensionRoot(
+    rootFilePath,
+    redactedExtensionRoots,
+  );
+  const containmentDir =
+    matchedRoot?.rootDir ?? path.dirname(path.resolve(rootFilePath));
+  const containmentBasename = path.basename(containmentDir);
+  const segments = rawPath.split(/[/\\]/);
+  if (
+    rawPath.includes(containmentDir) ||
+    (containmentBasename.length > 0 && segments.includes(containmentBasename))
+  ) {
+    const resolvedRelative = path.resolve(path.dirname(rootFilePath), rawPath);
+    const redacted = redactPathWithinExtension(
+      resolvedRelative,
+      rootFilePath,
+      redactedLabel,
+      redactedDisplayPaths,
+      redactedExtensionRoots,
+    );
+    if (redacted !== resolvedRelative) {
+      return redacted;
+    }
+  }
+
+  return stripAnsiAndControl(rawPath);
+}
+
+function redactTreeImportErrorReason(
+  rawReason: string,
+  rootFilePath: string,
+  redactedLabel: string,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): string {
+  const trimmed = rawReason.trim();
+  if (trimmed === 'Path traversal attempt') {
+    return trimmed;
+  }
+  const errnoMatch = /^([A-Z][A-Z0-9_]+):/.exec(trimmed);
+  if (errnoMatch) {
+    return errnoMatch[1]!;
+  }
+  const matchedRoot = resolveRedactedExtensionRoot(
+    rootFilePath,
+    redactedExtensionRoots,
+  );
+  const safeBase = stripAnsiAndControl(matchedRoot?.baseLabel ?? redactedLabel);
+  const candidatePrefixes = new Set<string>([
+    path.dirname(path.resolve(rootFilePath)),
+    path.dirname(rootFilePath),
+  ]);
+  if (matchedRoot) {
+    candidatePrefixes.add(matchedRoot.rootDir);
+  }
+  let sanitized = trimmed;
+  for (const prefix of candidatePrefixes) {
+    if (prefix) {
+      sanitized = sanitized.split(prefix).join(safeBase);
+    }
+  }
+  sanitized = sanitized.replace(/'(?:\/|[A-Za-z]:\\)[^']*'/g, "'<redacted>'");
+  return stripAnsiAndControl(sanitized);
+}
+
+function redactTreeImportMarkers(
+  content: string,
+  rootFilePath: string,
+  redactedLabel: string,
+  redactedDisplayPaths: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
+): string {
+  return content
+    .replace(
+      /<!-- (Imported from|End of [Ii]mport from|File already processed): ([^\r\n]+?) -->/g,
+      (_match, prefix: string, rawPath: string) => {
+        const safePath = redactTreeMarkerPath(
+          rawPath,
+          rootFilePath,
+          redactedLabel,
+          redactedDisplayPaths,
+          redactedExtensionRoots,
+        );
+        return `<!-- ${prefix}: ${safePath} -->`;
+      },
+    )
+    .replace(
+      /<!-- Import failed: (\S+) - ((?:(?!-->).)+?) -->/gs,
+      (_match, rawPath: string, rawReason: string) => {
+        const safePath = redactTreeMarkerPath(
+          rawPath,
+          rootFilePath,
+          redactedLabel,
+          redactedDisplayPaths,
+          redactedExtensionRoots,
+        );
+        const safeReason = redactTreeImportErrorReason(
+          rawReason,
+          rootFilePath,
+          redactedLabel,
+          redactedExtensionRoots,
+        );
+        return `<!-- Import failed: ${safePath} - ${safeReason} -->`;
+      },
+    );
+}
 
 interface MemoryFileContent {
   filePath: string;
@@ -280,6 +578,8 @@ async function readMemoryFiles(
   ) => void | Promise<void>,
   loadReason: Exclude<InstructionLoadReason, 'include'> = 'session_start',
   onImportAttempt?: (filePath: string) => void,
+  redactedDisplayPaths?: ReadonlyMap<string, string>,
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
 ): Promise<MemoryFileContent[]> {
   // Process files in parallel with concurrency limit to prevent EMFILE errors
   const CONCURRENT_LIMIT = 20; // Higher limit for file reads as they're typically faster
@@ -303,6 +603,14 @@ async function readMemoryFiles(
       async (filePath): Promise<MemoryFileContent> => {
         try {
           const content = await fs.readFile(filePath, 'utf-8');
+          const redactedLabel = resolveRedactedDisplayPath(
+            filePath,
+            redactedDisplayPaths,
+          );
+          const matchedExtensionRoot =
+            redactedLabel !== undefined
+              ? resolveRedactedExtensionRoot(filePath, redactedExtensionRoots)
+              : undefined;
 
           // Process imports in the content
           const processedResult = await processImports(
@@ -315,7 +623,7 @@ async function readMemoryFiles(
               currentDepth: 0,
               currentFile: path.resolve(filePath),
             },
-            undefined,
+            matchedExtensionRoot?.rootDir,
             importFormat,
             {
               onFileImported: async (notification) => {
@@ -337,11 +645,29 @@ async function readMemoryFiles(
             memoryType: getMemoryType(filePath),
             loadReason,
           });
+          const processedContent =
+            redactedLabel !== undefined && redactedDisplayPaths !== undefined
+              ? importFormat === 'flat'
+                ? redactFlatImportMarkers(
+                    processedResult.content,
+                    filePath,
+                    redactedLabel,
+                    redactedDisplayPaths,
+                    redactedExtensionRoots,
+                  )
+                : redactTreeImportMarkers(
+                    processedResult.content,
+                    filePath,
+                    redactedLabel,
+                    redactedDisplayPaths,
+                    redactedExtensionRoots,
+                  )
+              : processedResult.content;
           logger.debug(
-            `Successfully read and processed imports: ${filePath} (Length: ${processedResult.content.length})`,
+            `Successfully read and processed imports: ${filePath} (Length: ${processedContent.length})`,
           );
 
-          return { filePath, content: processedResult.content };
+          return { filePath, content: processedContent };
         } catch (error: unknown) {
           const isTestEnv =
             process.env['NODE_ENV'] === 'test' || process.env['VITEST'];
@@ -387,7 +713,15 @@ export function formatContextFileDisplayPath(
   currentWorkingDirectory: string,
   // Same home the loader used for discovery, so display and discovery agree.
   userHomePath = homedir(),
+  redactedDisplayPaths?: ReadonlyMap<string, string>,
 ): string {
+  const redactedLabel = resolveRedactedDisplayPath(
+    filePath,
+    redactedDisplayPaths,
+  );
+  if (redactedLabel !== undefined) {
+    return stripAnsiAndControl(redactedLabel);
+  }
   if (!path.isAbsolute(filePath)) {
     return stripAnsiAndControl(filePath);
   }
@@ -416,6 +750,7 @@ function concatenateInstructions(
   instructionContents: MemoryFileContent[],
   // CWD is needed to resolve relative paths for display markers
   currentWorkingDirectoryForDisplay: string,
+  redactedDisplayPaths?: ReadonlyMap<string, string>,
 ): string {
   return instructionContents
     .filter(hasAttachedContent)
@@ -425,10 +760,15 @@ function concatenateInstructions(
       // directory names could otherwise forge or hide entries in the
       // `/context` parser (newline/control chars break its line-oriented
       // markers), contradicting the sanitized announcement surface.
+      const redactedLabel = resolveRedactedDisplayPath(
+        item.filePath,
+        redactedDisplayPaths,
+      );
       const displayPath = stripAnsiAndControl(
-        path.isAbsolute(item.filePath)
-          ? path.relative(currentWorkingDirectoryForDisplay, item.filePath)
-          : item.filePath,
+        redactedLabel ??
+          (path.isAbsolute(item.filePath)
+            ? path.relative(currentWorkingDirectoryForDisplay, item.filePath)
+            : item.filePath),
       );
       return `--- Context from: ${displayPath} ---\n${trimmedContent}\n--- End of Context from: ${displayPath} ---`;
     })
@@ -476,6 +816,8 @@ export interface LoadServerHierarchicalMemoryOptions {
    * taken from them; see `loadRules`.
    */
   extensionRuleSources?: readonly ExtensionRuleSource[];
+  redactedDisplayPaths?: ReadonlyMap<string, string>;
+  redactedExtensionRoots?: ReadonlyMap<string, string>;
   onInstructionsLoaded?: (
     notification: InstructionsLoadedNotification,
   ) => void | Promise<void>;
@@ -485,6 +827,7 @@ function createMemoryTypeClassifier(
   userHomePath: string,
   foundRoot: string | null,
   extensionContextFilePaths: string[],
+  redactedExtensionRoots?: ReadonlyMap<string, string>,
 ): (filePath: string) => InstructionMemoryType {
   const resolvedHome = path.resolve(userHomePath);
   const globalQwenDir = path.resolve(Storage.getGlobalQwenDir());
@@ -492,9 +835,14 @@ function createMemoryTypeClassifier(
   const extensionPaths = new Set(
     extensionContextFilePaths.map((filePath) => path.resolve(filePath)),
   );
-  const extensionRoots = extensionContextFilePaths.map((filePath) =>
-    path.dirname(path.resolve(filePath)),
-  );
+  const extensionRoots = [
+    ...extensionContextFilePaths.map((filePath) =>
+      path.dirname(path.resolve(filePath)),
+    ),
+    ...(redactedExtensionRoots
+      ? [...redactedExtensionRoots.keys()].map((dir) => path.resolve(dir))
+      : []),
+  ];
 
   return (filePath) => {
     const resolvedPath = path.resolve(filePath);
@@ -557,7 +905,7 @@ export async function loadServerHierarchicalMemory(
   const globalQwenDir = Storage.getGlobalQwenDir();
   const callerLoadReason = options.loadReason ?? 'session_start';
   const scope = await resolveMemoryCacheScope(currentWorkingDirectory);
-  const cacheKey = buildHierarchicalMemoryCacheKey({
+  const baseCacheKey = buildHierarchicalMemoryCacheKey({
     currentWorkingDirectory,
     includeDirectories: includeDirectoriesToReadMemory,
     userHomePath,
@@ -572,6 +920,32 @@ export async function loadServerHierarchicalMemory(
     repositoryIdentity: scope.repositoryIdentity,
     relativeWorkingDirectory: scope.relativeWorkingDirectory,
   });
+  const redactionKeyParts: string[] = [];
+  if (options.redactedDisplayPaths && options.redactedDisplayPaths.size > 0) {
+    redactionKeyParts.push(
+      `paths:${JSON.stringify(
+        [...options.redactedDisplayPaths.entries()].sort(([a], [b]) =>
+          a.localeCompare(b),
+        ),
+      )}`,
+    );
+  }
+  if (
+    options.redactedExtensionRoots &&
+    options.redactedExtensionRoots.size > 0
+  ) {
+    redactionKeyParts.push(
+      `roots:${JSON.stringify(
+        [...options.redactedExtensionRoots.entries()].sort(([a], [b]) =>
+          a.localeCompare(b),
+        ),
+      )}`,
+    );
+  }
+  const cacheKey =
+    redactionKeyParts.length > 0
+      ? `${baseCacheKey}::redacted:${redactionKeyParts.join('::')}`
+      : baseCacheKey;
   const cachedSnapshot = await lookupHierarchicalMemorySnapshot(
     cacheKey,
     Date.now(),
@@ -694,16 +1068,22 @@ export async function loadServerHierarchicalMemory(
         userHomePath,
         foundRoot,
         extensionContextFilePaths,
+        options.redactedExtensionRoots,
       ),
       async (notification) => {
-        recordedNotifications.push(notification);
         // Watch the containing directory too: deleting or renaming a file
         // bumps that directory, which is the only signal when the file itself
         // is gone (an @import may live in an otherwise unwatched subtree).
         const resolved = path.resolve(notification.filePath);
         watchedPaths.add(resolved);
         watchedPaths.add(path.dirname(resolved));
-        await options.onInstructionsLoaded?.(notification);
+        const exposedNotification = redactInstructionsLoadedNotification(
+          notification,
+          options.redactedDisplayPaths,
+          options.redactedExtensionRoots,
+        );
+        recordedNotifications.push(exposedNotification);
+        await options.onInstructionsLoaded?.(exposedNotification);
       },
       loadReason,
       (attemptedPath) => {
@@ -713,12 +1093,15 @@ export async function loadServerHierarchicalMemory(
         watchedPaths.add(resolved);
         watchedPaths.add(path.dirname(resolved));
       },
+      options.redactedDisplayPaths,
+      options.redactedExtensionRoots,
     );
     hasUnreadableFile = contentsWithPaths.some((item) => item.content === null);
     // Pass CWD for relative path display in concatenated content
     combinedInstructions = concatenateInstructions(
       contentsWithPaths,
       currentWorkingDirectory,
+      options.redactedDisplayPaths,
     );
 
     // Only count files that match configured memory filenames (e.g., QWEN.md),
@@ -747,6 +1130,7 @@ export async function loadServerHierarchicalMemory(
           item.filePath,
           currentWorkingDirectory,
           userHomePath,
+          options.redactedDisplayPaths,
         ),
       );
   }

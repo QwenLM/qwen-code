@@ -29,7 +29,9 @@ import {
   getStartupContextLength,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { DEFAULT_TOKEN_LIMIT } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { buildRedactedExtensionDisplayPaths } from '@qwen-code/qwen-code-core/extension/extension-context-protection.js';
 import { formatContextFileDisplayPath } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import { computeThresholds } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import {
   estimatePartChars,
@@ -72,34 +74,103 @@ function currentTier(
   return 'safe';
 }
 
+const REDACTED_EXTENSION_PREFIX = 'extension:';
+
+interface ExtensionContextOwners {
+  byAbsolutePath: Map<string, string>;
+  byRedactedLabel: Map<string, string>;
+  byName: Array<{ name: string; displayName: string }>;
+}
+
 /**
- * Absolute context-file path → its extension-attributed display label.
+ * Context-file markers → extension-attributed display labels.
  *
  * An extension's context file is resident in every request of every session it
  * is active in, and its marker path alone does not say which extension is
  * paying for it (#12030). Built from the live extension list so a row can name
- * the owner instead of an opaque path.
+ * the owner instead of an opaque path, including when path redaction replaces
+ * host paths with synthetic `extension:<name>` markers.
  */
 function extensionContextFileOwners(
   config: import('@qwen-code/qwen-code-core').Config,
   workingDir: string,
-): Map<string, string> {
-  const owners = new Map<string, string>();
-  for (const extension of config.getActiveExtensions?.() ?? []) {
+): ExtensionContextOwners {
+  const byAbsolutePath = new Map<string, string>();
+  const byRedactedLabel = new Map<string, string>();
+  const byName: Array<{ name: string; displayName: string }> = [];
+  const activeExtensions = config.getActiveExtensions?.() ?? [];
+  const redactedPaths = buildRedactedExtensionDisplayPaths(
+    activeExtensions.map((extension) => ({
+      name: extension.name,
+      path: extension.path,
+      contextFiles: extension.contextFiles ?? [],
+    })),
+  );
+
+  for (const extension of activeExtensions) {
     const displayName = getSanitizedExtensionDisplayName(extension);
+    const sanitizedName = stripAnsiAndControl(extension.name);
+    if (sanitizedName) {
+      byName.push({ name: sanitizedName, displayName });
+    }
     for (const contextFile of extension.contextFiles ?? []) {
       const absolutePath = path.resolve(workingDir, contextFile);
       const fileLabel = formatContextFileDisplayPath(
         absolutePath,
         extension.path,
       );
-      owners.set(
+      byAbsolutePath.set(
         absolutePath,
         `${t('Extension')}: ${displayName} · ${fileLabel}`,
       );
+
+      const redactedLabel =
+        redactedPaths.get(contextFile) ??
+        redactedPaths.get(path.normalize(contextFile)) ??
+        redactedPaths.get(path.resolve(contextFile)) ??
+        redactedPaths.get(absolutePath);
+      if (redactedLabel !== undefined) {
+        const safeRedactedLabel = stripAnsiAndControl(redactedLabel);
+        const safeFileLabel =
+          Boolean(extension.path) && isSubpath(extension.path, absolutePath)
+            ? fileLabel
+            : stripAnsiAndControl(path.basename(absolutePath));
+        byRedactedLabel.set(
+          safeRedactedLabel,
+          `${t('Extension')}: ${displayName} · ${safeFileLabel}`,
+        );
+      }
     }
   }
-  return owners;
+
+  byName.sort((a, b) => b.name.length - a.name.length);
+  return { byAbsolutePath, byRedactedLabel, byName };
+}
+
+function resolveRedactedExtensionOwner(
+  markerPath: string,
+  extensionOwners: ExtensionContextOwners,
+): string | undefined {
+  const direct = extensionOwners.byRedactedLabel.get(markerPath);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const rest = markerPath.slice(REDACTED_EXTENSION_PREFIX.length);
+  if (!rest) {
+    return undefined;
+  }
+  for (const ext of extensionOwners.byName) {
+    if (rest === ext.name) {
+      return `${t('Extension')}: ${ext.displayName}`;
+    }
+    if (rest.startsWith(`${ext.name}/`)) {
+      const suffix = rest.slice(ext.name.length + 1);
+      return suffix
+        ? `${t('Extension')}: ${ext.displayName} · ${suffix}`
+        : `${t('Extension')}: ${ext.displayName}`;
+    }
+  }
+  return undefined;
 }
 
 // 起止标记中的文件路径必须相同。
@@ -114,7 +185,11 @@ function parseMemoryFiles(
   countText: CountText,
   memoryContent: string,
   workingDir: string,
-  extensionOwners: ReadonlyMap<string, string> = new Map(),
+  extensionOwners: ExtensionContextOwners = {
+    byAbsolutePath: new Map(),
+    byRedactedLabel: new Map(),
+    byName: [],
+  },
   admissionRoot: string = workingDir,
 ): ContextMemoryDetail[] {
   if (!memoryContent || memoryContent.trim().length === 0) return [];
@@ -140,12 +215,20 @@ function parseMemoryFiles(
   for (const match of memoryContent.matchAll(CONTEXT_FILE_BLOCK)) {
     const filePath = match[1]!;
     const content = match[2]!;
+    if (filePath.startsWith(REDACTED_EXTENSION_PREFIX)) {
+      const owner = resolveRedactedExtensionOwner(filePath, extensionOwners);
+      results.push({
+        path: owner ?? filePath,
+        tokens: countText(content),
+      });
+      continue;
+    }
     // Marker paths are relative to the session working directory (where
     // memory discovery ran, which may differ from process.cwd() in
     // ACP/daemon-served sessions); shorten home-dir files to `~/...` so
     // global memory files don't render as `../../..` chains.
     const absolutePath = path.resolve(workingDir, filePath);
-    const owner = extensionOwners.get(absolutePath);
+    const owner = extensionOwners.byAbsolutePath.get(absolutePath);
     const openPath = openablePath(absolutePath);
     results.push({
       // An extension's file is named by its extension rather than by a path

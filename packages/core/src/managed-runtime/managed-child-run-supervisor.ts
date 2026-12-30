@@ -11,6 +11,10 @@ import {
   HookCommandCgroup,
   HookCommandIsolationUnavailableError,
 } from '../hooks/hook-command-cgroup.js';
+import {
+  applyShellPrivilegeDrop,
+  withProcessPrivilegeDropEnv,
+} from '../services/shell-privilege-drop.js';
 
 // H3 of #12827: the per-process supervisor for a managed background Shell.
 // Each process lives in its own delegated cgroup v2 unit whose name derives
@@ -163,10 +167,16 @@ export class ManagedChildRunSupervisor {
       ) => Promise<boolean>;
     },
   ): Promise<ManagedChildRunProcess> {
+    const dropped = applyShellPrivilegeDrop({
+      executable: spec.executable,
+      args: [...spec.args],
+      env: withProcessPrivilegeDropEnv(spec.env),
+      cwd: spec.cwd,
+    });
     const unit = HookCommandCgroup.create(this.cgroupRoot, spec.unitName);
     // The launcher joins the unit before the command exists, so no
     // deployment-provided executable or environment is read outside it.
-    const launch = unit.launch(spec.executable, [...spec.args], spec.env);
+    const launch = unit.launch(dropped.executable, dropped.args, dropped.env);
     const child = spawn(launch.executable, launch.args, {
       cwd: spec.cwd,
       env: launch.env,

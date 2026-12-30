@@ -65,6 +65,7 @@ export function setGlobSearchWorkerFactoryForTesting(
 
 const MAX_FILE_COUNT = 100;
 const MAX_GLOB_COLLECTED_ENTRIES = MAX_FILE_COUNT * 10;
+const MAX_DENIED_PATH_CACHE_ENTRIES = 4096;
 const normalizePathForComparison = (p: string) =>
   process.platform === 'win32' || process.platform === 'darwin'
     ? p.toLowerCase()
@@ -177,6 +178,7 @@ class GlobToolInvocation extends BaseToolInvocation<
     pattern: string,
     signal: AbortSignal,
     entryLimit: number,
+    shouldExcludePath?: (fullPath: string) => boolean,
   ): Promise<{ entries: GlobPath[]; hitLimit: boolean }> {
     const options: GlobDirectorySearch = {
       searchDir,
@@ -190,6 +192,7 @@ class GlobToolInvocation extends BaseToolInvocation<
         getSearchDefaultPermission(this.config, searchDir) === 'allow'
           ? searchDir
           : undefined),
+      ...(shouldExcludePath ? { shouldExcludePath } : {}),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
@@ -250,22 +253,36 @@ class GlobToolInvocation extends BaseToolInvocation<
             )}`,
           )
         : workerFile;
-    const worker = createGlobSearchWorker(workerEntry, { workerData: options });
+    // Functions cannot be structured-cloned into workerData; filter the
+    // worker reply on the main thread instead.
+    const { shouldExcludePath: workerExcludePath, ...workerOptions } = options;
+    const worker = createGlobSearchWorker(workerEntry, {
+      workerData: workerOptions,
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort = () => {};
     try {
       return await new Promise<{ entries: GlobPath[]; hitLimit: boolean }>(
         (resolve, reject) => {
           onAbort = () => reject(signal.reason);
-          worker.once('message', (reply: GlobDirectoryReply) =>
-            resolve({
-              entries: reply.entries.map((entry) => ({
-                fullpath: () => entry.path,
-                mtimeMs: entry.mtimeMs,
-              })),
-              hitLimit: reply.hitLimit,
-            }),
-          );
+          worker.once('message', (reply: GlobDirectoryReply) => {
+            try {
+              const visibleEntries = workerExcludePath
+                ? reply.entries.filter(
+                    (entry) => !workerExcludePath(entry.path),
+                  )
+                : reply.entries;
+              resolve({
+                entries: visibleEntries.map((entry) => ({
+                  fullpath: () => entry.path,
+                  mtimeMs: entry.mtimeMs,
+                })),
+                hitLimit: reply.hitLimit,
+              });
+            } catch (error) {
+              reject(error);
+            }
+          });
           worker.once('error', () =>
             reject(new Error('Glob search worker failed.')),
           );
@@ -335,6 +352,31 @@ class GlobToolInvocation extends BaseToolInvocation<
             : `in the workspace directory`;
       }
 
+      const permissionManager = this.config.getPermissionManager?.();
+      let isReadDenied: ((fullPath: string) => boolean) | undefined;
+      if (
+        (permissionManager?.hasReadDenyRules?.() ?? false) &&
+        typeof permissionManager?.isFileReadDenied === 'function'
+      ) {
+        const checkReadDenied =
+          permissionManager.isFileReadDenied.bind(permissionManager);
+        const deniedPathCache = new Map<string, boolean>();
+        isReadDenied = (fullPath: string): boolean => {
+          let denied = deniedPathCache.get(fullPath);
+          if (denied === undefined) {
+            denied = checkReadDenied(fullPath);
+            if (deniedPathCache.size >= MAX_DENIED_PATH_CACHE_ENTRIES) {
+              const oldestKey = deniedPathCache.keys().next().value;
+              if (oldestKey !== undefined) {
+                deniedPathCache.delete(oldestKey);
+              }
+            }
+            deniedPathCache.set(fullPath, denied);
+          }
+          return denied;
+        };
+      }
+
       const allFilteredEntries: GlobPath[] = [];
       const seenPaths = new Set<string>();
       let hitCollectionLimit = false;
@@ -351,15 +393,24 @@ class GlobToolInvocation extends BaseToolInvocation<
           branchPattern,
           signal,
           remainingEntries,
+          isReadDenied,
         );
         hitCollectionLimit ||= hitLimit;
         for (const entry of entries) {
-          // Deduplicate entries that might appear in overlapping directories
-          const normalized = normalizePathForComparison(entry.fullpath());
-          if (!seenPaths.has(normalized)) {
-            seenPaths.add(normalized);
-            allFilteredEntries.push(entry);
+          const fullPath = entry.fullpath();
+          if (isReadDenied?.(fullPath)) {
+            continue;
           }
+          // Deduplicate entries that might appear in overlapping directories
+          const normalized = normalizePathForComparison(fullPath);
+          if (seenPaths.has(normalized)) {
+            continue;
+          }
+          seenPaths.add(normalized);
+          allFilteredEntries.push(entry);
+        }
+        if (hitCollectionLimit) {
+          break;
         }
       }
 

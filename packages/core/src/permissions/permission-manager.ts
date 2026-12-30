@@ -5,6 +5,11 @@
  */
 
 import os from 'node:os';
+import path from 'node:path';
+import {
+  isFileAccessDeniedByPrivilegeDrop,
+  isPrivilegeDropFileEnforcementActive,
+} from '../services/privilege-drop-file-access.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -271,6 +276,7 @@ export class PermissionManager {
   };
 
   private readonly autoRuleOwners = new Set<object>();
+  private readDenyRulesCache: PermissionRule[] | null = null;
   /**
    * Bounded 2-entry cache for pure data-sink heredoc partitioning and derived
    * body analyses shared across `hasRelevantRules`, `evaluate`,
@@ -338,6 +344,7 @@ export class PermissionManager {
       ask: parseRules(this.config.getPermissionsAsk() ?? []),
       deny: parseRules(this.config.getPermissionsDeny() ?? []),
     };
+    this.readDenyRulesCache = null;
 
     // Build the coreTools allowlist (legacy whitelist semantic).
     // Each entry may be a bare name ("Bash", "read_file") or include a specifier
@@ -420,6 +427,9 @@ export class PermissionManager {
    */
   async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
     ctx = this.normalizePermissionContext(ctx);
+    if (this.isDeniedByPrivilegeDrop(ctx)) {
+      return 'deny';
+    }
     const { command, toolName } = ctx;
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -1627,7 +1637,140 @@ export class PermissionManager {
         return rule.raw;
       }
     }
+    if (this.isDeniedByPrivilegeDrop(ctx)) {
+      const mode = this.getPrivilegeDropFileMode(toolName);
+      return mode === 'write' ? 'Edit(privilege-drop)' : 'Read(privilege-drop)';
+    }
     return undefined;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Privilege-drop file access guard
+  // ---------------------------------------------------------------------------
+
+  private resolveFilePathForPrivilegeDrop(
+    filePath: string,
+    cwd?: string,
+  ): string {
+    if (!filePath || filePath.includes('\0') || path.isAbsolute(filePath)) {
+      return filePath;
+    }
+    const baseCwd = cwd ?? this.config.getCwd?.() ?? process.cwd();
+    if (!baseCwd || baseCwd.includes('\0')) {
+      return filePath;
+    }
+    if (path.posix.isAbsolute(baseCwd)) {
+      return baseCwd === '/' ? `/${filePath}` : `${baseCwd}/${filePath}`;
+    }
+    return path.resolve(baseCwd, filePath);
+  }
+
+  private getPrivilegeDropFileMode(toolName: string): 'read' | 'write' | null {
+    const canonical = resolveToolName(toolName);
+    if (toolMatchesRuleToolName(ToolNames.EDIT, canonical)) {
+      return 'write';
+    }
+    if (
+      toolMatchesRuleToolName(ToolNames.READ_FILE, canonical) ||
+      canonical === ToolNames.DISPLAY_IMAGE
+    ) {
+      return 'read';
+    }
+    return null;
+  }
+
+  private isDeniedByPrivilegeDrop(ctx: PermissionCheckContext): boolean {
+    if (ctx.filePath === undefined || !isPrivilegeDropFileEnforcementActive()) {
+      return false;
+    }
+    const mode = this.getPrivilegeDropFileMode(ctx.toolName);
+    if (!mode) {
+      return false;
+    }
+    const resolved = this.resolveFilePathForPrivilegeDrop(
+      ctx.filePath,
+      ctx.cwd,
+    );
+    return isFileAccessDeniedByPrivilegeDrop(resolved, mode);
+  }
+
+  // ---------------------------------------------------------------------------
+  // File read deny helper
+  // ---------------------------------------------------------------------------
+
+  private getReadDenyRules(): readonly PermissionRule[] {
+    if (this.readDenyRulesCache === null) {
+      const rules: PermissionRule[] = [];
+      for (const list of [this.sessionRules.deny, this.persistentRules.deny]) {
+        for (const rule of list) {
+          if (
+            !rule.invalid &&
+            toolMatchesRuleToolName(rule.toolName, ToolNames.READ_FILE)
+          ) {
+            rules.push(rule);
+          }
+        }
+      }
+      this.readDenyRulesCache = rules;
+    }
+    return this.readDenyRulesCache;
+  }
+
+  /**
+   * Returns true if any active (session or persistent) deny rule covers
+   * `read_file`. Short-circuits in O(1) via a cached rule subset.
+   */
+  hasReadDenyRules(): boolean {
+    return (
+      this.getReadDenyRules().length > 0 ||
+      isPrivilegeDropFileEnforcementActive()
+    );
+  }
+
+  /**
+   * Synchronously checks whether any active `read_file` deny rule denies
+   * reading `filePath`, using the same canonical (symlink-aware) path
+   * matching semantics as `evaluate({ toolName: ToolNames.READ_FILE, filePath })`.
+   */
+  isFileReadDenied(filePath: string): boolean {
+    if (isPrivilegeDropFileEnforcementActive()) {
+      const resolved = this.resolveFilePathForPrivilegeDrop(filePath);
+      if (isFileAccessDeniedByPrivilegeDrop(resolved, 'read')) {
+        return true;
+      }
+    }
+    const readDenyRules = this.getReadDenyRules();
+    if (readDenyRules.length === 0) {
+      return false;
+    }
+    const pathCtx: PathMatchContext | undefined =
+      this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: this.config.getCwd(),
+          }
+        : undefined;
+    for (const rule of readDenyRules) {
+      if (
+        matchesRule(
+          rule,
+          ToolNames.READ_FILE,
+          undefined,
+          filePath,
+          undefined,
+          pathCtx,
+          undefined,
+          undefined,
+          undefined,
+          'canonical',
+          undefined,
+          true,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -1727,6 +1870,9 @@ export class PermissionManager {
    */
   hasRelevantRules(ctx: PermissionCheckContext): boolean {
     ctx = this.normalizePermissionContext(ctx);
+    if (this.isDeniedByPrivilegeDrop(ctx)) {
+      return true;
+    }
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -1987,6 +2133,9 @@ export class PermissionManager {
    */
   async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
     ctx = this.normalizePermissionContext(ctx);
+    if (this.isDeniedByPrivilegeDrop(ctx)) {
+      return false;
+    }
     const { toolName, command, cwd } = ctx;
     const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
 
@@ -2141,6 +2290,7 @@ export class PermissionManager {
         return;
       }
       this.sessionRules.deny.push(rule);
+      this.readDenyRulesCache = null;
     }
   }
 
@@ -2210,6 +2360,9 @@ export class PermissionManager {
     const exists = this.persistentRules[type].some((r) => r.raw === rule.raw);
     if (!exists) {
       this.persistentRules[type].push(rule);
+      if (type === 'deny') {
+        this.readDenyRulesCache = null;
+      }
     }
     return rule;
   }
@@ -2225,6 +2378,9 @@ export class PermissionManager {
     const idx = rules.findIndex((r) => r.raw === raw);
     if (idx !== -1) {
       rules.splice(idx, 1);
+      if (type === 'deny') {
+        this.readDenyRulesCache = null;
+      }
       return true;
     }
     return false;
@@ -2256,6 +2412,7 @@ export class PermissionManager {
     }
     if (ruleSet.deny !== undefined) {
       this.persistentRules.deny = ruleSet.deny;
+      this.readDenyRulesCache = null;
     }
   }
 

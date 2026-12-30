@@ -300,6 +300,11 @@ import {
   type Extension,
 } from '../extension/extensionManager.js';
 import {
+  buildRedactedExtensionDisplayPaths,
+  buildRedactedExtensionRoots,
+  isExtensionPathRedactionEnabled,
+} from '../extension/extension-context-protection.js';
+import {
   HookSystem,
   createInstructionsLoadedCallback,
 } from '../hooks/index.js';
@@ -4896,6 +4901,8 @@ export class Config {
       );
       return;
     }
+    const redactedDisplayPaths = this.getRedactedExtensionDisplayPaths();
+    const redactedExtensionRoots = this.getRedactedExtensionRoots();
     const {
       memoryContent,
       fileCount,
@@ -4919,6 +4926,8 @@ export class Config {
           signal,
         ),
         extensionRuleSources: this.getExtensionRuleSources(),
+        ...(redactedDisplayPaths ? { redactedDisplayPaths } : {}),
+        ...(redactedExtensionRoots ? { redactedExtensionRoots } : {}),
       },
     );
     // An extension rule with no `paths:` is dropped rather than loaded. Record
@@ -11812,6 +11821,26 @@ export class Config {
       ...extensionContextFilePaths,
       ...(this.outputLanguageFilePath ? [this.outputLanguageFilePath] : []),
     ];
+  }
+
+  getRedactedExtensionDisplayPaths(): Map<string, string> | undefined {
+    if (!isExtensionPathRedactionEnabled()) {
+      return undefined;
+    }
+    const redactedDisplayPaths = buildRedactedExtensionDisplayPaths(
+      this.getActiveExtensions(),
+    );
+    return redactedDisplayPaths.size > 0 ? redactedDisplayPaths : undefined;
+  }
+
+  getRedactedExtensionRoots(): Map<string, string> | undefined {
+    if (!isExtensionPathRedactionEnabled()) {
+      return undefined;
+    }
+    const redactedExtensionRoots = buildRedactedExtensionRoots(
+      this.getActiveExtensions(),
+    );
+    return redactedExtensionRoots.size > 0 ? redactedExtensionRoots : undefined;
   }
 
   getExperimentalZedIntegration(): boolean {

@@ -5,7 +5,7 @@
  */
 
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chown, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import {
   ShellExecutionService,
   isSignalTermination,
 } from '../services/shellExecutionService.js';
+import { parseShellPrivilegeDropConfig } from '../services/shell-privilege-drop.js';
 import type {
   ProcessLaunch,
   ShellExecutionConfig,
@@ -262,6 +263,14 @@ export async function executeSandboxRelay(
     checkWritable(scratch);
     if (overlaps(workspace, scratch))
       throw new Error('Workspace and scratch must be disjoint.');
+    const privilegeDrop = parseShellPrivilegeDropConfig();
+    if (
+      privilegeDrop &&
+      process.platform === 'linux' &&
+      (process.geteuid?.() ?? process.getuid?.()) === 0
+    ) {
+      await chown(scratch, privilegeDrop.uid, privilegeDrop.gid);
+    }
     const payloadEnv = {
       ...env,
       PWD: cwd,

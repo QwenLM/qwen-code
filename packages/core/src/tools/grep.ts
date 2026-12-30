@@ -486,6 +486,20 @@ class GrepToolInvocation extends BaseToolInvocation<
             : `in the workspace directory`;
       }
 
+      const permissionManager = this.config.getPermissionManager?.();
+      const filterReadDenied = permissionManager?.hasReadDenyRules?.() ?? false;
+      const deniedPathCache = filterReadDenied
+        ? new Map<string, boolean>()
+        : undefined;
+      const isDeniedPath = (fullPath: string): boolean => {
+        let denied = deniedPathCache!.get(fullPath);
+        if (denied === undefined) {
+          denied = permissionManager?.isFileReadDenied?.(fullPath) ?? false;
+          deniedPathCache!.set(fullPath, denied);
+        }
+        return denied;
+      };
+
       // Perform grep search across all directories
       let rawMatches: GrepMatch[] = [];
       let searchIncomplete = false;
@@ -497,11 +511,21 @@ class GrepToolInvocation extends BaseToolInvocation<
           signal,
         });
         searchIncomplete ||= incomplete;
+        const filteredMatches = filterReadDenied
+          ? matches.filter((match) => {
+              const fullPath =
+                match.absoluteFilePath ??
+                (Buffer.isBuffer(match.filePath)
+                  ? rawAbsolutePath(searchDir, match.filePath).toString('utf8')
+                  : path.resolve(searchDir, match.filePath));
+              return !isDeniedPath(fullPath);
+            })
+          : matches;
         // When searching multiple directories, convert relative file paths
         // to absolute paths so results from different directories are
         // unambiguous.
         if (searchDirs.length > 1) {
-          for (const match of matches) {
+          for (const match of filteredMatches) {
             if (Buffer.isBuffer(match.filePath)) {
               match.filePath = rawAbsolutePath(searchDir, match.filePath);
             } else if (!path.isAbsolute(match.filePath)) {
@@ -509,7 +533,7 @@ class GrepToolInvocation extends BaseToolInvocation<
             }
           }
         }
-        rawMatches.push(...matches);
+        rawMatches.push(...filteredMatches);
       }
 
       // Deduplicate matches that might appear from overlapping workspace

@@ -2472,6 +2472,60 @@ describe('collectContextData (contextCommand)', () => {
     expect(data.instructionFiles![0].path).toBe('QWEN.md');
   });
 
+  it('attributes redacted extension markers without emitting bogus workspace absolutePath', async () => {
+    const workingDir = '/workspace';
+    const singleRoot = '/opt/extensions/report-tools/1.0.0-abc123';
+    const multiRoot = '/opt/extensions/multi-ext/2.0.0-def456';
+    const memory = [
+      '--- Context from: QWEN.md ---\nproject rules\n--- End of Context from: QWEN.md ---',
+      '--- Context from: extension:report-tools ---\nsingle ext rules\n--- End of Context from: extension:report-tools ---',
+      '--- Context from: extension:multi-ext/a/QWEN.md ---\nmulti a\n--- End of Context from: extension:multi-ext/a/QWEN.md ---',
+      '--- Context from: extension:multi-ext/b/QWEN.md ---\nmulti b\n--- End of Context from: extension:multi-ext/b/QWEN.md ---',
+      '--- Context from: extension:unloaded-ext ---\norphan\n--- End of Context from: extension:unloaded-ext ---',
+    ].join('\n\n');
+    const config = {
+      ...makeMockConfig(200_000),
+      getWorkingDir: vi.fn().mockReturnValue(workingDir),
+      storage: { getProjectRoot: vi.fn().mockReturnValue(workingDir) },
+      getUserMemory: vi.fn().mockReturnValue(memory),
+      getAutoMemoryPrompt: vi.fn().mockReturnValue(''),
+      getActiveExtensions: vi.fn().mockReturnValue([
+        {
+          name: 'report-tools',
+          displayName: 'Report Tools',
+          path: singleRoot,
+          contextFiles: [path.join(singleRoot, 'QWEN.md')],
+        },
+        {
+          name: 'multi-ext',
+          displayName: 'Multi Ext',
+          path: multiRoot,
+          contextFiles: [
+            path.join(multiRoot, 'a', 'QWEN.md'),
+            path.join(multiRoot, 'b', 'QWEN.md'),
+          ],
+        },
+      ]),
+    } as unknown as Config;
+
+    const data = await collectContextData(config, true);
+    const rows = data.instructionFiles ?? [];
+
+    expect(rows.map((row) => row.path)).toEqual([
+      'QWEN.md',
+      `${t('Extension')}: Report Tools · QWEN.md`,
+      `${t('Extension')}: Multi Ext · ${path.join('a', 'QWEN.md')}`,
+      `${t('Extension')}: Multi Ext · ${path.join('b', 'QWEN.md')}`,
+      'extension:unloaded-ext',
+    ]);
+    expect(rows[0]?.absolutePath).toBe(path.resolve(workingDir, 'QWEN.md'));
+    for (const extRow of rows.slice(1)) {
+      expect(extRow.absolutePath).toBeUndefined();
+      expect(extRow.path).not.toContain('1.0.0-abc123');
+      expect(extRow.path).not.toContain('2.0.0-def456');
+    }
+  });
+
   it('measures the listing a session would send before a chat exists (#12235)', async () => {
     const config = {
       ...makeMockConfig(),
