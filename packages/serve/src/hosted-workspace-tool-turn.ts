@@ -170,6 +170,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
@@ -1843,6 +1844,8 @@ export class HostedWorkspaceToolTurn {
 
   private readonly publicPlanMode: boolean;
   private readonly shellEnvironment: ManagedShellEnvironment | undefined;
+  /** What a child this Turn launches takes over. */
+  private readonly turnSettings: ManagedTurnSettings;
   private questionDefinition?: Promise<boolean>;
   private questionChild = false;
   private planning: boolean;
@@ -2097,6 +2100,7 @@ export class HostedWorkspaceToolTurn {
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
       shellEnvironment?: ManagedShellEnvironment;
+      hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
       restorePackages?: () => Promise<void>;
@@ -2237,6 +2241,10 @@ export class HostedWorkspaceToolTurn {
     this.memberPlanMode = extras?.memberPlanMode === true;
     this.publicPlanMode = extras?.publicPlanMode === true;
     this.shellEnvironment = extras?.shellEnvironment;
+    this.turnSettings = {
+      shellEnvironment: extras?.shellEnvironment,
+      hostInstructionsRef: extras?.hostInstructionsRef,
+    };
     this.planning = this.publicPlanMode;
     if (
       this.publicPlanMode &&
@@ -8160,7 +8168,7 @@ export class HostedWorkspaceToolTurn {
         closing: authority.currentActivation?.phase !== 'active',
         childWorkspaces: this.childWorkspaces,
         childSnapshots: this.childSnapshots,
-        shellEnvironment: this.shellEnvironment,
+        ...this.turnSettings,
       });
     } catch (cause) {
       if (!isMessageRefusal(cause)) throw cause;
@@ -8209,7 +8217,7 @@ export class HostedWorkspaceToolTurn {
           closing,
           childWorkspaces: this.childWorkspaces,
           childSnapshots: this.childSnapshots,
-          shellEnvironment: this.shellEnvironment,
+          ...this.turnSettings,
         });
       } catch (cause) {
         if (!isMessageRefusal(cause)) throw cause;
@@ -8617,7 +8625,7 @@ export class HostedWorkspaceToolTurn {
         prompt: launchPrompt,
         definition,
         ...(publicLaunch ? { publicLaunch } : {}),
-        shellEnvironment: this.shellEnvironment,
+        ...this.turnSettings,
       }).byteLength;
     } catch (cause) {
       if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -8693,7 +8701,7 @@ export class HostedWorkspaceToolTurn {
         workingDirectory: '.',
         executionCallId: childRunId,
         ...(publicLaunch ? { publicLaunch } : {}),
-        shellEnvironment: this.shellEnvironment,
+        ...this.turnSettings,
       });
       this.agentDispatched.add(request.call.callId);
       return admitted;
@@ -8825,7 +8833,7 @@ export class HostedWorkspaceToolTurn {
       definition,
       script,
       args: args ?? null,
-      shellEnvironment: this.shellEnvironment,
+      ...this.turnSettings,
     };
     let envelopeBytes: number;
     try {
@@ -8973,7 +8981,7 @@ export class HostedWorkspaceToolTurn {
         {
           closing: this.session.authority.currentActivation?.phase !== 'active',
           childWorkspaces: this.childWorkspaces,
-          shellEnvironment: this.shellEnvironment,
+          ...this.turnSettings,
         },
       );
       answer = (each) =>

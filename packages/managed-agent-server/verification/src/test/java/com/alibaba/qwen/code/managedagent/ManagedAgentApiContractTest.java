@@ -269,6 +269,8 @@ class ManagedAgentApiContractTest {
                             List.of("SessionEventRequest")),
                     entry(ApiModels.PublicShellEnvironment.class, List.of("PublicShellEnvironment")),
                     entry(ApiModels.UpdateShellEnvironmentRequest.class, List.of("UpdateShellEnvironmentRequest")),
+                    entry(ApiModels.PublicHostInstructions.class, List.of("PublicHostInstructions")),
+                    entry(ApiModels.UpdateHostInstructionsRequest.class, List.of("UpdateHostInstructionsRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
@@ -1092,6 +1094,28 @@ class ManagedAgentApiContractTest {
                 put("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant).principal(actor(tenant))
                         .header(IDEMPOTENCY_KEY, "contract-environment"),
                 "{\"expected_revision\":0,\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+        exchange(drift, "getSessionInstructions", 200,
+                get("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionInstructions", 409,
+                put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                        .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                "{\"expected_revision\":0,\"additional_instructions\":\"Page: Alpha.\"}");
+        // An omitted text must not clear the stored one, and null is never a text.
+        for (String refused : List.of("", ",\"additional_instructions\":null")) {
+            exchange(drift, "replaceSessionInstructions", 400,
+                    put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant)
+                            .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-instructions-refused"),
+                    "{\"expected_revision\":0" + refused + "}");
+        }
+        for (String refused : List.of(
+                "\"agent.session.input.message\",\"input\":[{\"type\":\"input_text\",\"text\":\"hi\"}],"
+                        + "\"additional_instructions\":null",
+                "\"agent.session.cancel\",\"turn_id\":\"turn\",\"additional_instructions\":\"\"")) {
+            exchange(drift, "postSessionEvent", 400,
+                    post("/v1/agents/sessions/{id}/events", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                            .header(IDEMPOTENCY_KEY, "contract-event-instructions"),
+                    "{\"type\":" + refused + "}");
+        }
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1296,13 +1320,17 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-no-harness"),
                     """
-                    {"agent_id":"qwen-code","environment":{},
+                    {"agent_id":"qwen-code","environment":{},"additional_instructions":"",
                      "input":[{"type":"input_text","text":"hi"}]}
                     """);
             exchange(drift, "createSession", 400,
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-environment"),
                     "{\"agent_id\":\"qwen-code\",\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+            exchange(drift, "createSession", 409,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                    "{\"agent_id\":\"qwen-code\",\"additional_instructions\":\"Page: Alpha.\"}");
             exchange(drift, "webShellCreateSession", 503,
                     post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant),
                     """
