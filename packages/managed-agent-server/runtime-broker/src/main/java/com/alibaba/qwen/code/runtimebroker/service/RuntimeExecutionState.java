@@ -325,12 +325,8 @@ final class RuntimeExecutionState {
     }
 
     /**
-     * The Runtime proved no process ever started: without this sibling
-     * settle the `:process` row would count as alive forever, and no
-     * shell release could ever pass busy again (round 6). Every arm that
-     * settles the invocation with that proof — the dispatch poll, and the
-     * reconcile resume — calls it, so no path back to SETTLED keeps the
-     * sibling PREPARED.
+     * Settles an ownerless PREPARED parent stranded before dispatch and its
+     * unstarted background sibling, returning the latest durable record.
      */
     ToolExecutionRecord settleStrandedPrepared(ToolExecutionRecord invocation) {
         if (invocation == null || invocation.getState() != ToolExecutionRecord.State.PREPARED
@@ -356,6 +352,14 @@ final class RuntimeExecutionState {
         }
     }
 
+    /**
+     * The Runtime proved no process ever started: without this sibling
+     * settle the `:process` row would count as alive forever, and no
+     * shell release could ever pass busy again (round 6). Every arm that
+     * settles the invocation with that proof — the dispatch poll, and the
+     * reconcile resume — calls it, so no path back to SETTLED keeps the
+     * sibling PREPARED.
+     */
     void settleUnstartedBackgroundSiblings(String executionCallId,
             Map<String, Object> result) {
         if (result == null || !"not_started".equals(result.get("executionStatus"))) {
