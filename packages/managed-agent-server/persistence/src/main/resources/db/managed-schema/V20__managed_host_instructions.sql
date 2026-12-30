@@ -1,4 +1,4 @@
--- Managed Agent schema V18: additional instructions supplied by the host, per Session and frozen per Turn.
+-- Managed Agent schema V20: additional instructions supplied by the host, per Session and frozen per Turn.
 -- Not marked compatible: an older server would admit Turns and drop their text without any sign.
 
 ALTER TABLE ma_session

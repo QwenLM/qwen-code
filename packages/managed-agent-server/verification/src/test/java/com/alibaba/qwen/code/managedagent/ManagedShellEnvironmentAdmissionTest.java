@@ -190,6 +190,65 @@ class ManagedShellEnvironmentAdmissionTest {
     }
 
     @Test
+    void storesWorstCaseUtf8EscapedAndNullRemovalSnapshotsInTextColumns() throws Exception {
+        // 8 single-char keys with max-size values containing quotes, backslashes, and multi-byte UTF-8,
+        // plus 24 max-length (128-char) allowlisted keys frozen as null removals on the Turn.
+        var keys = new java.util.ArrayList<String>(32);
+        for (int i = 0; i < 8; i++) {
+            keys.add(String.valueOf((char) ('A' + i)));
+        }
+        for (int i = 0; i < 24; i++) {
+            String prefix = "K" + i + "_";
+            keys.add(prefix + "X".repeat(128 - prefix.length()));
+        }
+        host = host(keys.toArray(String[]::new));
+
+        var initial = new java.util.LinkedHashMap<String, String>();
+        // 7 values of 1024 UTF-8 bytes (mix of ", \, CJK 3-byte, and emoji 4-byte) + 1 value of 1016 bytes.
+        // Total non-null key + value bytes = 8 * 1 + 7 * 1024 + 1016 = 8192 (exact ManagedShellEnvironment cap).
+        String utf8Unit = "\"\\中😀"; // 1 + 1 + 3 + 4 = 9 UTF-8 bytes; escapes to \"\\中😀 (11 UTF-8 bytes)
+        String val1024 = utf8Unit.repeat(113) + "\"\\a\\b\"x"; // 113*9 + 7 = 1024 UTF-8 bytes
+        String val1016 = utf8Unit.repeat(112) + "\"\\ab\"xyz"; // 112*9 + 8 = 1016 UTF-8 bytes
+        for (int i = 0; i < 7; i++) {
+            initial.put(keys.get(i), val1024);
+        }
+        initial.put(keys.get(7), val1016);
+        String initialJson = json.writeValueAsString(initial);
+
+        var created = create("max-utf8", initialJson);
+        String sessionId = created.sessionId();
+        String turn1Raw = environment(created);
+        assertThat(turn1Raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+                .isGreaterThan(10_000)
+                .isLessThanOrEqualTo(65_535);
+        var turn1 = host.store().findTurn(tenant, sessionId, created.turnId()).orElseThrow();
+        var frozen1 = host.store().findTurnSelection(tenant, sessionId, turn1.promptId()).shellEnvironment();
+        assertThat(frozen1).hasSize(32);
+        assertThat(frozen1.get("A")).isEqualTo(val1024);
+        assertThat(frozen1.get("H")).isEqualTo(val1016);
+        assertThat(frozen1.get(keys.get(8))).isNull();
+        assertThat(frozen1.get(keys.get(31))).isNull();
+
+        // Update Session environment with another escaped UTF-8 value and verify frozen Turn 1 is unchanged,
+        // and idempotent retry replays identically.
+        String updatedValue = "路径\\\"日本語\"😀";
+        String replacePayload = json.writeValueAsString(java.util.Map.of("A", updatedValue));
+        var replaced = replace(sessionId, "replace-utf8", 1, replacePayload);
+        assertThat(replaced.revision()).isEqualTo(2);
+        assertThat(replaced.values()).containsEntry("A", updatedValue);
+        assertThat(replace(sessionId, "replace-utf8", 1, replacePayload)).isEqualTo(replaced);
+        assertThat(host.store().findTurnSelection(tenant, sessionId, turn1.promptId()).shellEnvironment().get("A"))
+                .isEqualTo(val1024);
+
+        settle(created);
+        var turn2Admission = submit(sessionId, "override-null", "{\"A\":null}");
+        var turn2 = host.store().findTurn(tenant, sessionId, turn2Admission.turnId()).orElseThrow();
+        var frozen2 = host.store().findTurnSelection(tenant, sessionId, turn2.promptId()).shellEnvironment();
+        assertThat(frozen2).hasSize(32);
+        assertThat(frozen2.values()).containsOnlyNulls();
+    }
+
+    @Test
     void aWakeTurnKeepsItsFirstAnswer() {
         String session = create("create", values("alpha", "rg1")).sessionId();
         var authorized = new AtomicInteger();

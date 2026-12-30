@@ -1060,7 +1060,7 @@ describe('EventInboxPanel Ask AI integration', () => {
       renderPanel();
     });
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'keep my draft' } });

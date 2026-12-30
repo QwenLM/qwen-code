@@ -131,7 +131,7 @@ Turn 也算作出现。
 `managed-host-instructions`。资源标识包含文本的 SHA-256，与用户层和 Workspace 层的
 资源相同。其他位置只存储或发送引用（资源 ID、种类、长度和摘要），不包含文本。
 
-迁移 `V18__managed_host_instructions.sql` 新增：
+迁移 `V20__managed_host_instructions.sql` 新增：
 
 - `ma_session.host_instructions_resource_id`（null：没有文本）和
   `ma_session.host_instructions_revision`（零：从未使用）；
@@ -265,7 +265,7 @@ agent → 扩展 → Skill 目录 → plan 模式 → todo
 - **之前的回答。** 历史中仍可能提到之前的项目，Turn 内的压缩也可能把这类事实带入摘要。
   文本应完整说明当前的事实。
 - **各层冲突。** 顺序并不能强制模型优先采用最后一层。宿主必须避免与 agent 的指令矛盾。
-- **回滚。** 结构检查会拒绝没有 V18 的服务器，应改为关闭开关。v0.35.0 Harness 无法读取
+- **回滚。** 结构检查会拒绝没有 V20 的服务器，应改为关闭开关。v0.35.0 Harness 无法读取
   带有文本的子任务的启动记录，因此这类 Session 仍在使用时不得回滚 Harness。
 
 ## 实现步骤
