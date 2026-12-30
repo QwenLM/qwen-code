@@ -145,7 +145,11 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
-import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import {
+  createWorkflowSaveActions,
+  savedWorkflowNotice,
+  startSavedWorkflow,
+} from './actions-workflow.js';
 import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
@@ -4668,29 +4672,9 @@ export function createDaemonSessionActions({
       }
     },
 
-    async captureWorkflow(sessionId, runId, capture) {
-      const session = sessionRef.current;
-      const { status, supportedCommands: commands } = getConnection();
-      if (
-        status !== 'connected' ||
-        !session ||
-        session.sessionId !== sessionId ||
-        commands?.sessionId !== sessionId ||
-        !commands.workflowsEnabled ||
-        !commands.workflowToolFeatures?.captureRun
-      ) {
-        return { changed: false };
-      }
-      const result = await withActionTimeout(
-        session.controlWorkflowTask(
-          runId,
-          capture ? 'save-run' : 'preview-run',
-          capture ? { capture } : undefined,
-        ),
-        'Workflow capture timed out',
-      );
-      return sessionRef.current === session ? result : { changed: false };
-    },
+    ...createWorkflowSaveActions(sessionRef, getConnection, () =>
+      actions.refreshCommands(),
+    ),
 
     async runSavedWorkflow(name, args, budget, expectedSessionId) {
       if (
@@ -4725,27 +4709,6 @@ export function createDaemonSessionActions({
           'run_saved_workflow',
         );
       }
-    },
-
-    async saveWorkflowCopy(name, script, expectedSessionId) {
-      const session = sessionRef.current;
-      const commands = getConnection().supportedCommands;
-      if (
-        !session ||
-        session.sessionId !== expectedSessionId ||
-        commands?.sessionId !== expectedSessionId ||
-        commands.workflowToolFeatures?.saveCopy !== true
-      )
-        return false;
-      const result = await withActionTimeout(
-        session.controlWorkflowTask(name, 'save-copy', { script }),
-        'Save workflow copy timed out',
-      );
-      if (sessionRef.current !== session) return false;
-      if (result.changed) {
-        void actions.refreshCommands().catch(() => {});
-      }
-      return result.changed;
     },
 
     async readSavedWorkflow(name: string) {
