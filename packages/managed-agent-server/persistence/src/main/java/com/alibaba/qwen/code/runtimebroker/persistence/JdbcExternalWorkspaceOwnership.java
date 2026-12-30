@@ -554,6 +554,18 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void releaseMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        // A cancelled waiter has handed back its Worker session but never joined the holder.
+        if (session.getState() == RuntimeSessionRecord.State.RELEASING
+                && !binding.isDrainRequested() && "session".equals(binding.getRequest().getScope().getIsolationClass())
+                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest())
+                && !owner.empty() && !binding.getBindingId().equals(owner.bindingId())
+                && !member(connection, binding, session, owner.registration().ownerKey(), false)) {
+            var saved = JdbcRuntimeSessionRepository.selectSession(connection, binding.getRequest().getScope(), session.getRuntimeSessionId(), true);
+            if (saved == null || !saved.sameIdentity(session) || saved.getState() != RuntimeSessionRecord.State.RELEASING) {
+                throw unavailable();
+            }
+            return;
+        }
         held(connection, owner, binding, session, false);
         try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = NULL,"
                 + " is_rewind_pending = FALSE WHERE execution_storage_id = ? AND binding_id = ?"

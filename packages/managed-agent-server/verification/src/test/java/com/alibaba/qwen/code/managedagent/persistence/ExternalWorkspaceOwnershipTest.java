@@ -149,7 +149,7 @@ class ExternalWorkspaceOwnershipTest {
             binding = bindings.compareAndSet(created, created.withAttestation(lease, handle, Instant.now(), Instant.now()));
         }
         binding = bindings.releaseOperation(binding.getBindingId(), binding.getOperationOwner(), binding.getOperationGeneration());
-        session = readyMember(runtimeSessionId);
+        session = readyMember(isolationKey == null ? "harness" : isolationKey, runtimeSessionId);
         context = new ContextBinding("tenant", "workspace", 1, "workspace", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
     }
 
@@ -952,6 +952,31 @@ class ExternalWorkspaceOwnershipTest {
                     assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified");
                     assertThat(error.isRetryable()).isFalse();
                 });
+    }
+
+    @Test
+    void cancelledWaiterReleasesOnlyItsOwnNonmemberSession() throws Exception {
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
+                + " VALUES ('tenant', 'waiter', 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, 'actor')",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF, "hosted-workspace-external-files/1");
+        prepareBinding("session", "waiter", "waiting-turn");
+        assertThatThrownBy(() -> ownership.claim(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        var restarted = new JdbcWorkspaceExecutionStore(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()));
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = 'waiting-turn'", owner.get("physical_id"));
+        assertThatThrownBy(() -> restarted.release(context, session, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(memberStorageKey(session)).isNotNull();
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE runtime_session_id = 'waiting-turn'");
+        restarted.release(context, session, binding, bindings);
+        assertThat(bindings.completeSessionRelease(sessions, session).getState()).isEqualTo(RuntimeSessionRecord.State.RELEASED);
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 
     @Test
