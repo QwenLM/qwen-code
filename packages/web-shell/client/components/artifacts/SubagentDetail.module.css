@@ -30,6 +30,14 @@
   min-width: 0;
 }
 
+.skillRequests {
+  color: var(--muted-foreground);
+  font-size: 0.875em;
+  max-height: 4.5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .stopError {
   color: var(--error-color);
   font-size: 12px;

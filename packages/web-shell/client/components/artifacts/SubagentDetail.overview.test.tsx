@@ -198,6 +198,7 @@ function createAvailabilityController(initial: 'available' | 'unavailable') {
 }
 
 async function renderDetail(options: {
+  parent?: ACPToolCall;
   hostSessionId?: string;
   agentTasks?: DaemonSessionAgentTaskStatus[];
   onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
@@ -223,8 +224,8 @@ async function renderDetail(options: {
           >
             <SubagentDetail
               sessionId="parent-session"
-              rootToolCallId="agent-1"
-              initialRootTool={makeRootTool()}
+              rootToolCallId={options.parent?.callId ?? 'agent-1'}
+              initialRootTool={options.parent ?? makeRootTool()}
               workspaceCwd="/work/project"
             />
           </SubagentDetailHostProvider>
@@ -238,6 +239,50 @@ async function renderDetail(options: {
 }
 
 describe('SubagentDetail overview host integration', () => {
+  it('lists only distinct recorded requests for this parent, not outcomes or arguments', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'child',
+      status: 'completed',
+    });
+    const child: ACPToolCall = {
+      callId: 'private-id',
+      parentToolCallId: 'agent-1',
+      toolName: 'skill',
+      status: 'failed',
+      args: { skill: 'review', args: 'private-input' },
+      skillActivation: { trigger: 'auto' },
+    };
+    const parent = makeRootTool({
+      rawOutput: {
+        type: 'task_execution',
+        skillCalls: [{ callId: 'another', skill: 'review' }],
+      },
+      subTools: [
+        child,
+        {
+          ...child,
+          parentToolCallId: 'agent-2',
+          args: { skill: 'unrelated' },
+        },
+        { ...child, callId: 'second', args: { skill: 'lint' } },
+      ],
+    });
+    const view = await renderDetail({ parent });
+    const requests = () =>
+      view.querySelector('[aria-label="Recorded skill requests"]');
+    expect(requests()?.getAttribute('tabindex')).toBe('0');
+    expect(requests()?.textContent).toBe(
+      'Recorded skill requests: review · lint',
+    );
+    await renderDetail({
+      parent: makeRootTool({
+        toolName: 'task',
+        rawOutput: { type: 'task_execution', skills: ['review'] },
+      }),
+    });
+    expect(requests()).toBeNull();
+  });
+
   it('derives paused status and metrics from the host task using resolution.taskId, and hides Locate when the host session differs', async () => {
     const pausedTask = makeAgentTask();
     workspaceClient.resolveSubagentSession.mockResolvedValue({
