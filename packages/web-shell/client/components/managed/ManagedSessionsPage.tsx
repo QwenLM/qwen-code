@@ -5163,7 +5163,7 @@ function ManagedSessionsContent({
               setSidebarOpen(false);
             }}
             onOpenSession={openSession}
-            onFocusInboxItem={approvals.focusInboxAction}
+            onFocusInboxItem={workersNav.leave(approvals.focusInboxAction)}
             onOpenArtifactLibrary={
               canOpenLibrary ? setArtifactLibraryWorkspace : undefined
             }
