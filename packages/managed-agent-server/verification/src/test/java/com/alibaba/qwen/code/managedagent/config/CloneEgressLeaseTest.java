@@ -226,6 +226,7 @@ class CloneEgressLeaseTest {
         lease.renew(new Proof(BASE, 1, 95, 10));
         now = 105;
         lease.renew(new Proof(BASE, 2, now, 10));
+        now++;
         lease.renew(new Proof(BASE, 3, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
@@ -249,7 +250,7 @@ class CloneEgressLeaseTest {
             var lease = new CloneEgressLease(BASE, settings, () -> now);
             lease.renew(new Proof(BASE, 2, 98, 10));
             lease.renew(proof);
-            now = 101;
+            now = 102;
             lease.renew(new Proof(BASE, 4, now, 10));
             assertThat(allowed(lease)).as(proof.toString()).isFalse();
         }
