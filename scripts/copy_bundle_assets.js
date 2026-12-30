@@ -1192,6 +1192,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
+    fs.rmSync(destLocalesDir, { recursive: true, force: true });
     copyRecursiveSync(localesDir, destLocalesDir);
     console.log('Copied builtin locales to dist/locales/');
   } else {
@@ -1217,6 +1218,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(extensionExamplesDir)) {
     const destExtensionExamplesDir = join(distDir, 'examples');
+    fs.rmSync(destExtensionExamplesDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, destExtensionExamplesDir);
     console.log('Copied extension examples to dist/examples/');
   } else {

@@ -50,6 +50,7 @@ export type ServeHookConfig =
       async?: boolean;
       shell?: 'bash' | 'powershell';
       statusMessage?: string;
+      requiresCheckout?: boolean;
     }
   | {
       type: 'http';
@@ -207,6 +208,8 @@ export function serializeKernelHookConfig(config: HookConfig): ServeHookConfig {
           process.platform === 'win32' ? /^path$/i.test(key) : key === 'PATH',
         );
       const timeout = finiteNumber(config.timeout);
+      const requiresCheckout = (config as { requiresCheckout?: unknown })
+        .requiresCheckout;
       return {
         type: 'command',
         command: config.command,
@@ -219,6 +222,7 @@ export function serializeKernelHookConfig(config: HookConfig): ServeHookConfig {
         ...(typeof config.statusMessage === 'string'
           ? { statusMessage: config.statusMessage }
           : {}),
+        ...(typeof requiresCheckout === 'boolean' ? { requiresCheckout } : {}),
       };
     }
     case HookType.Http: {

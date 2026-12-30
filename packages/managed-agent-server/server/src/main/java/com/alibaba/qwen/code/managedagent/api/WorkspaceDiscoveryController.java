@@ -97,6 +97,8 @@ public class WorkspaceDiscoveryController {
             ids.add(page.defaultWorkspace().workspaceId());
         }
         var actions = creation.actions(tenant.tenantId(), tenant.requireActorId(), ids);
+        boolean previewAvailable = preview != null && preview.available();
+        Integer previewCache = previewAvailable && preview.previewCacheAvailable() ? 1 : null;
         var projected = page.data().stream().filter(item -> !"REMOVED".equals(item.state()))
                 .map(item -> webShellItem(tenant, item, actions.get(item.workspaceId()))).toList();
         WebShellItem defaultWorkspace = page.defaultWorkspace() == null ? null
@@ -106,7 +108,8 @@ public class WorkspaceDiscoveryController {
                 new WebShellCapabilities(true, false, creation.enabled(), true,
                         creation.directorySelectionEnabled(), creation.localDirectoryImportEnabled(),
                         settings.getArtifacts().isEnabled() && artifacts.supported(),
-                        preview != null && preview.available() ? 1 : null,
+                        previewAvailable ? 1 : null,
+                        previewCache,
                         github != null && github.listCacheAvailable() ? 1 : null)));
     }
 
@@ -249,6 +252,7 @@ public class WorkspaceDiscoveryController {
             boolean workspaceDirectorySelection, boolean localDirectoryImport,
             boolean workspaceArtifactLibrary,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrPreviewCache,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache) {
         @JsonProperty("workspaceRestore")
         public boolean workspaceRestore() {
@@ -259,7 +263,7 @@ public class WorkspaceDiscoveryController {
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
                 boolean workspaceDirectorySelection, boolean localDirectoryImport, boolean workspaceArtifactLibrary) {
             this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
-                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null);
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null, null);
         }
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,

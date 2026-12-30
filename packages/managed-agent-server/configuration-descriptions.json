@@ -793,8 +793,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-broker.provider-options": {
-      "en": "Provider-specific string settings passed to the selected Runtime factory, configured as a YAML map. Their meaning and validation belong to that provider; built-in backends continue to use their existing settings. Defaults to an empty map.",
-      "zh": "传递给选中 Runtime 工厂的专用字符串配置，以 YAML 映射设置。其含义及校验由该 provider 决定；内置后端继续使用原有配置项。默认为空映射。",
+      "en": "Provider-specific string settings passed to the selected Runtime factory, configured as a YAML map. Their meaning and validation belong to that provider; built-in backends continue to use their existing settings. Defaults to an empty map. Supervised Git on Linux `local-process` requires a dedicated `git-cgroup-root` separate from the Broker’s `cgroup-root`. Grants use `git-index-context`, `git-index-physical`, `git-index-actor` and `git-index-operations`. See [scope requirements](../design/managed-git-d30b-local-wiring.md). [Clone](../design/managed-git-d30b-clone.md) is separately disabled without exact `git-clone-*` grants, trusted GitHub-only egress and independent hard quota evidence.",
+      "zh": "传递给选中 Runtime 工厂的专用字符串配置，以 YAML 映射设置。其含义及校验由该 provider 决定；内置后端继续使用原有配置项。默认为空映射。Linux `local-process` 上的受监督 Git 要求配置独立于 Broker `cgroup-root` 的专用 `git-cgroup-root`。授权使用 `git-index-context`、`git-index-physical`、`git-index-actor` 和 `git-index-operations`。参见[范围要求](../design/managed-git-d30b-local-wiring.zh-CN.md)。[Clone](../design/managed-git-d30b-clone.zh-CN.md) 单独控制，缺少精确的 `git-clone-*` 授权、可信 GitHub 专属出口或独立硬配额证明时禁用。",
       "default": "{}"
     },
     "qwen.managed-agent.runtime-broker.provisioner": {

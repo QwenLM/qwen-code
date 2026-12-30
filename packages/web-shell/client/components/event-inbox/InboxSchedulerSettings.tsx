@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
-import {
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
-} from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
+import { useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { InboxSettingsNavigation } from './InboxSettingsNavigation';
+import { InboxModelSummary } from './InboxModelSummary';
+import { inboxSettingsErrors } from './inbox-settings-errors';
+import { InboxModelPicker } from './InboxModelPicker';
+import { InboxModelPools } from './InboxModelPools';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
@@ -33,7 +35,15 @@ type Props = {
     eventRefs: Array<{ id: string; version: string }>,
   ) => void;
   onEdit: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRefreshModels?: () => void;
+  onDiscard?: () => void;
+  resetKey?: number;
   draftPolicy?: { key: number; revision: number; policy: Policy };
+};
+type EditorProps = Props & {
+  section: string;
+  onSectionChange: (section: string) => void;
 };
 type Policy = Settings['policies'][number];
 const actions: Policy['allowedActions'] = [
@@ -55,10 +65,36 @@ const panel = 'grid min-w-0 gap-2 rounded-md border p-2';
 function replace<T>(items: T[], index: number, value: T) {
   return items.map((item, i) => (i === index ? value : item));
 }
-function relativePath(path: string) {
-  return (
-    !/^(?:[a-z]:|[/\\])/i.test(path) && !path.split(/[/\\]/).includes('..')
-  );
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonical(item)]),
+    );
+  }
+  return value;
+}
+
+function normalizeForCompare(settings: Settings): Settings {
+  const ids = (values: string[]) =>
+    values.map((id) => id.trim()).filter(Boolean);
+  const next = { ...settings };
+  if (!next.modelPools?.length) delete next.modelPools;
+  return {
+    ...next,
+    policies: settings.policies.map((policy) => {
+      const signals = ids(policy.prSignals ?? []);
+      return {
+        ...policy,
+        eventKinds: ids(policy.eventKinds),
+        allowedPlaybooks: ids(policy.allowedPlaybooks),
+        prSignals: signals.length ? signals : undefined,
+      };
+    }),
+  };
 }
 
 export function InboxSchedulerSettings(props: Props) {
@@ -66,11 +102,21 @@ export function InboxSchedulerSettings(props: Props) {
     props.draftPolicy && props.draftPolicy.revision === props.view.revision
       ? props.draftPolicy
       : undefined;
+  const prefillKey = useRef(draftPolicy?.key ?? 0);
+  if (draftPolicy && draftPolicy.key !== prefillKey.current) {
+    prefillKey.current = draftPolicy.key;
+  }
+  const [section, setSection] = useState(draftPolicy ? 'policies' : 'models');
+  useEffect(() => {
+    if (draftPolicy) setSection('policies');
+  }, [draftPolicy]);
   return (
     <Editor
-      key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
+      key={`${props.view.revision}:${props.resetKey ?? 0}:${prefillKey.current}`}
       {...props}
       draftPolicy={draftPolicy}
+      section={section}
+      onSectionChange={setSection}
     />
   );
 }
@@ -81,10 +127,15 @@ function Editor({
   busy,
   refs,
   onEdit,
+  onDirtyChange,
+  onRefreshModels,
+  onDiscard,
   onSave,
   onPreview,
   draftPolicy,
-}: Props) {
+  section,
+  onSectionChange,
+}: EditorProps) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
@@ -98,38 +149,55 @@ function Editor({
     }
     return settings;
   });
-  const nextRowKey = useRef(0);
-  const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
-    null,
-  );
-  if (!rowKeysRef.current) {
-    const makeKey = () => `row-${++nextRowKey.current}`;
-    const initialPools = draft.modelPools ?? [];
-    rowKeysRef.current = {
-      pools: initialPools.map(() => makeKey()),
-      members: initialPools.map((pool) => pool.members.map(() => makeKey())),
-    };
-  }
-  const keys = rowKeysRef.current;
-  const newRowKey = () => `row-${++nextRowKey.current}`;
-  const pendingFocus = useRef<string[] | null>(null);
-  const focusTargets = useRef(new Map<string, HTMLElement>());
-  const registerFocus = (key: string) => (element: HTMLElement | null) => {
-    if (element) focusTargets.current.set(key, element);
-    else focusTargets.current.delete(key);
-  };
+  const form = useRef<HTMLFieldSetElement>(null);
+  const setSection = onSectionChange;
+  const prefill = useRef<HTMLFieldSetElement>(null);
+  const discardFocus = useRef(false);
   useEffect(() => {
-    const pending = pendingFocus.current;
-    if (!pending) return;
-    pendingFocus.current = null;
-    for (const key of pending) {
-      const target = focusTargets.current.get(key);
-      if (!target) continue;
-      if (target instanceof HTMLButtonElement && target.disabled) continue;
-      target.focus();
-      break;
+    const target = prefill.current;
+    if (!target) return;
+    // The scheduler resets its scroll container when opening settings.
+    const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const saved = { ...view.settings, ...view.unavailableModels };
+  const normalizedDraft = normalizeForCompare(draft);
+  const normalizedSaved = normalizeForCompare(saved);
+  const changed = [
+    ...new Set([
+      ...Object.keys(normalizedDraft),
+      ...Object.keys(normalizedSaved),
+    ]),
+  ].filter((key) => {
+    const field = key as keyof Settings;
+    return (
+      JSON.stringify(canonical(normalizedDraft[field])) !==
+      JSON.stringify(canonical(normalizedSaved[field]))
+    );
+  }).length;
+  const dirty = changed > 0;
+  useEffect(() => {
+    if (dirty || !discardFocus.current) return;
+    discardFocus.current = false;
+    form.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
+  }, [dirty]);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
     }
-  }, [draft.modelPools]);
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      onDirtyChange?.(false);
+    };
+  }, [dirty, onDirtyChange]);
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
   const previewRefs = refs.filter(
@@ -151,11 +219,13 @@ function Editor({
     choices: readonly T[],
     set: (v: T) => void,
     display: (v: T) => string = label,
+    field = key,
   ) {
     return (
       <label className="grid min-w-0 gap-1">
         {label(key)}
         <select
+          {...invalid(field)}
           aria-label={label(key)}
           className="h-8 w-full min-w-0 overflow-clip rounded-md border bg-background px-1"
           value={value}
@@ -172,6 +242,7 @@ function Editor({
             </option>
           ))}
         </select>
+        {error(field)}
       </label>
     );
   }
@@ -188,10 +259,12 @@ function Editor({
     choices: T[],
     selected: T[],
     set: (v: T[]) => void,
+    field = key,
   ) {
     return (
-      <fieldset className="min-w-0">
+      <fieldset className="min-w-0" tabIndex={-1} {...invalid(field)}>
         <legend className="mb-1">{label(key)}</legend>
+        {error(field)}
         <div className={row}>
           {Array.from(new Set([...choices, ...selected])).map((id) =>
             check(
@@ -210,12 +283,15 @@ function Editor({
       <label key={key}>
         {label(key)}
         <Input
+          aria-label={label(key)}
+          {...invalid(key)}
           className="h-8"
           type="number"
           min={key === 'archiveDelayMinutes' ? 0 : 1}
           value={Number.isNaN(value) ? '' : value}
           onChange={(e) => set(e.target.valueAsNumber)}
         />
+        {error(key)}
       </label>
     );
   }
@@ -224,420 +300,156 @@ function Editor({
     value: string,
     set: (s: string) => void,
     multiline = false,
-    inputRef?: (element: HTMLInputElement | null) => void,
+    field = key,
   ) {
     return (
       <label className="grid min-w-0 gap-1">
         {label(key)}
         {multiline ? (
           <Textarea
+            aria-label={label(key)}
+            {...invalid(field)}
             className="min-h-12"
             value={value}
             onChange={(e) => set(e.target.value)}
           />
         ) : (
           <Input
-            ref={inputRef}
+            aria-label={label(key)}
+            {...invalid(field)}
             className="h-8"
             value={value}
             onChange={(e) => set(e.target.value)}
           />
         )}
+        {error(field)}
       </label>
     );
   }
-  const httpLabels = new Map(
-    models
-      ?.filter(({ id }) => isInboxHttpModelId(id))
-      .map(({ id, label }) => [id, label]),
-  );
   const sessionModels = view.modelServiceIds.filter(
     (id) => !isInboxHttpModelId(id),
   );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
     const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
-    return select(
-      key,
-      draft[key] ?? '',
-      ['', ...ids],
-      (id) => edit({ [key]: id || undefined }),
-      (id) =>
-        httpLabels.get(id) ||
-        id ||
-        label(key === 'modelServiceId' ? 'choose' : 'inherit'),
-    );
-  }
-  const available = (id: string) => workspaceIds.includes(id);
-  const pools = draft.modelPools ?? [];
-  const effortChoices: readonly ('' | ReasoningEffort)[] = [
-    '',
-    ...REASONING_EFFORT_TIERS,
-  ];
-  const validPoolsShape =
-    new Set(pools.map((pool) => pool.id)).size === pools.length &&
-    pools.every(
-      ({ id, name, purpose, costTier, members }) =>
-        [id, name, purpose].every((s) => s.trim() && !/\p{Cc}/u.test(s)) &&
-        (costTier === 'flash' || costTier === 'high') &&
-        members.some((m) => m.enabled === true) &&
-        members.every(
-          (m) =>
-            typeof m.enabled === 'boolean' &&
-            typeof m.modelServiceId === 'string' &&
-            m.modelServiceId.trim().length > 0 &&
-            !/\p{Cc}/u.test(m.modelServiceId) &&
-            (m.reasoningEffort === undefined ||
-              REASONING_EFFORT_TIERS.includes(
-                m.reasoningEffort as ReasoningEffort,
-              )),
-        ) &&
-        new Set(
-          members.map((m) =>
-            JSON.stringify([m.modelServiceId, m.reasoningEffort]),
-          ),
-        ).size === members.length,
-    );
-  const validPools =
-    validPoolsShape &&
-    (draft.mode === 'off' ||
-      pools.every(({ members }) =>
-        members.every((m) => sessionModels.includes(m.modelServiceId)),
-      ));
-  function validModel(key: 'modelServiceId' | 'executionModelServiceId') {
-    const id = draft[key];
-    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
     return (
-      !id ||
-      ids.includes(id) ||
-      (draft.mode === 'off' && id === view.unavailableModels?.[key])
+      <>
+        <InboxModelPicker
+          label={label(key)}
+          value={draft[key] ?? ''}
+          ids={ids}
+          models={models}
+          emptyLabel={label(key === 'modelServiceId' ? 'choose' : 'inherit')}
+          disabled={busy}
+          {...invalid(key)}
+          onChange={(id) => edit({ [key]: id || undefined })}
+        />
+        {error(key)}
+      </>
     );
   }
-  const valid =
-    validPools &&
-    (draft.mode === 'off' || !!draft.modelServiceId) &&
-    validModel('modelServiceId') &&
-    validModel('executionModelServiceId') &&
-    workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
-    Number.isSafeInteger(session.archiveDelayMinutes) &&
-    session.archiveDelayMinutes >= 0 &&
-    Object.values(limits).every((n) => Number.isSafeInteger(n) && n > 0) &&
-    knowledge.every((k) => {
-      if (!available(k.workspaceId)) return false;
-      return 'text' in k
-        ? k.text.trim().length > 0
-        : k.path.trim().length > 0 && relativePath(k.path);
-    }) &&
-    (!learning ||
-      (Number.isSafeInteger(learning.maxEpisodes) &&
-        learning.maxEpisodes >= 1 &&
-        learning.maxEpisodes <= 10000 &&
-        Number.isSafeInteger(learning.retentionDays) &&
-        learning.retentionDays >= 1 &&
-        learning.retentionDays <= 365 &&
-        Number.isSafeInteger(learning.minPatternSupport) &&
-        learning.minPatternSupport >= 3 &&
-        Number.isFinite(learning.minAgreementRate) &&
-        learning.minAgreementRate >= 0.5 &&
-        learning.minAgreementRate <= 1)) &&
-    new Set(policies.map((p) => p.id)).size === policies.length &&
-    policies.every((p) => {
-      const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
-      const signals = (p.prSignals ?? [])
-        .map((id) => id.trim())
-        .filter(Boolean);
-      return (
-        p.id.trim() &&
-        p.name.trim() &&
-        p.workspaceIds.length &&
-        p.workspaceIds.every(available) &&
-        kinds.length > 0 &&
-        (!signals.length || kinds.includes('pr_attention'))
-      );
-    });
+  const pools = draft.modelPools ?? [];
+  const errors = inboxSettingsErrors(draft, view, sessionModels);
+  const valid = errors.size === 0;
+  const errorPrefix = useId();
+  function invalid(key: string) {
+    return errors.has(key)
+      ? ({
+          'aria-invalid': true,
+          'aria-describedby': `${errorPrefix}-${key}`,
+        } as const)
+      : {};
+  }
+  function error(key: string) {
+    const message = errors.get(key);
+    return (
+      message && (
+        <span id={`${errorPrefix}-${key}`} className="block text-destructive">
+          {label(message)}
+        </span>
+      )
+    );
+  }
+  function focusError() {
+    const target = form.current?.querySelector<HTMLElement>(
+      '[aria-invalid="true"]',
+    );
+    if (!target) return;
+    const owner = target.closest<HTMLElement>('[data-settings-section]')
+      ?.dataset.settingsSection;
+    if (owner && owner !== section) flushSync(() => setSection(owner));
+    for (
+      let details = target.closest('details');
+      details;
+      details = details.parentElement?.closest('details') ?? null
+    ) {
+      details.open = true;
+    }
+    target.focus();
+    target.scrollIntoView?.({ block: 'center' });
+  }
   function normalized() {
     if (!valid || busy) return;
-    const ids = (values: string[]) =>
-      values.map((id) => id.trim()).filter(Boolean);
-    const settings = { ...draft };
-    if (!pools.length) delete settings.modelPools;
-    return {
-      ...settings,
-      policies: policies.map((p) => {
-        const signals = ids(p.prSignals ?? []);
-        return {
-          ...p,
-          eventKinds: ids(p.eventKinds),
-          allowedPlaybooks: ids(p.allowedPlaybooks),
-          prSignals: signals.length ? signals : undefined,
-        };
-      }),
-    };
+    return normalizeForCompare(draft);
   }
-  return (
-    <fieldset
-      disabled={busy}
-      className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
-    >
+  const modelPanel = (
+    <>
       <section className={panel}>
         <h3 className="text-sm font-medium">
           {schedulerLabel('modelSettings')}
         </h3>
+        <InboxModelSummary view={view} models={models} />
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
         <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2">
-          {model('modelServiceId')}
-          {model('executionModelServiceId')}
+          <div className="min-w-0 space-y-1">
+            {model('modelServiceId')}
+            <p className="text-muted-foreground">{label('decisionHint')}</p>
+          </div>
+          <div className="min-w-0 space-y-1">
+            {model('executionModelServiceId')}
+            <p className="text-muted-foreground">{label('executionHint')}</p>
+            {(!session.allowCreate || session.strategy === 'existing_only') && (
+              <p>{label('executionInactive')}</p>
+            )}
+          </div>
         </div>
         {!view.modelServiceIds.length && (
           <p role="status">{schedulerLabel('noDecisionModels')}</p>
         )}
         <details className="min-w-0">
           <summary className="cursor-pointer">{label('missingModel')}</summary>
-          <p className="mt-1 text-muted-foreground">
-            {label('modelTransport')}
-          </p>
+          <p className="my-1 text-muted-foreground">{label('modelHelp')}</p>
+          {onRefreshModels && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onRefreshModels}
+            >
+              {label('refreshModels')}
+            </Button>
+          )}
+          <details className="mt-2">
+            <summary className="cursor-pointer">
+              {label('transportTitle')}
+            </summary>
+            <p className="mt-1 text-muted-foreground">
+              {label('modelTransport')}
+            </p>
+          </details>
         </details>
       </section>
-      <details open={!!view.settings.modelPools}>
-        <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
-          {label('pools')} ({pools.length})
-        </summary>
-        <div className="mt-2 grid min-w-0 gap-2">
-          <p className="text-muted-foreground">{label('poolHint')}</p>
-          {pools.map((pool, i) => {
-            const { members } = pool;
-            const memberKeys = keys.members[i] ?? [];
-            const poolKey = keys.pools[i] ?? String(i);
-            const change = (patch: Partial<typeof pool>) =>
-              edit({ modelPools: replace(pools, i, { ...pool, ...patch }) });
-            return (
-              <fieldset className={panel} key={poolKey}>
-                <legend>
-                  {label('pool')} {i + 1}
-                </legend>
-                <div className={grid}>
-                  {text(
-                    'poolId',
-                    pool.id,
-                    (id) => change({ id }),
-                    false,
-                    registerFocus(`pool:${poolKey}`),
-                  )}
-                  {text('poolName', pool.name, (name) => change({ name }))}
-                  {select(
-                    'purpose',
-                    pool.purpose,
-                    Array.from(
-                      new Set(['maintenance', 'development', pool.purpose]),
-                    ),
-                    (purpose) => change({ purpose }),
-                    (v) =>
-                      v === 'maintenance' || v === 'development' ? label(v) : v,
-                  )}
-                  {select(
-                    'costTier',
-                    pool.costTier,
-                    ['flash', 'high'] as const,
-                    (costTier) => change({ costTier }),
-                    (v) => v,
-                  )}
-                </div>
-                {members.map((member, j) => {
-                  const memberKey = memberKeys[j] ?? String(j);
-                  const update = (value: typeof member) =>
-                    change({ members: replace(members, j, value) });
-                  function move(to: number) {
-                    const next = [...members];
-                    next.splice(j, 1);
-                    next.splice(to, 0, member);
-                    const nextKeys = [...memberKeys];
-                    const [movedKey] = nextKeys.splice(j, 1);
-                    if (movedKey) nextKeys.splice(to, 0, movedKey);
-                    keys.members[i] = nextKeys;
-                    const direction =
-                      to === 0
-                        ? 'down'
-                        : to === members.length - 1
-                          ? 'up'
-                          : j < to
-                            ? 'down'
-                            : 'up';
-                    pendingFocus.current = [`${memberKey}:${direction}`];
-                    change({ members: next });
-                  }
-                  return (
-                    <fieldset key={memberKey} className={panel}>
-                      <legend>
-                        {label('member')} {j + 1}
-                      </legend>
-                      <div className={grid}>
-                        {select(
-                          'memberModel',
-                          member.modelServiceId,
-                          ['', ...sessionModels],
-                          (modelServiceId) =>
-                            update({ ...member, modelServiceId }),
-                          (v) => v || label('choose'),
-                        )}
-                        {select(
-                          'effort',
-                          member.reasoningEffort ?? '',
-                          effortChoices,
-                          (reasoningEffort) =>
-                            update(
-                              reasoningEffort
-                                ? { ...member, reasoningEffort }
-                                : {
-                                    modelServiceId: member.modelServiceId,
-                                    enabled: member.enabled,
-                                  },
-                            ),
-                          (v) => v || label('defaultEffort'),
-                        )}
-                      </div>
-                      <div className={row}>
-                        {check(label('enabled'), member.enabled, (enabled) =>
-                          update({ ...member, enabled }),
-                        )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          ref={registerFocus(`${memberKey}:up`)}
-                          disabled={j === 0}
-                          onClick={() => move(j - 1)}
-                        >
-                          {label('up')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          ref={registerFocus(`${memberKey}:down`)}
-                          disabled={j === members.length - 1}
-                          onClick={() => move(j + 1)}
-                        >
-                          {label('down')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            const nextMembers = members.filter(
-                              (_, k) => k !== j,
-                            );
-                            const nextKeys = [...memberKeys];
-                            nextKeys.splice(j, 1);
-                            keys.members[i] = nextKeys;
-                            const fallback = [
-                              `addMember:${poolKey}`,
-                              `pool:${poolKey}`,
-                            ];
-                            if (nextMembers.length) {
-                              const neighborIndex = Math.min(
-                                j,
-                                nextMembers.length - 1,
-                              );
-                              const neighborKey = nextKeys[neighborIndex];
-                              const direction =
-                                neighborIndex > 0
-                                  ? 'up'
-                                  : nextMembers.length > 1
-                                    ? 'down'
-                                    : undefined;
-                              pendingFocus.current = [
-                                ...(neighborKey && direction
-                                  ? [`${neighborKey}:${direction}`]
-                                  : []),
-                                ...fallback,
-                                ...(neighborKey
-                                  ? [`${neighborKey}:up`, `${neighborKey}:down`]
-                                  : []),
-                              ];
-                            } else {
-                              pendingFocus.current = fallback;
-                            }
-                            change({ members: nextMembers });
-                          }}
-                        >
-                          {label('remove')}
-                        </Button>
-                      </div>
-                    </fieldset>
-                  );
-                })}
-                <div className={row}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    ref={registerFocus(`addMember:${poolKey}`)}
-                    disabled={!sessionModels.length}
-                    onClick={() => {
-                      keys.members[i] = [...memberKeys, newRowKey()];
-                      change({
-                        members: [
-                          ...members,
-                          { modelServiceId: '', enabled: true },
-                        ],
-                      });
-                    }}
-                  >
-                    {label('addMember')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      keys.pools.splice(i, 1);
-                      keys.members.splice(i, 1);
-                      const nextPools = pools.filter((_, k) => k !== i);
-                      pendingFocus.current = nextPools.length
-                        ? [
-                            `pool:${
-                              keys.pools[Math.min(i, nextPools.length - 1)]
-                            }`,
-                            'addPool',
-                          ]
-                        : ['addPool', 'poolsSummary'];
-                      edit({ modelPools: nextPools });
-                    }}
-                  >
-                    {label('removePool')}
-                  </Button>
-                </div>
-              </fieldset>
-            );
-          })}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            ref={registerFocus('addPool')}
-            disabled={!sessionModels.length}
-            onClick={() => {
-              keys.pools.push(newRowKey());
-              keys.members.push([newRowKey()]);
-              edit({
-                modelPools: [
-                  ...pools,
-                  {
-                    id: '',
-                    name: '',
-                    purpose: 'maintenance',
-                    costTier: 'flash',
-                    members: [{ modelServiceId: '', enabled: true }],
-                  },
-                ],
-              });
-            }}
-          >
-            {label('addPool')}
-          </Button>
-          {!sessionModels.length && <p>{label('noModels')}</p>}
-        </div>
-      </details>
+      <InboxModelPools
+        pools={pools}
+        sessionModels={sessionModels}
+        models={models}
+        busy={busy}
+        errors={errors}
+        onChange={(modelPools) => edit({ modelPools })}
+      />
+    </>
+  );
+  const projectPanel = (
+    <>
       {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
         edit({ workspaceIds }),
       )}
@@ -650,7 +462,11 @@ function Editor({
         (instructions) => edit({ instructions }),
         true,
       )}
-      <details>
+    </>
+  );
+  const sessionPanel = (
+    <>
+      <details open>
         <summary className="cursor-pointer">{label('session')}</summary>
         <div className="mt-2 grid gap-2">
           <div className={row}>
@@ -700,7 +516,10 @@ function Editor({
             <div className={grid}>
               <label>
                 {label('maxEpisodes')}
+                {error('maxEpisodes')}
                 <Input
+                  aria-label={label('maxEpisodes')}
+                  {...invalid('maxEpisodes')}
                   className="h-8"
                   type="number"
                   min={1}
@@ -722,7 +541,10 @@ function Editor({
               </label>
               <label>
                 {label('retentionDays')}
+                {error('retentionDays')}
                 <Input
+                  aria-label={label('retentionDays')}
+                  {...invalid('retentionDays')}
                   className="h-8"
                   type="number"
                   min={1}
@@ -744,7 +566,10 @@ function Editor({
               </label>
               <label>
                 {label('minPatternSupport')}
+                {error('minPatternSupport')}
                 <Input
+                  aria-label={label('minPatternSupport')}
+                  {...invalid('minPatternSupport')}
                   className="h-8"
                   type="number"
                   min={3}
@@ -765,7 +590,10 @@ function Editor({
               </label>
               <label>
                 {label('minAgreementRate')}
+                {error('minAgreementRate')}
                 <Input
+                  aria-label={label('minAgreementRate')}
+                  {...invalid('minAgreementRate')}
                   className="h-8"
                   type="number"
                   min={0.5}
@@ -790,6 +618,13 @@ function Editor({
           </div>
         </details>
       )}
+    </>
+  );
+  const knowledgePanel = (
+    <>
+      {!workspaceIds.length && (
+        <p className="text-muted-foreground">{label('none')}</p>
+      )}
       {knowledge.map((entry, i) => {
         const change = (v: typeof entry) =>
           edit({ knowledge: replace(knowledge, i, v) });
@@ -806,6 +641,7 @@ function Editor({
                 workspaceIds,
                 (id) => change({ ...entry, workspaceId: id }),
                 (id) => id,
+                `knowledge:${i}:workspaceId`,
               )}
               {select(
                 'source',
@@ -825,9 +661,14 @@ function Editor({
                   entry.text,
                   (text) => change({ workspaceId, text }),
                   true,
+                  `knowledge:${i}:text`,
                 )
-              : text('path', entry.path, (path) =>
-                  change({ workspaceId, path }),
+              : text(
+                  'path',
+                  entry.path,
+                  (path) => change({ workspaceId, path }),
+                  false,
+                  `knowledge:${i}:path`,
                 )}
             <Button
               type="button"
@@ -842,11 +683,41 @@ function Editor({
           </fieldset>
         );
       })}
+      <div className={row}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!workspaceIds.length}
+          onClick={() =>
+            edit({
+              knowledge: [
+                ...knowledge,
+                { workspaceId: workspaceIds[0], text: '' },
+              ],
+            })
+          }
+        >
+          {label('addKnowledge')}
+        </Button>
+      </div>
+    </>
+  );
+  const policyPanel = (
+    <>
+      {!workspaceIds.length && (
+        <p className="text-muted-foreground">{label('none')}</p>
+      )}
       {policies.map((p, i) => {
         const change = (patch: Partial<Policy>) =>
           edit({ policies: replace(policies, i, { ...p, ...patch }) });
         return (
-          <fieldset className={panel} key={i}>
+          <fieldset
+            className={panel}
+            key={i}
+            tabIndex={-1}
+            ref={draftPolicy?.policy.id === p.id ? prefill : undefined}
+          >
             <legend>
               {label('policy')} {i + 1}
             </legend>
@@ -854,8 +725,20 @@ function Editor({
               change({ enabled }),
             )}
             <div className={grid}>
-              {text('id', p.id, (id) => change({ id }))}
-              {text('name', p.name, (name) => change({ name }))}
+              {text(
+                'id',
+                p.id,
+                (id) => change({ id }),
+                false,
+                `policy:${i}:id`,
+              )}
+              {text(
+                'name',
+                p.name,
+                (name) => change({ name }),
+                false,
+                `policy:${i}:name`,
+              )}
               {select('mode', p.mode, modes, (mode) => change({ mode }))}
             </div>
             {multi(
@@ -863,6 +746,7 @@ function Editor({
               workspaceIds,
               p.workspaceIds,
               (workspaceIds) => change({ workspaceIds }),
+              `policy:${i}:workspaceIds`,
             )}
             {multi(
               'allowedActions',
@@ -880,6 +764,7 @@ function Editor({
                       (p[key] ?? []).join('\n'),
                       (value) => change({ [key]: value.split('\n') }),
                       true,
+                      `policy:${i}:${key}`,
                     )}
                   </div>
                 ),
@@ -912,22 +797,6 @@ function Editor({
           disabled={!workspaceIds.length}
           onClick={() =>
             edit({
-              knowledge: [
-                ...knowledge,
-                { workspaceId: workspaceIds[0], text: '' },
-              ],
-            })
-          }
-        >
-          {label('addKnowledge')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!workspaceIds.length}
-          onClick={() =>
-            edit({
               policies: [
                 ...policies,
                 {
@@ -948,6 +817,25 @@ function Editor({
           {label('addPolicy')}
         </Button>
       </div>
+    </>
+  );
+  return (
+    <fieldset
+      ref={form}
+      disabled={busy}
+      className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
+    >
+      <InboxSettingsNavigation
+        section={section}
+        onChange={setSection}
+        panels={{
+          models: modelPanel,
+          projects: projectPanel,
+          sessions: sessionPanel,
+          knowledge: knowledgePanel,
+          policies: policyPanel,
+        }}
+      />
       <p className="text-muted-foreground">
         {schedulerLabel('evidence')}:{' '}
         {previewRefs.length
@@ -956,7 +844,11 @@ function Editor({
       </p>
       {!valid && (
         <p role="alert" className="text-destructive">
-          {label(validPools ? 'invalid' : 'invalidPool')}
+          {label(
+            [...errors.keys()].some((key) => key.startsWith('pool:'))
+              ? 'invalidPool'
+              : 'invalid',
+          )}
         </p>
       )}
       {scopeExpanded && (
@@ -968,6 +860,38 @@ function Editor({
         data-inbox-settings-actions=""
         className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-2"
       >
+        {!valid && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="text-destructive"
+            onClick={focusError}
+          >
+            {label('firstError')} ({errors.size})
+          </Button>
+        )}
+        {dirty && (
+          <>
+            <span className="me-auto">
+              {label('unsaved')} ({changed})
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                if (!window.confirm(label('confirmDiscard'))) return;
+                discardFocus.current = true;
+                setDraft(saved);
+                onEdit();
+                onDiscard?.();
+              }}
+            >
+              {label('discard')}
+            </Button>
+          </>
+        )}
         <Button
           type="button"
           size="sm"
@@ -987,7 +911,7 @@ function Editor({
         <Button
           type="button"
           size="sm"
-          disabled={!valid}
+          disabled={!valid || !dirty}
           onClick={() => {
             const settings = normalized();
             if (settings) onSave(settings);

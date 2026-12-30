@@ -483,11 +483,64 @@ export class JavaManagedAgentClient {
     return { gitInspect: data['gitInspect'] };
   }
 
-  previewPrs(
+  async previewPrs(
     request: Schemas['WebShellPrPreviewRequest'],
     signal: AbortSignal,
   ): Promise<Schemas['WebShellPrPreview']> {
-    return this.post('/workspaces/github/prs/preview', request, signal);
+    const result = await this.post<Schemas['WebShellPrPreview']>(
+      '/workspaces/github/prs/preview',
+      request,
+      signal,
+    );
+    const MAX_DATE_MS = 8_640_000_000_000_000;
+    const negotiated = request.summaryCacheMode !== undefined;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.kind !== 'preview' ||
+      result.version !== 1 ||
+      typeof result.previewId !== 'string' ||
+      result.previewId.trim().length === 0 ||
+      typeof result.remainingMs !== 'number' ||
+      !Number.isSafeInteger(result.remainingMs) ||
+      result.remainingMs < 1 ||
+      result.remainingMs > 60_000 ||
+      typeof result.hasMore !== 'boolean' ||
+      !Array.isArray(result.rows)
+    ) {
+      throw new Error('Invalid PR preview response');
+    }
+    if (
+      typeof result.observedAt !== 'number' ||
+      !Number.isSafeInteger(result.observedAt) ||
+      result.observedAt < 0 ||
+      result.observedAt > MAX_DATE_MS
+    ) {
+      throw new Error('Invalid PR preview observedAt');
+    }
+    if (negotiated) {
+      if (typeof result.fromCache !== 'boolean') {
+        throw new Error('Invalid PR preview cache metadata');
+      }
+      if (result.fromCache) {
+        if (
+          typeof result.cachedAt !== 'number' ||
+          !Number.isSafeInteger(result.cachedAt) ||
+          result.cachedAt <= 0 ||
+          result.cachedAt > MAX_DATE_MS
+        ) {
+          throw new Error('Invalid PR preview cachedAt');
+        }
+      } else if ('cachedAt' in result && result.cachedAt !== undefined) {
+        throw new Error('Unexpected PR preview cachedAt');
+      }
+    } else if (
+      ('fromCache' in result && result.fromCache !== undefined) ||
+      ('cachedAt' in result && result.cachedAt !== undefined)
+    ) {
+      throw new Error('Unexpected PR preview cache metadata');
+    }
+    return result;
   }
 
   previewChecks(
