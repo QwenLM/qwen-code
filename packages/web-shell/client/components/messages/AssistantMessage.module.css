@@ -148,7 +148,7 @@
 .quoteBlocked {
   min-width: 0;
   max-width: 220px;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.3;
 }
 

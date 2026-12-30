@@ -1025,7 +1025,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // status UI are replaced by SideTaskQuoteButton.transcript-stub.tsx in the
 // document entry. CI's Build lane measured 2,199,525 injected JS bytes before
 // that stub; post-stub local build measures 2,198,360 on Linux Node 26.12.1,
-// with component CSS at 2,075,115, the forbidden-input guard passing, and the
+// with component CSS at 2,075,142, the forbidden-input guard passing, and the
 // third-party input mix unchanged. Re-track to the post-stub measurement with
 // the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_360;
