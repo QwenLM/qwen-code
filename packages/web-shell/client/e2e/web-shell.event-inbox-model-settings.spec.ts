@@ -175,7 +175,7 @@ async function openModelSettings(page: Page) {
     state: 'visible',
   });
   await page
-    .getByRole('button', { name: 'Model settings', exact: true })
+    .getByRole('button', { name: 'Smart processing settings', exact: true })
     .click();
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
@@ -197,7 +197,7 @@ async function chooseModel(page: Page, label: string, option: string) {
   await expect(page.getByRole('listbox')).toHaveCount(0);
 }
 
-test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
+test('Smart processing settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
@@ -224,7 +224,7 @@ for (const viewport of [
   { width: 320, height: 700 },
   { width: 390, height: 740 },
 ]) {
-  test(`Model settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
     browserName,
   }, testInfo) => {
@@ -327,7 +327,44 @@ for (const viewport of [
     await checkTab('Knowledge', ['Add knowledge']);
     await page.getByRole('tab', { name: 'Policies', exact: true }).click();
     await page.getByRole('button', { name: 'Add policy' }).click();
-    await checkTab('Policies', ['Add policy'], true);
+    const attention = page.getByRole('checkbox', { name: 'PR attention' });
+    const ci = page.getByRole('checkbox', { name: 'Failing CI' });
+    await expect(ci).toHaveCount(0);
+    await attention.press('Space');
+    await ci.check();
+    await attention.uncheck();
+    await expect(ci).toBeChecked();
+    await expect(
+      page.getByText('Select PR attention or clear the PR signals.'),
+    ).toBeVisible();
+    await ci.press('Space');
+    await expect(ci).toHaveCount(0);
+    await expect(
+      page.getByRole('group', { name: 'Event kinds' }),
+    ).toBeFocused();
+    await checkTab(
+      'Policies',
+      ['Investigate failing PR CI', 'Add policy'],
+      true,
+    );
+    await page
+      .getByRole('button', { name: 'Investigate failing PR CI' })
+      .click();
+    const templatePolicy = page.getByRole('group', { name: 'Policy 2' });
+    const templateProject = templatePolicy.getByRole('checkbox', {
+      name: 'project · Current project',
+    });
+    await expect(templateProject).toBeFocused();
+    await expect(templateProject).not.toBeChecked();
+    await expect(
+      templatePolicy.getByRole('textbox', { name: 'Policy ID' }),
+    ).toBeHidden();
+    await templateProject.press('Space');
+    await expect(
+      templatePolicy.getByText(
+        'Disabled · project · Current project · PR attention (Failing CI) · Simulate only · Dispatch playbook (Investigate PR CI)',
+      ),
+    ).toBeVisible();
   });
 }
 
@@ -335,7 +372,7 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
 ]) {
-  test(`Model settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
   }, testInfo) => {
     await setupInbox(page, testInfo, viewport);
@@ -386,7 +423,7 @@ for (const viewport of [
   });
 }
 
-test('Model settings does not move a label control when clicking its text @smoke', async ({
+test('Smart processing settings does not move a label control when clicking its text @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
@@ -422,7 +459,7 @@ test('Model settings does not move a label control when clicking its text @smoke
   expect(await panel.evaluate((el) => el.scrollTop)).toBe(scrollTop);
 });
 
-test('Model settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
+test('Smart processing settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
   page,
 }, testInfo) => {
   let releaseSave!: () => void;
@@ -467,7 +504,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
   await patchDone;
 });
 
-test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
+test('Smart processing settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount } = await setupInbox(page, testInfo, {
@@ -510,7 +547,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   expect(patchCount()).toBe(1);
 });
 
-test('Model settings shows one decision list retry across an off to assist save @smoke', async ({
+test('Smart processing settings shows one decision list retry across an off to assist save @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount, setFailCases } = await setupInbox(page, testInfo, {
@@ -529,7 +566,16 @@ test('Model settings shows one decision list retry across an off to assist save 
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
   ).toBeVisible();
-  await page.getByLabel('Mode', { exact: true }).selectOption('assist');
+  const off = page.getByRole('radio', { name: 'Off', exact: true });
+  await expect(off).toBeChecked();
+  await off.focus();
+  for (const name of ['Simulate only', 'Require confirmation']) {
+    const next = page.getByRole('radio', { name });
+    await page.keyboard.down('ArrowDown');
+    await expect(next).toBeFocused();
+    await page.keyboard.up('ArrowDown');
+    await expect(next).toBeChecked();
+  }
   await chooseModel(page, 'Decision model', 'Model 1');
   const patched = page.waitForResponse(
     (response) =>

@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type {
   DaemonClient,
+  DaemonWorkspaceCapability,
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
@@ -276,6 +277,8 @@ export function InboxViews({
 export function InboxScheduler({
   client,
   models,
+  workspaces,
+  currentCwd,
   open,
   onOpen,
   onEvents,
@@ -317,6 +320,8 @@ export function InboxScheduler({
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
   models?: DaemonInboxAgentState['models'];
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
@@ -921,6 +926,7 @@ export function InboxScheduler({
         if (signal.aborted) return;
         setPendingDraftPolicy(undefined);
         if (entry !== 'settings') setTab('cases');
+        else if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
         setNotice('saved');
         try {
           await load(signal, filter, item, false, saved);
@@ -1571,6 +1577,8 @@ export function InboxScheduler({
                   resetKey={editorKey}
                   view={view}
                   models={models}
+                  workspaces={workspaces}
+                  currentCwd={currentCwd}
                   busy={busy}
                   draftPolicy={pendingDraftPolicy}
                   refs={refs}
