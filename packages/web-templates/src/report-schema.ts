@@ -124,7 +124,8 @@ function text(
     limit(value.length, REPORT_LIMITS.maxTextCharacters * 2, field);
     limit(Array.from(value).length, REPORT_LIMITS.maxTextCharacters, field);
   }
-  if (required && !value.trim()) invalid(field);
+  if (required && /^[\s\p{Default_Ignorable_Code_Point}]*$/u.test(value))
+    invalid(field);
 }
 
 function timestamp(value: unknown, field: string): number {

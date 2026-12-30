@@ -225,12 +225,21 @@ describe('analysis report', () => {
   });
 
   it('requires a visible label for every column', () => {
-    const columns = [{ key: 'private-key', label: ' ' }, table.columns[1]];
-    reject(report([{ ...table, columns }]));
+    for (const label of [' ', '\u200b']) {
+      const columns = [{ key: 'private-key', label }, table.columns[1]];
+      reject(report([{ ...table, columns }]));
+    }
   });
 
   it('requires alternative text for charts', () => {
-    reject(report([{ ...chart(), alt: ' ' }]));
+    for (const alt of [' ', ' \u200d\u2060 ']) {
+      reject(report([{ ...chart(), alt }]));
+    }
+  });
+
+  it('preserves joiners in visible text', () => {
+    const html = renderReportHtml(report([{ ...chart(), alt: '👩‍💻' }]));
+    expect(html).toContain('alt="👩‍💻"');
   });
 
   it('locates oversized cells by block, row and column', () => {
@@ -275,6 +284,18 @@ describe('analysis report', () => {
       report([{ ...chart(), image: { kind: 'png-data-uri', dataUri } }]),
       'invalid-image',
     );
+  });
+
+  it('rejects nonzero base64 padding bits for an otherwise valid PNG', () => {
+    const bytes = png(1, 1, 128);
+    // A 128-byte PNG ends in I= because the IEND checksum is fixed.
+    const encoded = bytes.toString('base64').replace(/I=$/, 'J=');
+    expect(Buffer.from(encoded, 'base64')).toEqual(bytes);
+    const image = {
+      kind: 'png-data-uri',
+      dataUri: `data:image/png;base64,${encoded}`,
+    } as const;
+    reject(report([{ ...chart(), image }]), 'invalid-image');
   });
 
   it('requires consecutive IDAT chunks even if the first one is empty', () => {
