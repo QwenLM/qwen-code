@@ -172,6 +172,7 @@ import {
   TurnCollapseLabel,
   TurnTooltipProvider,
 } from './TurnExecution';
+import { TurnToolOverview } from './TurnToolOverview';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import * as swarm from './swarm/SwarmOpenActions';
 import flashStyles from './MessageLocateFlash.module.css';
@@ -402,6 +403,7 @@ export type DisplayItem =
       key: string;
       turnCollapse: TurnCollapseHead;
       tools: ACPToolCall[];
+      overviewTools?: ACPToolCall[];
     }
   | {
       type: 'background_round_collapse';
@@ -1665,7 +1667,7 @@ function backgroundAgentCallIds(item: DisplayItem): string[] {
         (agent) =>
           isBackgroundSubAgentToolCall(agent) && agent.status !== 'failed',
       )
-      .map((agent) => agent.callId);
+      .map((tool) => tool.toolCallId ?? tool.callId);
   }
   if (item.type === 'message' && item.message.role === 'tool_group') {
     return item.message.tools
@@ -1673,7 +1675,7 @@ function backgroundAgentCallIds(item: DisplayItem): string[] {
         (tool) =>
           isBackgroundSubAgentToolCall(tool) && tool.status !== 'failed',
       )
-      .map((tool) => tool.callId);
+      .map((tool) => tool.toolCallId ?? tool.callId);
   }
   return [];
 }
@@ -1759,7 +1761,7 @@ function normalizeTerminalBackgroundAgentTools(messages: Message[]): Message[] {
     if (message.role !== 'tool_group') return message;
     let toolsChanged = false;
     const tools = message.tools.map((tool) => {
-      const update = updates.get(tool.callId);
+      const update = updates.get(tool.toolCallId ?? tool.callId);
       if (
         !update ||
         !isBackgroundSubAgentToolCall(tool) ||
@@ -2065,6 +2067,7 @@ export function applyTurnCollapse(
     let outputTokens = 0;
     let cachedTokens = 0;
     const tools: ACPToolCall[] = [];
+    let overviewTools: ACPToolCall[] | undefined;
     let thinkingCount = 0;
     let hasUsage = false;
     const countedSubagents = new Set<string>();
@@ -2083,6 +2086,18 @@ export function applyTurnCollapse(
         for (const tool of item.message.tools) {
           if (!isAskUserQuestionToolName(tool.toolName)) tools.push(tool);
         }
+      }
+      if (
+        import.meta.env.MODE !== 'transcript' &&
+        i === (exchangeStart === start ? end : promptAnswerEnd) &&
+        tools.length > 1 &&
+        !hasActiveAgent &&
+        !hasPendingBackgroundShell &&
+        !isActiveTurn &&
+        !awaitsBackgroundSummary &&
+        findFinalAnswerIndex(items, start, i, false) >= 0
+      ) {
+        overviewTools = i === end ? tools : tools.slice();
       }
       if (item.type === 'message' && item.message.role === 'thinking') {
         thinkingCount++;
@@ -2218,6 +2233,8 @@ export function applyTurnCollapse(
       key: `tc-${turnId}`,
       turnCollapse: turnCollapseInfo,
       tools,
+      ...(import.meta.env.MODE !== 'transcript' &&
+        overviewTools && { overviewTools }),
     });
 
     if (!collapsed) {
@@ -6864,11 +6881,17 @@ export const MessageList = memo(
                   onToggleCollapse={handleToggleCollapse}
                   layout={turnLayout}
                 />
-                {import.meta.env.MODE !== 'transcript' &&
-                  turnCollapse.collapsed &&
-                  !editableUserTurn.swarmTurns.has(turnCollapse.turnId) && (
-                    <swarm.SwarmOpenActionRow tools={tools} {...links} />
-                  )}
+                {import.meta.env.MODE !== 'transcript' && (
+                  <>
+                    {displayItem.overviewTools && !catchingUp && (
+                      <TurnToolOverview tools={displayItem.overviewTools} />
+                    )}
+                    {turnCollapse.collapsed &&
+                      !editableUserTurn.swarmTurns.has(turnCollapse.turnId) && (
+                        <swarm.SwarmOpenActionRow tools={tools} {...links} />
+                      )}
+                  </>
+                )}
               </>
             );
           }

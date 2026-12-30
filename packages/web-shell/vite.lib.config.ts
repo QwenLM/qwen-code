@@ -345,6 +345,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/TurnSummaryTooltip.transcript-stub.tsx',
     ],
     [
+      './client/components/TurnToolOverview.tsx',
+      './client/components/TurnToolOverview.transcript-stub.tsx',
+    ],
+    [
       './client/components/message-deletion-messages.ts',
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],

@@ -1114,6 +1114,22 @@ describe('background agent task reconciliation', () => {
     ).toBe('latest:failed');
   });
 
+  it('queries and reconciles a local occurrence using its producer ID', () => {
+    const message = backgroundAgentMessage();
+    const messages = [
+      { ...message, tools: [{ ...message.tools[0], toolCallId: 'wire' }] },
+    ];
+    expect(getPendingBackgroundAgentKey(messages)).toBe('wire');
+    expect(
+      reconcileBackgroundAgentResolutions(
+        messages,
+        new Map([['wire', backgroundAgentResolution('completed')]]),
+      ),
+    ).toMatchObject([
+      { tools: [{ callId: 'agent-call', status: 'completed' }] },
+    ]);
+  });
+
   it('only requests reconciliation for an active background agent', () => {
     expect(getPendingBackgroundAgentKey([backgroundAgentMessage()])).toBe(
       'agent-call',

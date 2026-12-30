@@ -37,6 +37,7 @@ import {
 } from './TranscriptViewport';
 import { RewindDialog } from './dialogs/RewindDialog';
 import { ToolDetailsDrawerScope } from './messages/tools/ToolDetailsDrawer';
+import { TurnToolJump } from './TurnToolOverview';
 
 export interface LocalAnchoredMessage {
   anchorAfterId?: string;
@@ -321,13 +322,24 @@ export const LiveMessageList = memo(
           sessionId={props.loadingTranscript ? undefined : props.sessionKey}
           workspaceCwd={props.workspaceCwd}
         >
-          <TranscriptViewport
-            {...props}
-            ref={ref}
-            sessionViewportComponent={DaemonTranscriptViewport}
-            messages={displayMessages}
-            transcriptBlockCount={live.blocks.length}
-          />
+          <TurnToolJump.Provider
+            value={
+              !props.loadingTranscript &&
+              props.sessionKey &&
+              props.sessionKey === props.trajectorySessionId &&
+              props.sessionKey === props.sourceSessionId
+                ? props.trajectoryOpenFromChat
+                : undefined
+            }
+          >
+            <TranscriptViewport
+              {...props}
+              ref={ref}
+              sessionViewportComponent={DaemonTranscriptViewport}
+              messages={displayMessages}
+              transcriptBlockCount={live.blocks.length}
+            />
+          </TurnToolJump.Provider>
         </ToolDetailsDrawerScope>
       </TodoContextsProvider>
     );

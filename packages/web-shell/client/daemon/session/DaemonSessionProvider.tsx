@@ -66,6 +66,8 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
+import { getSessionUpdatePayload } from '@qwen-code/sdk-protocol';
+import { stampReplayTool } from '../../adapters/tool-occurrences.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -1920,6 +1922,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       });
       const replayOpts = {
         ...eventOptionsRef.current,
+        replayTools: new Set<string>(),
         suppressOwnUserEcho: false,
       };
       const uiEvents: DaemonUiEvent[] = [];
@@ -3477,6 +3480,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (replayInjected) {
             const replayOpts = {
               ...eventOptionsRef.current,
+              replayTools: new Set<string>(),
               suppressOwnUserEcho: false,
             };
             const sourceEvents =
@@ -6540,6 +6544,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
 
         const replayOpts = {
           ...eventOptionsRef.current,
+          replayTools: new Set<string>(),
           suppressOwnUserEcho: false,
         };
         const nextBeforeRecordId = page.events
@@ -7279,7 +7284,11 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayTools?: Set<string>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
@@ -7294,6 +7303,12 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  if (opts.replayTools && event.type === 'session_update') {
+    const create =
+      getSessionUpdatePayload(event.data)?.['sessionUpdate'] === 'tool_call';
+    for (const item of normalized)
+      stampReplayTool(item, opts.replayTools, create);
+  }
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(
