@@ -180,12 +180,22 @@ export function registerCapabilitiesRoutes(
             activeRuntime.env.envFileReadFailed,
           ),
       );
+      const inboxPrEligible = Boolean(
+        activeRuntime &&
+          trusted &&
+          !entry.internal &&
+          !ssh &&
+          (!activeRuntime.provenance ||
+            activeRuntime.provenance === 'existing') &&
+          activeRuntime.generationGuard?.closed === false,
+      );
       return {
         entry,
         ssh,
         trusted,
         active: activeRuntime !== undefined,
         generatedUiAvailable,
+        inboxPrEligible,
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         localCodex: activeRuntime && deps.localCodex?.(req, activeRuntime),
@@ -255,6 +265,7 @@ export function registerCapabilitiesRoutes(
         snapshot.trusted,
         snapshot.active,
         snapshot.generatedUiAvailable,
+        snapshot.inboxPrEligible,
         snapshot.codexDiagnostics,
         snapshot.localCodex,
         snapshot.workspaceGeneration ?? null,
@@ -353,6 +364,9 @@ export function registerCapabilitiesRoutes(
           trusted: snapshot.trusted,
           ...(snapshot.active && !snapshot.generatedUiAvailable
             ? { generatedUiAvailable: false }
+            : {}),
+          ...(snapshot.active && !snapshot.inboxPrEligible
+            ? { inboxPrEligible: false }
             : {}),
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }

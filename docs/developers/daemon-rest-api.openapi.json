@@ -3981,6 +3981,10 @@
             "type": "boolean",
             "description": "False when this active workspace structurally cannot use Generated UI; absent means available, inactive, or not advertised by an older daemon."
           },
+          "inboxPrEligible": {
+            "type": "boolean",
+            "description": "False when this active workspace structurally cannot be mapped for Event Inbox GitHub PR settings and tasks; absent means eligible, inactive, or not advertised by an older daemon."
+          },
           "kind": {
             "type": "string",
             "enum": ["live"],

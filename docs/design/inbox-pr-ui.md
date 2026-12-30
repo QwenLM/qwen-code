@@ -10,4 +10,4 @@ In a locked workspace only its mappings are editable. Preserve other trusted loc
 
 ## Identity and acceptance
 
-Use trusted local workspace IDs. Reset rows on workspace, generation or client changes and bind details to task, head and session. Ignore late responses and keep unknown tokens distinct from zero. Test switching scopes and malformed responses; verify wrapping, keyboard access and scrolling tables on narrow screens in both themes.
+Use trusted local workspace IDs that capabilities marks PR-eligible (`inboxPrEligible !== false`). Reset rows on workspace, generation or client changes and bind details to task, head and session. Ignore late responses and keep unknown tokens distinct from zero. Test switching scopes and malformed responses; verify wrapping, keyboard access and scrolling tables on narrow screens in both themes.

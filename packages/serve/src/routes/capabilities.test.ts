@@ -25,6 +25,7 @@ import {
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import * as statCacheUtils from '../support/serve/stat-cache-utils.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -105,6 +106,7 @@ function makeRuntime(
     primary,
     trusted: true,
     removable: !primary,
+    generationGuard: createWorkspaceGenerationGuard(),
     env: { mode: 'parent-process', overlayKeys: [] },
     bridge: {
       permissionPolicy: 'first-responder',
@@ -330,7 +332,25 @@ describe('GET /capabilities caching and ETag / 304', () => {
         (row: { generatedUiAvailable?: boolean }) => row.generatedUiAvailable,
       ),
     ).toEqual([false, false, false]);
+    expect(
+      res.body.workspaces.map(
+        (row: { inboxPrEligible?: boolean }) => row.inboxPrEligible,
+      ),
+    ).toEqual([false, false, false]);
     expect(res.body.workspaces[2].kind).toBe('live');
+  });
+
+  it('advertises inboxPrEligible only when the workspace is PR-eligible', async () => {
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 2,
+    });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(first.body.workspaces[1].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'managed-scratch' });
+    const second = await request(app).get('/capabilities').expect(200);
+    expect(second.body.workspaces[0].inboxPrEligible).toBe(false);
+    expect(second.body.workspaces[1].inboxPrEligible).toBeUndefined();
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

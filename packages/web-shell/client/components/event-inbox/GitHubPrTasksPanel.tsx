@@ -19,10 +19,12 @@ export function WorkspacePrTasks({
   client,
   workspaceId,
   revision,
+  workspaceLabel,
 }: {
   client: PrClient;
   workspaceId: string;
   revision: number;
+  workspaceLabel?: string;
 }) {
   const [result, setResult] = useState<{
     client: PrClient;
@@ -41,9 +43,10 @@ export function WorkspacePrTasks({
         );
         if (controller.signal.aborted) return;
         setResult({ client, workspaceId, tasks });
-        timer = setTimeout(update, 30000);
       } catch {
-        if (!controller.signal.aborted) setResult(undefined);
+        if (controller.signal.aborted) return;
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(update, 30000);
       }
     }
     void update();
@@ -61,6 +64,7 @@ export function WorkspacePrTasks({
   return (
     <GitHubPrTasksPanel
       tasks={result.tasks}
+      workspaceLabel={workspaceLabel}
       loadReport={(id) => client.getInboxPrReport(workspaceId, id)}
       loadUsage={(id) => client.getInboxPrUsage(workspaceId, id)}
     />
@@ -98,7 +102,9 @@ function TaskUsage({ id, load }: { id: string; load: LoadUsage }) {
         {t('eventInbox.prTasks.usage')}
       </summary>
       {!result ? null : data === undefined ? (
-        <span role="status">…</span>
+        <span role="status" aria-busy="true">
+          {t('eventInbox.prTasks.usageLoading')}
+        </span>
       ) : data === null ? (
         <span role="alert">{t('eventInbox.prTasks.unavailable')}</span>
       ) : (
@@ -109,7 +115,8 @@ function TaskUsage({ id, load }: { id: string; load: LoadUsage }) {
               / {show(data.maxRequests)}
             </span>
             <span>
-              Tokens: {show(data.summary.totalTokens)} / {show(data.maxTokens)}
+              {t('eventInbox.prTasks.tokens')}: {show(data.summary.totalTokens)}{' '}
+              / {show(data.maxTokens)}
             </span>
             <span>
               {t('eventInbox.prTasks.elapsed')}:{' '}
@@ -124,7 +131,12 @@ function TaskUsage({ id, load }: { id: string; load: LoadUsage }) {
               </strong>
             )}
           </div>
-          <div className="max-h-60 overflow-auto">
+          <div
+            role="region"
+            aria-label={t('eventInbox.prTasks.usage')}
+            tabIndex={0}
+            className="max-h-60 overflow-auto rounded-sm focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+          >
             <table className="w-full text-end">
               <thead>
                 <tr>
@@ -167,6 +179,7 @@ function TaskUsage({ id, load }: { id: string; load: LoadUsage }) {
 
 export interface GitHubPrTasksPanelProps {
   tasks: Readonly<Awaited<ReturnType<DaemonClient['getInboxPrTasks']>>>;
+  workspaceLabel?: string;
   loadReport: (taskId: string) => Promise<string>;
   loadUsage: LoadUsage;
 }
@@ -182,6 +195,9 @@ const states = [
   'canceled',
 ];
 
+const activeStates = new Set<string>(['queued', 'running', 'cancel_requested']);
+const VISIBLE_TASKS_PER_GROUP = 20;
+
 type Task = GitHubPrTasksPanelProps['tasks'][number];
 
 function reportKey(task: Task) {
@@ -193,17 +209,32 @@ function reportKey(task: Task) {
   ]);
 }
 
+function visibleTasks(tasks: GitHubPrTasksPanelProps['tasks']) {
+  const active: Task[] = [];
+  const terminal: Task[] = [];
+  for (const task of tasks) {
+    if (activeStates.has(task.state)) active.push(task);
+    else terminal.push(task);
+  }
+  return [
+    ...active.slice(0, VISIBLE_TASKS_PER_GROUP),
+    ...terminal.slice(-VISIBLE_TASKS_PER_GROUP).reverse(),
+  ];
+}
+
 export function GitHubPrTasksPanel({
   tasks,
+  workspaceLabel,
   loadReport,
   loadUsage,
 }: GitHubPrTasksPanelProps) {
   const { t } = useI18n();
   const [report, setReport] = useState<{ key: string; text?: string | null }>();
+  const shown = visibleTasks(tasks);
 
   if (
     report &&
-    !tasks.some(
+    !shown.some(
       (task) => task.state === 'succeeded' && reportKey(task) === report.key,
     )
   ) {
@@ -226,12 +257,20 @@ export function GitHubPrTasksPanel({
 
   return (
     <section className="min-w-0 space-y-2 text-sm">
-      <h3 className="font-medium">{t('eventInbox.prTasks.title')}</h3>
-      {tasks.length === 0 && (
+      <h3 className="font-medium">
+        {t('eventInbox.prTasks.title')}
+        {workspaceLabel ? (
+          <span className="font-normal text-muted-foreground">
+            {' '}
+            · {workspaceLabel}
+          </span>
+        ) : null}
+      </h3>
+      {shown.length === 0 && (
         <p className="text-muted-foreground">{t('eventInbox.prTasks.empty')}</p>
       )}
       <ul className="divide-y divide-border">
-        {tasks.map((task) => {
+        {shown.map((task) => {
           const expanded =
             task.state === 'succeeded' && report?.key === reportKey(task);
           return (
@@ -291,7 +330,7 @@ export function GitHubPrTasksPanel({
               </div>
               {task.sessionId && (
                 <TaskUsage
-                  key={reportKey(task) + task.state}
+                  key={reportKey(task)}
                   id={task.taskId}
                   load={loadUsage}
                 />
@@ -305,7 +344,10 @@ export function GitHubPrTasksPanel({
                 ) : (
                   <pre
                     dir="auto"
-                    className="max-h-72 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap"
+                    role="region"
+                    aria-label={t('eventInbox.prTasks.report')}
+                    tabIndex={0}
+                    className="max-h-72 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                   >
                     {report.text}
                   </pre>

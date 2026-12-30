@@ -716,6 +716,8 @@ export interface CapabilitiesEnvelope {
     localCodex?: boolean;
     workflowsEnabled?: boolean;
     generatedUiAvailable?: boolean;
+    /** False when this active workspace cannot be mapped for Inbox PR tasks. */
+    inboxPrEligible?: boolean;
     removable?: boolean;
     startup?: boolean;
     kind?: 'live';

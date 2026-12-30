@@ -129,6 +129,12 @@ export async function prSettings(
     )
       throw new Error('Workspace unavailable');
   }
+  const storedReviewModelId = current.actions?.review?.modelServiceId;
+  const preserveStoredModel =
+    storedReviewModelId !== undefined && !models.includes(storedReviewModelId);
+  const reviewModelId =
+    next.modelServiceId ||
+    (preserveStoredModel ? storedReviewModelId : undefined);
   const githubPrTasks = {
     ...current,
     enabled: next.enabled,
@@ -138,7 +144,7 @@ export async function prSettings(
       ...current.actions,
       review: {
         enabled: next.enabled,
-        ...(next.modelServiceId ? { modelServiceId: next.modelServiceId } : {}),
+        ...(reviewModelId ? { modelServiceId: reviewModelId } : {}),
       },
     },
     repositories: repos,

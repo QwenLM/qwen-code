@@ -963,6 +963,7 @@ describe('createServeApp', () => {
           trusted: true,
           codexDiagnostics: true,
           generatedUiAvailable: false,
+          inboxPrEligible: false,
           workflowsEnabled: false,
         },
       ]);
@@ -1373,6 +1374,7 @@ describe('createServeApp', () => {
         primary: false,
         trusted: true,
         generatedUiAvailable: false,
+        inboxPrEligible: false,
         workflowsEnabled: false,
         kind: 'live',
       });

@@ -4,40 +4,65 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 
 type Settings = Awaited<ReturnType<DaemonClient['inboxPrSettings']>>;
+type Workspaces = readonly { id: string; cwd: string }[];
+type Row = { key: number; repo: string; workspace: string; editable: boolean };
+
+const repositoryPattern =
+  /^github\.com\/[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[\w.-]{1,100}$/i;
+
+function validRepository(repo: string) {
+  const value = repo.trim();
+  return value.length <= 394 && repositoryPattern.test(value);
+}
+
 export function GitHubPrSettings({
   client,
   workspaces,
   lockedCwd,
 }: {
   client: Pick<DaemonClient, 'inboxPrSettings'>;
-  workspaces: readonly { id: string; cwd: string }[];
+  workspaces: Workspaces;
   lockedCwd?: string;
 }) {
+  const { t } = useI18n();
   const [result, setResult] = useState<{
     client: typeof client;
     value: Settings;
   }>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
     setResult(undefined);
+    setFailed(false);
     if (client.inboxPrSettings)
       void client.inboxPrSettings().then(
         (value) => {
           if (live) setResult({ client, value });
         },
-        () => {},
+        (error) => {
+          if (
+            live &&
+            (error as { status?: unknown } | undefined)?.status !== 404
+          ) {
+            setFailed(true);
+          }
+        },
       );
     return () => {
       live = false;
     };
   }, [client]);
+  if (failed) {
+    return <p role="status">{t('eventInbox.prSettings.loadError')}</p>;
+  }
   return result?.client === client ? (
     <ReviewForm
       client={client}
@@ -55,42 +80,140 @@ function ReviewForm({
   lockedCwd,
 }: Parameters<typeof GitHubPrSettings>[0] & { initial: Settings }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState(initial);
+  const helpId = useId();
+  const modelsHelpId = useId();
   const editable = workspaces.filter((w) => !lockedCwd || w.cwd === lockedCwd);
   const canEdit = (id: string) => editable.some((w) => w.id === id);
-  const preserved = Object.entries(draft.repositories).filter(
-    ([, id]) => lockedCwd && !canEdit(id),
-  );
-  const editableRows = (value: Settings) =>
-    Object.entries(value.repositories).filter(
-      ([, id]) => !lockedCwd || canEdit(id),
+  const eligible = (id: string) => workspaces.some((w) => w.id === id);
+  const nextRowKey = useRef(0);
+  const makeRow = (
+    repo: string,
+    workspace: string,
+    isEditable: boolean,
+  ): Row => ({
+    key: ++nextRowKey.current,
+    repo,
+    workspace,
+    editable: isEditable,
+  });
+  const rowsFrom = (value: Settings) =>
+    Object.entries(value.repositories).map(([repo, workspace]) =>
+      makeRow(repo, workspace, !lockedCwd || canEdit(workspace)),
     );
-  const [rows, setRows] = useState(() => editableRows(initial));
+  const [draft, setDraft] = useState(initial);
+  const [rows, setRows] = useState<Row[]>(() => rowsFrom(initial));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
-  const allRows = [...preserved, ...rows];
-  const repositories = Object.fromEntries(
-    allRows.map(([name, id]) => [name.trim().toLowerCase(), id]),
+  const focusTargets = useRef(new Map<string, HTMLElement>());
+  const pendingFocus = useRef<string | null>(null);
+  const addRef = useRef<HTMLButtonElement | null>(null);
+  const registerFocus =
+    (key: string) => (element: HTMLInputElement | HTMLButtonElement | null) => {
+      if (element) focusTargets.current.set(key, element);
+      else focusTargets.current.delete(key);
+    };
+  const registerAdd = (element: HTMLButtonElement | null) => {
+    addRef.current = element;
+  };
+
+  const allRows = rows.map((row) => [row.repo, row.workspace] as const);
+  const repositoryKeys = allRows.map(([name]) => name.trim().toLowerCase());
+  const repositoryCounts = new Map<string, number>();
+  for (const key of repositoryKeys) {
+    repositoryCounts.set(key, (repositoryCounts.get(key) ?? 0) + 1);
+  }
+  const hiddenPreserved = (row: Row) =>
+    !row.editable &&
+    eligible(row.workspace) &&
+    validRepository(row.repo) &&
+    repositoryCounts.get(row.repo.trim().toLowerCase()) === 1;
+  const readOnlyRows = rows.filter(
+    (row) => !row.editable && !hiddenPreserved(row),
   );
+  const shownRows = rows.filter((row) => row.editable || !hiddenPreserved(row));
+  const unavailablePreserved = readOnlyRows.some(
+    (row) => !eligible(row.workspace),
+  );
+  const repositories = Object.fromEntries(
+    allRows.map(([, id], index) => [repositoryKeys[index]!, id]),
+  );
+  const invalidMappings = rows.some((row) =>
+    row.editable ? !canEdit(row.workspace) : !eligible(row.workspace),
+  );
+  const duplicateRepositories =
+    Object.keys(repositories).length !== rows.length;
+  const invalidRepositories = rows.some((row) => !validRepository(row.repo));
+  const invalidLimit =
+    !Number.isInteger(draft.maxConcurrentTasks) ||
+    draft.maxConcurrentTasks < 1 ||
+    draft.maxConcurrentTasks > 16;
   const invalid =
-    (lockedCwd && !editable.length) ||
-    rows.some(([, id]) => !canEdit(id)) ||
-    Object.keys(repositories).length !== allRows.length ||
-    allRows.some(
-      ([repo, id]) =>
-        !/^github\.com\/[a-z0-9][a-z0-9-]*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.test(
-          repo.trim(),
-        ) || !workspaces.some((w) => w.id === id),
-    ) ||
+    !editable.length ||
+    unavailablePreserved ||
+    invalidMappings ||
+    duplicateRepositories ||
+    invalidRepositories ||
+    invalidLimit ||
+    !draft.models.length ||
     (draft.enabled &&
-      (!allRows.length || !draft.models.includes(draft.modelServiceId)));
+      (!rows.length || !draft.models.includes(draft.modelServiceId)));
+  const reason = !editable.length
+    ? t('eventInbox.prSettings.noWorkspaces')
+    : unavailablePreserved
+      ? t('eventInbox.prSettings.blocked')
+      : invalidMappings
+        ? t('eventInbox.prSettings.invalidMappings')
+        : duplicateRepositories
+          ? t('eventInbox.prSettings.invalidDuplicate')
+          : invalidRepositories
+            ? t('eventInbox.prSettings.invalidRepository')
+            : invalidLimit
+              ? t('eventInbox.prSettings.invalidLimit')
+              : draft.enabled && !rows.length
+                ? t('eventInbox.prSettings.invalidNoRepositories')
+                : draft.enabled &&
+                    draft.models.length > 0 &&
+                    !draft.models.includes(draft.modelServiceId)
+                  ? t('eventInbox.prSettings.invalidModel')
+                  : '';
+  const describedBy =
+    [reason ? helpId : '', !draft.models.length ? modelsHelpId : '']
+      .filter(Boolean)
+      .join(' ') || undefined;
+
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending) return;
+    pendingFocus.current = null;
+    const target =
+      pending === 'add' ? addRef.current : focusTargets.current.get(pending);
+    if (target && !(target as HTMLButtonElement).disabled) target.focus();
+  }, [rows]);
+
+  function editRows(next: Row[]) {
+    setRows(next);
+    setStatus('');
+  }
+  function addRow() {
+    if (!editable.length) return;
+    const row = makeRow('', '', true);
+    pendingFocus.current = `repo:${row.key}`;
+    editRows([...rows, row]);
+  }
+  function removeRow(row: Row) {
+    const index = shownRows.findIndex((candidate) => candidate.key === row.key);
+    const next = shownRows[index + 1];
+    pendingFocus.current = next ? `remove:${next.key}` : 'add';
+    editRows(rows.filter((candidate) => candidate.key !== row.key));
+  }
+
   return (
     <details className="rounded-md border p-2 text-sm">
       <summary className="cursor-pointer">
-        {t('eventInbox.prTasks.title')} · /review
+        {t('eventInbox.prSettings.title')}
       </summary>
       <form
-        onChange={() => setStatus('')}
+        aria-busy={busy}
         onSubmit={async (e) => {
           e.preventDefault();
           if (invalid || busy) return;
@@ -106,7 +229,7 @@ function ReviewForm({
               repositories,
             });
             setDraft(value);
-            setRows(editableRows(value));
+            setRows(rowsFrom(value));
             setStatus(t('eventInbox.prSettings.saved'));
           } catch {
             setStatus(t('eventInbox.prSettings.error'));
@@ -115,28 +238,29 @@ function ReviewForm({
           }
         }}
       >
-        <fieldset
-          disabled={busy}
-          className="grid min-w-0 grid-cols-1 gap-2 py-2 [overflow-wrap:anywhere]"
-        >
-          <label>
-            <input
-              type="checkbox"
+        <fieldset className="grid min-w-0 grid-cols-1 gap-2 py-2 [overflow-wrap:anywhere]">
+          <label className="flex min-w-0 items-center gap-2">
+            <Checkbox
               checked={draft.enabled}
-              onChange={(e) =>
-                setDraft({ ...draft, enabled: e.target.checked })
-              }
-            />{' '}
-            {t('eventInbox.prSettings.enable')}
+              onCheckedChange={(checked) => {
+                setDraft({ ...draft, enabled: checked === true });
+                setStatus('');
+              }}
+            />
+            <span className="min-w-0 break-all">
+              {t('eventInbox.prSettings.enable')}
+            </span>
           </label>
-          <label>
-            Flash{' '}
+          <label className="grid min-w-0 gap-1">
+            {t('eventInbox.prSettings.model')}
             <select
-              className="max-w-full min-h-9 bg-background border rounded-md"
+              aria-label={t('eventInbox.prSettings.model')}
+              className="max-w-full min-h-9 rounded-md border bg-background"
               value={draft.modelServiceId}
-              onChange={(e) =>
-                setDraft({ ...draft, modelServiceId: e.target.value })
-              }
+              onChange={(e) => {
+                setDraft({ ...draft, modelServiceId: e.target.value });
+                setStatus('');
+              }}
             >
               <option value="">—</option>
               {draft.models.map((id) => (
@@ -145,76 +269,144 @@ function ReviewForm({
             </select>
           </label>
           {!draft.models.length && (
-            <p>github-pr-operator.json · flashCatalog ∅</p>
+            <p id={modelsHelpId} className="text-xs text-muted-foreground">
+              {t('eventInbox.prSettings.modelsEmpty')}
+            </p>
           )}
-          <label>
+          <label className="grid min-w-0 gap-1">
             {t('eventInbox.prSettings.limit')}
             <Input
               type="number"
               min={1}
               max={16}
               required
-              value={draft.maxConcurrentTasks || ''}
-              onChange={(e) =>
+              value={
+                Number.isNaN(draft.maxConcurrentTasks)
+                  ? ''
+                  : draft.maxConcurrentTasks
+              }
+              onChange={(e) => {
                 setDraft({
                   ...draft,
-                  maxConcurrentTasks: Number(e.target.value),
-                })
-              }
+                  maxConcurrentTasks:
+                    e.target.value === '' ? Number.NaN : Number(e.target.value),
+                });
+                setStatus('');
+              }}
             />
           </label>
-          {rows.map(([repo, id], i) => (
-            <div key={i} className="flex flex-wrap gap-1">
-              <Input
-                required
-                aria-label="GitHub"
-                placeholder="github.com/owner/repo"
-                value={repo}
-                onChange={(e) =>
-                  setRows(
-                    rows.map((r, j) => (i === j ? [e.target.value, id] : r)),
-                  )
-                }
-              />
-              <select
-                required
-                aria-label={t('eventInbox.prTasks.workspace')}
-                className="max-w-full bg-background border rounded-md"
-                value={id}
-                onChange={(e) =>
-                  setRows(
-                    rows.map((r, j) => (i === j ? [repo, e.target.value] : r)),
-                  )
-                }
-              >
-                <option value="">—</option>
-                {editable.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.cwd}
-                  </option>
-                ))}
-              </select>
-              <Button
-                type="button"
-                variant="outline"
-                aria-label={`− ${repo}`}
-                onClick={() => setRows(rows.filter((_, j) => i !== j))}
-              >
-                −
-              </Button>
-            </div>
-          ))}
+          {shownRows.map((row, index) => {
+            const workspaceUnavailable =
+              row.workspace !== '' &&
+              !editable.some((w) => w.id === row.workspace);
+            return (
+              <fieldset key={row.key} className="min-w-0 space-y-1">
+                <legend className="text-xs text-muted-foreground">
+                  {t('eventInbox.prSettings.mapping', { index: index + 1 })}
+                </legend>
+                {!row.editable ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span>
+                      {row.repo} — {row.workspace}
+                      {!eligible(row.workspace)
+                        ? ` · ${t('eventInbox.prSettings.unavailable')}`
+                        : ''}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      aria-label={t('eventInbox.prSettings.removeMapping', {
+                        index: index + 1,
+                        repo: row.repo,
+                      })}
+                      ref={registerFocus(`remove:${row.key}`)}
+                      onClick={() => removeRow(row)}
+                    >
+                      −
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    <Input
+                      required
+                      aria-label={t('eventInbox.prSettings.repositoryLabel')}
+                      ref={registerFocus(`repo:${row.key}`)}
+                      placeholder="github.com/owner/repo"
+                      value={row.repo}
+                      onChange={(e) =>
+                        editRows(
+                          rows.map((candidate) =>
+                            candidate.key === row.key
+                              ? { ...candidate, repo: e.target.value }
+                              : candidate,
+                          ),
+                        )
+                      }
+                    />
+                    <select
+                      required
+                      aria-label={t('eventInbox.prTasks.workspace')}
+                      className="max-w-full rounded-md border bg-background"
+                      value={row.workspace}
+                      onChange={(e) =>
+                        editRows(
+                          rows.map((candidate) =>
+                            candidate.key === row.key
+                              ? { ...candidate, workspace: e.target.value }
+                              : candidate,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="">—</option>
+                      {workspaceUnavailable && (
+                        <option value={row.workspace} disabled>
+                          {row.workspace} —{' '}
+                          {t('eventInbox.prSettings.unavailable')}
+                        </option>
+                      )}
+                      {editable.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.cwd}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      aria-label={t('eventInbox.prSettings.removeMapping', {
+                        index: index + 1,
+                        repo: row.repo,
+                      })}
+                      ref={registerFocus(`remove:${row.key}`)}
+                      onClick={() => removeRow(row)}
+                    >
+                      −
+                    </Button>
+                  </div>
+                )}
+              </fieldset>
+            );
+          })}
           <Button
             type="button"
             variant="outline"
-            onClick={() => setRows([...rows, ['', '']])}
+            ref={registerAdd}
+            disabled={!editable.length}
+            onClick={addRow}
           >
-            + GitHub → {t('eventInbox.prTasks.workspace')}
+            {t('eventInbox.prSettings.addMapping')}
           </Button>
+          {reason && (
+            <p id={helpId} className="text-xs text-muted-foreground">
+              {reason}
+            </p>
+          )}
           <Button
             className="h-auto whitespace-normal"
             type="submit"
             disabled={invalid}
+            aria-describedby={describedBy}
           >
             {t('eventInbox.prSettings.save')}
           </Button>
