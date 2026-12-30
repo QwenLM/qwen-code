@@ -261,3 +261,38 @@ it('does not merge a reused PID from a previous boot into the live group', async
     host.remove();
   }
 });
+
+it('does not show a placeholder PID for records that never started', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const request = vi.fn(async () =>
+    Response.json(
+      workers([
+        {
+          id: 'launch',
+          pid: 0,
+          state: 'LAUNCHING',
+          alive: false,
+          sameBoot: true,
+        },
+      ]),
+    ),
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <LocalWorkersContext.Provider value={request}>
+            <LocalWorkersPage close={vi.fn()} />
+          </LocalWorkersContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(host.querySelector('details')?.textContent).toContain('LAUNCHING');
+    expect(host.querySelector('details')?.textContent).not.toContain('PID');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

@@ -290,7 +290,8 @@ function Workers({
                     >
                       <bdi>{item.id}</bdi>
                       <span>
-                        PID {item.pid} · {item.state} · v{item.version}
+                        {item.pid > 0 ? `PID ${item.pid} · ` : ''}
+                        {item.state} · v{item.version}
                       </span>
                     </li>
                   ))}
