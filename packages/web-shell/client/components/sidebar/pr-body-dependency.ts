@@ -9,7 +9,7 @@ import { unified } from 'unified';
 
 const markdown = unified().use(remarkParse);
 const declaration =
-  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*[*_]*\s*|\s+)/i;
+  /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*|\s+)/i;
 const declarationHeader =
   /^(?:draft,\s+)?(?:depends|stacked)\s+on\s*(?:[*_]*\s*:\s*)?[*_\s]*$/i;
 const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge\s+order[*_\s]*:[*_\s]*/i;
@@ -245,6 +245,7 @@ export function prBodyDependencyCandidate(
     let pendingDeclaration: string | undefined;
     let pendingMarker: string | undefined;
     let blockSawDeclaration = false;
+    let blockAmbiguousContinuation = false;
     for (const [index, raw] of lines.entries()) {
       const row = start.line + index;
       while (
@@ -263,6 +264,13 @@ export function prBodyDependencyCandidate(
         line = line.slice(0, -1).trim();
       let emphasized = stripLeadingEmphasis(line);
       line = emphasized.line;
+      if (emphasized.marker) {
+        const marker = emphasized.marker === '*' ? '\\*+' : '_+';
+        line = line
+          .replace(new RegExp(`(on\\s*[*_]*\\s*:)${marker}`, 'i'), '$1')
+          .replace(new RegExp(`(\\bon)${marker}(?=\\s)`, 'i'), '$1');
+        emphasized = { line, marker: emphasized.marker };
+      }
       if (pendingDeclaration !== undefined) {
         line = `${pendingDeclaration} ${line}`.trim();
         emphasized = { line, marker: pendingMarker ?? emphasized.marker };
@@ -310,8 +318,8 @@ export function prBodyDependencyCandidate(
           blockSawDeclaration = true;
           continue;
         }
-        if (blockSawDeclaration && isAmbiguousContinuationLine(line))
-          return undefined;
+        if (isAmbiguousContinuationLine(line))
+          blockAmbiguousContinuation = true;
         continue;
       }
       const [rawTarget, ...notes] = splitSentences(
@@ -347,6 +355,7 @@ export function prBodyDependencyCandidate(
       blockSawDeclaration = true;
     }
     if (pendingDeclaration !== undefined) return undefined;
+    if (blockAmbiguousContinuation && blockSawDeclaration) return undefined;
   }
   if (
     candidate !== undefined &&
