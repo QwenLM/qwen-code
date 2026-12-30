@@ -281,6 +281,7 @@ async function resolveMutationTarget(
     runtime,
     route,
     deps.sendBridgeError,
+    { materialize: false },
   );
   if (cwd === undefined) return null;
   if (signal.aborted || res.writableEnded || res.destroyed) return null;

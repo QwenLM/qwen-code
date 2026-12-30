@@ -9,6 +9,7 @@ import type {
   ModToolCheckInput,
   ModToolCheckResult,
   ModToolResult,
+  ModToolsHeard,
 } from './tool-events.js';
 import type {
   ModRenderInput,
@@ -360,7 +361,12 @@ export type ModRequest =
   | { type: 'read-result'; id: number; value?: unknown; error?: string };
 
 export type ModReply =
-  | { type: 'result'; json: string }
+  | {
+      type: 'result';
+      json: string;
+      /** The load's bounded tool summary uses space outside the JSON result. */
+      toolsHeard?: ModToolsHeard;
+    }
   | { type: 'error'; message: string }
   | { type: 'host-call'; id: number; input: ModToolCallInput }
   | { type: 'host-cancel'; ids: number[] }

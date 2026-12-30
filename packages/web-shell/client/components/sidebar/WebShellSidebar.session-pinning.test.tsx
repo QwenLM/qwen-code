@@ -206,7 +206,9 @@ async function selectWorkspaceFilter(label: string): Promise<void> {
   });
   const option = Array.from(
     document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-  ).find((item) => item.textContent === label);
+  ).find(
+    (item) => (item.getAttribute('aria-label') ?? item.textContent) === label,
+  );
   expect(option).toBeDefined();
   await act(async () => click(option!, true));
   await flushSidebar();
@@ -2438,7 +2440,7 @@ describe('WebShellSidebar session tree', () => {
     });
     await flushSidebar();
     expect(sessionTitleCount('Pinned Local')).toBe(1);
-    await selectWorkspaceFilter('Cloud Workspace');
+    await selectWorkspaceFilter('Cloud Workspace · Managed');
     expect(sessionTitleCount('Pinned Local')).toBe(0);
   });
 });

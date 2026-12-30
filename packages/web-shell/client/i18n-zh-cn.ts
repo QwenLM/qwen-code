@@ -933,6 +933,7 @@ export const ZH: Messages = {
   'toolName.run_shell_command': '运行命令',
   'toolName.todo_write': '任务清单',
   'toolName.get_goal': '目标',
+  'toolName.get_worker_info': 'Worker 信息',
   'toolName.update_goal': '更新目标',
   'toolName.propose_goal': '提议目标',
   'toolName.save_memory': '保存记忆',
@@ -943,6 +944,10 @@ export const ZH: Messages = {
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
   'toolName.exit_plan_mode': '确认执行计划',
+  'plan.result.started': (v) =>
+    `已在[子会话 ${v?.id}](${v?.href}) 中开始执行。当前会话仍处于计划模式。`,
+  'plan.result.unconfirmed': (v) =>
+    `未能确认子会话是否启动（${v?.reason}）。当前会话仍处于计划模式。再次请求批准前，请先检查是否已有子会话在运行。`,
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',
@@ -1420,6 +1425,8 @@ export const ZH: Messages = {
           '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。`,
       }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
@@ -1762,7 +1769,7 @@ export const ZH: Messages = {
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
-请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成后回复文件路径和一句话摘要。`,
+请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html）。.qwen/tmp/ 下的文件不会自动登记为会话产物，保存后调用 record_artifact 工具（title 为简短标题，kind 为 html，workspacePath 为已保存的文件），页面才会作为 turn-output 卡片出现并带有预览操作。最后回复文件路径和一句话摘要。`,
   'askUser.multiHint': '可多选',
   'askUser.recommended': '推荐',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 个问题`,
@@ -2399,7 +2406,24 @@ export const ZH: Messages = {
   'workflowRuns.run': '运行',
   'workflowRuns.starting': '正在启动…',
   'workflowRuns.runNamed': (v) => `运行 ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能启动，请刷新后重试。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          '未确认启动。请刷新已保存列表，检查工作区信任状态，并确认是否已有运行记录。',
+        'workflowRuns.startInvalid':
+          '工作流校验失败。请检查工作流定义和输入参数。',
+        'workflowRuns.startBusy': '会话或服务正忙。请等待当前任务结束后刷新。',
+        'workflowRuns.startAccess': '访问被拒绝。请检查登录状态和工作区权限。',
+        'workflowRuns.startSession':
+          '会话不可用。请重新连接或在此项目中打开会话。',
+        'workflowRuns.startTimeout':
+          '启动请求超时，工作流可能已启动。请先刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnknown':
+          '无法确认是否已启动。请检查连接，刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnsupported':
+          '当前会话不支持工作流参数。请重新连接后再试。',
+      }),
   'scheduledTasks.reference.extension': '扩展',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -5184,7 +5208,7 @@ export const ZH: Messages = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
-  'workflow.graph.notRecorded': '这次运行没有保存执行图。',
+  'workflow.graph.notRecorded': '暂无 Agent 调度明细。',
   'workflow.inline.loading': '正在加载 Workflow 实时执行状态…',
   'workflow.inline.unavailable': '当前会话中已无法读取这次 Workflow 运行。',
   'workflow.graph.omitted': (v) =>

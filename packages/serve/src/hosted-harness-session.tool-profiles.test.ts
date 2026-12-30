@@ -88,6 +88,7 @@ describe('Hosted Harness no-tool session', () => {
         'edit',
         'web_fetch',
         'glob',
+        'get_worker_info',
         'ask_user_question',
       ]);
       await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
@@ -142,6 +143,7 @@ describe('Hosted Harness no-tool session', () => {
         'edit',
         'web_fetch',
         'glob',
+        'get_worker_info',
         'ask_user_question',
       ]);
       expect(state.model).toHaveBeenCalledTimes(2);
@@ -226,6 +228,7 @@ describe('Hosted Harness no-tool session', () => {
       'run_shell_command',
       'glob',
       'todo_write',
+      'get_worker_info',
       // H4b: a Shell-laned root Session advertises its Agent tool,
       // and (H4d-b) messages the child tasks it launched.
       'agent',
@@ -294,6 +297,7 @@ describe('Hosted Harness no-tool session', () => {
       'run_shell_command',
       'glob',
       'todo_write',
+      'get_worker_info',
       // H4b: a Shell-laned root Session advertises its Agent tool,
       // and (H4d-b) messages the child tasks it launched.
       'agent',
@@ -721,6 +725,7 @@ describe('Hosted Harness no-tool session', () => {
                 ...(profile.includes('shell') ? ['run_shell_command'] : []),
                 'glob',
                 ...(profile.includes('shell') ? ['todo_write'] : []),
+                'get_worker_info',
               ],
         );
       };

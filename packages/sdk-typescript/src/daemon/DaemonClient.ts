@@ -275,6 +275,8 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -844,6 +846,8 @@ export interface CreateSessionRequest {
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
+    /** Internal hint to defer checkout for eligible default Web Shell sessions. */
+    lazy?: boolean;
   };
   /**
    * Create a new git branch and check it out before starting the
@@ -10193,6 +10197,28 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceGitWorktreeArtifactReleasePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeArtifactReleasePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleasePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release/preview',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeArtifactRelease(
+    path: string,
+    planId: string,
+  ): Promise<DaemonGitWorktreeArtifactReleaseResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleaseResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release',
+      { method: 'POST', body: { path, planId }, mode: 'rest' },
+    );
+  }
   workspaceGitWorktreeStatuses(
     paths: string[],
   ): Promise<DaemonGitWorktreeStatusesResult> {

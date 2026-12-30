@@ -985,6 +985,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_review_guide',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
+  'workspace_git_worktree_artifact_release',
   'workspace_git_check_ignore',
   'workspace_input_history',
   'workspace_input_history_metadata',
@@ -3324,6 +3325,8 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     setSessionWorktree(sessionId, worktree) {
       setSessionWorktreeCalls.push({ sessionId, worktree });
     },
+    setSessionResetPending: () => true,
+    clearSessionResetPending: () => {},
     fireDeferredRestoreAskUserQuestionPrompt(sessionId, clientId) {
       fireDeferredRestoreAskUserQuestionPromptCalls.push({
         sessionId,

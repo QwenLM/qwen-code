@@ -530,6 +530,8 @@ describe('EventInboxPanel numbered records boundaries', () => {
     expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
     expect(screen.queryByTestId('event-inbox-ask-ai-button')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Inbox Agent' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Model settings' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Smart processing settings' }),
+    ).toBeNull();
   });
 });

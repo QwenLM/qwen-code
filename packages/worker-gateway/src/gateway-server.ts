@@ -385,6 +385,7 @@ export async function createWorkerGateway(
         node,
         streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
       ),
+      workerService.getResources(node),
     ),
     fleet: node.status === 'ACTIVE' ? fleet.describe(node) : undefined,
   });
@@ -662,6 +663,7 @@ export async function createWorkerGateway(
         platform: asOptionalString(body['platform']),
         capabilities: asStringArray(body['capabilities']),
         allowedRoots: asStringArray(body['allowedRoots']),
+        resources: body['resources'],
       });
       const pollAbort = new AbortController();
       const onResClose = () => {

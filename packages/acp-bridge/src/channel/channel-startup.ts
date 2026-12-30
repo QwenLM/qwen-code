@@ -364,7 +364,7 @@ export function createChannelStartup({
             );
             if (response._meta?.[PREPARE_SHUTDOWN_EXT_METHOD] === 1) {
               channel.setShutdownPreparation?.(() =>
-                connection.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {}),
+                requestChild(connection, PREPARE_SHUTDOWN_EXT_METHOD, {}),
               );
             }
             info.retirementReceipts = capabilities.retirementReceipts;
