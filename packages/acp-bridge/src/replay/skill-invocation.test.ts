@@ -125,3 +125,22 @@ it('recognizes one deferred skill call without rewriting the recorded input', ()
     expect(update._meta).not.toHaveProperty('skillActivation');
   }
 });
+
+it('matches deferred skill target names case-insensitively like the bridge', () => {
+  const args = { name: 'Skill', arguments: { skill: 'probe' } };
+  const [emission] = createTranscriptReplayMachine().project({
+    uuid: 'assistant-case',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: [{ functionCall: { name: 'tool_call', id: 'c-case', args } }],
+    },
+  });
+  expect(emission.update).toMatchObject({
+    toolCallId: 'c-case',
+    rawInput: args,
+    _meta: { skillActivation: { trigger: 'auto' } },
+  });
+});

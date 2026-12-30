@@ -36,17 +36,18 @@ export function recordedSkillActivation(payload: unknown) {
 
 export function toolSkillActivation(toolName: string, args: unknown) {
   if (
-    toolName === ToolNames.TOOL_CALL &&
+    toolName.toLowerCase() === ToolNames.TOOL_CALL &&
     args &&
     typeof args === 'object' &&
     'name' in args &&
-    args.name === ToolNames.SKILL &&
+    typeof args.name === 'string' &&
+    args.name.toLowerCase() === ToolNames.SKILL &&
     'arguments' in args
   ) {
     toolName = args.name;
     args = args.arguments;
   }
-  return toolName === ToolNames.SKILL &&
+  return toolName.toLowerCase() === ToolNames.SKILL &&
     args &&
     typeof args === 'object' &&
     'skill' in args &&
