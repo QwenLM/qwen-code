@@ -219,6 +219,62 @@ test('normal start retries a pending overflow marker cleanup in-process', async 
   );
 });
 
+test('overflow cleanup backoff does not pollute configured slotUsage', async (t) => {
+  const f = await managerFixture(t);
+  const { createHash } = await import('node:crypto');
+  const markerName = 'ecs-qwen-trial-2-ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const markerRunner = 'ecs-qwen-trial-02-ffffffff';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-2.${digest}.rejected.json`);
+  await writeFile(
+    marker,
+    JSON.stringify({
+      name: markerName,
+      runnerName: markerRunner,
+      runnerId: 2,
+      rejected: true,
+    }),
+  );
+  f.setRunner({ id: 2, name: markerRunner, status: 'offline' });
+  f.setFailDelete(true, 500);
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  let sample;
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 500)'), {
+          status: 500,
+        });
+      return f.command(program, args, options);
+    },
+    sleep: async () => {
+      if (
+        !sample &&
+        logs.some((line) => line.includes('slot 1:')) &&
+        logs.some((line) => line.includes('slot 2:'))
+      ) {
+        sample = manager.slotUsage();
+        manager.stop();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  });
+  await manager.start();
+  assert.ok(sample);
+  assert.equal(sample.failed, 1);
+  assert.equal(sample.unknown, 0);
+  assert.equal(sample.busy + sample.idle + sample.failed + sample.unknown, 1);
+});
+
 for (const quotaSlot of [1, 2])
   test(`resource-anchored quota error and real cleanup error both surface (quota slot ${quotaSlot})`, async (t) => {
     const f = await managerFixture(t);
@@ -1321,6 +1377,62 @@ test('slot replacement rollback keeps a deferred settlement schedule', async (t)
     await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
   );
   assert.deepEqual(marker.deferred, stateA.deferred);
+});
+
+test('slot replacement rollback preserves legacy deferred without updatedAt', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const stateA = {
+    repo: f.config.repo,
+    poolId: f.config.poolId,
+    slot: 1,
+    name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+    runnerId: 1,
+    uncertain: false,
+    deferred: { since: 500_000, attempts: 2, retryAt: 1_050_000 },
+  };
+  const successor = {
+    repo: f.config.repo,
+    poolId: f.config.poolId,
+    slot: 1,
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  await writeFile(slot, JSON.stringify(stateA));
+  f.setFailDelete(true, 422);
+  let mutated = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (program === 'docker' && args[0] === 'ps' && !mutated) {
+        mutated = true;
+        await writeFile(slot, JSON.stringify(successor));
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cleanup(1, stateA),
+    (error) => error.slotReplaced === true,
+  );
+  const markers = (await readdir(f.config.stateDir)).filter((name) =>
+    name.endsWith('.rejected.json'),
+  );
+  assert.equal(markers.length, 1);
+  const marker = JSON.parse(
+    await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
+  );
+  assert.deepEqual(marker.deferred, stateA.deferred);
+  const reloaded = createManager(f.config, f);
+  await assert.rejects(reloaded.cleanup(1, successor), (error) => {
+    assert.equal(error.pending, true);
+    assert.equal(error.retryAt, 1_050_000);
+    return true;
+  });
 });
 
 test('busy identity marker settlement persists deferred schedule beside a successor state', async (t) => {

@@ -450,7 +450,8 @@ export function createManager(config, dependencies = {}) {
   // loop skip every slice when shutdownGraceSeconds is 0.
   const observations = new Map();
   const interruptibleWait = async (slot, ms, pending = false) => {
-    if (!pending) observations.set(slot, { kind: 'failed', until: Infinity });
+    if (!pending && Number(slot) <= config.slots)
+      observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     try {
       while (!stopping && remaining > 0) {
@@ -661,6 +662,7 @@ export function createManager(config, dependencies = {}) {
     if (!lostOwnership) {
       const now = storageNow();
       for (const [slot, sample] of observations) {
+        if (!(Number(slot) >= 1 && Number(slot) <= config.slots)) continue;
         const validMs = Math.floor(sample.until - now);
         if (!sample.kind || validMs <= 0) continue;
         if (sample.kind === 'busy')
@@ -1867,11 +1869,13 @@ export function createManager(config, dependencies = {}) {
             markerDeferred.attempts <= 4 &&
             Number.isSafeInteger(markerDeferred.retryAt) &&
             markerDeferred.retryAt > markerDeferred.since &&
-            Number.isSafeInteger(markerDeferred.updatedAt) &&
-            markerDeferred.updatedAt >= markerDeferred.since &&
-            markerDeferred.updatedAt < markerDeferred.retryAt &&
-            markerDeferred.retryAt - markerDeferred.updatedAt <= 60000 &&
-            markerDeferred.updatedAt <= now + 7 * 24 * 60 * 60 * 1000;
+            (markerDeferred.updatedAt === undefined
+              ? markerDeferred.retryAt <= now + 7 * 24 * 60 * 60 * 1000 + 60000
+              : Number.isSafeInteger(markerDeferred.updatedAt) &&
+                markerDeferred.updatedAt >= markerDeferred.since &&
+                markerDeferred.updatedAt < markerDeferred.retryAt &&
+                markerDeferred.retryAt - markerDeferred.updatedAt <= 60000 &&
+                markerDeferred.updatedAt <= now + 7 * 24 * 60 * 60 * 1000);
           markerStates.push({
             name: marker.name,
             rejected: true,
