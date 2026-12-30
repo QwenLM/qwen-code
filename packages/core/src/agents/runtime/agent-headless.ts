@@ -22,7 +22,10 @@ import type { RuntimeContentGeneratorView } from './agent-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
-import { stripAnsiAndControl } from '../../utils/textUtils.js';
+import {
+  boundModelErrorText,
+  collapseModelErrorText,
+} from '../../utils/textUtils.js';
 import type {
   AgentEventEmitter,
   AgentStartEvent,
@@ -60,43 +63,6 @@ const MAX_MODEL_VISIBLE_ERROR_LENGTH = 500;
 // bounded short of the total, reserving room for the cause, and the outer bound
 // above stays as the backstop for a long cause.
 const MAX_MODEL_VISIBLE_MESSAGE_LENGTH = MAX_MODEL_VISIBLE_ERROR_LENGTH - 100;
-
-/**
- * Whitespace runs collapse to a single space rather than being deleted, so a
- * multi-line provider body keeps its token boundaries — `stripAnsiAndControl`
- * removes `\n`/`\r`/`\t` outright, which would weld adjacent tokens into ones
- * that never existed. The result is still single-line, so it cannot forge the
- * blank-line separator this string is later spliced into.
- *
- * The Unicode format class is dropped on top of the escape/control strip:
- * `\p{Cf}` covers the characters that reorder a row (U+202E) or hide text
- * (zero-width), which `stripAnsiAndControl` leaves alone and which would
- * otherwise survive into text that is rendered for a human and grepped by
- * later consumers. Same clean step as `sanitizeForStderr`
- * (`packages/cli/src/utils/errors.ts`); it is *not* the same pass as
- * `sanitizeDescription`, which strips before it collapses whitespace and so
- * welds the token boundaries this step exists to keep.
- */
-function collapseModelErrorText(text: string): string {
-  return stripAnsiAndControl(text.replace(/\s+/g, ' '))
-    .replace(/\p{Cf}/gu, '')
-    .trim();
-}
-
-/**
- * Bound `text` at `max` characters, ending in `…` when it is cut. The cut is
- * snapped off a high surrogate: the result is persisted into chat history and
- * the JSONL transcript, where an unpaired surrogate serializes as a lone
- * `\udXXX` and renders as U+FFFD — mojibake in the one field #13597 added to
- * make a failure readable. `truncateWorkflowText` and
- * `truncateNotificationLabel` hold the same invariant.
- */
-function boundModelErrorText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const before = text.charCodeAt(max - 1);
-  const end = before >= 0xd800 && before <= 0xdbff ? max - 1 : max;
-  return `${text.slice(0, end)}…`;
-}
 
 /**
  * Copy of `cause` with every `message` on the chain replaced by its

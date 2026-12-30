@@ -2192,8 +2192,10 @@ describe('createProductionDispatch', () => {
   });
 
   it('reports the late answer of a timed-out workflow agent while settling it to null', async () => {
+    // The answer is long, multi-line and carries a right-to-left override:
+    // reported on one line, without the override, and bounded.
     nextTerminateMode.value = 'TIMEOUT';
-    nextFinalText.value = 'Done.\nSecond line.';
+    nextFinalText.value = `Summary:\n- fixed the retry\u202E${'x'.repeat(6_000)}`;
     const agentCompleted = vi.fn();
     const outcome = await runWf({
       dispatch: createProductionDispatch(fakeConfig()),
@@ -2201,12 +2203,12 @@ describe('createProductionDispatch', () => {
       emitter: { agentCompleted },
     });
     expect(outcome.result).toBeNull();
-    expect(agentCompleted).toHaveBeenCalledWith(
-      undefined,
-      expect.stringMatching(
-        /did not complete \(terminate mode: TIMEOUT\)\. Done\. Second line\.$/,
-      ),
+    const reported = agentCompleted.mock.calls[0][1] as string;
+    expect(reported).toMatch(
+      /did not complete \(terminate mode: TIMEOUT\)\. Summary: - fixed the retryx+…$/,
     );
+    expect(reported).not.toContain('\u202E');
+    expect(reported.length).toBeLessThan(4_096);
   });
 
   // ── R1 (#1 + #3): token reporting across all terminate modes ──────────

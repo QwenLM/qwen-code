@@ -86,7 +86,11 @@ import {
   type ReasoningEffort,
 } from '../../core/reasoning-effort.js';
 import { parsePositiveIntegerEnv } from '../../utils/env.js';
-import { stripAnsiAndControl } from '../../utils/textUtils.js';
+import {
+  boundModelErrorText,
+  collapseModelErrorText,
+  stripAnsiAndControl,
+} from '../../utils/textUtils.js';
 import type { SubagentConfig } from '../../subagents/types.js';
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
 import {
@@ -892,12 +896,13 @@ function terminalDispatchError(
     case AgentTerminateMode.TIMEOUT: {
       // The run keeps the answer of a round that landed past the limit, and
       // the message reports it beside the mode, as it reports a hook's stop
-      // reason; the script still gets null. The answer's line breaks are
-      // collapsed first, because the sanitizer drops control characters
-      // outright and would fuse its lines.
-      const answer = sanitizeForErrorMessage(
-        subagent.getFinalText().replace(/\s+/g, ' '),
-      ).trim();
+      // reason; the script still gets null. The answer gets the cleaning a
+      // model error gets — line breaks collapsed before the strip, format
+      // characters dropped — and a bound, so the message stays readable.
+      const answer = boundModelErrorText(
+        collapseModelErrorText(subagent.getFinalText()),
+        4_000,
+      );
       return new WorkflowAgentFailedError(
         answer ? `${message} ${answer}` : message,
         'timeout',
