@@ -166,9 +166,9 @@ class FakeWebSocket {
     this.onmessage?.({ data } as MessageEvent);
   }
 
-  closeWith(code: number): void {
+  closeWith(code: number, reason = ''): void {
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code } as CloseEvent);
+    this.onclose?.({ code, reason } as CloseEvent);
   }
 }
 
@@ -215,6 +215,11 @@ describe('TerminalPanel', () => {
   const onUnavailable = vi.fn();
   it.each([
     [1013, '', 'may be starting'],
+    [1006, '', 'may be starting'],
+    [1013, 'Terminal input backpressure', ''],
+    [1013, 'Terminal output backpressure', ''],
+    [1013, 'Terminal is being created', 'may be starting'],
+    [1006, 'snapshot', ''],
     [
       4001,
       'PTY capacity limit reached (QWEN_PTY_ACTIVE_LIMIT, limit 3): full',
@@ -234,9 +239,13 @@ describe('TerminalPanel', () => {
       const ws = FakeWebSocket.instances[0]!;
       act(() => {
         ws.open();
-        if (message)
+        if (message === 'snapshot')
+          ws.message(
+            '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+          );
+        else if (code === 4001)
           ws.message('\x00' + JSON.stringify({ type: 'error', message }));
-        ws.closeWith(code);
+        ws.closeWith(code, code === 1013 ? message : '');
       });
       const alert = container.querySelector('[role="alert"]');
       if (!notice) return expect(alert).toBeNull();

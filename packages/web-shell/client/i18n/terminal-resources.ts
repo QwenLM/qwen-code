@@ -13,7 +13,8 @@ export const terminalResources = {
     note: 'Running count unknown. Opening a tab may start a shell. To close a tab in another session, open it there first.',
     limit:
       'Concurrent terminal limit reached. Close an unused terminal and retry.',
-    busy: 'Retrying. A terminal may be starting or the concurrent terminal limit may have been reached.',
+    busy: 'Retrying. The connection may have dropped, a terminal may be starting, or the concurrent terminal limit may have been reached.',
+    partial: 'Some sessions are not shown.',
   },
   'zh-CN': {
     manage: '管理终端',
@@ -21,7 +22,8 @@ export const terminalResources = {
     current: '当前会话',
     note: '实际运行数未知。打开标签可能启动 Shell。要关闭其他会话的标签，请先跳转到该会话。',
     limit: '终端并发已达上限。请关闭不用的终端后重试。',
-    busy: '正在重试。终端可能正在创建，或已达到并发上限。',
+    busy: '正在重试。可能是连接中断、终端正在创建或已达到并发上限。',
+    partial: '部分会话未显示。',
   },
   'zh-TW': {
     manage: '管理終端機',
@@ -29,7 +31,8 @@ export const terminalResources = {
     current: '目前工作階段',
     note: '實際執行數未知。開啟分頁可能啟動 Shell。要關閉其他工作階段的分頁，請先前往該工作階段。',
     limit: '終端機已達並行上限。請關閉不用的終端機後重試。',
-    busy: '正在重試。終端機可能正在建立，或已達並行上限。',
+    busy: '正在重試。可能是連線中斷、終端機正在建立或已達並行上限。',
+    partial: '部分工作階段未顯示。',
   },
   ja: {
     manage: 'ターミナルを管理',
@@ -38,7 +41,8 @@ export const terminalResources = {
     note: '実行数は不明です。開くとシェルが起動する場合があります。他のセッションのタブは移動してから閉じてください。',
     limit:
       'ターミナルの同時実行上限です。不要なものを閉じて再試行してください。',
-    busy: '再試行中。ターミナルの作成中か、同時実行上限に達した可能性があります。',
+    busy: '再試行中。接続が切れたか、ターミナルの作成中か、同時実行上限に達した可能性があります。',
+    partial: '一部のセッションは表示されていません。',
   },
   ru: {
     manage: 'Управление терминалами',
@@ -47,7 +51,8 @@ export const terminalResources = {
     note: 'Число запущенных терминалов неизвестно. Открытие может запустить оболочку. Для закрытия вкладки другого сеанса сначала перейдите в него.',
     limit:
       'Достигнут лимит одновременных терминалов. Закройте ненужный терминал и повторите попытку.',
-    busy: 'Повтор подключения. Возможно, терминал создаётся или достигнут лимит одновременных терминалов.',
+    busy: 'Повтор подключения. Возможно, связь прервана, терминал создаётся или достигнут лимит одновременных терминалов.',
+    partial: 'Показаны не все сеансы.',
   },
   ar: {
     manage: 'إدارة الطرفيات',
@@ -56,6 +61,7 @@ export const terminalResources = {
     note: 'عدد الطرفيات قيد التشغيل غير معروف. قد يؤدي الفتح إلى بدء صدفة. لإغلاق علامة تبويب في جلسة أخرى، انتقل إليها أولاً.',
     limit:
       'تم بلوغ حد الطرفيات المتزامنة. أغلق طرفية غير مستخدمة وأعد المحاولة.',
-    busy: 'جارٍ إعادة المحاولة. قد تكون الطرفية قيد الإنشاء أو تم بلوغ حد الطرفيات المتزامنة.',
+    busy: 'جارٍ إعادة المحاولة. ربما انقطع الاتصال أو يجري إنشاء الطرفية أو تم بلوغ حد الطرفيات المتزامنة.',
+    partial: 'بعض الجلسات غير معروضة.',
   },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

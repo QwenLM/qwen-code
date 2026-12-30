@@ -334,6 +334,7 @@ export function TerminalPanel({
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
+      let awaitingFirstFrame = false;
       ws.onopen = () => {
         if (releaseRequested) {
           ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
@@ -344,6 +345,7 @@ export function TerminalPanel({
           ws.close();
           return;
         }
+        awaitingFirstFrame = true;
         if (wsRef.current !== ws) return;
         inputPaused = false;
         setCapacity(undefined);
@@ -352,7 +354,10 @@ export function TerminalPanel({
         surface.sendResize();
       };
 
-      ws.onmessage = (event) => surface.handleMessage(event, ws);
+      ws.onmessage = (event) => {
+        awaitingFirstFrame = false;
+        surface.handleMessage(event, ws);
+      };
 
       ws.onerror = () => {
         // Errors surface through close; reconnect is handled there.
@@ -365,8 +370,14 @@ export function TerminalPanel({
           return;
         }
         if (disposed || wsRef.current !== ws || surface.ended) return;
-        // Registry saturation and concurrent creation share the same close code.
-        if (event.code === 1013) setCapacity('busy');
+        // WebKit can expose a pre-snapshot 1013 as an abnormal close (1006).
+        if (
+          awaitingFirstFrame &&
+          (event.code === 1006 ||
+            (event.code === 1013 &&
+              (!event.reason || event.reason === 'Terminal is being created')))
+        )
+          setCapacity('busy');
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
           setStatus('failed');

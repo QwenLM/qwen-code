@@ -120,6 +120,19 @@ it('shortens untitled labels but locates the full session id', async () => {
   );
   expect(catalog.locate).toHaveBeenCalledWith(sessionId, 'terminal:two');
 });
+it.each([
+  { nextCursor: 'more' },
+  { truncated: true },
+  { liveMergeFailed: true },
+])('discloses an incomplete catalog %j', async (metadata) => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [],
+    ...metadata,
+  });
+  expect(
+    (await render()).querySelector('[role="status"]')?.textContent,
+  ).toContain('Some sessions are not shown');
+});
 it('keeps current tab actions available when the catalog fails', async () => {
   vi.mocked(loadSessionCatalogOnce).mockRejectedValueOnce(new Error('offline'));
   const dialog = await render();

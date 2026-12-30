@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useEffect, useState } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionListPage,
+} from '@qwen-code/sdk/daemon';
 import {
   isWebShellSessionSource,
   SESSION_LIST_PAGE_SIZE,
@@ -138,7 +141,7 @@ export function TerminalResources({
   const m = terminalResources[language];
   const { cwd, sessionId, catalog } = scope;
   const client = catalog?.client;
-  const [sessions, setSessions] = useState<DaemonSessionSummary[] | 'failed'>();
+  const [page, setPage] = useState<DaemonSessionListPage | 'failed'>();
   useEffect(() => {
     if (!client) return;
     let cancelled = false;
@@ -152,10 +155,10 @@ export function TerminalResources({
       { fresh: true },
     ).then(
       (page) => {
-        if (!cancelled) setSessions(page.sessions);
+        if (!cancelled) setPage(page);
       },
       () => {
-        if (!cancelled) setSessions('failed');
+        if (!cancelled) setPage('failed');
       },
     );
     return () => {
@@ -170,8 +173,8 @@ export function TerminalResources({
     if (tab.kind === 'terminal' && matches(tab))
       rows.push({ tab, owner: m.current });
   }
-  if (catalog && Array.isArray(sessions)) {
-    for (const session of sessions) {
+  if (catalog && page && page !== 'failed') {
+    for (const session of page.sessions) {
       if (
         !session.sessionId ||
         session.sessionId === sessionId ||
@@ -204,8 +207,13 @@ export function TerminalResources({
         <DialogTitle className="pe-8">{m.manage}</DialogTitle>
         <DialogDescription>{m.note}</DialogDescription>
         <div role="status" className="tabular-nums">
-          {m.saved}: {rows.length} {client && !sessions && t('common.loading')}
-          {sessions === 'failed' && t('common.failedToLoad')}
+          {m.saved}: {rows.length} {client && !page && t('common.loading')}
+          {page === 'failed'
+            ? t('common.failedToLoad')
+            : (page?.nextCursor !== undefined ||
+                page?.truncated ||
+                page?.liveMergeFailed) &&
+              m.partial}
         </div>
         <ul className="divide-y">
           {rows.map(({ tab, owner, target }) => (

@@ -8532,6 +8532,8 @@ export function App({
     if (previousSessionId !== nextSessionId) {
       setArtifactPanelOpen(restoredOpen);
       setArtifactPanelTabs([]);
+      artifactPanelTabsRef.current = [];
+      activeArtifactPanelTabIdRef.current = null;
       setActiveArtifactPanelTabId(null);
     }
     let cancelled = false;
@@ -8939,15 +8941,18 @@ export function App({
       const requested =
         terminalWorkspace &&
         terminalJump.take(nextSessionId, mergedTabs, !!active);
-      const preferred = requested || active;
-      const activeTabId = mergedTabs.some((tab) => tab.id === preferred)
-        ? preferred
-        : mergedTabs.some((tab) => tab.id === desiredActiveTabId)
-          ? desiredActiveTabId
-          : (mergedTabs[0]?.id ?? null);
+      const activeTabId =
+        mergedTabs.find((tab) => tab.id === (requested || active))?.id ??
+        mergedTabs.find((tab) => tab.id === desiredActiveTabId)?.id ??
+        mergedTabs[0]?.id ??
+        null;
       const activatedTabs = mergedTabs.map((tab) =>
         tab.id === activeTabId && tab.kind === 'terminal'
-          ? { ...tab, initialized: true }
+          ? {
+              ...tab,
+              initialized: true,
+              selectedAt: requested ? Date.now() : tab.selectedAt,
+            }
           : tab,
       );
       setArtifactPanelTabs([
@@ -28425,12 +28430,12 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const panelReady =
+    !artifactPanelRestoring &&
+    artifactPanelRestoredSessionKeyRef.current === panelStateKey;
+  const canPreviewTerminal = webTerminalAvailable && !dialogOpen && panelReady;
   const terminalAi = useTerminalAi(
-    webTerminalAvailable &&
-      tableComposer?.enabled &&
-      !dialogOpen &&
-      !artifactPanelRestoring &&
-      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+    canPreviewTerminal && tableComposer?.enabled
       ? { ...tableComposer, reveal: revealPanelComposer }
       : undefined,
     panelWorkspaceCwd,
@@ -28451,8 +28456,7 @@ export function App({
         connected &&
         !sidebarSwitchingSessionId &&
         !showMissingSessionState &&
-        !artifactPanelRestoring &&
-        artifactPanelRestoredSessionKeyRef.current === panelStateKey,
+        panelReady,
       cwd: panelWorkspaceCwd,
       sessionId: connection.sessionId,
       client:
@@ -28464,19 +28468,15 @@ export function App({
       report: reportError,
     }),
     terminalBridge: terminalAi.panel,
-    terminalLinks:
-      webTerminalAvailable &&
-      !dialogOpen &&
-      !artifactPanelRestoring &&
-      artifactPanelRestoredSessionKeyRef.current === panelStateKey
-        ? terminalLinks(
-            workspace,
-            panelWorkspaceCwd,
-            filesAvailable ? fileScope : null,
-            openFilePreview,
-            webPreviewAvailable ? openWebPreviewTab : undefined,
-          )
-        : undefined,
+    terminalLinks: canPreviewTerminal
+      ? terminalLinks(
+          workspace,
+          panelWorkspaceCwd,
+          filesAvailable ? fileScope : null,
+          openFilePreview,
+          webPreviewAvailable ? openWebPreviewTab : undefined,
+        )
+      : undefined,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&
