@@ -493,8 +493,14 @@ export function pendingMcpAction(
   if (explicit) return explicit;
   if (BROWSER_SERVER.test(parsed.server)) {
     const action = parsed.tool.toLowerCase();
-    if (BROWSER_OPEN_ACTIONS.has(action))
-      return t('toolSummary.browser.open.pending');
+    if (BROWSER_OPEN_ACTIONS.has(action)) {
+      const target =
+        extractStructuredPageTitle(tool) ||
+        extractUrlHostname(getStringArg(tool.args, 'url'));
+      return [t('toolSummary.browser.open.pending'), target]
+        .filter(Boolean)
+        .join(' ');
+    }
     if (Object.hasOwn(BROWSER_ACTION_KEYS, action))
       return t(`${BROWSER_ACTION_KEYS[action]}.pending`);
   }

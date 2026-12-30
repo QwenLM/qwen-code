@@ -191,6 +191,20 @@ it('keeps parallel actions visible without assigning one elapsed time to both', 
   expect(button.querySelector('time')).toBeNull();
 });
 
+it('distinguishes queued browser destinations without showing query strings', () => {
+  const tools = ['a.example', 'b.example'].map((host) => ({
+    ...read,
+    callId: host,
+    status: 'pending' as const,
+    toolName: 'mcp__browser__new_page',
+    args: { url: `https://${host}/search?q=x` },
+  }));
+  const button = render(tools, false, 'interactive', 'zh-CN');
+  expect(button.textContent).toContain('打开页面 a.example');
+  expect(button.textContent).toContain('打开页面 b.example');
+  expect(button.textContent).not.toContain('q=x');
+});
+
 it('localizes a queued browser action alone and alongside a running call', () => {
   const click = {
     ...read,
