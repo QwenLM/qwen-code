@@ -578,7 +578,9 @@ class RuntimeObservationPullerTest {
 
             @Override
             public CompletionStage<RuntimeScope> resolve(String id, RuntimeLifecycleAuthority authority) {
-                return resolve(id);
+                // The Workspace grants no execution to a Session that is giving its resources back.
+                return authority == null ? resolve(id) : CompletableFuture.failedFuture(new RuntimeBrokerException(
+                        409, "workspace_lifecycle_claim_fenced", "Lifecycle claim is fenced", false));
             }
 
             @Override

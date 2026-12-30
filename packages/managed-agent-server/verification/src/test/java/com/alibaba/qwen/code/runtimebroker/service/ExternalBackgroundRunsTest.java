@@ -223,6 +223,20 @@ class ExternalBackgroundRunsTest {
                 .isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aWorkerOutOfReachMakesTheBrokerAskWhetherItsContainerIsGone(boolean attached) {
+        run("call", "background_v3_process", true);
+        when(transport.pullObservations(any(), any(), anyLong(), anyLong(), anyInt(), anyInt())).thenReturn(
+                CompletableFuture.failedFuture(new RuntimeBrokerException(503, "runtime_unreachable", "", true)));
+        RuntimeProvisioner provisioner = provisioner(new AtomicBoolean(attached));
+        when(provisioner.isTerminated(any())).thenReturn(CompletableFuture.completedFuture(false));
+
+        broker("broker", provisioner).runObservationScanOnce().toCompletableFuture().join();
+
+        verify(provisioner, org.mockito.Mockito.timeout(5_000)).isTerminated(any());
+    }
+
     @Test
     void aNewBrokerAttachesItselfButOnlyWhenNobodyPulls() throws Exception {
         run("call", "background_v3_process", true);

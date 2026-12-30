@@ -78,6 +78,8 @@ On an external Worker a run is always in the held mode of 3b: the Worker keeps t
 
 If the Broker is away, the outbox fills up to 8 MiB for each run. Then the command is paused at its pipe. Nothing is lost silently.
 
+The Worker saves a small piece of output once the command has been quiet for 250 ms. A command that never pauses used to wait until 128 KiB were full, which can take minutes, and a restart would lose all of it. The Worker now waits 5 seconds at most. This applies to every Worker that keeps its own observations.
+
 ### 3. Only the last entry ends a run
 
 On an external Worker, the process row is settled only by the staged last entry of the run, in the transaction that stores it. An `exited` answer to a stop or a status request does not settle the row any more. It makes the Broker pull at once, and the request waits for the row for a limited time. If the row does not settle in time, the stop counts as unproven and can be repeated, as today.
@@ -112,12 +114,14 @@ The last output manifest of a lost run stays open. Its running digest ended with
 
 When the provider confirms this, the Broker already changes every unfinished row of the binding to `ABANDONED`, including the process rows ([termination design](2026-12-27-managed-external-worker-termination.md)). Steps 5 and 6 above then end the records. Staged entries belong to the Session and not to the container, so what was already pulled is not lost.
 
+Until now the provider was asked only after a request had failed. A quiet background run sends no request, so nobody would notice the loss. The Broker therefore also asks when it cannot pull from an external Worker, at most once in 10 seconds for each binding.
+
 Without the confirmation, the run stays `running` and the Workspace stays blocked, as today.
 
 ### 7. Cancel and close
 
 - **Cancel one run.** The path is the same as on other Workers. The Broker sends the stop, pulls the last entry (section 3), and the Harness ends the record as `cancelled`.
-- **Close.** The close stops all runs, waits until every process row is `SETTLED` or `ABANDONED`, reads the staged entries with its lifecycle claim, ends the records, and releases the Runtime. #23162 already lets a closing Harness read staged entries.
+- **Close.** The close stops all runs, waits until every process row is `SETTLED` or `ABANDONED`, reads the staged entries with its lifecycle claim, ends the records, and releases the Runtime. #23162 already lets a closing Harness read staged entries. But the check also asked for the right to execute in the Workspace, which a Session that is giving its resources back no longer has. Reading its own output needs only the claim, so only the claim is checked now.
 - **The check of the close.** Today it wants exit evidence for each run. The new rule: a run whose process row is `ABANDONED` with proof owes no exit evidence and no final manifest. Its record must be ended as in section 5. The only exception is a record without a start receipt, which says no more than that the start was sent (see [Limits](#limits)). Today the check refuses every record in this state. This extends the rule for [calls that were given up](workspace-profile-lifecycle.md#calls-that-were-given-up) to background runs, and that document changes with the code.
 
 ### 8. Monitor
@@ -170,15 +174,16 @@ This is needed before production use, not before the other parts.
 
 ### What the user sees
 
-| Situation                                 | Task                                                | Session                                  |
-| ----------------------------------------- | --------------------------------------------------- | ---------------------------------------- |
-| Command runs                              | `running`, output grows                             | Takes the next message                   |
-| Command ends                              | `completed` with its exit code, also if it is not 0 | No message to the model                  |
-| User cancels                              | `cancelled`, last output saved                      | Not affected                             |
-| Server or Harness restarts                | Stays `running`, missing output is added later      | Goes on                                  |
-| Worker restarts in place                  | `failed`, output up to the last stored entry        | Next message works, and it can be closed |
-| Container is gone for good, and confirmed | `failed`, output up to the last stored entry        | Next message works in the next container |
-| Worker is away and nothing is confirmed   | Stays `running`                                     | Tools wait or fail as today              |
+| Situation                                 | Task                                                                           | Session                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------- |
+| Command runs                              | `running`, output grows                                                        | Takes the next message                   |
+| Command ends                              | `completed` with its exit code, also if it is not 0                            | No message to the model                  |
+| User cancels                              | `cancelled`, last output saved                                                 | Not affected                             |
+| Server or Harness restarts                | Stays `running`, missing output is added later                                 | Goes on                                  |
+| Worker restarts in place                  | `failed`, output up to the last stored entry                                   | Next message works, and it can be closed |
+| Worker is told to exit                    | `cancelled`, all output, if there was time to pull it; else as after a restart | As after a restart                       |
+| Container is gone for good, and confirmed | `failed`, output up to the last stored entry                                   | Next message works in the next container |
+| Worker is away and nothing is confirmed   | Stays `running`                                                                | Tools wait or fail as today              |
 
 ## Alternatives
 
@@ -194,7 +199,8 @@ This is needed before production use, not before the other parts.
 ## Limits
 
 - **`setsid`.** A command that leaves its process group can survive a stop, a close and a restart.
-- **Output at the moment of a loss.** What the Broker had not pulled yet is lost. This also applies to a normal stop of the Worker, which kills its background commands.
+- **Output at the moment of a loss.** What the Broker had not pulled yet is lost. This also applies to a normal stop of the Worker, which stops its background commands and then exits without waiting for the last pull.
+- **Length of the output.** One output stream holds up to 16,384 pieces, and later output is not saved. A command that never pauses reaches this after about 22 hours, and one that prints a line every second after 4.5 hours. The limit comes from 3b and applies to every Worker that keeps its own observations. The command itself goes on.
 - **No proof after a restart.** The run stays `running` and the Session cannot close, as for a foreground call today. This happens if the ledger is lost or unreadable, if the old container was killed and a new one started under the same identity, or if the Worker was killed between the start of a foreground command and its entry in the ledger. One such entry takes the proof from all runs of that Worker.
 - **A restart during the start call.** If nobody knows whether the command had started, the record has no start receipt, and the rules of the record do not allow `failed`. It keeps its state from before the start, which is not a final one. The same happens on every Worker when a new Harness takes over during the start call. The Session can still close, because the process row has the proof and the check of the close accepts this case (section 7).
 - **A lost Monitor sends no notification.** The model may wait for an event that can no longer come. The user sees the failed task.

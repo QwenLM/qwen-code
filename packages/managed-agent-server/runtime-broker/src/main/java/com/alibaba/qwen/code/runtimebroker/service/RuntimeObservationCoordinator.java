@@ -370,16 +370,15 @@ final class RuntimeObservationCoordinator {
 
     /** A Harness that is closing the Session sends its lifecycle claim, which must be the current one. */
     private CompletionStage<String> stagedDeliveryTenant(String sessionId, RuntimeLifecycleAuthority authority) {
-        if (authority == null) {
-            return mapFailure(
-                    safeStage(() -> sessionResolver.resolveTenant(sessionId)),
-                    "runtime_scope_resolution_failed",
-                    "Runtime scope resolution failed");
-        }
-        return RuntimeBrokerSupport.resolveScope(sessionResolver, sessionId, false, authority).thenApply(scope -> {
-            bindingRepository.requireHarnessCleanup(scope, sessionId, authority);
-            return scope.getTenantId();
-        });
+        return mapFailure(
+                safeStage(() -> sessionResolver.resolveTenant(sessionId)),
+                "runtime_scope_resolution_failed",
+                "Runtime scope resolution failed").thenApply(tenantId -> {
+                    if (authority != null) {
+                        bindingRepository.requireHarnessCleanup(tenantId, sessionId, authority);
+                    }
+                    return tenantId;
+                });
     }
 
     void close() {
@@ -549,9 +548,13 @@ final class RuntimeObservationCoordinator {
         }
         reattachAfterMs.put(key, nowMs + REATTACH_PAUSE_MILLIS);
         safeStage(() -> ensureLiveBinding(binding)).whenCompleteAsync((live, error) -> {
-            if (error != null && activeClaims.remove(key, claim)) {
+            if (error == null) {
+                return;
+            }
+            if (activeClaims.remove(key, claim)) {
                 stageStore.releaseBindingPuller(claim);
             }
+            bindingRegistry.workerFailed(binding.getBindingId());
         }, pullerExecutor);
     }
 
@@ -615,6 +618,10 @@ final class RuntimeObservationCoordinator {
                     }
                     if (error != null || response == null) {
                         state.pauseUntilMs = clock.millis() + attachedCooldownMs;
+                        if (state.external) {
+                            // Without a request, nobody else notices that the container is gone.
+                            bindingRegistry.workerFailed(run.bindingId());
+                        }
                         return;
                     }
                     if (sentAck > state.ackedOnWorker) {

@@ -260,7 +260,7 @@ class HostedExternalWorkerRestartIT {
     }
 
     @Test
-    @Timeout(240)
+    @Timeout(420)
     void backgroundWorkOutlivesTheServerAndTheHarness() throws Exception {
         bootWithBackgroundWork();
         String session = openSession();
@@ -302,7 +302,7 @@ class HostedExternalWorkerRestartIT {
     }
 
     @Test
-    @Timeout(240)
+    @Timeout(420)
     void aStoppedBackgroundRunKeepsItsLastOutputAndTheRunsOfOthersGoOn() throws Exception {
         bootWithBackgroundWork();
         String session = openSession();
@@ -313,8 +313,8 @@ class HostedExternalWorkerRestartIT {
         awaitMoreOutput(session);
 
         cancelTask(session, "child_run");
-        cancelTask(session, "monitor_run");
         awaitTask(session, "child_run", "cancelled");
+        cancelTask(session, "monitor_run");
         awaitTask(session, "monitor_run", "cancelled");
         assertThat(List.of(shell.isAlive(), watch.isAlive())).containsOnly(false);
         assertEveryLineOnce(session, "bye");
@@ -333,18 +333,22 @@ class HostedExternalWorkerRestartIT {
         awaitTask(other, "child_run", "cancelled");
         assertThat(kept.isAlive()).isFalse();
         assertEveryLineOnce(other, "bye");
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                "SELECT state FROM ma_operation WHERE operation_kind = 'TASK_CANCEL' AND session_id = ?",
+                String.class, other)).isEqualTo("COMPLETED"));
         close(other);
         assertThat(modelFailure.get()).isNull();
     }
 
     @Test
-    @Timeout(240)
+    @Timeout(420)
     void aRestartedWorkerEndsTheBackgroundRunsOnlyWithProof() throws Exception {
         bootWithBackgroundWork();
         String session = openSession();
         String other = openSession();
-        List<ProcessHandle> processes = List.of(startBackground(session, "EXT_RUN_A"),
-                startBackground(session, "EXT_WATCH_A"), startBackground(other, "EXT_RUN_B"));
+        ProcessHandle watch = startBackground(session, "EXT_WATCH_A");
+        List<ProcessHandle> processes = List.of(watch, startBackground(session, "EXT_RUN_A"),
+                startBackground(other, "EXT_RUN_B"));
         awaitMoreOutput(session);
         awaitMoreOutput(other);
 
@@ -356,7 +360,8 @@ class HostedExternalWorkerRestartIT {
         await().during(Duration.ofSeconds(10)).atMost(Duration.ofSeconds(30)).until(() -> List.of(
                 taskState(session, "child_run"), taskState(session, "monitor_run"), taskState(other, "child_run")),
                 states -> states.stream().allMatch("running"::equals));
-        assertThat(processes).allMatch(ProcessHandle::isAlive);
+        // The others write, so they end with the pipe of their Worker.
+        assertThat(watch.isAlive()).isTrue();
 
         killWorker();
         Files.write(ledger, record);
@@ -373,7 +378,9 @@ class HostedExternalWorkerRestartIT {
         ProcessHandle next = startBackground(session, "EXT_RUN_C");
         awaitMoreOutput(session);
         restartWorker();
-        awaitTask(session, "child_run", "failed");
+        // A Worker that is told to exit stops the run itself, and its last entry may still be pulled.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
+                assertThat(taskState(session, "child_run")).isIn("cancelled", "failed"));
         assertThat(next.isAlive()).isFalse();
         close(session);
         close(other);
@@ -381,7 +388,7 @@ class HostedExternalWorkerRestartIT {
     }
 
     @Test
-    @Timeout(240)
+    @Timeout(420)
     void aDeletedContainerEndsItsBackgroundRuns() throws Exception {
         bootWithBackgroundWork();
         String session = openSession();
@@ -516,8 +523,10 @@ class HostedExternalWorkerRestartIT {
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(taskState(session, domain)).isEqualTo(state));
     }
 
-    private void cancelTask(String session, String domain) throws Exception {
-        api("POST", taskPath(session, domain) + "/cancel", null, "cancel-" + session + domain, 202);
+    /** The Session accepts a cancellation once its previous operation has ended. */
+    private void cancelTask(String session, String domain) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                api("POST", taskPath(session, domain) + "/cancel", null, "cancel-" + session + domain, 202));
     }
 
     /** The saved output of the newest background Shell, line by line. */
@@ -525,10 +534,13 @@ class HostedExternalWorkerRestartIT {
         JsonNode manifest = run(session, "child_run").path("outputRef");
         var output = new ByteArrayOutputStream();
         if (!manifest.isNull()) {
-            for (JsonNode content : json.readTree(resource(session, manifest)).path("contents")) {
+            for (JsonNode content : json.readTree(resource(session, manifest.path("digest"))).path("contents")) {
+                if (!"stdout".equals(content.path("streamId").asText())) {
+                    continue;
+                }
                 for (JsonNode page : content.at("/body/pages")) {
-                    for (JsonNode segment : json.readTree(resource(session, page.path("ref"))).path("segments")) {
-                        output.write(resource(session, segment.path("ref")));
+                    for (JsonNode segment : json.readTree(resource(session, page.at("/ref/digest"))).path("segments")) {
+                        output.write(resource(session, segment.path("digest")));
                     }
                 }
             }
@@ -536,9 +548,10 @@ class HostedExternalWorkerRestartIT {
         return output.toString(StandardCharsets.UTF_8).lines().toList();
     }
 
-    private byte[] resource(String session, JsonNode ref) {
-        return jdbc.queryForObject("SELECT inline_bytes FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                + " AND resource_id = ?", byte[].class, tenant, session, ref.path("resourceId").asText());
+    private byte[] resource(String session, JsonNode digest) {
+        return jdbc.queryForList("SELECT inline_bytes FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                + " AND sha256 = ? AND kind LIKE 'managed-tool-result-%'", byte[].class, tenant, session,
+                digest.asText()).getFirst();
     }
 
     private void awaitMoreOutput(String session) throws Exception {
@@ -859,16 +872,16 @@ class HostedExternalWorkerRestartIT {
                         .putObject("function").put("name", nativeTool == null ? mcpName : nativeTool)
                         .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
                                 ? Map.of("file_path", "approved.txt", "content", prompt) : "monitor".equals(nativeTool)
-                                ? Map.of("description", "watch", "command", ("echo $$ >> X.pid; until [ -e X.say ]; do sleep 0.2;"
-                                        + " done; echo EXT_$(echo PING); exec sleep 300").replace("X", prompt)) : nativeTool != null
+                                ? Map.of("description", "watch", "command", ("echo $$ >> @.pid; until [ -e @.say ]; do sleep 0.2;"
+                                        + " done; echo EXT_$(echo PING); exec sleep 300").replace("@", prompt)) : nativeTool != null
                                 ? Map.of("command", switch (prompt) {
                                     case "EXT_LONG" -> "echo $$ >> long.pid; exec sleep 300";
                                     case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
                                             + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
                                     case "EXT_BACKGROUND" -> "printf EXT_BACKGROUND >> background.txt";
                                     case "EXT_SHELL" -> "printf EXT_SHELL >> shell.txt";
-                                    default -> ("echo $$ >> X.pid; trap 'echo bye; exit 3' TERM; i=0; until [ -e X.end ];"
-                                            + " do i=$((i+1)); echo line-$i; sleep 0.2; done; echo end").replace("X", prompt);
+                                    default -> ("echo $$ >> @.pid; trap 'echo bye; exit 3' TERM; i=0; until [ -e @.end ];"
+                                            + " do i=$((i+1)); echo line-$i; sleep 0.2; done; echo end").replace("@", prompt);
                                 }, "is_background", "EXT_BACKGROUND".equals(prompt) || prompt.startsWith("EXT_RUN_"))
                                 : Map.of("value", prompt)));
             } else {

@@ -449,6 +449,14 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public void requireHarnessCleanup(String tenantId, String harnessSessionId, RuntimeLifecycleAuthority authority) {
+        JdbcRepositorySupport.transaction(dataSource, connection -> {
+            RuntimeAdmissionFences.requireHarnessPhase(connection, tenantId, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
+            return null;
+        });
+    }
+
+    @Override
     public void requireHarnessCleanup(RuntimeProvisionRequest bindingRequest, RuntimeScope scope, String harnessSessionId,
             RuntimeLifecycleAuthority authority) {
         if (!HarnessOwnership.sharesRuntimeSessions(bindingRequest)) {
