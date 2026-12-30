@@ -93,6 +93,13 @@ const DAEMON_ONLY_MESSAGE =
   '(daemon mode). There is no session bridge in this environment, so a ' +
   'sub-session cannot be spawned.';
 
+function recoveryGuidance(taskId?: string): string {
+  const check = taskId
+    ? `First take a wait_sub_sessions snapshot with ${JSON.stringify({ taskIds: [taskId], timeoutMs: 0 })}.`
+    : 'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions ({"taskIds":["<matching-taskId>"],"timeoutMs":0}).';
+  return `${check} A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.`;
+}
+
 /** Sentinel for "the caller's turn was cancelled while the spawn was in
  * flight". A symbol, so it can never collide with a spawner result. */
 const CANCELLED = Symbol('create_sub_session:cancelled');
@@ -386,10 +393,11 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
   async execute(signal: AbortSignal): Promise<ToolResult> {
     const spawner = this.config.getSubSessionSpawner();
     if (!spawner) {
+      const message = `Prompt not sent. ${DAEMON_ONLY_MESSAGE}`;
       return {
-        llmContent: DAEMON_ONLY_MESSAGE,
+        llmContent: message,
         returnDisplay: 'Unavailable (daemon-only)',
-        error: { message: DAEMON_ONLY_MESSAGE },
+        error: { message },
       };
     }
 
@@ -529,7 +537,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             : 'create_sub_session was cancelled before it started. No ' +
               'sub-session was created.';
         return {
-          llmContent: message,
+          llmContent: requestStarted
+            ? `${message} Dispatch outcome unknown. ${recoveryGuidance()}`
+            : message,
           returnDisplay: 'Cancelled',
           // The turn was cancelled mid-flight, so the call never reported a
           // spawn result; the scheduler must not call it completed.
@@ -595,6 +605,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               : `Timed out waiting for the first turn of ${sessionLink}. It may still be running.`) +
             parentWarning +
             taskLine +
+            `\n${recoveryGuidance(taskId)}` +
             (res.result ? `\n\nPartial output:\n\n${res.result}` : ''),
           returnDisplay: `${sessionLink} timed out`,
         };
@@ -612,13 +623,19 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         returnDisplay: `${sessionLink} completed${stop}`,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const detail = error instanceof Error ? error.message : String(error);
+      const action = followUp
+        ? `Follow-up to ${this.params.sessionId}`
+        : 'Sub-session creation';
+      const summary = requestStarted
+        ? `${action}: Dispatch outcome unknown. Diagnostic only: ${JSON.stringify(detail)}. Do not retry before verifying dispatch.`
+        : `${action}: Prompt not sent. ${detail}`;
+      const message = requestStarted
+        ? `${summary}\n${recoveryGuidance()}`
+        : summary;
       return {
-        llmContent:
-          this.params.sessionId !== undefined
-            ? `Error sending to sub-session ${this.params.sessionId}: ${message}`
-            : `Error creating sub-session: ${message}`,
-        returnDisplay: message,
+        llmContent: message,
+        returnDisplay: summary,
         error: {
           message,
           ...(error instanceof StructuredToolError
@@ -653,6 +670,11 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'when you follow one up, you are told when it finishes, with its ' +
         'result. That result comes back on its own, so do not ask the ' +
         'sub-session to report back (for example with send_message).\n\n' +
+        '## Recovery\n' +
+        'After a wait timeout or unknown dispatch, check before resending. ' +
+        'With a taskId, first use wait_sub_sessions (taskIds: [taskId], timeoutMs: 0); ' +
+        'otherwise first check list_sub_sessions. No match does not prove non-dispatch. ' +
+        'A sessionId addresses a new follow-up, not a status check.\n\n' +
         '## Workspace and isolation\n' +
         'Omit `workspace` to inherit the current workspace. Use ' +
         '`isolation: "worktree"` for parallel edits in the current workspace.\n' +
