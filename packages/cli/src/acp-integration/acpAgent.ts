@@ -14,6 +14,7 @@ import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/sub
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
+import { readBackwardTranscriptWithBarrier } from './acp-agent-transcript-barrier.js';
 import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
@@ -1001,27 +1002,6 @@ function mapSessionWriterRequestError(error: unknown): unknown {
         errorKind: writerError.errorKind,
       })
     : error;
-}
-
-/**
- * A write-barrier refusal is only a lifecycle miss when the recorder has
- * stopped accepting writes and has not latched a writeFailure. Do not key
- * this on `instanceof SessionWriterUnavailableError`: the barrier rethrows
- * writeFailure first, and that failure can itself be that class.
- */
-function isWriterLifecycleUnavailable(recording: object): boolean {
-  const writer = recording as {
-    writeFailure?: unknown;
-    acceptingWrites?: boolean;
-    state?: string;
-  };
-  if (writer.writeFailure != null) {
-    return false;
-  }
-  return (
-    writer.acceptingWrites === false ||
-    (writer.state !== undefined && writer.state !== 'active')
-  );
 }
 
 async function shutdownSessionConfig(config: Config): Promise<void> {
@@ -5852,21 +5832,8 @@ class QwenAgent implements Agent {
    * turns, blocks new ones, and reports closing=true — so isTurnIdle()
    * there is structurally false and would keep genuinely abandoned calls
    * pending forever.
-   *
-   * qwen/status/session/transcript is also ungated and can be served while
-   * another request holds the close gate, or after dispose before the
-   * session leaves this.sessions. Pass ignoreClosing so that path samples
-   * hasActiveTurn() rather than isTurnIdle(): a closing session with no
-   * active turn must still finalize abandoned trailing calls. loadUpdates
-   * keeps the isTurnIdle() sample. isTurnIdle() itself is unchanged — it
-   * remains the busy-check for turn admission.
-   *
-   * That transcript path also ANDs the agent-level activePromptCalls
-   * sample (taken before the read and again at replay). A prompt already
-   * registered but still waiting at Session admission has no pendingPrompt
-   * yet, so hasActiveTurn() is false across that window; without the
-   * extra sample a backward page would finalize a trailing call the
-   * prompt is about to resume.
+   * Pass `ignoreClosing` on ungated transcript reads to sample `hasActiveTurn()`
+   * instead of `isTurnIdle()`, ANDed with `activePromptCalls` at the call site.
    */
   private finalizeDanglingForRestore(
     session: Session | undefined,
@@ -11516,11 +11483,8 @@ class QwenAgent implements Agent {
             const turnIdleBeforeRead = liveSession
               ? !liveSession.hasActiveTurn()
               : true;
-            let readAttempted = false;
-            const readPersistedPage = async () => {
-              readAttempted = true;
-              const reader = new SessionTranscriptReader(cwd);
-              return await reader.readPage(sessionId, {
+            const readPersistedPage = async () =>
+              await new SessionTranscriptReader(cwd).readPage(sessionId, {
                 ...(typeof rawCursor === 'string' ? { cursor: rawCursor } : {}),
                 ...(typeof rawBeforeRecordId === 'string'
                   ? { beforeRecordId: rawBeforeRecordId }
@@ -11537,41 +11501,14 @@ class QwenAgent implements Agent {
                 ...(typeof rawLimit === 'number' ? { limit: rawLimit } : {}),
                 maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
               });
-            };
-            // Barrier the request's backward/latest page so queued
-            // appends drain before the disk read. Request direction,
-            // not the resolved page direction, is the gate.
-            // Cursor/anchor pages never consulted writer health.
-            // The barrier refuses before touching the tail when the
-            // recorder is lifecycle-inactive, so that fallback drains
-            // via flush() then reads. A writeFailure already latched
-            // at barrier admission still fails the read. A writeFailure
-            // that latches while flush drains the queued tail also
-            // fails the read — do not serve a truncated page. The
-            // #9704 dangling placeholder is
-            // decided below by ANDing the activePromptCalls sample with
-            // finalizeDanglingForRestore (ignoreClosing active-turn
-            // sample), not by this drain — tool results are recorded
-            // only after the batch ends.
             const page =
               recording !== undefined && rawDirection === 'backward'
-                ? await recording
-                    .runWithWriteBarrier(readPersistedPage)
-                    .catch(async (error: unknown) => {
-                      if (
-                        readAttempted ||
-                        !isWriterLifecycleUnavailable(recording)
-                      ) {
-                        throw error;
-                      }
-                      const reason =
-                        error instanceof Error ? error.message : String(error);
-                      debugLogger.debug(
-                        `[ACP] sessionTranscript lifecycle fallback session=${sessionId} error=${reason}`,
-                      );
-                      await recording.flush();
-                      return readPersistedPage();
-                    })
+                ? await readBackwardTranscriptWithBarrier({
+                    recording,
+                    sessionId,
+                    readPersistedPage,
+                    logger: debugLogger,
+                  })
                 : await readPersistedPage();
             const config = await this.getTranscriptReplayConfig(cwd, settings);
             const replay = await replayTranscriptRecordPage({
