@@ -137,13 +137,17 @@ export function partitionWakePosts(
   member: SwarmMemberRecord,
 ): WakePostPartition {
   if (member.mentionsOnly === false) {
+    const fullPosts =
+      unseen.length > MAX_WAKE_FULL_POSTS_ALL_MODE
+        ? unseen.slice(-MAX_WAKE_FULL_POSTS_ALL_MODE)
+        : [...unseen];
+    // The wake claim advances `lastDeliveredSeq` past every unseen post, so
+    // overflow that is not surfaced here is skipped without a trace.
+    const overflow = unseen.slice(0, unseen.length - fullPosts.length);
     return {
-      fullPosts:
-        unseen.length > MAX_WAKE_FULL_POSTS_ALL_MODE
-          ? unseen.slice(-MAX_WAKE_FULL_POSTS_ALL_MODE)
-          : [...unseen],
-      digestPosts: [],
-      omittedDigestCount: 0,
+      fullPosts,
+      digestPosts: overflow.slice(-MAX_WAKE_DIGEST_POSTS),
+      omittedDigestCount: Math.max(0, overflow.length - MAX_WAKE_DIGEST_POSTS),
     };
   }
 

@@ -281,7 +281,7 @@ describe('Swarm Wave 1 P0 efficiency optimizations', () => {
         '[Other Board Activity (digest only; call read_board(seqs) if relevant)]',
       );
       expect(rendered).toContain(
-        '... and 3 older non-mention posts; call read_board(seqs) if needed',
+        '... and 3 older posts not delivered; call read_board(seqs) if needed',
       );
       // Digest lines are single-line and truncated near 80 chars
       const digestLine = rendered
@@ -292,17 +292,30 @@ describe('Swarm Wave 1 P0 efficiency optimizations', () => {
       expect(digestLine!.length).toBeLessThan(120);
     });
 
-    it('keeps full delivery capped at 20 when mentionsOnly === false', () => {
-      const posts = Array.from({ length: 25 }, (_, i) =>
+    it('caps full delivery at 20 and reports the overflow when mentionsOnly === false', () => {
+      const posts = Array.from({ length: 35 }, (_, i) =>
         makePost(i + 1, 'bob', `Update ${i + 1}`),
       );
       const alice = makeMember('alice', { mentionsOnly: false });
       const partition = partitionWakePosts(posts, posts, alice);
       expect(partition.fullPosts.map((p) => p.seq)).toEqual(
-        Array.from({ length: 20 }, (_, i) => i + 6),
+        Array.from({ length: 20 }, (_, i) => i + 16),
       );
-      expect(partition.digestPosts).toEqual([]);
-      expect(partition.omittedDigestCount).toBe(0);
+      // The wake claim advances the cursor past #1..#15, so the overflow has
+      // to stay reachable instead of vanishing without a trace.
+      expect(partition.digestPosts.map((p) => p.seq)).toEqual([
+        6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      ]);
+      expect(partition.omittedDigestCount).toBe(5);
+
+      const rendered = formatWakePartition(partition);
+      expect(rendered).toContain(
+        '[Other Board Activity (digest only; call read_board(seqs) if relevant)]',
+      );
+      expect(rendered).toContain('#6 @bob: Update 6');
+      expect(rendered).toContain(
+        '... and 5 older posts not delivered; call read_board(seqs) if needed',
+      );
     });
 
     it('delivers partitioned wake prompts via deliverPendingWakeForMember and wait() without injecting full unrelated chatter', async () => {

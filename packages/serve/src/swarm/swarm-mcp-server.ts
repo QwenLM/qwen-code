@@ -437,7 +437,7 @@ export function formatDigestMessages(
   });
   if (omittedDigestCount > 0) {
     lines.push(
-      `... and ${omittedDigestCount} older non-mention posts; call read_board(seqs) if needed`,
+      `... and ${omittedDigestCount} older posts not delivered; call read_board(seqs) if needed`,
     );
   }
   return lines.join('\n');
