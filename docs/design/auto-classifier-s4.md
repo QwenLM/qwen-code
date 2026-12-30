@@ -11,7 +11,7 @@
 - `config/config.ts` owns one transient `permissions/classifier-health.ts` state per active session, approval revision and model configuration (main and fast routing). Replace rather than persist state across changes. Old completions cannot update the new scope.
 - `permissions/classifier.ts` distinguishes final service failures (including deadlines and invalid replies) from cancellation, prompt construction and context overflow. Count one failed review, not attempts. A valid allow or block proves availability; human decisions and local shortcuts do not.
 - In `permissions/autoMode.ts`, after existing gates, two successive service failures open a 30 s cooldown. Return the existing `classifier_unavailable` manual fallback without recording another failed request. Existing denial gates still take priority, even after cooldown.
-- Admit one ordinary pending review after expiry. On failure double the delay up to 300 s; on cancellation or local failure release the slot without extending the delay. Invalidate pre-open requests. Judge overlapping completions in dispatch order: ignore failures that predate a newer success, and do not let a success that predates a newer failure clear it. Never infer approval from health.
+- Admit one ordinary pending review after expiry. On failure double the delay up to 300 s; on cancellation or local failure release the slot without extending the delay. Invalidate all outstanding reviews when the pause opens. Otherwise compare overlapping successes and failures by dispatch order: ignore failures that predate a newer success, and do not let a success that predates a newer failure clear it. Never infer approval from health.
 
 ## Acceptance and open questions
 
