@@ -10,6 +10,7 @@ import { unified } from 'unified';
 const markdown = unified().use(remarkParse);
 const declaration = /^(?:draft,\s+)?(?:depends|stacked)\s+on(?:\s*:\s*|\s+)/i;
 const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
+const mergeOrderNote = /^[*_\s]*(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
 const reference =
   /^(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/)([1-9]\d*)$/i;
 
@@ -70,6 +71,8 @@ function splitSentences(text: string): string[] {
 }
 
 function orderClauseText(text: string): string | undefined {
+  const chain = mergeOrderNote.exec(text);
+  if (chain) return text.slice(chain[0].length).trim();
   const matcher = /order:/gi;
   let match: RegExpExecArray | null;
   while ((match = matcher.exec(text)) !== null) {
@@ -176,11 +179,7 @@ export function prBodyDependencyCandidate(
         const clause = orderClauseText(line);
         if (clause !== undefined) {
           const [target, ...notes] = splitSentences(clause);
-          if (
-            notes.some((note) =>
-              /(?:depends\s+on|stacked\s+on|merge order:)/i.test(note),
-            )
-          )
+          if (notes.some((note) => /(?:depends\s+on|stacked\s+on)/i.test(note)))
             return undefined;
           const predecessor = directParent(
             stripTrailingOrderMarkup(target.trim()),
@@ -191,10 +190,13 @@ export function prBodyDependencyCandidate(
           if (predecessor === undefined) return undefined;
           for (const note of notes) {
             const noteTarget = firstOrderTarget(note);
+            if (noteTarget === undefined) {
+              if (mergeOrderNote.test(note)) return undefined;
+              continue;
+            }
             if (
-              noteTarget !== undefined &&
               directParent(noteTarget, true, baseRepository, childNumber) !==
-                predecessor
+              predecessor
             )
               return undefined;
           }
@@ -211,11 +213,7 @@ export function prBodyDependencyCandidate(
         line.slice(prefix[0].length),
       );
       const target = stripClosingEmphasis(rawTarget.trim(), emphasized.marker);
-      if (
-        notes.some((note) =>
-          /(?:depends\s+on|stacked\s+on|merge order:)/i.test(note),
-        )
-      )
+      if (notes.some((note) => /(?:depends\s+on|stacked\s+on)/i.test(note)))
         return undefined;
       const predecessor = directParent(
         target,
@@ -231,10 +229,13 @@ export function prBodyDependencyCandidate(
         return undefined;
       for (const note of notes) {
         const noteTarget = firstOrderTarget(note);
+        if (noteTarget === undefined) {
+          if (mergeOrderNote.test(note)) return undefined;
+          continue;
+        }
         if (
-          noteTarget !== undefined &&
           directParent(noteTarget, true, baseRepository, childNumber) !==
-            predecessor
+          predecessor
         )
           return undefined;
       }
