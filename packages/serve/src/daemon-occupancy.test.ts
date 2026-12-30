@@ -128,10 +128,43 @@ describe('daemon occupancy snapshots', () => {
     expect(readDaemonOccupancy(entry)).toBeUndefined();
     await fsp.writeFile(file, JSON.stringify({ ...sample, total: 3 }));
     expect(readDaemonOccupancy(entry)).toBeUndefined();
+    for (const invalid of [
+      { bySurface: { restEvents: -1, other: 3 } },
+      { bySurface: { restEvents: 0.5, other: 1.5 } },
+      { total: 0, bySurface: {}, byListener: { primary: 0 } },
+      { asOf: 'invalid date' },
+    ]) {
+      await fsp.writeFile(file, JSON.stringify({ ...sample, ...invalid }));
+      expect(
+        readDaemonOccupancy(entry),
+        JSON.stringify(invalid),
+      ).toBeUndefined();
+    }
     await fsp.writeFile(file, '{"v":1,');
     expect(readDaemonOccupancy(entry)).toBeUndefined();
     await stop();
     expect(await fsp.readdir(dir)).toEqual([path.basename(entry.path)]);
+  });
+
+  it('ignores directories and symlinks at the sample path', async () => {
+    stop = startDaemonOccupancyPublisher(entry, () => occupancy(2), vi.fn());
+    await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(2));
+    const name = (await fsp.readdir(dir)).find(
+      (file) => file.startsWith('occupancy-') && file.endsWith('.json'),
+    )!;
+    const file = path.join(dir, name);
+    const copy = path.join(dir, 'sample-copy.json');
+    // Stop the publisher before substituting a non-regular file.
+    await fsp.copyFile(file, copy);
+    await stop();
+    stop = undefined;
+    if (process.platform !== 'win32') {
+      await fsp.symlink(copy, file);
+      expect(readDaemonOccupancy(entry)).toBeUndefined();
+      await fsp.unlink(file);
+    }
+    await fsp.mkdir(file);
+    expect(readDaemonOccupancy(entry)).toBeUndefined();
   });
 
   it('binds samples to the service start across an in-place update', async () => {
@@ -201,6 +234,15 @@ describe('daemon occupancy snapshots', () => {
       expect(readDaemonOccupancy(previous)?.total).toBe(1);
 
       kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+      });
+      pruneExitedDaemonOccupancy(replaced!, 'pid:[1]');
+      expect(readDaemonOccupancy(previous)?.total).toBe(1);
+      await expect(
+        fsp.stat(path.join(dir, oldTemporary)),
+      ).resolves.toBeDefined();
+
+      kill.mockImplementationOnce(() => {
         throw Object.assign(new Error('process no longer exists'), {
           code: 'ESRCH',
         });
@@ -214,6 +256,24 @@ describe('daemon occupancy snapshots', () => {
         replacement,
       );
     } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('keeps the sample when Linux PID namespaces cannot be identified', async () => {
+    stop = startDaemonOccupancyPublisher(entry, () => occupancy(1), vi.fn());
+    await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(1));
+    const platform = process.platform;
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    });
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      pruneExitedDaemonOccupancy(entry, undefined);
+      expect(kill).not.toHaveBeenCalled();
+      expect(readDaemonOccupancy(entry)?.total).toBe(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
       kill.mockRestore();
     }
   });
@@ -241,7 +301,7 @@ describe('daemon occupancy snapshots', () => {
     },
   );
 
-  it('preserves the previous sample when a refresh fails and retries on the next tick', async () => {
+  it('reports consecutive refresh failures once and reports again after recovery', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const getOccupancy = vi.fn(() => occupancy(1));
     const onWriteError = vi.fn(() => {
@@ -252,7 +312,12 @@ describe('daemon occupancy snapshots', () => {
       expect(readDaemonOccupancy(entry)?.total).toBe(1);
     });
     getOccupancy.mockReturnValue(occupancy(3));
-    vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('rename failed'));
+    const rename = vi.mocked(fsp.rename);
+    const error = new Error('rename failed');
+    rename
+      .mockClear()
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error);
 
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => {
@@ -264,9 +329,25 @@ describe('daemon occupancy snapshots', () => {
     );
 
     await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(async () => {
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect(
+        (await fsp.readdir(dir)).some((file) => file.endsWith('.tmp')),
+      ).toBe(false);
+    });
+    expect(onWriteError).toHaveBeenCalledOnce();
+    expect(readDaemonOccupancy(entry)?.total).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => {
       expect(readDaemonOccupancy(entry)?.total).toBe(3);
     });
+    expect(onWriteError).toHaveBeenCalledOnce();
+
+    rename.mockRejectedValueOnce(error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(onWriteError).toHaveBeenCalledTimes(2));
+    expect(readDaemonOccupancy(entry)?.total).toBe(3);
   });
 
   it('joins a pending write during shutdown without queuing more samples', async () => {

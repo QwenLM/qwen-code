@@ -388,7 +388,9 @@ function isValidManagedLocal(
   return true;
 }
 
-function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
+export function isValidDaemonDiscoveryRecord(
+  value: unknown,
+): value is DaemonDiscoveryRecord {
   if (value === null || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
   return (
@@ -460,7 +462,7 @@ export function writeDaemonDiscovery(
   record: DaemonDiscoveryRecord,
   dir: string = resolveDaemonDiscoveryDir(),
 ): string {
-  if (!isValidRecord(record)) {
+  if (!isValidDaemonDiscoveryRecord(record)) {
     throw new TypeError('Invalid daemon discovery record.');
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -654,7 +656,7 @@ export function createDaemonDiscoveryTracker(options: {
 function readDiscoveryRecord(filePath: string): DaemonDiscoveryRecord {
   if (!fs.lstatSync(filePath).isFile()) throw new Error('not a regular file');
   const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  if (!isValidRecord(parsed)) throw new Error('invalid record');
+  if (!isValidDaemonDiscoveryRecord(parsed)) throw new Error('invalid record');
   return parsed;
 }
 
@@ -723,7 +725,10 @@ export function removeDaemonDiscovery(
   if (options.expectedPid !== undefined) {
     try {
       const parsed: unknown = JSON.parse(fs.readFileSync(target, 'utf8'));
-      if (!isValidRecord(parsed) || parsed.pid !== options.expectedPid) {
+      if (
+        !isValidDaemonDiscoveryRecord(parsed) ||
+        parsed.pid !== options.expectedPid
+      ) {
         return false;
       }
     } catch (error) {

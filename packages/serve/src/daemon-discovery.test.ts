@@ -17,6 +17,7 @@ import {
   isProcessAlive,
   isValidManagedLocalDatabaseTarget,
   readDaemonDiscoveries,
+  readDaemonDiscovery,
   readDaemonToken,
   removeDaemonDiscovery,
   removeDaemonToken,
@@ -67,6 +68,12 @@ describe('daemon discovery records', () => {
     expect(invalid).toEqual([]);
     expect(entries).toHaveLength(1);
     expect(entries[0]!.record).toEqual(record());
+  });
+
+  it('ignores a prior discovery record whose port does not match its filename', () => {
+    const written = writeDaemonDiscovery(record(), dir);
+    fs.renameSync(written, daemonDiscoveryFilePath(4171, dir));
+    expect(readDaemonDiscovery(4171, dir)).toBeUndefined();
   });
 
   it('writes the record with private permissions on POSIX', () => {

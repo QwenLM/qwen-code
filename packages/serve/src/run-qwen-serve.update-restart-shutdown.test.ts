@@ -18,6 +18,8 @@ import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
+import { readDaemonDiscovery } from './daemon-discovery.js';
+import { readDaemonOccupancy } from './daemon-occupancy.js';
 
 const capturedRestarter = vi.hoisted(() => ({
   close: undefined as (() => Promise<void>) | undefined,
@@ -195,9 +197,16 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       },
     );
 
+    const { port } = handle.server.address() as { port: number };
+    const discovery = readDaemonDiscovery(port);
+    expect(discovery).toBeDefined();
+    await vi.waitFor(() =>
+      expect(readDaemonOccupancy(discovery!)).toBeDefined(),
+    );
     expect(capturedRestarter.close).toBeTypeOf('function');
     await expect(capturedRestarter.close!()).resolves.toBeUndefined();
     expect(handle.server.listening).toBe(false);
+    expect(readDaemonOccupancy(discovery!)).toBeUndefined();
     expect(registryKillSpy).toHaveBeenCalledOnce();
     expect(bridge.killAllSync).toHaveBeenCalledOnce();
     const stderrText = stderr.mock.calls

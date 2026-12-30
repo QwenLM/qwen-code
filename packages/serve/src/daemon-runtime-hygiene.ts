@@ -15,7 +15,12 @@ import {
   isPidAlive as defaultIsPidAlive,
   readPidNamespaceId,
 } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
-import { currentPidNamespace } from './daemon-discovery.js';
+import {
+  currentPidNamespace,
+  daemonDiscoveryFilePath,
+  isValidDaemonDiscoveryRecord,
+} from './daemon-discovery.js';
+import { pruneExitedDaemonOccupancy } from './daemon-occupancy.js';
 
 export const DEFAULT_DISCOVERY_MIN_AGE_MS = 60 * 60 * 1000;
 export const DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -127,6 +132,7 @@ async function removeRegularFileUnchanged(
   filePath: string,
   expected: Stats,
   result: RuntimeHygieneSweepResult,
+  beforeUnlink?: () => void,
 ): Promise<void> {
   let current: Stats;
   try {
@@ -149,6 +155,7 @@ async function removeRegularFileUnchanged(
     return;
   }
   try {
+    beforeUnlink?.();
     await unlink(filePath);
     result.removed++;
     result.removedPaths.push(filePath);
@@ -268,7 +275,18 @@ export async function cleanupStaleDaemonDiscoveryFiles(
 
     result.matched++;
     if (!dryRun) {
-      await removeRegularFileUnchanged(filePath, read.stat, result);
+      await removeRegularFileUnchanged(filePath, read.stat, result, () => {
+        if (
+          isValidDaemonDiscoveryRecord(record) &&
+          daemonDiscoveryFilePath(record.port, options.daemonDir) === filePath
+        ) {
+          // Keep the discovery identity available until its sidecars are pruned.
+          pruneExitedDaemonOccupancy(
+            { record, path: filePath },
+            currentNamespace,
+          );
+        }
+      });
     }
   }
   return result;

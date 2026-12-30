@@ -1172,7 +1172,11 @@ describe('qwen daemon command', () => {
     const records = [
       { ...entry(4170).record, pidNamespace: 'pid:[2]' },
       { ...entry(4171).record, pidNamespace: 'pid:[1]' },
-      { ...entry(4172).record, pidNamespace: 'pid:[2]' },
+      {
+        ...entry(4172).record,
+        pidNamespace: 'pid:[2]',
+        managedLocal: { enabled: true as const, managedOnly: true },
+      },
       { ...entry(4173).record, pidNamespace: 'pid:[1]' },
     ];
     vi.mocked(isProcessAlive).mockImplementation(
@@ -1243,7 +1247,12 @@ describe('qwen daemon command', () => {
           },
         },
         { port: 4171, status: 'stale', streamOccupancy: { stale: true } },
-        { port: 4172, status: 'unchecked', streamOccupancy: null },
+        {
+          port: 4172,
+          status: 'unchecked',
+          managedLocal: { enabled: true, managedOnly: true },
+          streamOccupancy: null,
+        },
         {
           port: 4173,
           status: 'unchecked',

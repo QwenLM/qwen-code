@@ -7,12 +7,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as discovery from './daemon-discovery.js';
+import {
+  readDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from './daemon-occupancy.js';
 import {
   cleanupOldRunLogDirs,
   cleanupStaleDaemonDiscoveryFiles,
   cleanupStaleUpdateLeases,
 } from './daemon-runtime-hygiene.js';
+import { getSseOccupancy } from './sse-occupancy.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -139,6 +145,82 @@ describe('daemon-runtime-hygiene', () => {
     expect(result.skipped).toBe(1);
     expect(fs.lstatSync(record).isSymbolicLink()).toBe(true);
     expect(fs.existsSync(outside)).toBe(true);
+  });
+
+  it('clears only the occupancy sidecars matching an exited daemon', async () => {
+    const daemonDir = path.join(rootDir, 'daemon');
+    const record: discovery.DaemonDiscoveryRecord = {
+      v: 1,
+      pid: 1001,
+      port: 4170,
+      hostname: '127.0.0.1',
+      url: 'http://127.0.0.1:4170',
+      workspaces: [rootDir],
+      primaryWorkspace: rootDir,
+      startedAt: '2026-12-01T00:00:00.000Z',
+      serviceStartedAt: '2026-12-01T01:00:00.000Z',
+      auth: 'none',
+      pidNamespace: 'pid:[1]',
+    };
+    const canonical = discovery.writeDaemonDiscovery(record, daemonDir);
+    const entry = { record, path: canonical };
+    const namespace = vi
+      .spyOn(discovery, 'currentPidNamespace')
+      .mockReturnValue(record.pidNamespace);
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    });
+    const stop = startDaemonOccupancyPublisher(entry, getSseOccupancy, vi.fn());
+    try {
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(0));
+      const sample = fs
+        .readdirSync(daemonDir)
+        .find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+      const temporary = `${sample}.12345678-1234-4234-8234-123456789abc.tmp`;
+      const unknown = 'occupancy-4170-00000000000000000000000000000001.json';
+      fs.writeFileSync(path.join(daemonDir, temporary), 'fixture');
+      fs.writeFileSync(path.join(daemonDir, unknown), 'fixture');
+
+      const mismatched = discovery.daemonDiscoveryFilePath(4171, daemonDir);
+      fs.unlinkSync(canonical);
+      writeFileWithAge(mismatched, 2 * HOUR_MS, JSON.stringify(record));
+      const options = {
+        daemonDir,
+        currentPid: 5555,
+        isPidAlive: () => false,
+      };
+      expect(await cleanupStaleDaemonDiscoveryFiles(options)).toMatchObject({
+        removedPaths: [mismatched],
+      });
+      expect(kill).not.toHaveBeenCalled();
+      expect(fs.readdirSync(daemonDir).sort()).toEqual(
+        [sample, temporary, unknown].sort(),
+      );
+
+      writeFileWithAge(canonical, 2 * HOUR_MS, JSON.stringify(record));
+      const dryRun = await cleanupStaleDaemonDiscoveryFiles({
+        ...options,
+        dryRun: true,
+      });
+      expect(dryRun).toMatchObject({ matched: 1, removed: 0 });
+      expect(kill).not.toHaveBeenCalled();
+      expect(fs.readdirSync(daemonDir).sort()).toEqual(
+        [path.basename(canonical), sample, temporary, unknown].sort(),
+      );
+
+      expect(await cleanupStaleDaemonDiscoveryFiles(options)).toMatchObject({
+        removedPaths: [canonical],
+        errors: 0,
+      });
+      expect(kill).toHaveBeenCalledExactlyOnceWith(record.pid, 0);
+      expect(fs.readdirSync(daemonDir)).toEqual([unknown]);
+    } finally {
+      kill.mockRestore();
+      namespace.mockRestore();
+      await stop();
+    }
   });
 
   it('skips a discovery record replaced by another regular file after validation', async () => {
