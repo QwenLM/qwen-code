@@ -212,6 +212,7 @@ export function SkillFilesEditor({
 
   const listSeqRef = useRef(0);
   const fileSeqRef = useRef(0);
+  const refreshNonceRef = useRef(refreshNonce);
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
   const loadedContextRef = useRef<{
@@ -230,6 +231,8 @@ export function SkillFilesEditor({
     !fileLoadError &&
     uneditableReason === null &&
     draftContent !== savedContent;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
 
   useLayoutEffect(() => {
     onDirtyChange?.(isDirty);
@@ -322,6 +325,8 @@ export function SkillFilesEditor({
 
   useEffect(() => {
     const seq = (listSeqRef.current += 1);
+    const refreshRequested = refreshNonce !== refreshNonceRef.current;
+    refreshNonceRef.current = refreshNonce;
     const skillKey = `${skill.level}:${skill.name}`;
     const sameSkill =
       loadedContextRef.current?.skillKey === skillKey &&
@@ -365,7 +370,12 @@ export function SkillFilesEditor({
           result.files.find((entry) => entry.path === 'SKILL.md') ??
           result.files[0];
         if (preferred) {
-          void loadFileContent(preferred);
+          const preserveDraft =
+            sameSkill &&
+            !refreshRequested &&
+            isDirtyRef.current &&
+            preferred.path === selectedPathRef.current;
+          if (!preserveDraft) void loadFileContent(preferred);
         } else {
           setSelectedPath(null);
           setSavedContent('');

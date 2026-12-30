@@ -503,27 +503,59 @@ describe('workspace-skill-files', () => {
       await fs.rename(swappedDir, subDir).catch(() => undefined);
     }
   });
-  it('rejects create when the workspace skills directory is swapped for a symlink before rename', async () => {
+  it('rejects create when the skills directory is swapped for a symlink before publish', async () => {
     const workspace = await makeTempDir('qwen-skill-create-race-');
     const outside = await makeTempDir('qwen-skill-create-outside-');
     const skillsDir = path.join(workspace, '.qwen', 'skills');
-    const realWriteFile = fs.writeFile.bind(fs);
+    const realRename = fs.rename.bind(fs);
     let swapped = false;
-    vi.spyOn(fs, 'writeFile').mockImplementation(
-      async (file, data, options) => {
-        await realWriteFile(file, data as never, options as never);
-        if (!swapped && String(file).includes('.skills-race-skill')) {
-          swapped = true;
-          await fs.rename(skillsDir, `${skillsDir}-moved`);
-          await fs.symlink(outside, skillsDir);
-        }
-      },
-    );
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!swapped) {
+        swapped = true;
+        await realRename(skillsDir, `${skillsDir}-moved`);
+        await fs.symlink(outside, skillsDir);
+      }
+      return realRename(from, to);
+    });
     await expect(
       mkSkill(workspace, 'race-skill', 'Race test'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
     expect(swapped).toBe(true);
     expect(await fs.readdir(outside)).toEqual([]);
+  });
+  it('honors custom skill directories in create duplicate checks and writability', async () => {
+    const workspace = await makeTempDir('qwen-skill-custom-');
+    vi.stubEnv('QWEN_HOME', await makeTempDir('qwen-skill-custom-home-'));
+    try {
+      const customRoot = await makeTempDir('qwen-skill-custom-root-');
+      const alphaDir = path.join(customRoot, 'alpha');
+      await writeManifest(alphaDir, 'alpha', 'Custom');
+      await fs.mkdir(path.join(workspace, '.qwen'), { recursive: true });
+      await fs.writeFile(
+        path.join(workspace, '.qwen', 'settings.json'),
+        JSON.stringify({ skills: { directories: [customRoot] } }),
+        'utf8',
+      );
+      await expect(
+        createWorkspaceSkill(workspace, {
+          name: 'alpha',
+          description: 'Duplicate',
+          scope: 'global',
+        }),
+      ).rejects.toMatchObject({
+        code: 'skill_already_exists',
+        statusCode: 409,
+      });
+      const listed = await listWorkspaceSkillFiles(workspace, {
+        name: 'alpha',
+        level: 'user',
+        installedPath: path.join(alphaDir, 'SKILL.md'),
+      });
+      expect(listed.writable).toBe(true);
+      expect(listed.source).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it('rejects refreshing a skill installed outside the managed Qwen base', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-legacy-');

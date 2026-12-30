@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { SkillLevel } from '@qwen-code/qwen-code-core/skills/types.js';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { hasSuspiciousPathPattern } from './fs/paths.js';
 import { MAX_SKILL_ARCHIVE_ENTRIES } from './skill-archive-limits.js';
 import {
@@ -212,12 +213,32 @@ async function isCanonicalManagedSkillRoot(
   );
 }
 
+function customSkillDirsForWorkspace(workspaceCwd: string): readonly string[] {
+  try {
+    const dirs = loadSettings(workspaceCwd, {
+      skipLoadEnvironment: true,
+      preserveInvalidWorkspaceSettings: true,
+    }).merged.skills?.directories;
+    return Array.isArray(dirs)
+      ? dirs
+          .filter(
+            (dir): dir is string =>
+              typeof dir === 'string' && dir.trim().length > 0,
+          )
+          .map((dir) => dir.trim())
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function skillBaseDirsForLevel(
   workspaceCwd: string,
   level: 'project' | 'user',
 ): string[] {
   return new SkillManager({
     getProjectRoot: () => workspaceCwd,
+    getCustomSkillDirs: () => customSkillDirsForWorkspace(workspaceCwd),
   } as Config)
     .getSkillsBaseDirs(level)
     .map((dir) => path.resolve(dir));
@@ -1570,25 +1591,63 @@ export async function createWorkspaceSkill(
     assertGenerationOpen?.();
     await fs.writeFile(path.join(staging, 'SKILL.md'), manifestContent, 'utf8');
     assertGenerationOpen?.();
-    await ensureDirectoryWithoutSymlinks(baseDir, assertGenerationOpen);
-    if (
-      request.scope === 'workspace' &&
-      !(await pathWithoutSymlinksBelow(baseDir, workspaceCwd))
-    ) {
-      fileError(
-        'unsafe_skill_path',
-        'Refusing to create a skill through a symbolic link in the workspace',
-        403,
-      );
+    const anchorRoot =
+      request.scope === 'workspace'
+        ? await fs.realpath(workspaceCwd)
+        : await fs.realpath(path.dirname(baseDir));
+    const anchoredBase = await openContainedParentDirectory(
+      anchorRoot,
+      request.scope === 'workspace'
+        ? ['.qwen', 'skills']
+        : [path.basename(baseDir)],
+      'SKILL.md',
+      { allowCreate: true, assertGenerationOpen },
+    );
+    let publishedDestination: string | undefined;
+    try {
+      await assertDirectoryWithinRoot(anchorRoot, anchoredBase);
+      const anchoredDestination = anchoredEntryPath(anchoredBase, skillName);
+      if (await fs.lstat(anchoredDestination).catch(() => undefined)) {
+        fileError(
+          'skill_already_exists',
+          `Skill "${skillName}" already exists in this scope`,
+          409,
+        );
+      }
+      await fs.rename(staging, anchoredDestination);
+      publishedDestination = anchoredDestination;
+      await assertDirectoryWithinRoot(anchorRoot, anchoredBase);
+      const landed = await fs
+        .realpath(anchoredDestination)
+        .catch(() => undefined);
+      const openedBase = anchoredBase.handle
+        ? await openedPathForHandle(
+            anchoredBase.handle,
+            anchoredBase.expectedPath,
+          )
+        : await fs.realpath(anchoredBase.expectedPath).catch(() => undefined);
+      if (
+        !landed ||
+        !openedBase ||
+        landed !== path.join(openedBase, skillName) ||
+        !isWithinRoot(anchorRoot, landed)
+      ) {
+        fileError(
+          'unsafe_skill_path',
+          'Skill directory changed during creation',
+          403,
+        );
+      }
+    } catch (error) {
+      if (publishedDestination) {
+        await fs
+          .rm(publishedDestination, { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      await anchoredBase.handle?.close().catch(() => undefined);
     }
-    if (await fs.lstat(destination).catch(() => undefined)) {
-      fileError(
-        'skill_already_exists',
-        `Skill "${skillName}" already exists in this scope`,
-        409,
-      );
-    }
-    await fs.rename(staging, destination);
   } catch (error) {
     await fs
       .rm(staging, { recursive: true, force: true })

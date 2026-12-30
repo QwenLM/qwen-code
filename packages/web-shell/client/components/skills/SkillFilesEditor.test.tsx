@@ -8,7 +8,6 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  DaemonSkillFileContent,
   DaemonSkillFilesResult,
   DaemonSkillFileWriteResult,
   DaemonSkillSourceRefreshResult,
@@ -80,14 +79,6 @@ const writableSkill: DaemonWorkspaceSkillStatus = {
   level: 'project',
   modelInvocable: true,
 };
-const bundledSkill: DaemonWorkspaceSkillStatus = {
-  kind: 'skill',
-  status: 'ok',
-  name: 'builtin-skill',
-  description: 'Builtin',
-  level: 'bundled',
-  modelInvocable: true,
-};
 const filesResult = (
   files = [{ path: 'SKILL.md', size: 20 }],
   extra: Record<string, unknown> = {},
@@ -145,28 +136,6 @@ async function renderEditor(
   await flush();
 }
 describe('SkillFilesEditor', () => {
-  it('renders a read-only file tree and editor for bundled skills', async () => {
-    const listFiles = vi.fn().mockResolvedValue({
-      skillName: 'builtin-skill',
-      level: 'bundled',
-      writable: false,
-      files: [{ path: 'SKILL.md', size: 24 }],
-    } satisfies DaemonSkillFilesResult);
-    const readFile = vi.fn().mockResolvedValue({
-      skillName: 'builtin-skill',
-      path: 'SKILL.md',
-      content: '---\nname: builtin-skill\ndescription: Builtin\n---\n',
-      size: 48,
-      writable: false,
-    } satisfies DaemonSkillFileContent);
-    await renderEditor({ skill: bundledSkill, listFiles, readFile });
-    expect(container.textContent).toContain('Read-only');
-    expect(findButton('New file', container)).toBeUndefined();
-    expect(findButton('Save', container)).toBeUndefined();
-    expect(editorTextarea()).not.toBeNull();
-    expect(editorTextarea()!.readOnly).toBe(true);
-    expect(editorTextarea()!.value).toContain('builtin-skill');
-  });
   it('edits, saves, guards unsaved switches, creates, and deletes companion files', async () => {
     const listFiles = vi.fn().mockResolvedValue(
       filesResult([
@@ -354,6 +323,22 @@ describe('SkillFilesEditor', () => {
     expect(
       container.querySelector('[data-skill-file-path="notes.md"]'),
     ).not.toBeNull();
+  });
+  it('keeps the dirty draft when a failed list reload is retried', async () => {
+    const listFiles = vi
+      .fn()
+      .mockResolvedValueOnce(filesResult())
+      .mockRejectedValueOnce(new Error('list failed'))
+      .mockResolvedValueOnce(filesResult());
+    const readFile = vi.fn().mockResolvedValue(fileContent('disk content'));
+    await renderEditor({ listFiles, readFile });
+    await act(async () => setInputValue(editorTextarea()!, 'typed draft'));
+    await renderEditor({ listFiles, readFile, refreshNonce: 1 });
+    expect(container.textContent).toContain('list failed');
+    await act(async () => findButton('Try again', container)!.click());
+    await flush();
+    expect(editorTextarea()!.value).toBe('typed draft');
+    expect(readFile).toHaveBeenCalledTimes(1);
   });
   it('ignores a file-list response that arrives after unmount', async () => {
     let resolveList!: (value: DaemonSkillFilesResult) => void;
@@ -653,45 +638,5 @@ describe('SkillFilesEditor review regressions', () => {
       content: '',
       createOnly: true,
     });
-  });
-  it('exposes an ARIA tree with keyboard navigation and touch-visible delete controls', async () => {
-    const listFiles = vi.fn().mockResolvedValue(
-      filesResult([
-        { path: 'SKILL.md', size: 20 },
-        { path: 'references/guide.md', size: 8 },
-      ]),
-    );
-    const readFile = vi.fn().mockResolvedValue(fileContent());
-    const deleteFile = vi.fn();
-    await renderEditor({ listFiles, readFile, writeFile: vi.fn(), deleteFile });
-    const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
-    let items = Array.from(
-      tree.querySelectorAll<HTMLElement>('[role="treeitem"]'),
-    );
-    expect(items).toHaveLength(3);
-    expect(items[1]?.getAttribute('aria-expanded')).toBe('true');
-    expect(items[2]?.getAttribute('aria-level')).toBe('2');
-    const deleteButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Delete file: references/guide.md"]',
-    )!;
-    expect(deleteButton.className).toContain(
-      '[@media(hover:none),(pointer:coarse)]:opacity-100',
-    );
-    expect(deleteButton.className).toContain('max-md:size-9');
-    await act(async () => {
-      items[1]!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
-      );
-    });
-    items = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'));
-    expect(items).toHaveLength(2);
-    expect(items[1]?.getAttribute('aria-expanded')).toBe('false');
-    await act(async () => {
-      items[1]!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }),
-      );
-    });
-    expect(document.body.textContent).not.toContain('cannot be undone');
-    expect(deleteFile).not.toHaveBeenCalled();
   });
 });

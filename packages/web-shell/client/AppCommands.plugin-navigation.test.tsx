@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 // @vitest-environment jsdom
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -227,33 +232,41 @@ describe('App Plugins sidebar navigation', () => {
       vi.useRealTimers();
     }
   });
-  it('keeps a dirty Skills panel mounted behind a pending approval', async () => {
-    const { container, rerender } = renderApp();
-    await flush();
-    testState.prompt = '/skills';
-    await clickSubmit(container);
-    await flush();
-    const panel = () => container.querySelector('[data-testid="inline-panel"]');
-    expect(panel()).not.toBeNull();
-    const { unregister } = installGuard();
-    try {
-      await act(async () => {
-        testState.blocks = [makePendingPermissionBlock()];
-        rerender();
-        await Promise.resolve();
-      });
-      expect(panel()?.getAttribute('aria-hidden')).toBe('true');
-      expect(
-        container.querySelector('[data-testid="approval-overlay"]'),
-      ).not.toBeNull();
-      await act(async () => {
-        testState.blocks = [];
-        rerender();
-        await Promise.resolve();
-      });
-      expect(panel()?.getAttribute('aria-hidden')).toBeNull();
-    } finally {
-      unregister();
-    }
-  });
+  it.each(['/skills', 'plugins'])(
+    'keeps a dirty Skills panel mounted behind a pending approval (%s)',
+    async (entry) => {
+      const { container, rerender } = renderApp();
+      await flush();
+      if (entry === 'plugins') {
+        await clickPlugins(container);
+      } else {
+        testState.prompt = '/skills';
+        await clickSubmit(container);
+        await flush();
+      }
+      const panel = () =>
+        container.querySelector('[data-testid="inline-panel"]');
+      expect(panel()).not.toBeNull();
+      const { unregister } = installGuard();
+      try {
+        await act(async () => {
+          testState.blocks = [makePendingPermissionBlock()];
+          rerender();
+          await Promise.resolve();
+        });
+        expect(panel()?.getAttribute('aria-hidden')).toBe('true');
+        expect(
+          container.querySelector('[data-testid="approval-overlay"]'),
+        ).not.toBeNull();
+        await act(async () => {
+          testState.blocks = [];
+          rerender();
+          await Promise.resolve();
+        });
+        expect(panel()?.getAttribute('aria-hidden')).toBeNull();
+      } finally {
+        unregister();
+      }
+    },
+  );
 });
