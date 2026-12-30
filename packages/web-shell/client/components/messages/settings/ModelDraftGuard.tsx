@@ -47,13 +47,18 @@ export function useModelDraftLeaveGuard(
   ) => void;
   cancelDiscard: () => void;
   confirmDiscard: () => void;
+  withdrawNavigation: (action: () => void) => void;
 } {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [discardDeferred, setDiscardDeferred] = useState(false);
   const discardDeferredRef = useRef(false);
-  const pendingActionsRef = useRef<Array<() => void>>([]);
-  const pendingCancelsRef = useRef<Array<() => void>>([]);
-  const pendingDisposesRef = useRef<Array<() => void>>([]);
+  const pendingRef = useRef<
+    Array<{
+      action: () => void;
+      onCancel?: () => void;
+      onDispose?: () => void;
+    }>
+  >([]);
   const hasDirtyRef = useRef(hasDirty);
   hasDirtyRef.current = hasDirty;
   const savingRef = useRef(saving);
@@ -61,12 +66,10 @@ export function useModelDraftLeaveGuard(
 
   useEffect(
     () => () => {
-      const disposes = pendingDisposesRef.current;
-      pendingActionsRef.current = [];
-      pendingCancelsRef.current = [];
-      pendingDisposesRef.current = [];
+      const entries = pendingRef.current;
+      pendingRef.current = [];
       discardDeferredRef.current = false;
-      for (const dispose of disposes) dispose();
+      for (const entry of entries) entry.onDispose?.();
     },
     [],
   );
@@ -75,14 +78,12 @@ export function useModelDraftLeaveGuard(
     if (!hasDirty) {
       // An external reload can clean the draft while a navigation is queued;
       // there is nothing left to discard, so honor the queued navigation.
-      const actions = pendingActionsRef.current;
-      pendingActionsRef.current = [];
-      pendingCancelsRef.current = [];
-      pendingDisposesRef.current = [];
+      const entries = pendingRef.current;
+      pendingRef.current = [];
       discardDeferredRef.current = false;
       setDiscardDeferred(false);
       setDialogOpen(false);
-      for (const action of actions) action();
+      for (const entry of entries) entry.action();
       return;
     }
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -107,42 +108,49 @@ export function useModelDraftLeaveGuard(
         action();
         return;
       }
-      pendingActionsRef.current.push(action);
-      if (onCancel) pendingCancelsRef.current.push(onCancel);
-      if (onDispose) pendingDisposesRef.current.push(onDispose);
+      pendingRef.current.push({ action, onCancel, onDispose });
       if (!discardDeferredRef.current) setDialogOpen(true);
     },
     [],
   );
 
+  const withdrawNavigation = useCallback((action: () => void) => {
+    const entries = pendingRef.current;
+    const index = entries.findIndex((entry) => entry.action === action);
+    if (index < 0) return;
+    const [removed] = entries.splice(index, 1);
+    removed.onDispose?.();
+    if (entries.length === 0) {
+      discardDeferredRef.current = false;
+      setDiscardDeferred(false);
+      setDialogOpen(false);
+    }
+  }, []);
+
   const cancelDiscard = useCallback(() => {
-    const cancels = pendingCancelsRef.current;
-    pendingActionsRef.current = [];
-    pendingCancelsRef.current = [];
-    pendingDisposesRef.current = [];
+    const entries = pendingRef.current;
+    pendingRef.current = [];
     discardDeferredRef.current = false;
     setDialogOpen(false);
     setDiscardDeferred(false);
-    for (const cancel of cancels) cancel();
+    for (const entry of entries) entry.onCancel?.();
   }, []);
 
   const confirmDiscard = useCallback(() => {
-    if (pendingActionsRef.current.length === 0) return;
+    const entries = pendingRef.current;
+    if (entries.length === 0) return;
     setDialogOpen(false);
     if (savingRef.current) {
       discardDeferredRef.current = true;
       setDiscardDeferred(true);
       return;
     }
-    const actions = pendingActionsRef.current;
-    pendingActionsRef.current = [];
-    pendingCancelsRef.current = [];
-    pendingDisposesRef.current = [];
+    pendingRef.current = [];
     discardDeferredRef.current = false;
     setDiscardDeferred(false);
     hasDirtyRef.current = false;
     discardAll();
-    for (const action of actions) action();
+    for (const entry of entries) entry.action();
   }, [discardAll]);
 
   return {
@@ -151,6 +159,7 @@ export function useModelDraftLeaveGuard(
     guardNavigation,
     cancelDiscard,
     confirmDiscard,
+    withdrawNavigation,
   };
 }
 

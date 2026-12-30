@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -361,6 +367,7 @@ describe('SettingsMessage managed model default draft guard', () => {
     const { container, rerender } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
     await rerender({
+      initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 1 },
     });
     expect(alertDialog()).not.toBeNull();
@@ -370,6 +377,7 @@ describe('SettingsMessage managed model default draft guard', () => {
     await flush();
     expect(indicator(container)).toBeNull();
     await rerender({
+      initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 1 },
     });
     await flush();

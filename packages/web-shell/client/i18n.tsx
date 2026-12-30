@@ -352,6 +352,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.settingsLoadFailed':
     'Could not load settings. Reload the page to try again.',
+  'managed.settingsLoadFailedRetry': 'Could not load settings. Try again.',
+  'managed.pendingEffortUnavailable':
+    'The saved reasoning effort is not available. It was removed; retry to continue.',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
   'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',

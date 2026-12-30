@@ -525,10 +525,6 @@ function selectedGatewaySession(): string | undefined {
   );
 }
 
-const ManagedStandaloneSettings = lazy(
-  () => import('./components/managed/ManagedStandaloneSettings'),
-);
-
 function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
@@ -543,6 +539,9 @@ function ManagedGatewaySurface({
   personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  const [ManagedSettingsComponent, setManagedSettingsComponent] = useState(() =>
+    lazy(() => import('./components/managed/ManagedStandaloneSettings')),
+  );
   const provider = useMemo(
     () => createJavaManagedAgentProvider(options),
     [options],
@@ -580,17 +579,36 @@ function ManagedGatewaySurface({
             label="managed-settings"
             fallback={(_error, reset) => (
               <div role="alert" className="space-y-2 p-4 text-sm">
-                <p>{t('managed.settingsLoadFailed')}</p>
+                <p>
+                  {t(
+                    canReload
+                      ? 'managed.settingsLoadFailed'
+                      : 'managed.settingsLoadFailedRetry',
+                  )}
+                </p>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    if (canReload) {
-                      window.location.reload();
-                    } else {
+                    if (!canReload) {
+                      setManagedSettingsComponent(() =>
+                        lazy(
+                          () =>
+                            import(
+                              './components/managed/ManagedStandaloneSettings'
+                            ),
+                        ),
+                      );
                       reset();
+                      return;
                     }
+                    const url = new URL(window.location.href);
+                    if (browser.mode && browser.mode !== 'system')
+                      url.searchParams.set('theme', browser.theme);
+                    url.searchParams.set('language', activeLanguage);
+                    window.history.replaceState(window.history.state, '', url);
+                    window.location.reload();
                   }}
                 >
                   {canReload ? t('managed.refresh') : t('common.retry')}
@@ -599,7 +617,7 @@ function ManagedGatewaySurface({
             )}
           >
             <Suspense fallback={<Spinner className="m-4" />}>
-              <ManagedStandaloneSettings
+              <ManagedSettingsComponent
                 provider={provider}
                 onLanguageChange={(next) => {
                   setChosenLanguage(next);

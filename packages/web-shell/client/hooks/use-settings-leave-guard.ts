@@ -1,10 +1,18 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useCallback, useRef } from 'react';
 
-export type SettingsLeaveGuard = (
+export type SettingsLeaveGuard = ((
   action: () => void,
   onCancel?: () => void,
   onDispose?: () => void,
-) => void;
+) => void) & {
+  withdraw?: (action: () => void) => void;
+};
 const SETTINGS_GUARD_CANCEL = 'settings_leave_guard_cancelled';
 export function createSettingsGuardCancelError(): DOMException {
   return Object.assign(
@@ -38,12 +46,12 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
     (action: () => void, onCancel?: () => void, onDispose?: () => void) => {
       if (runningRef.current) {
         action();
-        return;
+        return () => {};
       }
       const guard = guardRef.current;
       if (activePanelRef.current !== 'settings' || !guard) {
         action();
-        return;
+        return () => {};
       }
       const run = () => {
         runningRef.current = true;
@@ -54,6 +62,7 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
         }
       };
       guard(run, onCancel, onDispose);
+      return () => guard.withdraw?.(run);
     },
     [],
   );
@@ -96,10 +105,10 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
   const runPanelChange = useCallback(
     (nextPanel: string | null, action: () => void, onCancel?: () => void) => {
       if (activePanelRef.current === 'settings' && nextPanel !== 'settings') {
-        guardLeave(action, onCancel);
-        return;
+        return guardLeave(action, onCancel);
       }
       action();
+      return () => {};
     },
     [guardLeave],
   );

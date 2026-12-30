@@ -89,10 +89,16 @@ composers, so a host must create a separate view for every mount rather than
 share an `HTMLElement` or a component root. Mount and update are synchronous;
 data loading may happen inside the mounted view.
 
-Keys match the picker model's original `id` exactly. Display labels and parsed
-provider suffixes are not matching keys. Unknown keys are ignored until the
-catalog contains that id. The existing catalog identifies and deduplicates by
-id; this change does not distinguish endpoints that already share the same id.
+Picker identities exposed to host callbacks use the raw host model id:
+`currentModelId`, `context.model.id` (including `mountItemDetails` and toolbar
+`currentModel`), and `displayContentByModelId` keys resolve to the model's
+`hostModelId` when present, falling back to the selector id otherwise. Display
+labels and parsed provider suffixes are not matching keys. Unknown keys are
+ignored until the catalog contains that host model id. Selection state and
+`onSelect` / `onSelectModel` keep using the selector's internal row id, so hosts
+must map back from the raw host id when needed. The existing catalog identifies
+and deduplicates by selector id; this change does not distinguish endpoints
+that already share the same id.
 
 `model.label` is the native display label. `model.tooltip` carries the existing
 unavailable-model explanation as data that the host may include in its own

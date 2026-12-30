@@ -343,6 +343,9 @@ export const ZH: Messages = {
   'managed.new': '新建托管任务',
   'managed.refresh': '刷新',
   'managed.settingsLoadFailed': '无法加载设置。请刷新页面后重试。',
+  'managed.settingsLoadFailedRetry': '无法加载设置。请重试。',
+  'managed.pendingEffortUnavailable':
+    '已保存的推理强度不可用，已将其移除；请重试继续。',
   'managed.empty': '暂无托管任务。',
   'managed.loading': '加载中…',
   'managed.toolDetails.inputTooLarge': '参数过大，无法显示。',

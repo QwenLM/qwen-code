@@ -260,20 +260,9 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     ),
   );
-  expect(
-    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
-  ).not.toBeNull();
   await typeInto(searchInput, '');
   expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   expect(searchInput.value).toBe('');
-  expect(
-    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
-  ).not.toBeNull();
-  expect(
-    dialog
-      .querySelector<HTMLElement>('[aria-label="New session model"]')
-      ?.closest('.hidden'),
-  ).not.toBeNull();
   await typeInto(searchInput, 'model');
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(
@@ -288,6 +277,13 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
       button.textContent?.includes('Interface') ||
       button.textContent?.includes('UI'),
   )!;
+  await act(async () => uiCategory.click());
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(searchInput.value).toBe('');
+  await act(async () => modelCategory(dialog).click());
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
   await act(async () => uiCategory.click());
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
     'Unsaved model default changes',

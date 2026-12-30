@@ -22,6 +22,8 @@ import shellStyles from '../../App.module.css';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { SidebarShell } from '../../sidebar-core/SidebarShell';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
@@ -160,6 +162,7 @@ export function ManagedStandaloneSidebar({
   const [localOpsOpen, setLocalOpsOpen] = useState(false);
   const settings = useContext(ManagedSettingsContext);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  usePreserveImeEscape(settingsOpen);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsReset, setSettingsReset] = useState(0);
@@ -537,6 +540,8 @@ export function ManagedStandaloneSidebar({
                 aria-describedby={undefined}
                 className="flex h-[min(88dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(62rem,calc(100%-2rem))]"
                 onEscapeKeyDown={(event) => {
+                  if (event.defaultPrevented) return;
+                  if (isImeComposingEscape(event)) return;
                   // Radix handles Escape in capture, before the search box can clear itself.
                   if (
                     event.target instanceof HTMLInputElement &&

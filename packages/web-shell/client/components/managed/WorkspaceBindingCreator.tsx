@@ -1461,6 +1461,36 @@ export function WorkspaceBindingCreator({
       !optionsUnsupported &&
       currentOptions?.modelSelectionSupported !== true,
   );
+  const optionsResolved = Boolean(currentOptions) || optionsUnsupported;
+  const pendingReasoningEffortPending = Boolean(
+    pending &&
+      !pending.sessionId &&
+      pending.reasoningEffort !== undefined &&
+      optionsResolved &&
+      currentOptions?.reasoningEffortSupported !== true,
+  );
+  useEffect(() => {
+    if (
+      !pendingReasoningEffortPending ||
+      !pending ||
+      optionsLoading ||
+      optionsError
+    )
+      return;
+    const next = { ...pending };
+    delete next.reasoningEffort;
+    pendingRef.current = next;
+    setPending(next);
+    setError(t('managed.pendingEffortUnavailable'));
+    void savePending(pendingKey, next);
+  }, [
+    optionsError,
+    optionsLoading,
+    pending,
+    pendingKey,
+    pendingReasoningEffortPending,
+    t,
+  ]);
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection
@@ -1591,6 +1621,13 @@ export function WorkspaceBindingCreator({
       !attempt.sessionId &&
       currentOptions?.modelSelectionSupported !== true &&
       !optionsUnsupported
+    )
+      return;
+    if (
+      attempt?.reasoningEffort !== undefined &&
+      !attempt.sessionId &&
+      optionsResolved &&
+      currentOptions?.reasoningEffortSupported !== true
     )
       return;
     if (attempt?.worktree && !attempt.sessionId && !provider.sessionWorktrees)
@@ -2427,6 +2464,11 @@ export function WorkspaceBindingCreator({
         </p>
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
+      {pendingModelOptionsPending && !optionsLoading && !optionsError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t('settings.option.serve.newSessionModel.unavailable')}
+        </p>
+      )}
       {loadSessionOptions &&
         (!pending ||
           Boolean(provider.modelPreferences) ||
@@ -2579,6 +2621,7 @@ export function WorkspaceBindingCreator({
               disabled={
                 busy ||
                 pendingModelOptionsPending ||
+                pendingReasoningEffortPending ||
                 (!pending.sessionId &&
                   (loading ||
                     !supported ||

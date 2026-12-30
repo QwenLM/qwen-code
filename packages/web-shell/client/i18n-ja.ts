@@ -341,6 +341,10 @@ ${v.url}`
   'managed.refresh': '更新',
   'managed.settingsLoadFailed':
     '設定を読み込めませんでした。ページを再読み込みして再試行してください。',
+  'managed.settingsLoadFailedRetry':
+    '設定を読み込めませんでした。再試行してください。',
+  'managed.pendingEffortUnavailable':
+    '保存された推論強度は使用できません。削除したため、再試行して続行してください。',
   'managed.empty': '管理タスクはまだありません。',
   'managed.loading': '読み込み中…',
   'managed.toolDetails.inputTooLarge': '引数が大きすぎて表示できません。',

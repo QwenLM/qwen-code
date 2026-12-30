@@ -250,6 +250,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.refresh': 'تحديث',
   'managed.settingsLoadFailed':
     'تعذر تحميل الإعدادات. أعد تحميل الصفحة للمحاولة مرة أخرى.',
+  'managed.settingsLoadFailedRetry': 'تعذر تحميل الإعدادات. حاول مرة أخرى.',
+  'managed.pendingEffortUnavailable':
+    'مستوى التفكير المحفوظ غير متاح. تمت إزالته؛ أعد المحاولة للمتابعة.',
   'managed.empty': 'لا توجد مهام مُدارة بعد.',
   'managed.listLoadFailed': 'تعذر تحميل الجلسات المُدارة.',
   'managed.listRetry': 'إعادة محاولة تحميل الجلسات',

@@ -11858,6 +11858,8 @@ export function App({
     ).slice(0, MAX_SPLIT_PANES);
     return requested.join('\0');
   }, [externalSplitSessionIds]);
+  const externalSplitSignatureRef = useRef(externalSplitSignature);
+  externalSplitSignatureRef.current = externalSplitSignature;
   const externalSplitControlled = externalSplitSessionIds !== undefined;
   // Signature of the pane-bound usage tabs, so the sweep below re-runs when
   // restoration lands them even if no other dependency moves.
@@ -12576,9 +12578,9 @@ export function App({
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
     const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
+    splitClassificationGenerationRef.current += 1;
     const apply = () => {
       if (navigationRef.current?.revision !== revision) return;
-      splitClassificationGenerationRef.current += 1;
       const pendingCustomPanel = pendingCustomPanelRef.current;
       pendingCustomPanelRef.current = null;
       setActivePanel((panel) => {
@@ -12962,8 +12964,12 @@ export function App({
       setSplitViewSettled(true);
       return;
     }
+    const signature = externalSplitSignature;
     void sanitizeSplitSessionIds(requested).then((result) => {
-      if (splitClassificationGenerationRef.current !== generation) {
+      if (
+        splitClassificationGenerationRef.current !== generation ||
+        externalSplitSignatureRef.current !== signature
+      ) {
         settlePendingSplitOpen(generation);
         if (
           splitClassificationStartGenerationRef.current !==
@@ -12992,9 +12998,17 @@ export function App({
           }
           return;
         }
+        const splitRequestIsCurrent = () =>
+          splitClassificationGenerationRef.current === generation &&
+          externalSplitSignatureRef.current === signature;
         runPanelChange(
           null,
           () => {
+            if (!splitRequestIsCurrent()) {
+              settlePendingSplitOpen(generation);
+              setSplitViewSettled(true);
+              return;
+            }
             settlePendingSplitOpen(generation);
             setSplitViewSettled(true);
             setSplitSessionIds((previous) =>
@@ -13009,20 +13023,26 @@ export function App({
             );
           },
           () => {
+            if (!splitRequestIsCurrent()) {
+              settlePendingSplitOpen(generation);
+              setSplitViewSettled(true);
+              return;
+            }
+            const currentPreviousPaneIds = splitSessionIdsRef.current;
             settlePendingSplitOpen(generation);
             setSplitViewSettled(true);
             if (
-              areSessionIdsEqual(requested, previousPaneIds) ||
+              areSessionIdsEqual(requested, currentPreviousPaneIds) ||
               !onSplitSessionIdsChangeRef.current
             ) {
               return;
             }
             suppressSplitRevertGuardRef.current = Array.from(
-              new Set(previousPaneIds.filter(Boolean)),
+              new Set(currentPreviousPaneIds.filter(Boolean)),
             )
               .slice(0, MAX_SPLIT_PANES)
               .join('\0');
-            onSplitSessionIdsChangeRef.current(previousPaneIds);
+            onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
           },
         );
       } else {
@@ -13471,9 +13491,12 @@ export function App({
   // canActOnPendingApproval, so a non-owner in a shared session isn't yanked out
   // of Settings by someone else's prompt.
   const approvalClosePanelRef = useRef<string | null>(null);
+  const approvalCloseWithdrawRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!approvalOverlayActive) {
       approvalClosePanelRef.current = null;
+      approvalCloseWithdrawRef.current?.();
+      approvalCloseWithdrawRef.current = null;
       return;
     }
     // The approval overlay renders in the chat footer; dismiss anything layered
@@ -13486,14 +13509,23 @@ export function App({
     if (activePanel) {
       if (approvalClosePanelRef.current !== activePanel) {
         approvalClosePanelRef.current = activePanel;
-        runPanelChange(
+        approvalCloseWithdrawRef.current?.();
+        approvalCloseWithdrawRef.current = runPanelChange(
           null,
-          () => setActivePanel(null),
-          () => pushToast('warning', t('approval.closeSettingsToRespond')),
+          () => {
+            if (!approvalOverlayActiveRef.current) return;
+            setActivePanel(null);
+          },
+          () => {
+            if (!approvalOverlayActiveRef.current) return;
+            pushToast('warning', t('approval.closeSettingsToRespond'));
+          },
         );
       }
     } else {
       approvalClosePanelRef.current = null;
+      approvalCloseWithdrawRef.current?.();
+      approvalCloseWithdrawRef.current = null;
     }
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
@@ -19362,18 +19394,19 @@ export function App({
     (...args: Parameters<typeof createNewSessionDirect>) => {
       const [intent, opts] = args;
       if (newSessionBlocked(intent, opts)) return Promise.resolve(false);
-      if (opts?.keepPanel) return createNewSessionDirect(...args);
+      const start = () =>
+        newSessionBlocked(intent, opts)
+          ? Promise.resolve(false)
+          : createNewSessionDirect(...args);
+      if (opts?.keepPanel) return start();
       if (opts?.rejectOnGuardCancel) {
         return runOrBlock<Promise<boolean>>(
-          () => createNewSessionDirect(...args),
+          start,
           Promise.resolve(false),
           createSettingsGuardCancelError(),
         );
       }
-      return runOrBlock<Promise<boolean>>(
-        () => createNewSessionDirect(...args),
-        Promise.resolve(false),
-      );
+      return runOrBlock<Promise<boolean>>(start, Promise.resolve(false));
     },
     [createNewSessionDirect, newSessionBlocked, runOrBlock],
   );
@@ -19485,13 +19518,17 @@ export function App({
           );
           if (!target?.trusted) return;
         }
-        splitClassificationGenerationRef.current += 1;
         if (connectionRef.current.sessionId) {
           if (connectionRef.current.workspaceCwd === targetCwd) return;
           if (!targetCwd) return;
-          await createNewSession({ kind: 'workspace', cwd: targetCwd });
+          const changed = await createNewSession({
+            kind: 'workspace',
+            cwd: targetCwd,
+          });
+          if (changed) splitClassificationGenerationRef.current += 1;
           return;
         }
+        splitClassificationGenerationRef.current += 1;
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
         // intent.
@@ -19872,19 +19909,18 @@ export function App({
       ) {
         return;
       }
-      const { targetCwd, sameTarget } = resolveComposerWorkspaceTarget(
+      const { sameTarget } = resolveComposerWorkspaceTarget(
         selectedWorkspaceCwdRef.current,
         cwd,
         acceptedWorkspaces,
       );
       const current = connectionRef.current;
-      const changesTarget = current.sessionId
-        ? Boolean(targetCwd) && current.workspaceCwd !== targetCwd
-        : !sameTarget || sessionIsStandalone;
+      const changesTarget =
+        !current.sessionId && (!sameTarget || sessionIsStandalone);
       const switchAction = () => {
         void switchWorkspace(cwd, acceptedWorkspaces);
       };
-      if (!changesTarget || current.sessionId) {
+      if (!changesTarget) {
         switchAction();
         return;
       }

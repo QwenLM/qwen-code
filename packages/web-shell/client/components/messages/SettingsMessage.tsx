@@ -21,6 +21,7 @@ import type {
   DaemonWorkspaceSettingsStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n, type WebShellLanguage } from '../../i18n';
+import type { SettingsLeaveGuard } from '../../hooks/use-settings-leave-guard';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
@@ -288,6 +289,12 @@ export function SettingsMessage({
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const appliedInitialCategoryRef = useRef<string | undefined>(undefined);
   const promptedInitialCategoryRef = useRef<string | undefined>(undefined);
+  const initialCategoryRef = useRef(initialCategory);
+  initialCategoryRef.current = initialCategory;
+  const pendingCategoryGuardRef = useRef<{
+    action: () => void;
+    target: string;
+  } | null>(null);
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [fieldErrors, setFieldErrors] = useState<SettingsFieldErrors>({});
   const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
@@ -415,6 +422,7 @@ export function SettingsMessage({
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
       appliedInitialCategoryRef.current = initialCategory;
+      scopeBeforeNavigationRef.current = undefined;
       // A manually chosen category survives a scope switch that still offers
       // it, instead of being re-derived and re-emitted to the host.
       hasManualCategorySelectionRef.current = true;
@@ -428,12 +436,13 @@ export function SettingsMessage({
     [initialCategory, onNavigationChange],
   );
 
-  const { guardNavigation } = modelDefaults.leaveGuard;
-  const closeGuard = useCallback(
-    (action: () => void, onCancel?: () => void, onDispose?: () => void) =>
-      guardNavigation(action, onCancel, onDispose),
-    [guardNavigation],
-  );
+  const { guardNavigation, withdrawNavigation } = modelDefaults.leaveGuard;
+  const closeGuard = useMemo(() => {
+    const guard: SettingsLeaveGuard = (action, onCancel, onDispose) =>
+      guardNavigation(action, onCancel, onDispose);
+    guard.withdraw = (action) => withdrawNavigation(action);
+    return guard;
+  }, [guardNavigation, withdrawNavigation]);
   useEffect(() => {
     if (!registerCloseGuard) return;
     registerCloseGuard(closeGuard);
@@ -474,6 +483,18 @@ export function SettingsMessage({
   }, [initialCategory, initialScope, onNavigationChange, resolveScope]);
 
   useEffect(() => {
+    const pendingCategoryGuard = pendingCategoryGuardRef.current;
+    if (
+      pendingCategoryGuard &&
+      pendingCategoryGuard.target !== initialCategory
+    ) {
+      pendingCategoryGuardRef.current = null;
+      withdrawNavigation(pendingCategoryGuard.action);
+      if (promptedInitialCategoryRef.current === pendingCategoryGuard.target) {
+        promptedInitialCategoryRef.current = undefined;
+      }
+      scopeBeforeNavigationRef.current = undefined;
+    }
     if (!initialCategory) {
       appliedInitialCategoryRef.current = undefined;
       promptedInitialCategoryRef.current = undefined;
@@ -495,12 +516,20 @@ export function SettingsMessage({
       }
       if (promptedInitialCategoryRef.current === initialCategory) return;
       const apply = () => {
+        if (pendingCategoryGuardRef.current?.action === apply) {
+          pendingCategoryGuardRef.current = null;
+        }
+        if (initialCategoryRef.current !== initialCategory) return;
         promptedInitialCategoryRef.current = undefined;
         scopeBeforeNavigationRef.current = undefined;
         appliedInitialCategoryRef.current = initialCategory;
         setActiveCategory(initialCategory);
       };
       const cancelPrompt = () => {
+        if (pendingCategoryGuardRef.current?.action === apply) {
+          pendingCategoryGuardRef.current = null;
+        }
+        if (initialCategoryRef.current !== initialCategory) return;
         promptedInitialCategoryRef.current = undefined;
         const previousScope = scopeBeforeNavigationRef.current;
         scopeBeforeNavigationRef.current = undefined;
@@ -509,10 +538,21 @@ export function SettingsMessage({
           ...(previousScope ? { scope: previousScope } : {}),
         });
       };
-      if (modelDirtyRef.current) {
+      const changesScope =
+        Boolean(initialScope) && resolveScope(initialScope) !== scope;
+      if (
+        modelDirtyRef.current &&
+        !(initialCategory === 'Model' && !changesScope)
+      ) {
         promptedInitialCategoryRef.current = initialCategory;
+        pendingCategoryGuardRef.current = {
+          action: apply,
+          target: initialCategory,
+        };
+        guardNavigation(apply, cancelPrompt);
+      } else {
+        apply();
       }
-      guardNavigation(apply, cancelPrompt);
       return;
     }
     if (!categories.some((category) => category.id === activeCategory)) {
@@ -533,6 +573,7 @@ export function SettingsMessage({
       if (preferred === initialCategory) {
         appliedInitialCategoryRef.current = initialCategory;
       }
+      scopeBeforeNavigationRef.current = undefined;
       setActiveCategory(preferred);
     }
   }, [
@@ -546,6 +587,7 @@ export function SettingsMessage({
     resolveScope,
     scope,
     showInitialLoading,
+    withdrawNavigation,
   ]);
 
   // A deep link this panel cannot show must not linger in the URL. This lives
@@ -557,6 +599,7 @@ export function SettingsMessage({
     if (!initialCategory || showInitialLoading) return;
     if (categories.length === 0) {
       // Nothing can be shown at all (the host excluded every item).
+      scopeBeforeNavigationRef.current = undefined;
       onNavigationChange?.({ category: undefined });
       return;
     }
@@ -571,6 +614,7 @@ export function SettingsMessage({
     ) {
       return;
     }
+    scopeBeforeNavigationRef.current = undefined;
     onNavigationChange?.({ category: activeCategory });
   }, [
     activeCategory,
@@ -972,7 +1016,14 @@ export function SettingsMessage({
       }
       setFocusApplyToken((value) => value + 1);
     };
-    if (modelDirtyRef.current) {
+    const changesScope =
+      Boolean(initialScope) && resolveScope(initialScope) !== scope;
+    const changesCategory =
+      Boolean(initialCategory) &&
+      initialCategory !== activeCategory &&
+      initialCategory !== 'Model' &&
+      categories.some((category) => category.id === initialCategory);
+    if (modelDirtyRef.current && (changesCategory || changesScope)) {
       promptedFocusNonceRef.current = focusRequest.nonce;
       const previousScope =
         scopeBeforeNavigationRef.current ??
@@ -998,6 +1049,7 @@ export function SettingsMessage({
     }
     apply();
   }, [
+    activeCategory,
     categories,
     focusRequest,
     guardNavigation,

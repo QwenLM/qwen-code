@@ -2856,11 +2856,15 @@ export const ChatEditor = memo(
       ? t('plan.toggle.off', { mode: modeLabel })
       : t('plan.toggle.on');
 
+    const selectedModel = currentModel
+      ? availableModels.find((model) => model.id === currentModel)
+      : undefined;
     const currentModelLabel = currentModel
-      ? (availableModels.find((model) => model.id === currentModel)?.label ??
+      ? selectedModel?.label ||
+        selectedModel?.hostModelId ||
         (currentModel.startsWith('qwen-route:')
           ? ''
-          : getModelDisplayName(currentModel)))
+          : getModelDisplayName(currentModel))
       : modelPlaceholder;
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
       currentModelLabel: onConnectModel

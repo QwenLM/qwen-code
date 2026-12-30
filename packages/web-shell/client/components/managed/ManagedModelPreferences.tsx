@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useContext, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -237,11 +243,13 @@ function Preferences({
       </Card>
     );
   }
-  const noModels = snapshot?.models.length === 0;
-  const local = workspaceId ? snapshot?.workspace : snapshot?.user;
-  const effective = local ?? snapshot?.user;
-  const selected = draft ?? effective;
-  const model = snapshot?.models.find(
+  const current = snapshotMatchesScope ? snapshot : undefined;
+  const activeDraft = snapshotMatchesScope ? draft : undefined;
+  const noModels = current?.models.length === 0;
+  const local = workspaceId ? current?.workspace : current?.user;
+  const effective = local ?? current?.user;
+  const selected = activeDraft ?? effective;
+  const model = current?.models.find(
     (item) => item.modelId === selected?.modelId,
   );
   const selectedEffort =
@@ -250,7 +258,7 @@ function Preferences({
       ? selected.reasoningEffort
       : undefined;
   let defaultOptionValue = '__server_default__';
-  while (snapshot?.models.some((item) => item.modelId === defaultOptionValue)) {
+  while (current?.models.some((item) => item.modelId === defaultOptionValue)) {
     defaultOptionValue += '_';
   }
   const saving = status === 'saving';
@@ -292,8 +300,14 @@ function Preferences({
               const next =
                 value === 'user' ? '' : value.slice('workspace:'.length);
               if (next === workspaceId) return;
-              const selectScope = () => setWorkspaceId(next);
-              if (draft && draftController) {
+              const selectScope = () => {
+                snapshotScopeRef.current = undefined;
+                setSnapshot(undefined);
+                setDraft(undefined);
+                setStatus('loading');
+                setWorkspaceId(next);
+              };
+              if (activeDraft && draftController) {
                 draftController.guardNavigation(selectScope);
               } else {
                 selectScope();
@@ -324,7 +338,7 @@ function Preferences({
             variant="outline"
             onClick={() => {
               const reload = () => setRetry(retry + 1);
-              if (draft && draftController) {
+              if (activeDraft && draftController) {
                 draftController.guardNavigation(reload);
               } else {
                 reload();
@@ -334,7 +348,7 @@ function Preferences({
             {t('settings.modelPreferences.retry')}
           </Button>
         )}
-        {snapshot &&
+        {current &&
           (noModels ? (
             <p className="text-xs text-muted-foreground">{t('model.none')}</p>
           ) : (
@@ -363,7 +377,7 @@ function Preferences({
                               label: t('managed.modelDefault'),
                             },
                           ]),
-                      ...snapshot.models.map(({ modelId, label }) => ({
+                      ...current.models.map(({ modelId, label }) => ({
                         value: modelId,
                         label,
                       })),
@@ -375,7 +389,7 @@ function Preferences({
                         setStatus('ready');
                         return;
                       }
-                      const targetModel = snapshot.models.find(
+                      const targetModel = current.models.find(
                         (item) => item.modelId === modelId,
                       );
                       const next =
@@ -393,7 +407,7 @@ function Preferences({
                             }
                           : { modelId };
                       if (modelId === model?.modelId) {
-                        if (draft !== undefined) return;
+                        if (activeDraft !== undefined) return;
                         if (sameSelection(next, effective)) return;
                       }
                       setDraft(
@@ -444,27 +458,27 @@ function Preferences({
               )}
             </FieldGroup>
           ))}
-        {snapshot &&
+        {current &&
           !noModels &&
           workspaceId &&
           !local &&
-          !draft &&
-          snapshot.user && (
+          !activeDraft &&
+          current.user && (
             <p className="text-xs text-muted-foreground">
               {t('settings.source.inherited', {
                 scope: t('settings.scope.user'),
               })}
             </p>
           )}
-        {snapshot &&
+        {current &&
           (!noModels || local || status === 'saved' || status === 'error') && (
             <div className="flex flex-wrap items-center gap-2">
               {!noModels && (
                 <Button
                   type="button"
                   size="sm"
-                  disabled={!draft || locked}
-                  onClick={() => void save(draft)}
+                  disabled={!activeDraft || locked}
+                  onClick={() => void save(activeDraft)}
                 >
                   {t('settings.action.save')}
                 </Button>
@@ -477,7 +491,7 @@ function Preferences({
                   disabled={locked}
                   onClick={() => {
                     const reset = () => void save();
-                    if (draft && draftController) {
+                    if (activeDraft && draftController) {
                       draftController.guardNavigation(reset);
                     } else {
                       reset();

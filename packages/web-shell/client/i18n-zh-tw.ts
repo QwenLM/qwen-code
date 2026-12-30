@@ -271,6 +271,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.new': '新建託管任務',
   'managed.refresh': '重新整理',
   'managed.settingsLoadFailed': '無法載入設定。請重新整理頁面後再試。',
+  'managed.settingsLoadFailedRetry': '無法載入設定。請重試。',
+  'managed.pendingEffortUnavailable':
+    '已儲存的推理強度無法使用，已將其移除；請重試繼續。',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
   'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',

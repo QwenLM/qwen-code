@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CareModeSettingsRow } from '../../care-mode';
 import { ChatNoiseModeSettingsRow } from '../../chat-noise-mode/ChatNoiseModeSettingsRow';
@@ -102,8 +108,7 @@ export default function ManagedStandaloneSettings({
               setSearch('');
               setCategory(next);
             };
-            if ((next === category && !search) || next === 'Model' || !draft)
-              action();
+            if (next === category || next === 'Model' || !draft) action();
             else draft.guardNavigation(action);
           }}
         />
