@@ -1016,4 +1016,40 @@ describe('explicit PR dependency', () => {
     expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
     expect(deriveSessionStacks([upstream, target]).get('down')).toBeDefined();
   });
+
+  it('keeps blockers for multiple declaring PRs and duplicate owner bindings', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr, upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/down-2',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).toBe('upstream-blocked');
+    expect(lifecycle?.blockedReasons).toEqual(['checks-failing']);
+  });
 });

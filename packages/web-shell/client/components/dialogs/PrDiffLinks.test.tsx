@@ -707,27 +707,35 @@ describe('PR layer diff', () => {
     expect(root.textContent).toContain('may be stale');
   });
 
-  it('suppresses comparison when a complete listed catalog omits the selected PR', () => {
-    const root = document.createElement('div');
-    root.innerHTML = renderToStaticMarkup(
-      <I18nProvider language="en">
-        <PrDiffLinks
-          pr={pr}
-          workspaceCwd="/repo"
-          sessions={[up, down]}
-          listedPrs={[
-            {
-              ...pr,
-              number: 9,
-              url: `${repo}/pull/9`,
-            },
-          ]}
-          listedPrsComplete
-        />
-      </I18nProvider>,
-    );
-    expect(root.querySelectorAll('a')).toHaveLength(1);
-  });
+  it.each([
+    [
+      [
+        {
+          ...pr,
+          number: 9,
+          url: `${repo}/pull/9`,
+        },
+      ],
+    ],
+    [[]],
+  ])(
+    'suppresses comparison when a complete listed catalog omits the selected PR',
+    (listedPrs) => {
+      const root = document.createElement('div');
+      root.innerHTML = renderToStaticMarkup(
+        <I18nProvider language="en">
+          <PrDiffLinks
+            pr={pr}
+            workspaceCwd="/repo"
+            sessions={[up, down]}
+            listedPrs={listedPrs}
+            listedPrsComplete
+          />
+        </I18nProvider>,
+      );
+      expect(root.querySelectorAll('a')).toHaveLength(1);
+    },
+  );
 
   it('suppresses comparison when the listed PR catalog is incomplete', () => {
     const root = document.createElement('div');

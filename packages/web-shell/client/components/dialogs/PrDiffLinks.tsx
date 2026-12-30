@@ -86,10 +86,10 @@ function resolveLayer(
   url: string,
   pr: LayerPr,
   listedPrs: readonly DaemonGitHubPullRequest[],
-  listedComplete: boolean,
+  listedComplete: boolean | undefined,
 ) {
   if (pr.state !== 'open' && pr.state !== 'draft') return;
-  if (!listedComplete) return null;
+  if (listedComplete === false) return null;
   const deliveries = sessions.map((s) => ({
     ...s,
     prs: s.prs
@@ -260,11 +260,7 @@ function resolveLayer(
   )
     return null;
   const listed = listedPrs.filter((p) => bindingIdentity(p)?.repoSlug === slug);
-  if (
-    listedComplete &&
-    listedPrs.length > 0 &&
-    !listed.some((p) => p.number === down.number)
-  )
+  if (listedComplete === true && !listed.some((p) => p.number === down.number))
     return null;
   const downstream = listed.find((p) => p.number === down.number);
   if (
@@ -319,7 +315,7 @@ export function PrDiffLinks({
   workspaceCwd,
   sessions,
   listedPrs = [],
-  listedPrsComplete = true,
+  listedPrsComplete,
   decision,
   filesHead,
 }: {
