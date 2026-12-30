@@ -14,5 +14,5 @@
 .path {
   flex-basis: 100%;
   white-space: pre-wrap;
-  font-family: monospace;
+  font-family: var(--font-mono, monospace);
 }

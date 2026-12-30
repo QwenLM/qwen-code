@@ -638,13 +638,35 @@ function getFileChange(
   };
 }
 
+const filePathKeys = ['file_path', 'filePath', 'path'] as const;
+
+export function getExactToolFilePath(tool: ACPToolCall): string | undefined {
+  const path = getToolFilePath(tool);
+  if (
+    typeof path !== 'string' ||
+    !path ||
+    path.trim() !== path ||
+    /[\r\n\0]/.test(path)
+  )
+    return;
+  const args = filePathKeys.map((key) => tool.args?.[key]);
+  const locations = (tool.locations ?? []).map((location) => location.file);
+  // Raw output can contradict a target, but cannot establish its identity.
+  const targets = [
+    ...args,
+    ...locations,
+    ...(tool.content ?? []).map((block) => block.path),
+    getRawOutputRecord(tool)?.['filePath'],
+  ];
+  if (targets.some((target) => target != null && target !== path)) return;
+  // Diff blocks may carry only the producer's fileName fallback.
+  if (!args.includes(path) && !locations.includes(path) && !/[/\\]/.test(path))
+    return;
+  return path;
+}
+
 export function getToolFilePath(tool: ACPToolCall): string | undefined {
-  const fromArgs = getStringContentField(
-    tool.args,
-    'file_path',
-    'filePath',
-    'path',
-  );
+  const fromArgs = getStringContentField(tool.args, ...filePathKeys);
   if (fromArgs !== undefined && fromArgs.length > 0) return fromArgs;
   for (const content of tool.content ?? []) {
     if (content.path) return content.path;
