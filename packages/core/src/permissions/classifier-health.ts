@@ -36,7 +36,7 @@ export class ClassifierHealth {
           this.delay = Math.min(this.delay * 2 || 30_000, 300_000);
           this.retryAt = Date.now() + this.delay;
         }
-        this.failed = Math.max(id, this.failed);
+        this.failed = id;
       }
       return result;
     } finally {
