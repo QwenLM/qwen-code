@@ -463,8 +463,16 @@ export async function collectInterruptedShells(options: {
   readonly projectTempDir: string;
   readonly sessionId: string;
   readonly activeTranscriptRecords?: readonly ProjectedChatRecord[];
+  readonly loadActiveTranscriptRecords?: () => Promise<
+    readonly ProjectedChatRecord[] | undefined
+  >;
 }): Promise<InterruptedShellNotice[]> {
-  const { projectTempDir, sessionId, activeTranscriptRecords } = options;
+  const {
+    projectTempDir,
+    sessionId,
+    activeTranscriptRecords,
+    loadActiveTranscriptRecords,
+  } = options;
   const resolved = resolveSessionShellDir(projectTempDir, sessionId);
   if (!resolved) return [];
   const { root, dir } = resolved;
@@ -491,6 +499,8 @@ export async function collectInterruptedShells(options: {
     }
     statusIds.sort();
 
+    let loadedTranscriptRecords = activeTranscriptRecords;
+    let transcriptRecordsLoaded = activeTranscriptRecords !== undefined;
     let activeToolCallIds: Set<string> | undefined;
     for (const taskId of statusIds) {
       if (reported.has(taskId)) continue;
@@ -500,21 +510,26 @@ export async function collectInterruptedShells(options: {
       const truncatedIds = new Set(sidecar.truncatedIds);
       const hasTruncatedToolUseId = truncatedIds.has('toolUseId');
       if (
-        activeTranscriptRecords !== undefined &&
         sidecar.ownerAgentId === undefined &&
         sidecar.toolUseId !== undefined &&
         !hasTruncatedToolUseId
       ) {
-        activeToolCallIds ??= collectActiveTranscriptToolCallIds(
-          activeTranscriptRecords,
-        );
-        // A rewind removes the launching tool call from the active chain while
-        // the sidecar remains on disk; do not resurface rewound shells.
-        if (
-          activeTranscriptRecords.length > 0 &&
-          !activeToolCallIds.has(sidecar.toolUseId)
-        ) {
-          continue;
+        if (!transcriptRecordsLoaded && loadActiveTranscriptRecords) {
+          transcriptRecordsLoaded = true;
+          loadedTranscriptRecords = await loadActiveTranscriptRecords();
+        }
+        if (loadedTranscriptRecords !== undefined) {
+          activeToolCallIds ??= collectActiveTranscriptToolCallIds(
+            loadedTranscriptRecords,
+          );
+          // A rewind removes the launching tool call from the active chain while
+          // the sidecar remains on disk; do not resurface rewound shells.
+          if (
+            loadedTranscriptRecords.length > 0 &&
+            !activeToolCallIds.has(sidecar.toolUseId)
+          ) {
+            continue;
+          }
         }
       }
 

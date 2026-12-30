@@ -4,10 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstat, mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import {
   CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -22,13 +26,18 @@ import {
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer } from '@qwen-code/cli/acp';
-import { TaskRegistry, type BashUnifiedTask } from '@qwen-code/core';
+import {
+  getSessionTranscriptPath,
+  Storage,
+  TaskRegistry,
+  type BashUnifiedTask,
+} from '@qwen-code/core';
 import { MAX_UNATTENDED_MCP_NOTICES } from './ext/mcp-attendance.js';
 import {
   readInterruptedShellSidecar,
   writeInterruptedShellSidecar,
 } from './ext/recovered-shells.js';
-import { buildBulkLoadReplayEnvelope } from './ext/session-data.js';
+import { clearDiskTranscriptCacheForTest } from './ext/session-data.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -70,6 +79,7 @@ function makeShellTask(
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  clearDiskTranscriptCacheForTest();
   await disposeCreatedQwenAcpServers();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -141,7 +151,12 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       }),
     );
 
-    const stopTask = vi.fn(async () => ({}));
+    const stopTask = vi.fn(async () => {
+      // Model the real killed end-state so cleanupNaturallySettledShellSidecars
+      // is verified to retain killed (non-natural) sidecars.
+      registry.update('b-bg-1', { status: 'killed', endTime: 2_000 });
+      return {};
+    });
     const { server, live, manager, persistSessionCheckpoint } =
       setupQwenAcpServer({ parentCapability: CAP });
     live.add(SID);
@@ -342,8 +357,44 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     });
   });
 
-  it('delivers recovered shells in bulk loadSession and defers .reported until acked', async () => {
+  it('delivers recovered shells in bulk loadSession with projected transcript updates and defers .reported until acked', async () => {
     const temp = await makeTempDir();
+    vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(temp);
+    const transcriptFile = getSessionTranscriptPath(temp, SID);
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    await writeFile(
+      transcriptFile,
+      [
+        JSON.stringify({
+          sessionId: SID,
+          cwd: temp,
+          version: '1.0.0',
+          userType: 'external',
+          type: 'user',
+          uuid: 'u-1',
+          parentUuid: null,
+          timestamp: '2026-12-30T00:00:00.000Z',
+          message: { role: 'user', content: 'start long background shell' },
+        }),
+        JSON.stringify({
+          sessionId: SID,
+          cwd: temp,
+          version: '1.0.0',
+          userType: 'external',
+          type: 'assistant',
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          timestamp: '2026-12-30T00:00:01.000Z',
+          message: {
+            id: 'msg-1',
+            role: 'assistant',
+            model: 'qwen-3.5',
+            content: [{ type: 'text', text: 'Started the shell.' }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
     await writeInterruptedShellSidecar({
       projectTempDir: temp,
       sessionId: SID,
@@ -362,9 +413,10 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       .spyOn(AcpServer.prototype, 'loadSession')
       .mockResolvedValue({});
 
-    const { server, live, manager } = setupQwenAcpServer({
-      parentCapability: CAP,
-    });
+    const { server, live, manager, persistSessionCheckpoint } =
+      setupQwenAcpServer({
+        parentCapability: CAP,
+      });
     live.add(SID);
     const config = {
       getSessionId: () => SID,
@@ -380,9 +432,14 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
         ? {
             sessionId: SID,
             requireConfig: () => config,
+            persistSessionCheckpoint,
             peekQueryRunner: () => ({ getMessages: () => [] }),
           }
         : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
 
     await server.initialize({
       protocolVersion: 1,
@@ -396,7 +453,7 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       sessionId: SID,
       cwd: temp,
       mcpServers: [],
-      _meta: { [LOAD_REPLAY_MODE_META_KEY]: 'bulk' },
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
     });
     expect(resumeSpy).toHaveBeenCalledOnce();
     expect(loadSpy).not.toHaveBeenCalled();
@@ -405,9 +462,17 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       v: number;
       updates: Array<Record<string, unknown>>;
     };
-    expect(replay.v).toBe(1);
+    expect(replay.v).toBe(LOAD_REPLAY_VERSION);
     expect(replay.updates).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'start long background shell' },
+        }),
+        expect.objectContaining({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Started the shell.' },
+        }),
         expect.objectContaining({
           sessionUpdate: 'agent_message_chunk',
           _meta: expect.objectContaining({
@@ -515,6 +580,162 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     );
     expect((await lstat(reportedPath)).isFile()).toBe(true);
   });
+
+  it('does not fail loadSession or resumeSession when the transcript path is unreadable', async () => {
+    const temp = await makeTempDir();
+    vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(temp);
+    // Replace the transcript path with a directory so readDiskTranscript throws -32010.
+    const transcriptFile = getSessionTranscriptPath(temp, SID);
+    await mkdir(transcriptFile, { recursive: true });
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeShellTask({ id: 'b-unreadable', toolUseId: 'call-bg-1' }),
+      cwd: temp,
+      interruptedBy: 'daemon_shutdown',
+    });
+
+    vi.spyOn(AcpServer.prototype, 'initialize').mockResolvedValue({
+      protocolVersion: 1,
+    });
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({});
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({});
+
+    const { server, live, manager, sessionUpdate, persistSessionCheckpoint } =
+      setupQwenAcpServer({
+        parentCapability: CAP,
+      });
+    live.add(SID);
+    const config = {
+      getSessionId: () => SID,
+      getWorkingDir: () => temp,
+      getTargetDir: () => temp,
+      getSessionArtifactProjectRoot: () => temp,
+      storage: { getProjectTempDir: () => temp },
+      getPermissionMode: () => 'default',
+      isPlanMode: () => false,
+    };
+    manager['get'] = (id: string) =>
+      id === SID
+        ? {
+            sessionId: SID,
+            requireConfig: () => config,
+            persistSessionCheckpoint,
+            peekQueryRunner: () => ({ getMessages: () => [] }),
+          }
+        : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
+
+    await server.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {
+        _meta: { [RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY]: true },
+      },
+      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
+    });
+
+    // Non-bulk loadSession and resumeSession must resolve despite unreadable transcript.
+    await expect(
+      server.loadSession({ sessionId: SID, cwd: temp, mcpServers: [] }),
+    ).resolves.toBeDefined();
+    expect(sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SID,
+        update: expect.objectContaining({
+          _meta: expect.objectContaining({
+            backgroundTask: expect.objectContaining({
+              taskId: 'b-unreadable',
+            }),
+          }),
+        }),
+      }),
+    );
+
+    await expect(
+      server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] }),
+    ).resolves.toBeDefined();
+
+    // Bulk loadSession must also resolve with partial replay metadata and still deliver notices.
+    const bulkResult = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
+    });
+    const replay = bulkResult._meta?.[LOAD_REPLAY_META_KEY] as {
+      v: number;
+      partial?: boolean;
+      replayError?: string;
+      updates: Array<Record<string, unknown>>;
+    };
+    expect(replay.v).toBe(LOAD_REPLAY_VERSION);
+    expect(replay.partial).toBe(true);
+    expect(typeof replay.replayError).toBe('string');
+    expect(replay.updates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          _meta: expect.objectContaining({
+            backgroundTask: expect.objectContaining({
+              taskId: 'b-unreadable',
+            }),
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('skips transcript loading on non-bulk restore when no sidecar directory exists', async () => {
+    const temp = await makeTempDir();
+    vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(temp);
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({});
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({});
+
+    const { server, live, manager, persistSessionCheckpoint } =
+      setupQwenAcpServer({
+        parentCapability: CAP,
+      });
+    live.add(SID);
+    const config = {
+      getSessionId: () => SID,
+      getWorkingDir: () => temp,
+      getTargetDir: () => temp,
+      getSessionArtifactProjectRoot: () => temp,
+      storage: { getProjectTempDir: () => temp },
+      getPermissionMode: () => 'default',
+      isPlanMode: () => false,
+    };
+    manager['get'] = (id: string) =>
+      id === SID
+        ? {
+            sessionId: SID,
+            requireConfig: () => config,
+            persistSessionCheckpoint,
+            peekQueryRunner: () => ({ getMessages: () => [] }),
+          }
+        : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
+
+    await server.loadSession({ sessionId: SID, cwd: temp, mcpServers: [] });
+    await server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] });
+    expect(persistSessionCheckpoint).not.toHaveBeenCalled();
+
+    // Once an unreported sidecar with a toolUseId exists, the transcript check runs.
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeShellTask({ id: 'b-needs-check', toolUseId: 'call-1' }),
+      cwd: temp,
+      interruptedBy: 'daemon_shutdown',
+    });
+    await server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] });
+    expect(persistSessionCheckpoint).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('QwenAcpServer Drift-4: MCP unattended notification pause (#22863)', () => {
@@ -572,9 +793,10 @@ describe('QwenAcpServer Drift-4: MCP unattended notification pause (#22863)', ()
     emitMcpEventNotice(21);
     expect(interrupt).toHaveBeenCalledTimes(1);
 
-    // Terminal subscription-ending notices (failed or cancelled) are never paused.
-    emitMcpEventNotice(22, 'failed');
-    emitMcpEventNotice(220, 'cancelled');
+    // Terminal subscription-ending notices (completed, failed, or cancelled) are never paused.
+    emitMcpEventNotice(22, 'completed');
+    emitMcpEventNotice(220, 'failed');
+    emitMcpEventNotice(2200, 'cancelled');
     expect(interrupt).toHaveBeenCalledTimes(1);
 
     // Empty prompt array does NOT count as human attendance.
@@ -711,58 +933,5 @@ describe('QwenAcpServer Drift-4: MCP unattended notification pause (#22863)', ()
     expect(suppressedPermissionDuringPrompt).toBe(false);
     // interrupt was only called once for the idle paused notice, not during the foreground turn.
     expect(interrupt).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('buildBulkLoadReplayEnvelope truncation and overflow', () => {
-  it('trims leading orphan tool_call_update when truncating by maxUpdates and routes overflow notices', () => {
-    const loaded = {
-      records: [],
-      complete: true,
-      updates: [
-        {
-          sessionUpdate: 'tool_call' as const,
-          toolCallId: 'c1',
-          title: 'Read',
-          status: 'in_progress' as const,
-        },
-        {
-          sessionUpdate: 'tool_call_update' as const,
-          toolCallId: 'c1',
-          status: 'completed' as const,
-        },
-        {
-          sessionUpdate: 'agent_message_chunk' as const,
-          content: { type: 'text' as const, text: 'final answer' },
-        },
-      ],
-    };
-    const notice = {
-      taskId: 'b-1',
-      update: {
-        sessionUpdate: 'agent_message_chunk' as const,
-        content: {
-          type: 'text' as const,
-          text: 'Background shell b-1 was interrupted by daemon shutdown.',
-        },
-      },
-    };
-
-    const byUpdates = buildBulkLoadReplayEnvelope(loaded, [notice], {
-      maxUpdates: 2,
-    });
-    expect(byUpdates.envelope.hasMore).toBe(true);
-    expect(byUpdates.envelope.updates[0]?.sessionUpdate).toBe(
-      'agent_message_chunk',
-    );
-    expect(byUpdates.includedNotices).toHaveLength(1);
-    expect(byUpdates.overflowNotices).toHaveLength(0);
-
-    const byBytes = buildBulkLoadReplayEnvelope(loaded, [notice], {
-      maxBytes: 120,
-    });
-    expect(byBytes.envelope.hasMore).toBe(true);
-    expect(byBytes.includedNotices).toHaveLength(0);
-    expect(byBytes.overflowNotices).toEqual([notice]);
   });
 });

@@ -16,6 +16,11 @@ import {
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError, type SessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   SERVE_STATUS_EXT_METHODS,
@@ -48,9 +53,7 @@ export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
 export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES = 64 * 1024 * 1024 - 4 * 1024;
-export const LOAD_REPLAY_VERSION = 1 as const;
-export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
-export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+export { LOAD_REPLAY_MAX_BYTES, LOAD_REPLAY_MAX_UPDATES, LOAD_REPLAY_VERSION };
 export const ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET = 65_536;
 
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN = '<qwen:user-prompt-submit-context>';
@@ -2918,16 +2921,27 @@ export interface LoadedSessionReplay {
   readonly complete: boolean;
 }
 
+export async function loadSessionTranscriptRecords(
+  sessionId: string,
+  cwd: string | undefined,
+  host: SessionDataHost,
+): Promise<readonly ProjectedChatRecord[] | undefined> {
+  const normalizedId = normalizeSessionId(sessionId);
+  const loaded = await loadProjectedTranscript(normalizedId, cwd, host, {
+    flushLive: true,
+  });
+  return loaded?.projected.records;
+}
+
 export async function loadSessionReplayRecords(
   sessionId: string,
   cwd: string | undefined,
   host: SessionDataHost,
-  options: { readonly flushLive?: boolean } = {},
 ): Promise<LoadedSessionReplay | undefined> {
   const normalizedId = normalizeSessionId(sessionId);
   const busyBeforeRead = isSessionBusy(host, normalizedId);
   const loaded = await loadProjectedTranscript(normalizedId, cwd, host, {
-    flushLive: options.flushLive ?? false,
+    flushLive: true,
   });
   if (!loaded) return undefined;
   const finalizeDangling =
@@ -2947,17 +2961,31 @@ export async function loadSessionReplayRecords(
   };
 }
 
-function dropLeadingOrphanToolCallUpdates(
-  updates: SessionUpdate[],
+function dropOrphanToolCallUpdates(
+  updates: readonly SessionUpdate[],
 ): SessionUpdate[] {
-  let start = 0;
-  while (
-    start < updates.length &&
-    updates[start]?.sessionUpdate === 'tool_call_update'
-  ) {
-    start += 1;
+  const announcedToolCallIds = new Set<string>();
+  const kept: SessionUpdate[] = [];
+  for (const update of updates) {
+    if (update.sessionUpdate === 'tool_call') {
+      if (typeof update.toolCallId === 'string' && update.toolCallId) {
+        announcedToolCallIds.add(update.toolCallId);
+      }
+      kept.push(update);
+      continue;
+    }
+    if (update.sessionUpdate === 'tool_call_update') {
+      if (
+        typeof update.toolCallId === 'string' &&
+        announcedToolCallIds.has(update.toolCallId)
+      ) {
+        kept.push(update);
+      }
+      continue;
+    }
+    kept.push(update);
   }
-  return start > 0 ? updates.slice(start) : updates;
+  return kept;
 }
 
 export function buildBulkLoadReplayEnvelope<
@@ -2968,6 +2996,7 @@ export function buildBulkLoadReplayEnvelope<
   options: {
     readonly maxBytes?: number;
     readonly maxUpdates?: number;
+    readonly replayReadError?: string;
   } = {},
 ): {
   readonly envelope: SessionBulkReplayEnvelope;
@@ -2981,12 +3010,16 @@ export function buildBulkLoadReplayEnvelope<
   let updates: SessionUpdate[] = [];
   if (sourceUpdates.length > maxUpdates) {
     hasMore = true;
-    updates = dropLeadingOrphanToolCallUpdates(
-      sourceUpdates.slice(-maxUpdates),
-    );
+    updates = dropOrphanToolCallUpdates(sourceUpdates.slice(-maxUpdates));
   } else {
     updates = [...sourceUpdates];
   }
+
+  const partialError =
+    options.replayReadError ??
+    (loaded && !loaded.complete
+      ? 'Transcript file ended unexpectedly'
+      : undefined);
 
   const buildCandidate = (
     candidateUpdates: SessionUpdate[],
@@ -2995,42 +3028,55 @@ export function buildBulkLoadReplayEnvelope<
     v: LOAD_REPLAY_VERSION,
     updates: candidateUpdates,
     ...(candidateHasMore ? { hasMore: true } : {}),
-    ...(loaded && !loaded.complete
+    ...(partialError !== undefined
       ? {
           partial: true as const,
-          replayError: 'Transcript file ended unexpectedly',
+          replayError: partialError,
         }
       : {}),
   });
 
-  while (
-    updates.length > 0 &&
+  const envelopeBytes = (
+    candidateUpdates: SessionUpdate[],
+    candidateHasMore: boolean,
+  ): number =>
     Buffer.byteLength(
-      JSON.stringify(buildCandidate(updates, hasMore)),
+      JSON.stringify(buildCandidate(candidateUpdates, candidateHasMore)),
       'utf8',
-    ) > maxBytes
-  ) {
+    );
+
+  if (updates.length > 0 && envelopeBytes(updates, hasMore) > maxBytes) {
     hasMore = true;
-    const drop = Math.max(1, Math.ceil(updates.length / 4));
-    updates = dropLeadingOrphanToolCallUpdates(updates.slice(drop));
+    let lo = 1;
+    let hi = updates.length;
+    let best: SessionUpdate[] = [];
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const candidate = dropOrphanToolCallUpdates(updates.slice(mid));
+      if (envelopeBytes(candidate, true) <= maxBytes) {
+        best = candidate;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    updates = best;
   }
 
   const includedNotices: TNotice[] = [];
   const overflowNotices: TNotice[] = [];
+  let bytesExhausted = false;
   for (const notice of notices) {
-    if (updates.length >= maxUpdates) {
+    if (bytesExhausted || updates.length >= maxUpdates) {
       overflowNotices.push(notice);
       continue;
     }
     const nextUpdates = [...updates, notice.update];
-    const nextBytes = Buffer.byteLength(
-      JSON.stringify(buildCandidate(nextUpdates, hasMore)),
-      'utf8',
-    );
-    if (nextBytes <= maxBytes) {
+    if (envelopeBytes(nextUpdates, hasMore) <= maxBytes) {
       updates = nextUpdates;
       includedNotices.push(notice);
     } else {
+      bytesExhausted = true;
       overflowNotices.push(notice);
     }
   }

@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectedChatRecord } from '@qwen-code/acp-protocol/transcript/index.js';
 import type { BashUnifiedTask } from '@qwen-code/core';
 import {
@@ -216,6 +216,7 @@ describe('sidecar persistence and collection', () => {
         uuid: 'u1',
         parentUuid: null,
         sessionId: SID,
+        version: '1.0.0',
         timestamp: '2026-12-30T00:00:00.000Z',
         type: 'assistant',
         cwd: '/work',
@@ -272,6 +273,56 @@ describe('sidecar persistence and collection', () => {
       activeTranscriptRecords: activeRecords,
     });
     expect(afterMark).toEqual([]);
+  });
+
+  it('skips loading active transcript records when no sidecar requires rewind filtering', async () => {
+    const temp = await makeTempDir();
+    const loadActiveTranscriptRecords = vi.fn(async () => []);
+
+    expect(
+      await collectInterruptedShells({
+        projectTempDir: temp,
+        sessionId: SID,
+        loadActiveTranscriptRecords,
+      }),
+    ).toEqual([]);
+    expect(loadActiveTranscriptRecords).not.toHaveBeenCalled();
+
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({ id: 'b-no-tool', toolUseId: undefined }),
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    const noToolNotices = await collectInterruptedShells({
+      projectTempDir: temp,
+      sessionId: SID,
+      loadActiveTranscriptRecords,
+    });
+    expect(noToolNotices.map((n) => n.taskId)).toEqual(['b-no-tool']);
+    expect(loadActiveTranscriptRecords).not.toHaveBeenCalled();
+
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({ id: 'b-with-tool-1', toolUseId: 'call-1' }),
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({ id: 'b-with-tool-2', toolUseId: 'call-2' }),
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    await collectInterruptedShells({
+      projectTempDir: temp,
+      sessionId: SID,
+      loadActiveTranscriptRecords,
+    });
+    expect(loadActiveTranscriptRecords).toHaveBeenCalledTimes(1);
   });
 
   it('omits truncated toolUseId from recovered notice backgroundTask', async () => {

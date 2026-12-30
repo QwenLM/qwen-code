@@ -32,6 +32,7 @@ import {
   type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
 import type { ActiveWorkHoldCategory } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { LOAD_REPLAY_BULK_MODE } from '@qwen-code/acp-protocol/child/load-replay.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
@@ -137,7 +138,9 @@ import {
   buildBulkLoadReplayEnvelope,
   createSessionDataHandlers,
   loadSessionReplayRecords,
+  loadSessionTranscriptRecords,
   SessionRuntimeStatsTracker,
+  type LoadedSessionReplay,
   type SessionDataHost,
 } from './ext/session-data.js';
 import {
@@ -1656,43 +1659,55 @@ export class QwenAcpServer extends AcpServer {
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
     this.assertNotShuttingDown();
-    const bulkReplay = params._meta?.[LOAD_REPLAY_MODE_META_KEY] === 'bulk';
+    const bulkReplay =
+      params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
+    let normalized: LoadSessionResponse;
     try {
-      if (bulkReplay) {
-        const response = await super.resumeSession(params);
-        const normalized = this.normalizeSessionStateResponse(
-          params.sessionId,
-          response,
-        );
-        return await this.attachBulkLoadReplay(params, normalized);
-      }
-      const response = await super.loadSession(params);
-      const normalized = this.normalizeSessionStateResponse(
+      const response = bulkReplay
+        ? await super.resumeSession(params)
+        : await super.loadSession(params);
+      normalized = this.normalizeSessionStateResponse(
         params.sessionId,
         response,
       );
-      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
-      return normalized;
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+    if (bulkReplay) {
+      try {
+        return await this.attachBulkLoadReplay(params, normalized);
+      } catch {
+        return normalized;
+      }
+    }
+    try {
+      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
+    } catch {
+      // Best-effort notice delivery; never fail an already-opened restore.
+    }
+    return normalized;
   }
 
   override async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
     this.assertNotShuttingDown();
+    let normalized: ResumeSessionResponse;
     try {
       const response = await super.resumeSession(params);
-      const normalized = this.normalizeSessionStateResponse(
+      normalized = this.normalizeSessionStateResponse(
         params.sessionId,
         response,
       );
-      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
-      return normalized;
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+    try {
+      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
+    } catch {
+      // Best-effort notice delivery; never fail an already-opened restore.
+    }
+    return normalized;
   }
 
   override async unstable_forkSession(
@@ -2247,12 +2262,17 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<LoadSessionResponse> {
     const projectTempDir = this.getLiveSessionProjectTempDir(params.sessionId);
     const canonicalId = this.getLiveSessionCanonicalId(params.sessionId);
-    const loaded = await loadSessionReplayRecords(
-      params.sessionId,
-      params.cwd,
-      this.sessionDataHost,
-      { flushLive: false },
-    );
+    let loaded: LoadedSessionReplay | undefined;
+    let replayReadError: string | undefined;
+    try {
+      loaded = await loadSessionReplayRecords(
+        params.sessionId,
+        params.cwd,
+        this.sessionDataHost,
+      );
+    } catch (error) {
+      replayReadError = error instanceof Error ? error.message : String(error);
+    }
     const notices = projectTempDir
       ? await collectInterruptedShells({
           projectTempDir,
@@ -2261,7 +2281,7 @@ export class QwenAcpServer extends AcpServer {
         })
       : [];
     const { envelope, includedNotices, overflowNotices } =
-      buildBulkLoadReplayEnvelope(loaded, notices);
+      buildBulkLoadReplayEnvelope(loaded, notices, { replayReadError });
     if (projectTempDir) {
       for (const notice of includedNotices) {
         await this.markOrDeferRecoveredShell(
@@ -2296,16 +2316,20 @@ export class QwenAcpServer extends AcpServer {
     const projectTempDir = this.getLiveSessionProjectTempDir(sessionId);
     if (!projectTempDir) return;
     const canonicalId = this.getLiveSessionCanonicalId(sessionId);
-    const loaded = await loadSessionReplayRecords(
-      sessionId,
-      cwd,
-      this.sessionDataHost,
-      { flushLive: false },
-    );
     const notices = await collectInterruptedShells({
       projectTempDir,
       sessionId: canonicalId,
-      activeTranscriptRecords: loaded?.records,
+      loadActiveTranscriptRecords: async () => {
+        try {
+          return await loadSessionTranscriptRecords(
+            sessionId,
+            cwd,
+            this.sessionDataHost,
+          );
+        } catch {
+          return undefined;
+        }
+      },
     });
     if (notices.length === 0) return;
     await this.publishLiveRecoveredShellNotices(
