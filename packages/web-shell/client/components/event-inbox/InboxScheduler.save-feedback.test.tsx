@@ -24,7 +24,10 @@ afterEach(() => {
 describe('InboxScheduler settings save feedback', () => {
   it.each([
     [400, 'Invalid settings. Correct your draft and save again.'],
-    [403, 'Save denied. Your draft is intact. Check workspace permissions.'],
+    [
+      403,
+      'Save denied. Your draft is intact. Check connection credentials and workspace permissions.',
+    ],
     [
       503,
       'Service temporarily unavailable. Your draft is intact. Select “Save settings” to retry.',

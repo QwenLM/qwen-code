@@ -1690,6 +1690,7 @@ export function InboxScheduler({
                     disabled={busy}
                     onReviewDraft={(suggestion) => {
                       if (busy) return;
+                      if (saveError) setNotice('');
                       const policy = buildDraftPolicyFromSuggestion(
                         suggestion,
                         view.settings.policies.map((entry) => entry.id),

@@ -432,12 +432,12 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       '設定が無効です。下書きを修正して再度保存してください。',
     ],
     saveForbidden: [
-      'Save denied. Your draft is intact. Check workspace permissions.',
-      '保存被拒绝。草稿已保留，请检查工作区权限。',
-      '儲存遭拒。草稿已保留，請檢查工作區權限。',
-      'Сохранение запрещено. Черновик не потерян. Проверьте права доступа к рабочей области.',
-      'رُفض الحفظ. مسودتك ما زالت هنا. تحقق من أذونات مساحة العمل.',
-      '保存が拒否されました。下書きは残っています。ワークスペースの権限を確認してください。',
+      'Save denied. Your draft is intact. Check connection credentials and workspace permissions.',
+      '保存被拒绝。草稿已保留，请检查连接凭据和工作区权限。',
+      '儲存遭拒。草稿已保留，請檢查連線憑證和工作區權限。',
+      'Сохранение запрещено. Черновик не потерян. Проверьте учётные данные подключения и права доступа к рабочей области.',
+      'رُفض الحفظ. مسودتك ما زالت هنا. تحقق من بيانات اعتماد الاتصال وأذونات مساحة العمل.',
+      '保存が拒否されました。下書きは残っています。接続の認証情報とワークスペースの権限を確認してください。',
     ],
     saveUnavailable: [
       'Service temporarily unavailable. Your draft is intact. Select “Save settings” to retry.',

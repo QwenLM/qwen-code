@@ -455,6 +455,22 @@ describe('InboxScheduler preference suggestions', () => {
     expect(storedEvents()).toEqual([]);
   });
 
+  it('does not carry a discarded save error into another review draft', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.updateInboxAgentSettings.mockRejectedValueOnce({ status: 503 });
+    renderScheduler({ client, cases: [] });
+    const review = () => screen.findByRole('button', { name: 'Review draft' });
+    fireEvent.click(await review());
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText(/Service temporarily unavailable/);
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    fireEvent.click(await review());
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    expect(screen.queryByText(/Service temporarily unavailable/)).toBeNull();
+  });
+
   it('keeps unsaved edits when Settings is clicked again from the review draft', async () => {
     seedApprovals();
     const client = makeClient();
