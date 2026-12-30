@@ -49,8 +49,6 @@ import {
   WorkspaceFileError,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
-import { sanitizeGitHubPrErrorMessage } from './routes/workspace-github-prs.js';
-import { isAllowedPrSelectorHost } from './server/pr-watch-gh-hosts.js';
 
 export type ManagedGitHubAuth =
   | { mode: 'token'; token: string; host?: string }
@@ -228,18 +226,24 @@ async function allowedTargetHost(
       ? boundHost
       : undefined;
   }
+  const { isAllowedPrSelectorHost } = await import(
+    './server/pr-watch-gh-hosts.js'
+  );
   return (await isAllowedPrSelectorHost(endpoint.host, cwd, env, options))
     ? endpoint.host
     : undefined;
 }
 
-function scrubError(
+async function scrubError(
   rawMessage: string,
   workspaceCwd: string,
   auth: ManagedGitHubAuth,
   binary?: string,
   gitRoot?: string,
-): string {
+): Promise<string> {
+  const { sanitizeGitHubPrErrorMessage } = await import(
+    './routes/workspace-github-prs.js'
+  );
   const withoutSecret =
     auth.mode === 'token' && auth.token
       ? rawMessage.split(auth.token).join('<redacted>')
@@ -444,7 +448,7 @@ export async function runManagedWorkspaceGitHub(
     return {
       protocolVersion: 1,
       kind: result.kind,
-      message: scrubError(
+      message: await scrubError(
         result.message,
         cwd,
         auth,
@@ -553,7 +557,7 @@ export async function runManagedWorkspaceGitHub(
     return {
       protocolVersion: 1,
       kind: result.kind,
-      message: scrubError(
+      message: await scrubError(
         result.message,
         cwd,
         auth,
@@ -727,7 +731,7 @@ export async function runManagedWorkspaceGitHub(
             viewResult &&
             'message' in viewResult &&
             typeof viewResult.message === 'string'
-              ? scrubError(
+              ? await scrubError(
                   viewResult.message,
                   cwd,
                   auth,

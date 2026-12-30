@@ -86,6 +86,30 @@ describe('managed-workspace-github follow-up fixes', () => {
     await fs.rm(path.dirname(rootDir), { recursive: true, force: true });
   });
 
+  it('returns a redacted string for a failed batch item', async () => {
+    const url = 'https://github.com/org/repo/pull/91';
+    mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
+      new Map([[url, { kind: 'failed', message: 'failed with test-token' }]]),
+    );
+    mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
+      new Map(),
+    );
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'refresh',
+        urls: [url],
+        auth: { mode: 'token', token: 'test-token' },
+      },
+      rootIdentity,
+    );
+    expect(result['results']).toMatchObject([
+      { url, kind: 'failed', message: 'failed with <redacted>' },
+    ]);
+  });
+
   it('refuses hostless gh-resolved when the remote URL is absent or unparseable', async () => {
     await writeGitRepo(rootDir, {
       origin: { url: '/local/mirror/repo.git', ghResolved: 'org/repo' },
