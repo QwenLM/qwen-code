@@ -1513,14 +1513,22 @@ export function createManager(config, dependencies = {}) {
         );
       };
       if (deferred?.retryAt > Date.now()) {
+        const now = Date.now();
+        const futureWindow = 5 * 60 * 1000;
+        const farFuture =
+          Math.max(
+            deferred.since,
+            deferred.updatedAt ?? deferred.since,
+            deferred.retryAt - 60000,
+          ) >
+          now + futureWindow;
         if (
-          deferred.updatedAt === undefined &&
-          deferred.retryAt - Date.now() > 60000
+          farFuture ||
+          (deferred.updatedAt === undefined && deferred.retryAt - now > 60000)
         ) {
-          const now = Date.now();
-          const effectiveNow = Math.max(now, deferred.since);
+          const since = Math.min(deferred.since, now);
           const delay = Math.min(60000, 10000 * 2 ** (deferred.attempts - 1));
-          const retryAt = effectiveNow + delay;
+          const retryAt = now + delay;
           progress.phase = 'local';
           await assertStillOwner();
           await save(slot, {
@@ -1530,13 +1538,13 @@ export function createManager(config, dependencies = {}) {
             runnerId: state.runnerId,
             uncertain: false,
             deferred: {
-              since: deferred.since,
+              since,
               attempts: deferred.attempts,
               retryAt,
-              updatedAt: effectiveNow,
+              updatedAt: now,
             },
           });
-          throw settlement({ since: deferred.since, retryAt });
+          throw settlement({ since, retryAt });
         }
         throw settlement(deferred);
       }

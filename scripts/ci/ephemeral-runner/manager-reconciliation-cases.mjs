@@ -139,6 +139,27 @@ test('rejects malformed deferred records at every validation boundary', async (t
   }
 });
 
+test('far-future deferred clocks are normalized to bounded waits', async (t) => {
+  const { path, record, read, restart } = await setup(t);
+  const future = 1000000 + 6 * 24 * 60 * 60 * 1000;
+  for (const deferred of [
+    { since: future, attempts: 1, updatedAt: future, retryAt: future + 10000 },
+    { since: future, attempts: 1, retryAt: future + 10000 },
+  ]) {
+    await writeFile(path, JSON.stringify({ ...record, deferred }));
+    await assert.rejects(restart(), { pending: true, retryAt: 1010000 });
+    const saved = (await read()).deferred;
+    assert.deepEqual(
+      {
+        since: saved.since,
+        updatedAt: saved.updatedAt,
+        retryAt: saved.retryAt,
+      },
+      { since: 1000000, updatedAt: 1000000, retryAt: 1010000 },
+    );
+  }
+});
+
 test('stale legacy deferred records remain recoverable after deferred rewrite', async (t) => {
   const { path, record, read, restart } = await setup(t);
   await writeFile(
@@ -436,7 +457,7 @@ test('scope, exact pair and ambiguous names fail closed on restart', async (t) =
   assert.equal(requests().filter((c) => c.args.includes('DELETE')).length, 1);
 });
 
-test('ambiguous exact runner matches reject before considering the recorded id', async (t) => {
+test('ambiguous exact runner matches reject when no recorded id selects one', async (t) => {
   const { f, path } = await setup(t);
   await writeFile(
     path,
