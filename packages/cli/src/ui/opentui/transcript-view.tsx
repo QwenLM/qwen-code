@@ -92,6 +92,7 @@ import { formatClockTime, formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
 import {
   autoApprovalDisplay,
+  autoApprovalGroupDisplay,
   autoApprovalReviewDelayMs,
 } from './auto-approval-ui.js';
 import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
@@ -583,6 +584,7 @@ type ToolPresentationRow = Extract<LiveHistoryItem, { kind: 'tool' }>;
 
 type CompactToolPresentation = ToolPresentationRow & {
   compactToolSummary?: string;
+  compactApproval?: ReturnType<typeof autoApprovalGroupDisplay>;
 };
 
 function projectCompactToolGroups(
@@ -645,9 +647,16 @@ function projectCompactToolGroups(
       continue;
     }
     const compactIds = new Set(compact.map((tool) => tool.callId));
-    const summaryRow = rows.find((row) => compactIds.has(row.id))!;
+    const compactRows = rows.filter((row) => compactIds.has(row.id));
+    const summaryRow = compactRows[0];
     const presentation: CompactToolPresentation = {
       ...summaryRow,
+      autoApproval:
+        compactRows.length === 1 ? summaryRow.autoApproval : undefined,
+      compactApproval:
+        compactRows.length > 1
+          ? autoApprovalGroupDisplay(compactRows)
+          : undefined,
       renderId: `${summaryRow.renderId ?? summaryRow.id}:compact-${group.id}`,
       compactToolSummary: buildToolSummary(compact, false),
     };
@@ -1162,7 +1171,7 @@ function ToolCard({
   }, [autoApprovalResult, autoApprovalStartedAt]);
   const autoApproval = item.autoApproval
     ? autoApprovalDisplay(item.autoApproval, autoApprovalNow)
-    : undefined;
+    : item.compactApproval;
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (

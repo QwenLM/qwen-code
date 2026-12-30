@@ -114,4 +114,41 @@ export function autoApprovalDisplay(
   return { label: `Auto · ${resultLabel(snapshot.result)}`, detail, tone };
 }
 
+export function autoApprovalGroupDisplay(
+  calls: ReadonlyArray<{ autoApproval?: AutoApprovalSnapshot }>,
+  now = Date.now(),
+): AutoApprovalDisplay | undefined {
+  if (calls.length === 1) {
+    const snapshot = calls[0].autoApproval;
+    return snapshot && autoApprovalDisplay(snapshot, now);
+  }
+  const counts = {
+    blocked: 0,
+    cancelled: 0,
+    fallback: 0,
+    reviewing: 0,
+    approved: 0,
+  };
+  let known = 0;
+  for (const { autoApproval } of calls) {
+    if (!autoApproval || !Object.hasOwn(counts, autoApproval.result)) continue;
+    if (
+      autoApproval.result === 'reviewing' &&
+      !autoApprovalDisplay(autoApproval, now)
+    )
+      continue;
+    counts[autoApproval.result]++;
+    known++;
+  }
+  if (!known) return undefined;
+  return {
+    label: `Auto · ${known}/${calls.length}`,
+    detail: Object.entries(counts)
+      .filter(([, count]) => count)
+      .map(([result, count]) => `${count} ${result}`)
+      .join(' · '),
+    tone: 'dim',
+  };
+}
+
 export const autoApprovalReviewDelayMs = REVIEWING_DISPLAY_DELAY_MS;

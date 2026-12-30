@@ -1840,26 +1840,39 @@ export const ToolLine = memo(function ToolLine({
         inline
       />
     );
-    if (subagentDetails && !hideHeader) {
-      const rowContent = (
-        <>
-          <AgentIcon />
-          <StatusIcon status={isComplete ? info.status : tool.status} />
-          <span className={styles.lineName}>{displayName}</span>
-          <ToolHeaderExtra
-            info={{
-              kind: 'agent',
-              tool,
-              displayName,
-              description: info.description
-                ? truncateText(info.description, 60)
-                : '',
-              elapsed: isComplete ? completeMeta : runningMeta,
-              workspaceCwd,
-            }}
-          />
-        </>
+    const rowContent = (
+      <>
+        <AgentIcon />
+        <StatusIcon status={isComplete ? info.status : tool.status} />
+        <span className={styles.lineName}>{displayName}</span>
+        {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
+          <AutoApprovalBadge snapshot={tool.autoApproval} />
+        )}
+        <ToolHeaderExtra
+          info={{
+            kind: 'agent',
+            tool,
+            displayName,
+            description: info.description
+              ? truncateText(info.description, 60)
+              : '',
+            elapsed: isComplete ? completeMeta : runningMeta,
+            workspaceCwd,
+          }}
+        />
+      </>
+    );
+    const launchReview = import.meta.env.MODE !== 'transcript' &&
+      !approvalPending &&
+      tool.autoApproval &&
+      (unavailableReason === 'subagent.failed' ||
+        unavailableReason === 'subagent.cancelled') && (
+        <details className={styles.lineDetail}>
+          <summary>{t('autoApproval.title')}</summary>
+          <AutoApprovalDetails snapshot={tool.autoApproval} />
+        </details>
       );
+    if (subagentDetails && !hideHeader) {
       return (
         <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
           {approvalPending ? (
@@ -1883,6 +1896,7 @@ export const ToolLine = memo(function ToolLine({
               <span className={styles.lineChevronRight} aria-hidden="true" />
             </button>
           )}
+          {launchReview}
         </div>
       );
     }
@@ -1901,21 +1915,7 @@ export const ToolLine = memo(function ToolLine({
                 : () => setExpanded(!expanded)
             }
           >
-            <AgentIcon />
-            <StatusIcon status={isComplete ? info.status : tool.status} />
-            <span className={styles.lineName}>{displayName}</span>
-            <ToolHeaderExtra
-              info={{
-                kind: 'agent',
-                tool,
-                displayName,
-                description: info.description
-                  ? truncateText(info.description, 60)
-                  : '',
-                elapsed: isComplete ? completeMeta : runningMeta,
-                workspaceCwd,
-              }}
-            />
+            {rowContent}
             {!approvalPending && (
               <span
                 className={
@@ -1926,8 +1926,12 @@ export const ToolLine = memo(function ToolLine({
             )}
           </div>
         )}
+        {!showExpanded && launchReview}
         {showExpanded && (
           <div className={styles.lineDetail}>
+            {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
+              <AutoApprovalDetails snapshot={tool.autoApproval} />
+            )}
             {hideHeader ? (
               <div className={styles.expandedAgentCard}>{panel}</div>
             ) : (
