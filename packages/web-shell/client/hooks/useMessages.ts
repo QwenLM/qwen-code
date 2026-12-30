@@ -425,7 +425,7 @@ export function getPendingBackgroundAgentKey(
         isActiveToolStatus(tool.status) &&
         isBackgroundSubAgentToolCall(tool)
       ) {
-        callIds.push(tool.callId);
+        callIds.push(tool.toolCallId ?? tool.callId);
       }
     }
   }
@@ -473,7 +473,7 @@ export function reconcileBackgroundAgentResolutions(
     if (message.role !== 'tool_group') return message;
     let toolsChanged = false;
     const tools = message.tools.map((tool): (typeof message.tools)[number] => {
-      const resolution = resolutions.get(tool.callId);
+      const resolution = resolutions.get(tool.toolCallId ?? tool.callId);
       if (
         !resolution ||
         !isTerminalBackgroundAgentStatus(resolution.status) ||

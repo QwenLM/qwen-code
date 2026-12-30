@@ -1327,7 +1327,7 @@ export function transcriptBlocksToDaemonMessages(
           projectedToolCall.generatedUiToolCallId = original.toolCallId;
         }
         const backgroundAgentUpdate = backgroundAgentTaskUpdates.get(
-          projectedToolCall.callId,
+          projectedToolCall.toolCallId ?? projectedToolCall.callId,
         );
         const toolCall = projectTerminalBackgroundAgentTool(
           projectedToolCall,
@@ -1338,7 +1338,7 @@ export function transcriptBlocksToDaemonMessages(
         if (toolBlock.serverTimestamp !== undefined) {
           serverStartTimes.set(toolCall.callId, toolBlock.serverTimestamp);
         }
-        if (backgroundAgentUpdate) {
+        if (backgroundAgentUpdate && isSubAgentToolCall(toolCall)) {
           toolCall.backgroundResultPending =
             backgroundAgentUpdate.awaitingProcessing;
         }
