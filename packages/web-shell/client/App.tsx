@@ -6461,6 +6461,20 @@ export function App({
     },
     [],
   );
+  const restartTerminalTab = useCallback((oldId: string) => {
+    const id = `terminal:${randomUUID()}`;
+    releaseWebTerminal(oldId);
+    setArtifactPanelTabs((tabs) =>
+      tabs.map((tab) =>
+        tab.kind === 'terminal' && tab.id === oldId
+          ? { ...tab, id, initialized: true, unavailable: false }
+          : tab,
+      ),
+    );
+    setActiveArtifactPanelTabId((current) =>
+      current === oldId ? id : current,
+    );
+  }, []);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -28421,6 +28435,7 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
+    onRestartTerminal: webTerminalAvailable ? restartTerminalTab : undefined,
     onOpenTerminal: webTerminalAvailable ? openTerminalTab : undefined,
     onCreateTerminal: webTerminalAvailable ? createTerminalTab : undefined,
     onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,

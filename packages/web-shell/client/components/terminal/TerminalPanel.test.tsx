@@ -48,6 +48,10 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     cols: 80,
     rows: 24,
     loadAddon: vi.fn(),
+    onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    paste: vi.fn(),
+    clear: vi.fn(),
+    element: document.createElement('div'),
     open: vi.fn(),
     resize: vi.fn(),
     write: vi.fn<(text: string, callback?: () => void) => void>(),
@@ -246,6 +250,8 @@ describe('TerminalPanel', () => {
     availabilityMock.available = false;
     await render();
     expect(FakeWebSocket.instances).toHaveLength(0);
+    act(() => container.querySelector('button')!.click());
+    expect(availabilityMock.controller.check).toHaveBeenCalledWith(true);
     releaseDetachedWebTerminal('http://localhost', 'detached');
     expect(FakeWebSocket.instances).toHaveLength(0);
     act(() => vi.advanceTimersByTime(60_000));
@@ -270,7 +276,7 @@ describe('TerminalPanel', () => {
   it('closes a live socket when the shared daemon becomes unavailable', async () => {
     availabilityMock.enabled = true;
     const ws = await render();
-    ws.open();
+    act(() => ws.open());
     act(() => {
       availabilityMock.available = false;
       for (const listener of availabilityMock.listeners) listener();
@@ -282,7 +288,7 @@ describe('TerminalPanel', () => {
   it('checks an unexpected close once and parks websocket retries until shared recovery', async () => {
     availabilityMock.enabled = true;
     const ws = await render();
-    ws.open();
+    act(() => ws.open());
     availabilityMock.controller.check.mockImplementationOnce(async () => {
       availabilityMock.available = false;
     });
@@ -308,7 +314,7 @@ describe('TerminalPanel', () => {
     async (lateClose) => {
       availabilityMock.enabled = true;
       const ws = await render();
-      ws.open();
+      act(() => ws.open());
       availabilityMock.available = false;
       if (lateClose) ws.close();
       else {
@@ -374,15 +380,11 @@ describe('TerminalPanel', () => {
       ws.message(
         new TextEncoder().encode('\x00{"type":"exit","exitCode":0}').buffer,
       );
-      ws.message('\x00{"type":"error","message":"denied"}');
       await Promise.resolve();
     });
 
     expect(restored.write).toHaveBeenCalledWith(
       '\x00{"type":"exit","exitCode":0}',
-    );
-    expect(restored.writeln).toHaveBeenCalledWith(
-      expect.stringContaining('[Error: denied]'),
     );
 
     const handleInput = restored.onData.mock.calls.at(-1)?.[0];
@@ -393,6 +395,13 @@ describe('TerminalPanel', () => {
     expect(new TextDecoder().decode(sent as Uint8Array)).toBe(
       '\x00{"type":"release"}',
     );
+    act(() => ws.message('\x00{"type":"error","message":"denied"}'));
+    expect(restored.writeln).toHaveBeenCalledWith(
+      expect.stringContaining('[Error: denied]'),
+    );
+    ws.send.mockClear();
+    act(() => handleInput?.('blocked'));
+    expect(ws.send).not.toHaveBeenCalled();
   });
 
   it.each(['held\r\n', ''])(
@@ -589,7 +598,7 @@ describe('TerminalPanel', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
-  it('keeps the old terminal interactive until reconnect replay finishes', async () => {
+  it('drops old input before, during and after reconnect replay', async () => {
     const ws = await render();
     act(() => ws.open());
     act(() => ws.closeWith(1006));
@@ -620,15 +629,17 @@ describe('TerminalPanel', () => {
     const oldInput = terminal.onData.mock.calls[0]![0];
     reconnected.send.mockClear();
     act(() => oldInput('k'));
-    expect(new TextDecoder().decode(reconnected.send.mock.calls[0]![0])).toBe(
-      'k',
-    );
+    expect(reconnected.send).not.toHaveBeenCalled();
     expect(terminal.dispose).not.toHaveBeenCalled();
 
     act(() => restored.write.mock.calls[0]![1]!());
     expect(terminal.dispose).toHaveBeenCalledOnce();
     expect(restored.onData).toHaveBeenCalledOnce();
     expect(restored.parser.registerCsiHandler.mock.calls[0]![1]()).toBe(true);
+    act(() => oldInput('late'));
+    expect(
+      reconnected.send.mock.calls.filter(([data]) => ArrayBuffer.isView(data)),
+    ).toHaveLength(0);
     act(() => restored.onData.mock.calls[0]![0]('live reply'));
     expect(
       new TextDecoder().decode(reconnected.send.mock.calls.at(-1)![0]),
@@ -668,6 +679,12 @@ describe('TerminalPanel', () => {
     act(() => next.write.mock.calls[0]![1]!());
     expect(terminal.dispose).not.toHaveBeenCalled();
     expect(next.onData).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    act(() => {
+      FakeWebSocket.instances[1]!.open();
+      FakeWebSocket.instances[1]!.closeWith(1006);
+    });
+    expect(terminal.writeln).toHaveBeenCalledOnce();
   });
 
   it('rejects an old server that does not mark the snapshot boundary', async () => {
@@ -826,6 +843,61 @@ describe('TerminalPanel', () => {
 
     expect(url.origin).toBe('wss://daemon.example');
     expect(url.pathname).toBe('/qwen/terminal');
+  });
+
+  it('retries once with the original ID and ignores the old socket', async () => {
+    const ws = await render();
+    const status = () =>
+      container
+        .querySelector('[data-terminal-status]')
+        ?.getAttribute('data-terminal-status');
+    expect(status()).toBe('connecting');
+    act(() => ws.open());
+    expect(status()).toBe('restoring');
+    ws.send.mockClear();
+    act(() => terminal.onData.mock.calls[0]![0]('early'));
+    expect(ws.send).not.toHaveBeenCalled();
+    act(() => ws.closeWith(1006));
+    expect(status()).toBe('reconnecting');
+    act(() => container.querySelector('button')!.click());
+    const next = FakeWebSocket.instances[1]!;
+    expect(next.url).toBe(ws.url);
+    act(() => {
+      next.open();
+      ws.message('\x00{"type":"exit","exitCode":5}');
+      ws.closeWith(1006);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(status()).toBe('restoring');
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('keeps a replayed exit visible and offers explicit restart', async () => {
+    const ws = await render();
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          onRestart={restart}
+        />,
+      );
+      ws.open();
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"exit","exitCode":7}');
+      ws.closeWith(4000);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(
+      container.querySelector('[data-terminal-status="exited"]')?.textContent,
+    ).toContain('code 7');
+    expect(restart).not.toHaveBeenCalled();
+    act(() => container.querySelector('button')!.click());
+    expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
   });
 
   it('does not reconnect after an exit control frame', async () => {

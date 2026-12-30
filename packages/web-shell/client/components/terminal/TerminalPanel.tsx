@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { Terminal } from '@xterm/xterm';
+import { Button } from '../ui/button';
+import { TerminalToolbar } from './TerminalToolbar';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
@@ -32,6 +35,7 @@ interface TerminalPanelProps {
   enabled?: boolean;
   unavailable?: boolean;
   onUnavailable?: (id: string, unavailable: boolean) => void;
+  onRestart?: (id: string) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -135,12 +139,25 @@ export function TerminalPanel({
   enabled = true,
   unavailable = false,
   onUnavailable,
+  onRestart,
 }: TerminalPanelProps) {
+  const [status, setStatus] = useState<
+    | 'connecting'
+    | 'restoring'
+    | 'connected'
+    | 'reconnecting'
+    | 'failed'
+    | 'exited'
+  >('connecting');
+  const [exitCode, setExitCode] = useState('?');
+  const [attempt, setAttempt] = useState(0);
+  const [runtimeAttempt, setRuntimeAttempt] = useState(0);
+  const [term, setTerm] = useState<Terminal | null>(null);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
-  const runtime = useTerminalRuntime(enabled);
+  const runtime = useTerminalRuntime(enabled, runtimeAttempt);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -181,7 +198,9 @@ export function TerminalPanel({
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
+    let inputPaused = false;
     const markUnavailable = () => {
+      unavailableSeenRef.current = true;
       surface.markEnded();
       unavailableRef.current?.(terminalId, true);
     };
@@ -193,20 +212,42 @@ export function TerminalPanel({
       getSocket: () => wsRef.current,
       sendInput: (data) => {
         const ws = wsRef.current;
-        if (ws?.readyState === WebSocket.OPEN) {
+        if (!inputPaused && ws?.readyState === WebSocket.OPEN) {
           ws.send(new TextEncoder().encode(data));
         }
       },
       isActive: () => activeRef.current,
-      onExit: markUnavailable,
+      onReady: (next) => {
+        reconnectDelay = RECONNECT_INITIAL_MS;
+        setTerm(next);
+        if (
+          !inputPaused &&
+          !surface.ended &&
+          wsRef.current?.readyState === WebSocket.OPEN
+        )
+          setStatus('connected');
+      },
+      onExit: (code) => {
+        markUnavailable();
+        setExitCode(code);
+        setStatus('exited');
+      },
+      onFailure: () => {
+        // The close code, not the error frame, determines whether to retry.
+        inputPaused = true;
+        setStatus('failed');
+      },
       onProtocolMismatch: () => {
         markUnavailable();
+        setStatus('failed');
         // The mismatch branch already released this PTY; keep release()
         // from opening a second, release-only socket.
         releaseRequested = true;
       },
     });
     surfaceRef.current = surface;
+    setTerm(surface.terminal);
+    setStatus('connecting');
 
     const initialTerm = surface.terminal;
     requestAnimationFrame(() => {
@@ -237,10 +278,11 @@ export function TerminalPanel({
     const resumeController = new AbortController();
     let waitingForDaemon = false;
     function connect() {
-      if (disposed) return;
+      if (disposed || releaseRequested) return;
       if (availability && availability.getSnapshot() !== 'available') {
         if (waitingForDaemon) return;
         waitingForDaemon = true;
+        setStatus('reconnecting');
         surface.writeReconnectNotice();
         void availability
           .waitUntilAvailable(resumeController.signal)
@@ -268,8 +310,10 @@ export function TerminalPanel({
           ws.close();
           return;
         }
+        if (wsRef.current !== ws) return;
+        inputPaused = false;
+        setStatus('restoring');
         surface.armSnapshot();
-        reconnectDelay = RECONNECT_INITIAL_MS;
         surface.sendResize();
       };
 
@@ -288,8 +332,11 @@ export function TerminalPanel({
         if (disposed || wsRef.current !== ws || surface.ended) return;
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
+          setStatus('failed');
           return;
         }
+        wsRef.current = null;
+        setStatus('reconnecting');
         surface.abortRestore();
         surface.writeReconnectNotice();
         if (availability) await availability.check();
@@ -369,7 +416,7 @@ export function TerminalPanel({
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, runtime, availability, terminalId]);
+  }, [enabled, runtime, availability, terminalId, cwd, baseUrl, attempt]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
@@ -398,6 +445,50 @@ export function TerminalPanel({
       }}
     >
       {runtime && runtime !== 'failed' && <style>{runtime.styles}</style>}
+      {runtime && runtime !== 'failed' && term && (
+        <TerminalToolbar
+          term={term}
+          SearchAddon={runtime.SearchAddon}
+          cwd={cwd}
+          active={active}
+          status={status}
+        >
+          <span role="status" data-terminal-status={status}>
+            {status === 'exited'
+              ? t('terminal.notice.exited', { exitCode })
+              : t(`terminal.surface.${status}`)}
+          </span>
+          {unavailableSeenRef.current && onRestart && (
+            <Button size="xs" onClick={() => onRestart(terminalId)}>
+              {t('terminal.surface.restart')}
+            </Button>
+          )}
+          {!unavailableSeenRef.current &&
+            (status === 'failed' || status === 'reconnecting') && (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  if (
+                    availability &&
+                    availability.getSnapshot() !== 'available'
+                  ) {
+                    void availability.check(true);
+                    if (status === 'reconnecting') return;
+                  }
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                {t('common.retry')}
+              </Button>
+            )}
+        </TerminalToolbar>
+      )}
+      {runtime === 'failed' && (
+        <Button size="xs" onClick={() => setRuntimeAttempt((n) => n + 1)}>
+          {t('common.retry')}
+        </Button>
+      )}
       <div
         ref={containerRef}
         style={{
