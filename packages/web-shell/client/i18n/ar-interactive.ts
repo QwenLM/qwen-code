@@ -503,6 +503,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.phase.admitted': 'مقبول',
   'managed.phase.runtime_starting': 'جارٍ تحضير البيئة',
   'managed.phase.agent_running': 'جارٍ التفكير / الرد',
+  'managed.workspaceBusy': 'في انتظار توفر مساحة العمل',
   'managed.phase.waiting_runtime': 'في انتظار البيئة',
   'managed.phase.tool_running': 'جارٍ تنفيذ الأداة',
   'managed.phase.cancelling': 'جارٍ الإلغاء',

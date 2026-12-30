@@ -1051,13 +1051,14 @@ export async function executeHostedTurn(
             ...identity,
           });
         const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+        const buffer = ephemeralDeltasEnabled
+          ? ensureHostedPromptDeltaBuffer(session, promptId)
+          : undefined;
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
           wakeIngest,
-          ephemeralDeltasEnabled
-            ? ensureHostedPromptDeltaBuffer(session, promptId)
-            : undefined,
+          buffer,
           wakeIngest,
         );
         const commit = async (
@@ -1107,6 +1108,12 @@ export async function executeHostedTurn(
                 session.shell,
                 await hostedApprovalForTurn(session, promptId, admitted),
                 {
+                  onWorkspaceWait: (call) =>
+                    buffer?.workspaceWait(
+                      call,
+                      () => authority.committedSequence,
+                      wakeIngest,
+                    ),
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,

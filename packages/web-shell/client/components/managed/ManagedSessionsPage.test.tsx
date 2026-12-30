@@ -8168,6 +8168,34 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.createSession).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['p1', 'queued', true],
+    ['p2', 'queued', false],
+    ['p1', 'pending', false],
+  ] as const)(
+    'shows mount wait only for active %s with status %s',
+    async (activeTurnId, status, visible) => {
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', { phase: 'agent_running', activeTurnId }),
+      );
+      const tool = {
+        ...event(1, ''),
+        type: 'tool_requested' as const,
+        data: { kind: 'tool_call_update', status: 'queued' },
+      };
+      mocks.client.getTranscript.mockResolvedValue({
+        events: [tool, { ...tool, id: 2, data: { ...tool.data, status } }],
+        lastEventId: 2,
+      });
+      await render('s1', 'zh-CN');
+      expect(
+        container
+          .querySelector('[data-managed-progress]')
+          ?.textContent?.includes('工作区正忙'),
+      ).toBe(visible);
+    },
+  );
+
   it.each(['completed', 'failed', 'cancelled'] as const)(
     'keeps elapsed progress during silent intervals and removes it on %s',
     async (phase) => {

@@ -363,6 +363,31 @@ describe('java managed agent event projector', () => {
     ).toBe('tool_requested');
   });
 
+  it.each(['in_progress', 'cancelled', 'failed', 'completed'])(
+    'only replays a busy hint on active tools: %s',
+    (status) => {
+      const [event] = projectJavaAgentItem({
+        itemId: 'i',
+        sessionId: 's',
+        turnId: 't',
+        type: 'tool_call',
+        role: 'assistant',
+        status,
+        content: [],
+        attributes: { status: 'queued' },
+        firstSequence: 1,
+        lastSequence: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      expect(event).toMatchObject(
+        status === 'in_progress'
+          ? { type: 'tool_requested', data: { status: 'queued' } }
+          : { type: 'tool_completed', data: { status } },
+      );
+    },
+  );
+
   it('replays a store-canonicalized pending tool as requested, not started', () => {
     // The store canonicalizes any unknown status to in_progress but keeps
     // the raw value in attributes.status; an approval-gated tool must not

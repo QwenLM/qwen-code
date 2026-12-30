@@ -4337,6 +4337,7 @@ function ManagedSessionsContent({
                     />
                     <div className={home ? shellStyles.footer : undefined}>
                       <ManagedSessionProgress
+                        events={detail.events}
                         summary={summary}
                         submitting={
                           busy &&

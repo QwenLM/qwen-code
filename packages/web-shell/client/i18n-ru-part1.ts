@@ -520,6 +520,7 @@ export const RU_PART1: Record<
   'managed.phase.admitted': 'Принято',
   'managed.phase.runtime_starting': 'Подготовка среды',
   'managed.phase.agent_running': 'Думает / отвечает',
+  'managed.workspaceBusy': 'Ожидание доступа к рабочей области',
   'managed.phase.waiting_runtime': 'Ожидание среды',
   'managed.phase.tool_running': 'Выполнение инструмента',
   'managed.phase.cancelling': 'Отмена',

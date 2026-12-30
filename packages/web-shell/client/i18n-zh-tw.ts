@@ -515,6 +515,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.phase.admitted': '已接收',
   'managed.phase.runtime_starting': '環境準備中',
   'managed.phase.agent_running': '思考／生成中',
+  'managed.workspaceBusy': '工作區忙碌中，等待可用',
   'managed.phase.waiting_runtime': '等待執行環境',
   'managed.phase.tool_running': '執行工具中',
   'managed.phase.cancelling': '取消中',

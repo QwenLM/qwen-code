@@ -84,11 +84,11 @@ export function projectJavaAgentItem(
     // authoritative — a tool still pending when its Turn ended must replay
     // as completed.
     const rawStatus = item.attributes?.['status'];
-    const type = toolEventType(
+    const status =
       item.status === 'in_progress' && typeof rawStatus === 'string'
         ? rawStatus
-        : item.status,
-    );
+        : item.status;
+    const type = toolEventType(status);
     return [
       projectedItemEvent(
         item,
@@ -97,7 +97,7 @@ export function projectJavaAgentItem(
         normalizeData(type, {
           ...item.attributes,
           itemId: item.itemId,
-          status: item.status,
+          status: status === 'queued' ? status : item.status,
         }),
       ),
     ];

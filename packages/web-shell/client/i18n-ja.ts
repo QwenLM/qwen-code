@@ -593,6 +593,7 @@ ${v.url}`
   'managed.phase.admitted': '受理済み',
   'managed.phase.runtime_starting': '環境を準備中',
   'managed.phase.agent_running': '思考中 / 応答中',
+  'managed.workspaceBusy': 'ワークスペースの空き待ち',
   'managed.phase.waiting_runtime': '環境を待機中',
   'managed.phase.tool_running': 'ツールを実行中',
   'managed.phase.cancelling': 'キャンセル中',
