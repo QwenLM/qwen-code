@@ -797,6 +797,7 @@ describe('ManagedLocalOpsCard', () => {
         );
       });
       expect(fetchCalls).toBe(1);
+      expect(nodeReads).toBe(1);
 
       // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
       const issuesRegion = container.querySelector(

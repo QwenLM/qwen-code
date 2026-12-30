@@ -53,6 +53,10 @@ import {
   type AutofixPrFleetContextValue,
 } from '../autofixPr/AutofixPrContext';
 import { watchDiagnostics } from '../autofixPr/watch-diagnostics-i18n';
+import {
+  WATCH_FLEET_MESSAGES_ZH,
+  WATCH_FLEET_MESSAGES_ZH_TW,
+} from '../autofixPr/watch-fleet-messages';
 import { watchRefresh } from '../autofixPr/watch-refresh-i18n';
 import { watchReliability } from '../autofixPr/watch-reliability-i18n';
 import {
@@ -864,6 +868,7 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       ...Object.values(watchReliability['zh-CN']),
       ...collectMessageStrings(AUTOFIX_PR_TOOL_MESSAGES['zh-CN']),
       ...collectMessageStrings(WATCH_FIX_ROUND_MESSAGES['zh-CN']),
+      ...collectMessageStrings(WATCH_FLEET_MESSAGES_ZH),
       ...collectMessageStrings(EVENT_INBOX_MESSAGES_ZH),
       ...collectMessageStrings(SETTINGS_MESSAGES_ZH),
       ...collectMessageStrings(getAutofixPrSettingsMessages('zh-CN')),
@@ -879,6 +884,7 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       ...Object.values(watchReliability['zh-TW']),
       ...collectMessageStrings(AUTOFIX_PR_TOOL_MESSAGES['zh-TW']),
       ...collectMessageStrings(WATCH_FIX_ROUND_MESSAGES['zh-TW']),
+      ...collectMessageStrings(WATCH_FLEET_MESSAGES_ZH_TW),
       ...collectMessageStrings(EVENT_INBOX_MESSAGES_ZH_TW),
       ...collectMessageStrings(getAutofixPrSettingsMessages('zh-TW')),
       ...collectMessageStrings(WORKSPACE_PRS_S2_MESSAGES_ZH_TW),

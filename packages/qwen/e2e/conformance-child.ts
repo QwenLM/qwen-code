@@ -59,6 +59,7 @@ const child: ChildUnderTest = {
       input: { command: input.command, run_in_background: true },
     }),
     promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
+    useSkill: ({ name }) => ({ name: 'Skill', input: { skill: name } }),
     startTeammate: ({ name, prompt }) => ({
       name: 'Agent',
       input: { name, prompt, description: `Starts ${name}` },
@@ -117,6 +118,12 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionExternalRecord]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.sessionResources]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.compiledIndexReload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryDream]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
