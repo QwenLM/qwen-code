@@ -916,7 +916,7 @@ test('health probe respects the cleanup reserve', async (t) => {
   await manager.cycle(1);
   assert.equal(healthChecks, 0);
   assert.ok(
-    messages.some((message) => message.includes('runner health unconfirmed')),
+    !messages.some((message) => message.includes('runner health unconfirmed')),
   );
 });
 

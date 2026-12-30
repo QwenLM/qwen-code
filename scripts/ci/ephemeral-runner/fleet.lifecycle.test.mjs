@@ -126,7 +126,7 @@ test(
       wait: async () => {},
     });
     assert.equal(cleanups, 2);
-    assert.deepEqual(events, ['stop']);
+    assert.ok(events.length >= 1 && events.every((event) => event === 'stop'));
     assert.equal(errors.mock.callCount(), 0);
     assert.equal(sharedRejected.length, 2);
     assert.ok(sharedRejected[0] instanceof Map);

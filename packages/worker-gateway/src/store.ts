@@ -426,15 +426,67 @@ export class SqliteGatewayStore implements GatewayStore {
     this.#db.exec('PRAGMA foreign_keys = ON;');
     this.#db.exec('PRAGMA busy_timeout = 5000;');
     this.#db.exec(SCHEMA_SQL);
+    const grantsSql = this.#db
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='runner_grants'",
+      )
+      .get()?.['sql'];
+    if (
+      typeof grantsSql === 'string' &&
+      !/(?:UNIQUE|PRIMARY\s+KEY)\s*\(\s*tenant_id\s*,\s*pool_key\s*\)/i.test(
+        grantsSql,
+      )
+    ) {
+      this.#db.exec('BEGIN');
+      try {
+        this.#db.exec(`
+          DROP TRIGGER IF EXISTS clear_runner_grant;
+          ALTER TABLE runner_grants RENAME TO runner_grants_legacy;
+          CREATE TABLE runner_grants (
+            tenant_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            policy TEXT,
+            pool_key TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, pool_key),
+            UNIQUE (tenant_id, node_id),
+            FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
+          );
+          INSERT INTO runner_grants (tenant_id,node_id,policy,pool_key)
+            SELECT tenant_id,node_id,policy,pool_key FROM runner_grants_legacy;
+          DROP TABLE runner_grants_legacy;
+          CREATE TRIGGER clear_runner_grant
+          AFTER UPDATE OF token_generation ON worker_nodes
+          WHEN NEW.token_generation != OLD.token_generation
+          BEGIN
+            UPDATE runner_grants SET policy=NULL WHERE tenant_id=OLD.tenant_id AND node_id=OLD.node_id;
+          END;
+        `);
+        this.#db.exec('COMMIT');
+      } catch (error) {
+        this.#db.exec('ROLLBACK');
+        throw error;
+      }
+    }
   }
 
-  runnerGrant(tenant: string, node: string): string | undefined {
+  // A null policy still pins the pool until the owner confirms cleanup.
+  runnerGrant(tenant: string, node: string): string | null | undefined {
     const row = this.#db
       .prepare(
         'SELECT policy FROM runner_grants WHERE tenant_id=? AND node_id=?',
       )
       .get(tenant, node);
-    return row && row['policy'] !== null ? str(row, 'policy') : undefined;
+    if (!row) return undefined;
+    return row['policy'] === null ? null : str(row, 'policy');
+  }
+
+  releaseStoppedRunnerPool(tenant: string, node: string, poolKey: string) {
+    this.#db
+      .prepare(
+        `DELETE FROM runner_grants
+         WHERE tenant_id=? AND node_id=? AND pool_key=? AND policy IS NULL`,
+      )
+      .run(tenant, node, poolKey);
   }
 
   setRunnerGrant(
