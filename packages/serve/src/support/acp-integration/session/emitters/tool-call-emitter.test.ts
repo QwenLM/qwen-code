@@ -71,6 +71,27 @@ describe('ToolCallEmitter', () => {
     emitter = new ToolCallEmitter(mockContext);
   });
 
+  it('tags skill invocation starts without labelling discovery', async () => {
+    await emitter.emitStart({
+      toolName: 'skill',
+      callId: 'skill-1',
+      args: { skill: 'probe' },
+    });
+    await emitter.emitStart({
+      toolName: 'skill',
+      callId: 'skill-2',
+      args: { query: 'probe' },
+    });
+
+    expect(sendUpdateSpy.mock.calls[0]?.[0]).toMatchObject({
+      toolCallId: 'skill-1',
+      _meta: { skillActivation: { trigger: 'auto' } },
+    });
+    expect(sendUpdateSpy.mock.calls[1]?.[0]?._meta).not.toHaveProperty(
+      'skillActivation',
+    );
+  });
+
   it('emits lifecycle without overwriting card content or status', async () => {
     await emitter.emitLifecycle({
       v: 1,
