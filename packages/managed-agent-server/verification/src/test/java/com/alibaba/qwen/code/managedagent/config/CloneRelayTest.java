@@ -33,6 +33,9 @@ import static org.mockito.Mockito.when;
 class CloneRelayTest {
     private static final Binding BASE = new Binding("t", "a", "v", "a".repeat(64), Path.of("/relay"),
             "1:2", "h", "b", "i", "b".repeat(64), 1);
+    private static final long TTL = TimeUnit.SECONDS.toNanos(30);
+    private long now;
+    private long sequence;
 
     private static Inet4Address address(int first, int second) throws IOException {
         return (Inet4Address) InetAddress.getByAddress("github.com", new byte[]{(byte) first, (byte) second, 0, 1});
@@ -56,9 +59,8 @@ class CloneRelayTest {
         var worker = new UnixDomainPrincipal(() -> "worker", () -> "group");
         for (String state : new String[]{"missing", "expired", "revoked", "replayed", "live"}) {
             var relay = new CloneRelay(BASE, settings, worker, address(140, 82));
-            long ttl = TimeUnit.SECONDS.toNanos(30);
-            long start = System.nanoTime() - (state.equals("expired") ? ttl : 0);
-            var proof = new Proof(BASE, 1, start, ttl);
+            long start = System.nanoTime() - (state.equals("expired") ? TTL : 0);
+            var proof = new Proof(BASE, 1, start, TTL);
             if (!state.equals("missing")) {
                 relay.renew(proof);
             }
@@ -77,7 +79,7 @@ class CloneRelayTest {
             } else {
                 verify(listener, never()).getLocalAddress();
             }
-            relay.renew(new Proof(BASE, 2, System.nanoTime(), ttl));
+            relay.renew(new Proof(BASE, 2, System.nanoTime(), TTL));
             var replacement = mock(ServerSocketChannel.class);
             relay.run(replacement);
             verify(replacement, never()).getLocalAddress();
@@ -130,20 +132,22 @@ class CloneRelayTest {
         });
         try (var channels = mockStatic(SocketChannel.class)) {
             channels.when(() -> SocketChannel.open(StandardProtocolFamily.INET)).thenReturn(upstream);
-            long now = System.nanoTime();
             for (int i = 0; i < 16; i++) {
-                assertThat(relay.dialAllowed(now)).isTrue();
+                assertThat(relay.dialAllowed()).isTrue();
             }
-            assertThat(session.step(selector, now)).isTrue();
-            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(499))).isTrue();
+            assertThat(session.step(selector)).isTrue();
+            now = TimeUnit.MILLISECONDS.toNanos(499);
+            assertThat(session.step(selector)).isTrue();
             channels.verifyNoInteractions();
             verify(client).read(any(ByteBuffer.class));
-            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(500))).isTrue();
+            now = TimeUnit.MILLISECONDS.toNanos(500);
+            assertThat(session.step(selector)).isTrue();
             verify(upstream).connect(new InetSocketAddress(address(140, 82), 443));
             verify(upstream, never()).write(any(ByteBuffer.class));
-            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5499))).isTrue();
-            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5550))).isTrue();
-            assertThat(session.step(selector, now + TimeUnit.MILLISECONDS.toNanos(5600))).isFalse();
+            now += TimeUnit.SECONDS.toNanos(5) - 1;
+            assertThat(session.step(selector)).isTrue();
+            assertThat(session.step(selector)).isTrue();
+            assertThat(session.step(selector)).isFalse();
             var order = inOrder(upstream, client);
             order.verify(upstream).write(any(ByteBuffer.class));
             order.verify(upstream).shutdownOutput();
@@ -154,8 +158,9 @@ class CloneRelayTest {
 
     @Test
     void partialHelloResetsIdleTimeOnlyWhenBytesArrive() throws IOException {
+        var relay = liveRelay();
         var client = mock(SocketChannel.class);
-        var session = liveRelay().new Session(client);
+        var session = relay.new Session(client);
         var selector = mock(Selector.class);
         when(client.read(any(ByteBuffer.class))).thenAnswer(call -> {
             call.<ByteBuffer>getArgument(0).put(new byte[]{22, 3});
@@ -164,19 +169,75 @@ class CloneRelayTest {
             call.<ByteBuffer>getArgument(0).put(new byte[]{1, 0, 3});
             return 3;
         }).thenReturn(0);
-        long now = System.nanoTime();
-        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(100))).isTrue();
-        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(200))).isTrue();
-        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(319))).isTrue();
-        assertThat(session.step(selector, now + TimeUnit.SECONDS.toNanos(320))).isFalse();
+        advanceWithRenewals(relay, TimeUnit.SECONDS.toNanos(100));
+        assertThat(session.step(selector)).isTrue();
+        advanceWithRenewals(relay, TimeUnit.SECONDS.toNanos(200));
+        assertThat(session.step(selector)).isTrue();
+        advanceWithRenewals(relay, TimeUnit.SECONDS.toNanos(320) - 1);
+        assertThat(session.step(selector)).isTrue();
+        now++;
+        assertThat(session.step(selector)).isFalse();
     }
 
-    private static CloneRelay liveRelay() throws IOException {
+    @Test
+    void unrenewedLeaseEndsSessionBeforeIdleTimeout() throws IOException {
+        var client = mock(SocketChannel.class);
+        var session = liveRelay().new Session(client);
+        var selector = mock(Selector.class);
+        now = TTL - 1;
+        assertThat(session.step(selector)).isTrue();
+        now++;
+        assertThat(session.step(selector)).isFalse();
+        verify(client).read(any(ByteBuffer.class));
+    }
+
+    @Test
+    void activeSessionEndsAtLifetimeEvenWithRenewals() throws IOException {
+        var relay = liveRelay();
+        var client = mock(SocketChannel.class);
+        var upstream = mock(SocketChannel.class);
+        var selector = mock(Selector.class);
+        var session = relay.new Session(client);
+        when(client.keyFor(selector)).thenReturn(mock(SelectionKey.class));
+        when(upstream.keyFor(selector)).thenReturn(mock(SelectionKey.class));
+        when(upstream.isConnected()).thenReturn(true);
+        when(client.read(any(ByteBuffer.class))).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put(new byte[]{22, 3, 1, 0, 1, 1});
+            return 6;
+        });
+        when(upstream.write(any(ByteBuffer.class))).thenAnswer(call -> {
+            ByteBuffer bytes = call.getArgument(0);
+            int size = bytes.remaining();
+            bytes.position(bytes.limit());
+            return size;
+        });
+        try (var channels = mockStatic(SocketChannel.class)) {
+            channels.when(() -> SocketChannel.open(StandardProtocolFamily.INET)).thenReturn(upstream);
+            for (int minute = 0; minute < 20; minute++) {
+                advanceWithRenewals(relay, TimeUnit.MINUTES.toNanos(minute));
+                assertThat(session.step(selector)).isTrue();
+            }
+            advanceWithRenewals(relay, TimeUnit.MINUTES.toNanos(20) - 1);
+            assertThat(session.step(selector)).isTrue();
+            now++;
+            assertThat(session.step(selector)).isFalse();
+        }
+    }
+
+    private CloneRelay liveRelay() throws IOException {
         var settings = new ManagedAgentProperties();
         settings.getRuntimeBroker().setProviderOptions(Map.of("git-clone-sha256", BASE.workerSha256()));
-        var relay = new CloneRelay(BASE, settings, new UnixDomainPrincipal(() -> "worker", () -> "group"), address(140, 82));
-        relay.renew(new Proof(BASE, 1, System.nanoTime(), TimeUnit.SECONDS.toNanos(30)));
+        var worker = new UnixDomainPrincipal(() -> "worker", () -> "group");
+        var relay = new CloneRelay(BASE, settings, worker, address(140, 82), () -> now);
+        relay.renew(new Proof(BASE, ++sequence, now, TTL));
         return relay;
+    }
+
+    private void advanceWithRenewals(CloneRelay relay, long target) {
+        while (now < target) {
+            now = Math.min(target, now + TTL / 2);
+            relay.renew(new Proof(BASE, ++sequence, now, TTL));
+        }
     }
 
     @Test

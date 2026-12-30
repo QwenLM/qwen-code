@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 final class CloneRelay {
     private static final System.Logger LOG = System.getLogger(CloneRelay.class.getName());
@@ -31,14 +32,22 @@ final class CloneRelay {
     private final CloneEgressLease lease;
     private final UnixDomainPrincipal worker;
     private final Inet4Address github;
+    private final LongSupplier clock;
     private double dialTokens = DIAL_BURST;
-    private long dialRefill = System.nanoTime();
+    private long dialRefill;
 
     CloneRelay(Binding binding, ManagedAgentSettings settings, UnixDomainPrincipal worker, Inet4Address github) {
+        this(binding, settings, worker, github, System::nanoTime);
+    }
+
+    CloneRelay(Binding binding, ManagedAgentSettings settings, UnixDomainPrincipal worker, Inet4Address github,
+            LongSupplier clock) {
         this.binding = binding;
-        this.lease = new CloneEgressLease(binding, settings);
+        this.lease = new CloneEgressLease(binding, settings, clock);
         this.worker = worker;
         this.github = github;
+        this.clock = clock;
+        dialRefill = clock.getAsLong();
     }
 
     void renew(Proof proof) {
@@ -53,7 +62,8 @@ final class CloneRelay {
         LOG.log(System.Logger.Level.WARNING, "clone relay stopped: {0}", reason);
     }
 
-    boolean dialAllowed(long now) {
+    boolean dialAllowed() {
+        long now = clock.getAsLong();
         dialTokens = Math.min(DIAL_BURST, dialTokens + (now - dialRefill) * DIAL_PER_SECOND / 1_000_000_000d);
         dialRefill = now;
         if (dialTokens < 1) {
@@ -125,7 +135,7 @@ final class CloneRelay {
             }
             listener.configureBlocking(false);
             listener.register(selector, SelectionKey.OP_ACCEPT);
-            long checked = System.nanoTime();
+            long checked = clock.getAsLong();
             while (!Thread.currentThread().isInterrupted() && listener.isOpen()) {
                 if (!live()) {
                     stopped("authority");
@@ -137,7 +147,7 @@ final class CloneRelay {
                     stopped("authority");
                     return;
                 }
-                long now = System.nanoTime();
+                long now = clock.getAsLong();
                 if (now - checked >= TimeUnit.MILLISECONDS.toNanos(50)) {
                     if (!protectedListener(listener)) {
                         stopped("listener");
@@ -168,7 +178,7 @@ final class CloneRelay {
                 for (var iterator = sessions.iterator(); iterator.hasNext();) {
                     Session session = iterator.next();
                     try {
-                        if (session.step(selector, System.nanoTime())) {
+                        if (session.step(selector)) {
                             continue;
                         }
                     } catch (IOException disconnected) {
@@ -192,7 +202,7 @@ final class CloneRelay {
         private final SocketChannel client;
         private final Pipe request = new Pipe();
         private final Pipe response = new Pipe();
-        private final long start = System.nanoTime();
+        private final long start = clock.getAsLong();
         private long progress = start;
         private long connectStart;
         private SocketChannel upstream;
@@ -201,7 +211,8 @@ final class CloneRelay {
             this.client = client;
         }
 
-        boolean step(Selector selector, long now) throws IOException {
+        boolean step(Selector selector) throws IOException {
+            long now = clock.getAsLong();
             if (!live() || now - start >= TimeUnit.MINUTES.toNanos(20)
                     || now - progress >= TimeUnit.SECONDS.toNanos(120)) {
                 return false;
@@ -220,7 +231,7 @@ final class CloneRelay {
                 if (!request.clientHello() || !live()) {
                     return false;
                 }
-                if (!dialAllowed(now)) {
+                if (!dialAllowed()) {
                     client.keyFor(selector).interestOps(0);
                     return true;
                 }
