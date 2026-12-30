@@ -6,7 +6,7 @@
 
 import type { AppPlugin, CliFrameworkFactory } from '@qwen-code/cli';
 import { getConfigHomeDir } from '@qwen-code/core';
-import { holdCliHistoryOwner } from '@qwen-code/serve/runtime-history-owners.js';
+import { holdCliHistoryOwner } from './legacy-transcript/history-owner.js';
 
 export const createQwenFramework: CliFrameworkFactory = async (
   signal,
@@ -17,7 +17,7 @@ export const createQwenFramework: CliFrameworkFactory = async (
   const frameworkModule = await import('@qwen-code/cli/framework');
   if (mode !== 'command') {
     // Keep the claim until process exit, including the final transcript flush.
-    await holdCliHistoryOwner(getConfigHomeDir(), process.cwd());
+    holdCliHistoryOwner(getConfigHomeDir(), process.cwd());
   }
   switch (mode) {
     case 'tui': {

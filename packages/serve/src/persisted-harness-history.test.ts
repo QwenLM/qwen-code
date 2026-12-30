@@ -11,7 +11,7 @@ import request from 'supertest';
 import { expect, it, vi } from 'vitest';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHarnessProjectDir } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
-import { holdCliHistoryOwner } from './runtime-history-owners.js';
+import { holdHistoryOwner } from '@qwen-code/qwen-code-core/services/history-ownership.js';
 import {
   app,
   chats,
@@ -139,7 +139,7 @@ it('reads Harness history with leading metadata and filters before pagination an
 it('archives and restores the same Harness bytes across restarts and refuses a concurrent writer', async () => {
   const file = harness(first);
   const bytes = fs.readFileSync(file);
-  const release = await holdCliHistoryOwner(root, cwd);
+  const release = holdHistoryOwner(root, cwd);
   expect(release).toBeDefined();
   try {
     expect((await move(first)).body.errors).toHaveLength(1);
