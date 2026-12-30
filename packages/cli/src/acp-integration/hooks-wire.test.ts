@@ -14,6 +14,24 @@ import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import { serializeHookConfig } from './hooks-wire.js';
 
 describe('serializeHookConfig wire boundary', () => {
+  it.each([
+    { command: './a$$b.sh', args: [] },
+    { command: 'node', args: ['./a$$b.sh'] },
+  ])(
+    'distinguishes resolved and literal $$ without exposing expanded words: $command',
+    ({ command, args }) => {
+      const literal = { type: HookType.Command as const, command, args };
+      const resolved = resolveEnvVarsInObjectWithHooks({ hooks: [literal] })
+        .hooks[0];
+      const rawWire = serializeHookConfig(literal);
+      expect(rawWire).not.toHaveProperty('dollarEscapesResolved');
+      expect(serializeHookConfig(resolved)).toEqual({
+        ...rawWire,
+        dollarEscapesResolved: true,
+      });
+    },
+  );
+
   it('keeps resolved command env and raw exec args off the wire', () => {
     const config: HookConfig = {
       type: HookType.Command,

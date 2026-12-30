@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { resolveEnvVarsInString } from '@qwen-code/qwen-code-core/envVarResolver';
 import type {
   ModHostReads,
@@ -29,7 +30,10 @@ const CHANNEL_CREDENTIALS = new Set([
 
 // A settings string as the resolver reads it: the literal text around each
 // `$VAR` or `${VAR}` it would replace, and the variable each one names.
-function placeholders(value: string): { text: string[]; names: string[] } {
+function placeholders(
+  value: string,
+  execHook = false,
+): { text: string[]; names: string[] } {
   const seen: string[] = [];
   const marked = resolveEnvVarsInString(
     value,
@@ -41,6 +45,7 @@ function placeholders(value: string): { text: string[]; names: string[] } {
       },
     }),
     { processEnvFallback: false },
+    execHook,
   );
   const pieces = marked.split(/\0(\d+)\0/);
   return {
@@ -163,10 +168,11 @@ function resolvedSecrets(
   resolved: unknown,
   hidden: (name: string) => boolean,
   secrets: Set<string>,
+  context: 'root' | 'settings' | 'hooks' | 'exec' = 'root',
 ): void {
   if (typeof raw === 'string' && typeof resolved === 'string') {
     if (raw === resolved) return;
-    const { text, names } = placeholders(raw);
+    const { text, names } = placeholders(raw, context === 'exec');
     if (!names.some(hidden)) return;
     const substitutions = resolvedSubstitutions(text, resolved);
     names.forEach((name, i) => {
@@ -188,9 +194,19 @@ function resolvedSecrets(
     resolved &&
     typeof raw === 'object' &&
     typeof resolved === 'object'
-  )
-    for (const [key, item] of Object.entries(raw))
-      resolvedSecrets(item, (resolved as Json)[key], hidden, secrets);
+  ) {
+    // Match the settings resolver only for exec command and argument strings.
+    const execHook =
+      context === 'hooks' &&
+      (resolved as Json)['type'] === 'command' &&
+      isCommandHookArgs((raw as Json)['args']);
+    for (const [key, item] of Object.entries(raw)) {
+      let child = context;
+      if (context === 'root') child = key === 'hooks' ? 'hooks' : 'settings';
+      if (execHook && (key === 'args' || key === 'command')) child = 'exec';
+      resolvedSecrets(item, (resolved as Json)[key], hidden, secrets, child);
+    }
+  }
 }
 
 /**

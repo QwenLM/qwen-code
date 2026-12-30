@@ -1031,6 +1031,25 @@ describe('workspace extension cache review regressions (round 2)', () => {
     return dir;
   }
 
+  it.each([
+    { command: '/opt/$$HOME/tool', args: ['$$HOME'], cacheable: true },
+    { command: '/opt/$$HOME/tool', args: ['$$$HOME'], cacheable: false },
+    { command: 'echo $$HOME', args: undefined, cacheable: false },
+  ])(
+    'tracks env dependencies of inline hooks with $command and $args',
+    async ({ command, args, cacheable }) => {
+      writeQwenExtension('inline-dollars', {
+        hooks: {
+          SessionStart: [{ hooks: [{ type: 'command', command, args }] }],
+        },
+      });
+      const cold = manager();
+      await cold.refreshCache();
+      expect(cold.getLoadedExtensions()).toHaveLength(1);
+      expect(cold.exportCacheSnapshot() !== null).toBe(cacheable);
+    },
+  );
+
   it('does not walk invalid native hook shapes while cloning snapshots', async () => {
     writeQwenExtension('bad-hooks-string', {
       hooks: { SessionStart: [{ hooks: 'node' }] },

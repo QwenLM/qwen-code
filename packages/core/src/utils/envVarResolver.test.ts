@@ -5,12 +5,14 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { containsEnvReference } from '../config/workspace-env-references.js';
 import {
   getHookOriginalStringArray,
   getHookOriginalText,
   HOOK_ORIGINAL_VALUES,
   resolveEnvVarsInString,
   resolveEnvVarsInObject,
+  resolveEnvVarsInObjectWithHooks,
 } from './envVarResolver.js';
 
 let originalEnv: NodeJS.ProcessEnv;
@@ -21,6 +23,91 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env = originalEnv;
+});
+
+describe('exec hook environment expansion', () => {
+  it('keeps escaped exec text cacheable in raw and merged hooks only', () => {
+    const hook = {
+      type: 'command',
+      command: '/opt/$$HOME/tool',
+      args: ['$$HOME'],
+    };
+    const raw = { hooks: { Stop: [{ hooks: [hook] }] } };
+    const merged = resolveEnvVarsInObjectWithHooks(raw);
+    expect(containsEnvReference(raw.hooks, undefined, 'hooks')).toBe(false);
+    expect(containsEnvReference(merged.hooks, undefined, 'resolvedHooks')).toBe(
+      false,
+    );
+    expect(containsEnvReference({ tools: hook }, undefined, 'settings')).toBe(
+      true,
+    );
+    expect(
+      containsEnvReference(
+        { ...hook, args: ['$$HOME/$BIN'] },
+        undefined,
+        'hooks',
+      ),
+    ).toBe(true);
+  });
+
+  it('escapes variable references in executable paths and arguments in one pass', () => {
+    const command = 'C:\\Users\\me\\$$HOME\\tool.exe';
+    const args = [
+      '$$HOME',
+      '$${HOME}',
+      '$HOME',
+      '${HOME}',
+      '$$MISSING',
+      '$$HOME/$BIN',
+      '${QWEN_PROJECT_DIR}',
+      '$$',
+      '$$$$HOME',
+      '$$$HOME',
+      'pa$$word',
+      '$$SESSION_ID',
+      '$$QWEN_SERVER_TOKEN',
+      '$${QWEN_PROJECT_DIR}',
+    ];
+    const result = resolveEnvVarsInObjectWithHooks(
+      {
+        hooks: {
+          SessionStart: [{ hooks: [{ type: 'command', command, args }] }],
+        },
+      },
+      { HOME: 'home', BIN: '$HOME/bin', QWEN_PROJECT_DIR: 'outer' },
+      { processEnvFallback: false },
+    );
+    expect(result.hooks.SessionStart[0]?.hooks[0]).toMatchObject({
+      command: 'C:\\Users\\me\\$HOME\\tool.exe',
+      commandForDisplay: command,
+      args: [
+        '$HOME',
+        '${HOME}',
+        'home',
+        'home',
+        '$MISSING',
+        '$HOME/$HOME/bin',
+        '${QWEN_PROJECT_DIR}',
+        '$',
+        '$$HOME',
+        '$home',
+        'pa$word',
+        '$SESSION_ID',
+        '$QWEN_SERVER_TOKEN',
+        '${QWEN_PROJECT_DIR}',
+      ],
+      argsForDisplay: args,
+    });
+  });
+
+  it('keeps the existing expansion in shell commands and ordinary settings', () => {
+    const result = resolveEnvVarsInObjectWithHooks(
+      { path: '$$HOME', hooks: [{ type: 'command', command: 'echo $$HOME' }] },
+      { HOME: 'home' },
+    );
+    expect(result.path).toBe('$home');
+    expect(result.hooks[0]?.command).toBe('echo $home');
+  });
 });
 
 describe('resolveEnvVarsInString', () => {

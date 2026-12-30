@@ -127,12 +127,16 @@ describe('hook-approvals (hash-bound approval store)', () => {
 
   it('keeps earlier approvals valid unless the block has an exec-form hook', () => {
     // The hash as recorded before exec form existed.
-    const earlierHash = (approval: ProjectHooksApproval) =>
+    const earlierHash = (approval: ProjectHooksApproval, execForm = false) =>
       crypto
         .createHash('sha256')
         .update(
           JSON.stringify(
-            { hooks: approval.hooks, env: approval.env },
+            {
+              hooks: approval.hooks,
+              env: approval.env,
+              ...(execForm && { execForm }),
+            },
             (_key, value) =>
               value && typeof value === 'object' && !Array.isArray(value)
                 ? Object.fromEntries(
@@ -144,19 +148,55 @@ describe('hook-approvals (hash-bound approval store)', () => {
           ),
         )
         .digest('hex');
-    const execHooks = (type: string, args: unknown) => ({
+    const execHooks = (type: string, args: unknown, command = 'node') => ({
       PreToolUse: [
         {
           matcher: 'run_shell_command',
-          hooks: [{ type, command: 'node', args }],
+          hooks: [{ type, command, args }],
         },
       ],
     });
 
     expect(hashProjectHooks(subject())).toBe(earlierHash(subject()));
+    const plain = subject(execHooks('command', ['guard.js']));
+    expect(hashProjectHooks(plain)).toBe(earlierHash(plain, true));
     const invalid = subject(execHooks('command', 'guard.js'));
     expect(hashProjectHooks(invalid)).toBe(earlierHash(invalid));
     const file = path.join(dir, HOOK_APPROVALS_FILENAME);
+    const shell = subject({
+      Stop: [{ hooks: [{ type: 'command', command: 'echo $$' }] }],
+    });
+    const legacyHash = earlierHash(shell);
+    expect(hashProjectHooks(shell)).toBe(legacyHash);
+    for (const status of ['approved', 'rejected']) {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          [normalizeProjectRoot(projectRoot)]: { hash: legacyHash, status },
+        }),
+      );
+      expect(loadHookApprovals().getState(shell)).toBe(status);
+      resetHookApprovalsForTesting();
+    }
+    for (const escaped of [
+      subject(execHooks('command', ['$$HOME'])),
+      subject(execHooks('command', [], '/opt/$$HOME/tool')),
+    ]) {
+      const oldExecHash = earlierHash(escaped, true);
+      expect(hashProjectHooks(escaped)).not.toBe(oldExecHash);
+      for (const status of ['approved', 'rejected']) {
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            [normalizeProjectRoot(projectRoot)]: { hash: oldExecHash, status },
+          }),
+        );
+        expect(loadHookApprovals().getState(escaped)).toBe(
+          status === 'approved' ? 'pending' : 'rejected',
+        );
+        resetHookApprovalsForTesting();
+      }
+    }
     for (const type of ['command', '${HOOK_TYPE}']) {
       const approval = {
         ...subject(execHooks(type, ['guard.js'])),
@@ -713,6 +753,30 @@ describe('summarizeProjectHooks', () => {
         ],
       }),
     ).toEqual(['Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict']);
+  });
+
+  it('distinguishes escaped dollars from environment references in exec hooks', () => {
+    const command = '/opt/$$HOME/tool';
+    const rows = summarizeProjectHooks({
+      Stop: [
+        {
+          hooks: [
+            { type: 'command', command, args: [] },
+            { type: 'command', command, args: ['$${TOKEN}', '$$$$HOME'] },
+            { type: 'command', command, args: ['$$$HOME'] },
+            { type: 'command', command },
+          ],
+        },
+      ],
+    });
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toContain(command);
+    expect(rows[0]).toContain('$$ becomes a literal $');
+    expect(rows[3]).not.toContain('literal $');
+    expect(rows[0]).not.toContain('resolves');
+    expect(rows[1]).not.toContain('resolves');
+    expect(rows[2]).toContain('resolves');
+    expect(rows[3]).toContain('resolves');
   });
 
   it('skips malformed exec commands without hiding valid siblings', () => {

@@ -6,6 +6,7 @@
 
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { envReferences } from '@qwen-code/qwen-code-core/config/workspace-env-references.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getHomeEnvFallbackPaths,
@@ -28,7 +29,6 @@ import {
 } from './support/serve/stat-cache-utils.js';
 
 const MAX_CACHE_ENTRIES = 32;
-const ENV_PLACEHOLDER_RE = /\$(?:(\w+)|{([^}]+)})/g;
 
 const HOSTED_LOAD_SETTINGS_OPTIONS = {
   skipLoadEnvironment: true,
@@ -56,44 +56,19 @@ function isLoadedSettingsInstance(settings: LoadedSettings): boolean {
   );
 }
 
-function collectReferencedEnvVars(
-  value: unknown,
-  out: Set<string>,
-  visited: WeakSet<object>,
-): void {
-  if (typeof value === 'string') {
-    ENV_PLACEHOLDER_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = ENV_PLACEHOLDER_RE.exec(value)) !== null) {
-      const name = match[1] || match[2];
-      if (name) out.add(name);
-    }
-    return;
-  }
-  if (value === null || typeof value !== 'object') return;
-  if (visited.has(value)) return;
-  visited.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) collectReferencedEnvVars(item, out, visited);
-    return;
-  }
-  for (const entry of Object.values(value)) {
-    collectReferencedEnvVars(entry, out, visited);
-  }
-}
-
 function buildEnvSnapshot(
   settings: LoadedSettings,
 ): ReadonlyArray<readonly [string, string | undefined]> {
   const names = new Set<string>();
-  const visited = new WeakSet<object>();
-  collectReferencedEnvVars(settings.system.originalSettings, names, visited);
-  collectReferencedEnvVars(
-    settings.systemDefaults.originalSettings,
-    names,
-    visited,
-  );
-  collectReferencedEnvVars(settings.user.originalSettings, names, visited);
+  for (const scope of [
+    settings.system,
+    settings.systemDefaults,
+    settings.user,
+  ]) {
+    for (const { name } of envReferences(scope.originalSettings, 'settings')) {
+      names.add(name);
+    }
+  }
   return Array.from(names, (name) => [name, process.env[name]] as const);
 }
 

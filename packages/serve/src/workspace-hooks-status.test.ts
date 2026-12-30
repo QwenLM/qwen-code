@@ -129,6 +129,152 @@ describe('enrichWorkspaceHooksStatus', () => {
     },
   );
 
+  it.each(['command', 'script'])(
+    'checks literal dollars in the matched %s without exposing display metadata',
+    (kind) => {
+      const missing = path.join(workspace, '$$HOME', 'missing.js');
+      const config = {
+        type: 'command' as const,
+        command: kind === 'command' ? missing : process.execPath,
+        args: kind === 'command' ? [] : [missing],
+      };
+      fs.writeFileSync(
+        path.join(home, 'settings.json'),
+        JSON.stringify({
+          hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [config] }] },
+        }),
+      );
+      const status = baseStatus();
+      const wire = {
+        type: 'command' as const,
+        command: config.command,
+        commandText: config.command,
+      };
+      status.hooks = [
+        {
+          ...status.hooks[0],
+          source: 'user',
+          hookKey: computeHookKey('PreToolUse', 'Bash', config),
+          config: wire,
+        },
+      ];
+      const result = enrichWorkspaceHooksStatus(status, load());
+      expect(result.brokenCount).toBe(1);
+      expect(result.hooks[0].health).toEqual({
+        status: 'broken',
+        code: kind === 'command' ? 'missing_executable' : 'missing_script',
+      });
+      expect(result.hooks[0].config).toEqual(wire);
+    },
+  );
+
+  it.each(['system', 'systemDefaults', 'extensions'] as const)(
+    'checks literal executable and script paths in %s without exposing resolved values',
+    (scope) => {
+      const settings = load();
+      const raw = './$$HOME/missing.js';
+      const configs = [
+        { type: 'command' as const, command: raw, args: [] },
+        { type: 'command' as const, command: process.execPath, args: [raw] },
+      ];
+      if (scope !== 'extensions') {
+        const hooks = configs.map(({ command, args }) => ({
+          type: 'command' as const,
+          command: command.replace('$$', '$'),
+          args: args.map((arg) => arg.replace('$$', '$')),
+          commandForDisplay: command,
+          argsForDisplay: args,
+        }));
+        Object.assign(settings[scope].settings, {
+          hooks: { PreToolUse: [{ matcher: 'Bash', hooks }] },
+        });
+      }
+      const status = baseStatus();
+      status.hooks = configs.map((config, index) => ({
+        ...status.hooks[index],
+        source: scope === 'extensions' ? 'extensions' : 'system',
+        hookKey: computeHookKey('PreToolUse', 'Bash', config),
+        config: {
+          type: 'command',
+          command: config.command,
+          ...(scope === 'extensions' && {
+            dollarEscapesResolved: true as const,
+          }),
+          commandText: [config.command, ...config.args]
+            .map((word) => (/\s/.test(word) ? JSON.stringify(word) : word))
+            .join(' '),
+        },
+        health: { status: 'ok' },
+      }));
+      const result = enrichWorkspaceHooksStatus(
+        sanitizeChildHooksStatus(status),
+        settings,
+      );
+      expect(result.hooks.map((row) => row.health)).toEqual([
+        { status: 'broken', code: 'missing_executable' },
+        { status: 'broken', code: 'missing_script' },
+      ]);
+      expect(result.hooks.map((row) => row.config)).toEqual(
+        status.hooks.map((row) => row.config),
+      );
+    },
+  );
+
+  it.each(['executable', 'script'])(
+    'keeps literal $$ in an extension %s when the loader did not resolve escapes',
+    (kind) => {
+      const raw = './a$$b.sh';
+      fs.writeFileSync(path.join(workspace, raw), '', { mode: 0o700 });
+      const command = kind === 'script' ? process.execPath : raw;
+      const args = kind === 'script' ? [raw] : [];
+      const status = baseStatus();
+      status.hooks = [
+        {
+          ...status.hooks[0],
+          source: 'extensions',
+          hookKey: computeHookKey('PreToolUse', 'Bash', {
+            type: 'command',
+            command,
+            args,
+          }),
+          config: {
+            type: 'command',
+            command,
+            commandText: [command, ...args]
+              .map((word) => (/\s/.test(word) ? JSON.stringify(word) : word))
+              .join(' '),
+          },
+          health: { status: 'ok' },
+        },
+      ];
+      const result = enrichWorkspaceHooksStatus(
+        sanitizeChildHooksStatus(status),
+        load(),
+      );
+      expect(result.hooks[0].health).toEqual({ status: 'ok' });
+      expect(result.brokenCount).toBe(0);
+    },
+  );
+
+  it('does not infer an extension script from an unmatched display string', () => {
+    const status = baseStatus();
+    status.hooks = [
+      {
+        ...status.hooks[0],
+        source: 'extensions',
+        config: {
+          type: 'command',
+          command: process.execPath,
+          commandText: process.execPath + ' ./$$HOME/missing.js',
+        },
+      },
+    ];
+    expect(
+      enrichWorkspaceHooksStatus(sanitizeChildHooksStatus(status), load())
+        .brokenCount,
+    ).toBe(0);
+  });
+
   it('checks exec scripts from the matched settings row without exposing resolved arguments', () => {
     const status = baseStatus();
     const config = {

@@ -20,7 +20,7 @@ import {
 } from '@qwen-code/settings/config/environment.js';
 import { LoadedSettings, loadSettings } from '../../config/settings.js';
 import { clearSettingsCacheForTesting } from '../../config/settings-cache.js';
-import { loadSessionSettings } from '../workspace-settings.js';
+import * as workspaceSettings from '../workspace-settings.js';
 import {
   AcpWorkspaceSessionCache,
   reconcileSessionHooksBeforePublish,
@@ -647,21 +647,25 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
   );
 
   it.each([
-    ['WS_SECRET', '$WS_SECRET'],
-    ['S4_WS.DOT', '${S4_WS.DOT}'],
+    { key: 'WS_SECRET', command: 'echo $WS_SECRET' },
+    { key: 'S4_WS.DOT', command: 'echo ${S4_WS.DOT}' },
+    { key: undefined, command: '/opt/$$HOME/tool' },
   ])(
-    're-expands lazy hook commands referencing %s from workspace .env',
-    async (key, reference) => {
-      fs.writeFileSync(path.join(wsDir, '.env'), `${key}=hook-secret\n`);
+    'reloads lazy hooks only for real workspace variables in $command',
+    async ({ key, command }) => {
+      if (key) {
+        fs.writeFileSync(path.join(wsDir, '.env'), `${key}=hook-secret\n`);
+      }
+      const hook = {
+        type: 'command',
+        command,
+        ...(key === undefined && { args: [] }),
+      };
       fs.writeFileSync(
         path.join(qwenHome, 'settings.json'),
         JSON.stringify({
           security: { folderTrust: { enabled: false } },
-          hooks: {
-            SessionStart: [
-              { hooks: [{ type: 'command', command: `echo ${reference}` }] },
-            ],
-          },
+          hooks: { SessionStart: [{ hooks: [hook] }] },
         }),
       );
 
@@ -693,15 +697,23 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
         usesWorkspaceModelPreferences: () => false,
       } as unknown as Config;
 
-      await reconcileSessionHooksBeforePublish({
-        config,
-        settings,
-        workspaceSessionCache: cache,
-        settingsSnapshot: snapshot,
-        currentHooksReloadRevision: 0,
-        getModelPreferencesReloadRevision: () => 0,
-      });
-      expect(JSON.stringify(receivedHooks)).toContain('echo hook-secret');
+      const reload = vi.spyOn(workspaceSettings, 'loadRequestSettings');
+      try {
+        await reconcileSessionHooksBeforePublish({
+          config,
+          settings,
+          workspaceSessionCache: cache,
+          settingsSnapshot: snapshot,
+          currentHooksReloadRevision: 0,
+          getModelPreferencesReloadRevision: () => 0,
+        });
+        expect(reload).toHaveBeenCalledTimes(key ? 1 : 0);
+        expect(JSON.stringify(receivedHooks)).toContain(
+          key ? 'echo hook-secret' : '/opt/$HOME/tool',
+        );
+      } finally {
+        reload.mockRestore();
+      }
     },
   );
 
@@ -824,7 +836,7 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
         }),
       );
     writeContextWindow(128000);
-    const settings = loadSessionSettings(wsDir, wsDir);
+    const settings = workspaceSettings.loadSessionSettings(wsDir, wsDir);
     expect(
       settings.merged.model?.preferences?.['qwen-oauth/qwen3-coder-plus']
         ?.contextWindow,
@@ -842,7 +854,7 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     expect(snapshot.settingsFilesStamp).toBeUndefined();
     expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(false);
 
-    const fresh = loadSessionSettings(wsDir, wsDir);
+    const fresh = workspaceSettings.loadSessionSettings(wsDir, wsDir);
     expect(
       fresh.merged.model?.preferences?.['qwen-oauth/qwen3-coder-plus']
         ?.contextWindow,

@@ -13,8 +13,10 @@ import {
   type Config,
   type HookRegistryEntry,
 } from '@qwen-code/core';
+import { hashProjectHooks } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  evaluateProjectHooksRuntimeStateSync,
   getProjectHooksRuntimeState,
   handleProjectHooksApprove,
   handleWorkspaceHooksReload,
@@ -339,6 +341,71 @@ describe('workspace hooks approve and reload', () => {
       futureMeta: { v: 2 },
       [normalizeProjectRoot('/work/repo')]: { hash: 'h1', status: 'approved' },
     });
+  });
+
+  it.each([
+    { command: '/opt/$$HOME/tool', args: [] },
+    { command: 'node', args: ['$$HOME/tool'] },
+    { command: 'node', args: ['plain'] },
+    { command: 'echo $$HOME' },
+  ])(
+    'agrees with serve on approvals and trusted-folder rejections for %j',
+    async (invocation) => {
+      const root = await createTempDir();
+      const approvalsPath = await createTempApprovalsPath();
+      const hooks = {
+        PreToolUse: [{ hooks: [{ type: 'command', ...invocation }] }],
+      };
+      const env = { files: {}, settings: null };
+      const daemonHash = hashProjectHooks({ hooks, env });
+      expect(hashProjectHooksBlock(hooks, env)).toBe(daemonHash);
+      await mkdir(path.join(root, '.qwen'));
+      await writeFile(
+        path.join(root, '.qwen', 'settings.json'),
+        JSON.stringify({ hooks }),
+      );
+      const config = {
+        getTargetDir: () => root,
+        isTrustedFolder: () => true,
+      } as Config;
+      await persistHookApproval(root, 'rejected', daemonHash, approvalsPath);
+      expect(evaluateProjectHooksRuntimeStateSync(config, approvalsPath)).toBe(
+        'suppressed',
+      );
+    },
+  );
+
+  it('keeps a pre-escape rejection but never upgrades a pre-escape approval', async () => {
+    const root = await createTempDir();
+    const file = await createTempApprovalsPath();
+    const hooks = {
+      PreToolUse: [
+        { hooks: [{ args: [], command: '/opt/$$HOME/tool', type: 'command' }] },
+      ],
+    };
+    const oldHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          env: { files: {}, settings: null },
+          execForm: true,
+          hooks,
+        }),
+      )
+      .digest('hex');
+    const config = {
+      getTargetDir: () => root,
+      getProjectHooks: () => hooks,
+      isTrustedFolder: () => true,
+    } as unknown as Config;
+    await persistHookApproval(root, 'rejected', oldHash, file);
+    expect(evaluateProjectHooksRuntimeStateSync(config, file)).toBe(
+      'suppressed',
+    );
+    await persistHookApproval(root, 'approved', oldHash, file);
+    const untrusted = { ...config, isTrustedFolder: () => false } as Config;
+    expect(evaluateProjectHooksRuntimeStateSync(untrusted, file)).toBe(
+      'suppressed',
+    );
   });
 
   it('matches canonical serve hash semantics for core events, enabled flags, exec-form args, and env', () => {
