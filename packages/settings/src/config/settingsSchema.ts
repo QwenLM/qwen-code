@@ -3077,6 +3077,30 @@ const SETTINGS_SCHEMA = {
               'Runtime controls for the AUTO approval mode classifier.',
             showInDialog: false,
             properties: {
+              stage1Model: {
+                type: 'string',
+                label: 'Auto Mode Stage 1 Model',
+                category: 'Tools',
+                requiresRestart: true,
+                default: undefined as string | undefined,
+                description:
+                  'Optional model override for the fast stage-1 AUTO classifier ' +
+                  '(model ID or authType:modelId selector). Defaults to ' +
+                  'fastModel, then the main session model.',
+                showInDialog: false,
+              },
+              stage2Model: {
+                type: 'string',
+                label: 'Auto Mode Stage 2 Model',
+                category: 'Tools',
+                requiresRestart: true,
+                default: undefined as string | undefined,
+                description:
+                  'Optional model override for the stage-2 AUTO classifier ' +
+                  'review (model ID or authType:modelId selector). Defaults to ' +
+                  'fastModel, then the main session model.',
+                showInDialog: false,
+              },
               timeouts: {
                 type: 'object',
                 label: 'Auto Mode Classifier Timeouts',

@@ -1275,5 +1275,20 @@ describe('SettingsSchema', () => {
         { value: 'verbatim', label: 'Verbatim' },
       ]);
     });
+
+    it('declares optional per-stage AUTO classifier model overrides', () => {
+      const classifier =
+        getSettingsSchema().permissions.properties.autoMode.properties
+          .classifier.properties;
+      for (const key of ['stage1Model', 'stage2Model'] as const) {
+        expect(classifier[key]).toMatchObject({
+          type: 'string',
+          category: 'Tools',
+          requiresRestart: true,
+          default: undefined,
+          showInDialog: false,
+        });
+      }
+    });
   });
 });

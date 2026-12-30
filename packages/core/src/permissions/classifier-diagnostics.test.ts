@@ -1,0 +1,581 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, it, expect, vi } from 'vitest';
+import { ApprovalMode, Config } from '../config/config.js';
+import type { AutoModeSettings } from '../config/approval-mode.js';
+import type { AvailableModel, ResolvedModelConfig } from '../models/types.js';
+import { AuthType } from '../utils/auth-type.js';
+import {
+  diagnoseAutoModeConfig,
+  STAGE1_TIMEOUT_HIGH_WARN_MS,
+  STAGE2_TIMEOUT_HIGH_WARN_MS,
+} from './classifier-diagnostics.js';
+import { STAGE1_TIMEOUT_MS, STAGE2_TIMEOUT_MS } from './classifier.js';
+import {
+  MAX_USER_HINT_LENGTH,
+  MAX_USER_HINTS_PER_SECTION,
+} from './classifier-prompts/system-prompt.js';
+
+interface MockConfigOptions {
+  model?: string;
+  fastModel?: string;
+  authType?: AuthType;
+  baseUrl?: string;
+  autoMode?: AutoModeSettings;
+  permissionsAllow?: string[];
+  configuredModels?: AvailableModel[];
+  resolvedModels?: ResolvedModelConfig[];
+  modelProviders?: Record<string, Array<{ id: string; baseUrl?: string }>>;
+  providerProtocol?: Record<string, string>;
+}
+
+function makeMockConfig(opts: MockConfigOptions = {}): Config {
+  const configuredModels = opts.configuredModels ?? [];
+  const resolvedModels = opts.resolvedModels ?? [];
+  return {
+    getModel: () => opts.model ?? 'qwen-max',
+    getFastModel: () => opts.fastModel,
+    getContentGeneratorConfig: () => ({
+      model: opts.model ?? 'qwen-max',
+      authType: opts.authType ?? AuthType.USE_OPENAI,
+      baseUrl: opts.baseUrl ?? 'https://api.example.com/v1',
+    }),
+    getAutoModeSettings: () => opts.autoMode ?? {},
+    getPermissionsAllow: () => opts.permissionsAllow ?? [],
+    getAllConfiguredModels: (authTypes?: AuthType[]) =>
+      authTypes && authTypes.length > 0
+        ? configuredModels.filter((m) => authTypes.includes(m.authType))
+        : configuredModels,
+    getModelsConfig: () => ({
+      getResolvedModel: (
+        authType: AuthType,
+        modelId: string,
+        baseUrl?: string | null,
+      ) =>
+        resolvedModels.find(
+          (m) =>
+            m.authType === authType &&
+            m.id === modelId &&
+            (baseUrl === undefined ||
+              m.registryBaseUrl === baseUrl ||
+              m.baseUrl === baseUrl),
+        ),
+      getModelProvidersConfig: () => opts.modelProviders,
+      getProviderProtocolConfig: () => opts.providerProtocol ?? {},
+    }),
+  } as unknown as Config;
+}
+
+describe('diagnoseAutoModeConfig', () => {
+  it('reports default fastModel routing cleanly with zero findings on a shared endpoint', () => {
+    const config = makeMockConfig({
+      model: 'qwen-max',
+      fastModel: 'qwen-turbo',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://api.example.com/v1',
+      configuredModels: [
+        {
+          id: 'qwen-max',
+          label: 'Qwen Max',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://api.example.com/v1',
+        },
+        {
+          id: 'qwen-turbo',
+          label: 'Qwen Turbo',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://api.example.com/v1',
+        },
+      ],
+    });
+
+    const report = diagnoseAutoModeConfig(config);
+
+    expect(report.stages.stage1).toMatchObject({
+      effectiveModel: 'qwen-turbo',
+      modelId: 'qwen-turbo',
+      source: 'fastModel',
+      authType: AuthType.USE_OPENAI,
+      provider: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      usesMainRoute: false,
+      registered: true,
+    });
+    expect(report.stages.stage2).toMatchObject({
+      effectiveModel: 'qwen-turbo',
+      source: 'fastModel',
+      usesMainRoute: false,
+    });
+    expect(report.stages.mainFallback).toMatchObject({
+      enabled: true,
+      timeoutMs: STAGE2_TIMEOUT_MS,
+      route: {
+        effectiveModel: 'qwen-max',
+        source: 'mainModel',
+        usesMainRoute: true,
+      },
+    });
+    expect(report.timeouts).toEqual({
+      stage1Ms: STAGE1_TIMEOUT_MS,
+      stage1Source: 'default',
+      stage2Ms: STAGE2_TIMEOUT_MS,
+      stage2Source: 'default',
+    });
+    expect(report.stage2ThinkingEnabled).toBe(false);
+    expect(report.dataFlow).toEqual({
+      endpoints: [
+        {
+          stages: ['stage1', 'stage2', 'mainFallback'],
+          authType: AuthType.USE_OPENAI,
+          provider: 'openai',
+          baseUrl: 'https://api.example.com/v1',
+          models: ['qwen-turbo', 'qwen-max'],
+        },
+      ],
+      usesDistinctClassifierEndpoint: false,
+      forwardsMcpArguments: true,
+      classifyAllShell: false,
+    });
+    expect(report.findings).toEqual([]);
+  });
+
+  it('resolves independent stage1Model and stage2Model, custom providers, sanitized baseUrls, and cross-provider data flow', () => {
+    const config = makeMockConfig({
+      model: 'qwen-max',
+      fastModel: 'qwen-turbo',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://user:secret@main.example.com/v1/?api_key=leak#frag',
+      autoMode: {
+        classifier: {
+          stage1Model: 'openai:local-fast',
+          stage2Model: 'anthropic:claude-haiku-4-5',
+        },
+      },
+      configuredModels: [
+        {
+          id: 'local-fast',
+          label: 'Local Fast',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'http://127.0.0.1:8000/v1?token=secret',
+          registryBaseUrl: 'http://127.0.0.1:8000/v1?token=secret',
+        },
+        {
+          id: 'claude-haiku-4-5',
+          label: 'Claude Haiku',
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://api.anthropic.com/',
+        },
+      ],
+      modelProviders: {
+        'local-vllm': [
+          {
+            id: 'local-fast',
+            baseUrl: 'http://127.0.0.1:8000/v1?token=secret',
+          },
+        ],
+        anthropic: [{ id: 'claude-haiku-4-5' }],
+      },
+      providerProtocol: {
+        'local-vllm': 'openai',
+      },
+    });
+
+    const report = diagnoseAutoModeConfig(config);
+
+    expect(report.stages.stage1).toMatchObject({
+      configuredModel: 'openai:local-fast',
+      effectiveModel: 'openai:local-fast',
+      modelId: 'local-fast',
+      source: 'stage1Model',
+      authType: AuthType.USE_OPENAI,
+      provider: 'local-vllm',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      usesMainRoute: false,
+      registered: true,
+    });
+    expect(report.stages.stage2).toMatchObject({
+      configuredModel: 'anthropic:claude-haiku-4-5',
+      effectiveModel: 'anthropic:claude-haiku-4-5',
+      modelId: 'claude-haiku-4-5',
+      source: 'stage2Model',
+      authType: AuthType.USE_ANTHROPIC,
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      usesMainRoute: false,
+      registered: true,
+    });
+    expect(report.stages.mainFallback.route.baseUrl).toBe(
+      'https://main.example.com/v1',
+    );
+    expect(JSON.stringify(report)).not.toContain('secret');
+    expect(JSON.stringify(report)).not.toContain('leak');
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.dataFlow.endpoints).toHaveLength(3);
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        code: 'cross_provider_data_flow',
+        severity: 'info',
+      }),
+    ]);
+  });
+
+  it('warns when stage 1 resolves to the main model so timeout fallback is disabled', () => {
+    const config = makeMockConfig({
+      model: 'qwen-max',
+      fastModel: undefined,
+    });
+
+    const report = diagnoseAutoModeConfig(config);
+
+    expect(report.stages.stage1.source).toBe('mainModel');
+    expect(report.stages.stage1.usesMainRoute).toBe(true);
+    expect(report.stages.mainFallback).toMatchObject({
+      enabled: false,
+      disabledReason: 'same_as_stage1',
+    });
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'stage1_same_as_main_no_fallback',
+        severity: 'warning',
+        path: 'permissions.autoMode.classifier',
+      }),
+    );
+    // Main fallback should not be listed as an active stage in dataFlow when disabled.
+    expect(report.dataFlow.endpoints.flatMap((e) => e.stages)).not.toContain(
+      'mainFallback',
+    );
+  });
+
+  it('detects stage 1 matching main route via inherit and authType-qualified selector', () => {
+    const inheritReport = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        autoMode: { classifier: { stage1Model: 'inherit' } },
+      }),
+    );
+    expect(inheritReport.stages.stage1.effectiveModel).toBe('qwen-max');
+    expect(inheritReport.stages.mainFallback).toMatchObject({
+      enabled: false,
+      disabledReason: 'same_as_stage1',
+    });
+    expect(inheritReport.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'stage1_same_as_main_no_fallback',
+        path: 'permissions.autoMode.classifier.stage1Model',
+      }),
+    );
+
+    const qualifiedReport = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        authType: AuthType.USE_OPENAI,
+        autoMode: { classifier: { stage1Model: 'openai:qwen-max' } },
+      }),
+    );
+    expect(qualifiedReport.stages.mainFallback.enabled).toBe(false);
+    expect(qualifiedReport.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'stage1_same_as_main_no_fallback',
+      }),
+    );
+  });
+
+  it('reports blank and syntactically invalid stage model overrides', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: {
+            stage1Model: '   ',
+            stage2Model: 'openai:',
+          },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1).toMatchObject({
+      configuredModel: '   ',
+      effectiveModel: 'qwen-turbo',
+      source: 'fastModel',
+    });
+    expect(report.stages.stage2).toMatchObject({
+      configuredModel: 'openai:',
+      effectiveModel: 'qwen-turbo',
+      source: 'fastModel',
+    });
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'blank_model_override',
+        severity: 'warning',
+        path: 'permissions.autoMode.classifier.stage1Model',
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid_model_override',
+        severity: 'error',
+        path: 'permissions.autoMode.classifier.stage2Model',
+      }),
+    );
+  });
+
+  it('flags control characters, prototype keys, and endpoint pins on keywords as invalid', () => {
+    for (const bad of [
+      'qwen\nflash',
+      '__proto__',
+      'fast\0https://example.com',
+      'a'.repeat(300),
+    ]) {
+      const report = diagnoseAutoModeConfig(
+        makeMockConfig({
+          fastModel: 'qwen-turbo',
+          autoMode: { classifier: { stage1Model: bad } },
+        }),
+      );
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid_model_override',
+          severity: 'error',
+        }),
+      );
+    }
+  });
+
+  it('flags unregistered and selector-only incompatible model overrides', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        autoMode: {
+          classifier: {
+            stage1Model: 'anthropic:missing-haiku',
+            stage2Model: 'openai:whisper-voice',
+          },
+        },
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+          {
+            id: 'whisper-voice',
+            label: 'Whisper Voice',
+            authType: AuthType.USE_OPENAI,
+            voiceOnly: true,
+          },
+        ],
+      }),
+    );
+
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'unregistered_model_override',
+        severity: 'warning',
+        path: 'permissions.autoMode.classifier.stage1Model',
+        message: expect.stringContaining('not registered under authType'),
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'incompatible_model_override',
+        severity: 'error',
+        path: 'permissions.autoMode.classifier.stage2Model',
+        message: expect.stringContaining('voiceOnly'),
+      }),
+    );
+    // Unregistered cross-authType override falls back to main generator at runtime,
+    // so dataFlow must not emit a contradictory cross_provider_data_flow notice.
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
+    expect(report.findings.map((f) => f.code)).not.toContain(
+      'cross_provider_data_flow',
+    );
+  });
+
+  it('reports low, high, inverted, and thinking-tight timeout misconfigurations', () => {
+    const lowAndHigh = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: {
+            timeouts: {
+              stage1Ms: 500,
+              stage2Ms: STAGE2_TIMEOUT_HIGH_WARN_MS + 1,
+            },
+          },
+        },
+      }),
+    );
+
+    expect(lowAndHigh.timeouts).toEqual({
+      stage1Ms: STAGE1_TIMEOUT_MS,
+      stage1Source: 'default',
+      stage2Ms: STAGE2_TIMEOUT_HIGH_WARN_MS + 1,
+      stage2Source: 'configured',
+    });
+    expect(lowAndHigh.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'timeout_below_floor',
+        path: 'permissions.autoMode.classifier.timeouts.stage1Ms',
+      }),
+    );
+    expect(lowAndHigh.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'timeout_too_high',
+        path: 'permissions.autoMode.classifier.timeouts.stage2Ms',
+      }),
+    );
+
+    const invertedAndThinking = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: {
+            timeouts: {
+              stage1Ms: STAGE1_TIMEOUT_HIGH_WARN_MS + 5_000,
+              stage2Ms: 5_000,
+            },
+            thinking: { stage2Enabled: true },
+          },
+        },
+      }),
+    );
+    expect(invertedAndThinking.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'timeout_too_high',
+        path: 'permissions.autoMode.classifier.timeouts.stage1Ms',
+      }),
+    );
+    expect(invertedAndThinking.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'stage2_timeout_shorter_than_stage1',
+        severity: 'warning',
+      }),
+    );
+    expect(invertedAndThinking.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'stage2_thinking_enabled_tight_timeout',
+        severity: 'warning',
+      }),
+    );
+  });
+
+  it('reports classifyAllShell conflicts, conflicting/deprecated/oversized hints, and disabled MCP argument forwarding', () => {
+    const longHint = 'x'.repeat(MAX_USER_HINT_LENGTH + 10);
+    const manyAllowHints = Array.from(
+      { length: MAX_USER_HINTS_PER_SECTION + 2 },
+      (_, idx) => `Allow safe project script ${idx}`,
+    );
+    manyAllowHints[0] = 'Allow read-only shell commands';
+    manyAllowHints[1] = '  Deploy   to   production  ';
+
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        permissionsAllow: ['Bash(git status)'],
+        autoMode: {
+          classifyAllShell: true,
+          mcp: { forwardArguments: false },
+          hints: {
+            allow: manyAllowHints,
+            hardDeny: ['deploy to production'],
+            softDeny: Array.from({ length: 30 }, (_, idx) => `Soft ${idx}`),
+            deny: Array.from({ length: 25 }, (_, idx) => `Legacy ${idx}`),
+          },
+          environment: [longHint],
+        },
+      }),
+    );
+
+    const codes = report.findings.map((f) => f.code);
+    expect(codes).toContain('classify_all_shell_allow_conflict');
+    expect(codes).toContain('conflicting_hints');
+    expect(codes).toContain('deprecated_deny_hints');
+    expect(codes).toContain('hint_length_exceeded');
+    expect(codes).toContain('hint_count_exceeded');
+    expect(codes).toContain('mcp_arguments_not_forwarded');
+
+    // Merged softDeny (30) + legacy deny (25) = 55 > 50 must trigger hint_count_exceeded.
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'hint_count_exceeded',
+        path: 'permissions.autoMode.hints.softDeny',
+      }),
+    );
+    // Raw hint text must not be echoed in findings.
+    expect(JSON.stringify(report.findings)).not.toContain('Deploy');
+    expect(JSON.stringify(report.findings)).not.toContain(longHint);
+
+    // Shell/Monitor aliases parsed via rule-parser must also trigger conflict warning.
+    const aliasReport = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        permissionsAllow: ['Shell(git status)', 'Monitor(tail -f app.log)'],
+        autoMode: { classifyAllShell: true },
+      }),
+    );
+    expect(aliasReport.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'classify_all_shell_allow_conflict',
+        message: expect.stringContaining('2 shell permissions.allow rule(s)'),
+      }),
+    );
+  });
+
+  it('does not mutate config settings and works with minimal mock Config', () => {
+    const autoMode: AutoModeSettings = {
+      classifier: { stage1Model: 'fast-a', stage2Model: 'review-b' },
+    };
+    const snapshot = structuredClone(autoMode);
+    const minimalConfig = {
+      getModel: () => 'main-model',
+      getAutoModeSettings: () => autoMode,
+    } as unknown as Config;
+
+    const report = diagnoseAutoModeConfig(minimalConfig);
+
+    expect(autoMode).toEqual(snapshot);
+    expect(report.stages.stage1.effectiveModel).toBe('fast-a');
+    expect(report.stages.stage2.effectiveModel).toBe('review-b');
+    expect(report.stages.stage1.registered).toBeUndefined();
+    expect(report.stages.mainFallback.enabled).toBe(true);
+  });
+
+  it('aligns with S4 Config.getClassifierHealth() scope isolation when stage1Model or stage2Model changes', () => {
+    let classifierSettings: AutoModeSettings['classifier'] = {
+      stage1Model: 'stage1-a',
+      stage2Model: 'stage2-a',
+    };
+    const config = new Config({
+      cwd: process.cwd(),
+      targetDir: process.cwd(),
+      model: 'main-model',
+      debugMode: false,
+      approvalMode: ApprovalMode.AUTO,
+      trustedFolder: true,
+      interactive: false,
+      permissions: { autoMode: { classifier: classifierSettings } },
+    });
+    vi.spyOn(config, 'getAutoModeSettings').mockImplementation(() => ({
+      classifier: classifierSettings,
+    }));
+
+    const initialHealth = config.getClassifierHealth();
+    expect(config.getClassifierHealth()).toBe(initialHealth);
+
+    classifierSettings = { stage1Model: 'stage1-b', stage2Model: 'stage2-a' };
+    const afterStage1Change = config.getClassifierHealth();
+    expect(afterStage1Change).not.toBe(initialHealth);
+
+    classifierSettings = { stage1Model: 'stage1-b', stage2Model: 'stage2-b' };
+    const afterStage2Change = config.getClassifierHealth();
+    expect(afterStage2Change).not.toBe(afterStage1Change);
+  });
+});

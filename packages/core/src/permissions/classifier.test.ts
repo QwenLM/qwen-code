@@ -609,6 +609,249 @@ describe('classifier configuration', () => {
     await classifyAction(makeInput());
     expect(sideQueryOptions(0).model).toBeUndefined();
   });
+
+  it('routes stage 1 and stage 2 to independent configured models and reports them in snapshots and results', async () => {
+    const review = new AutoApprovalReview(vi.fn());
+    runSideQueryMock
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockResolvedValueOnce({
+        thinking: 'Safe local build command.',
+        shouldBlock: false,
+        reason: '',
+      });
+
+    const result = await classifyAction(
+      makeInput({
+        review,
+        config: makeConfig({
+          classifier: {
+            stage1Model: 'stage1-flash',
+            stage2Model: 'openai:stage2-strong',
+          },
+        }),
+      }),
+    );
+
+    expect(sideQueryOptions(0).model).toBe('stage1-flash');
+    expect(sideQueryOptions(1).model).toBe('openai:stage2-strong');
+    expect(result).toMatchObject({
+      shouldBlock: false,
+      stage: 'thinking',
+      model: 'openai:stage2-strong',
+    });
+    expect(review.snapshot?.stages).toMatchObject([
+      { stage: 'fast', model: 'stage1-flash', status: 'completed' },
+      { stage: 'thinking', model: 'openai:stage2-strong', status: 'completed' },
+    ]);
+  });
+
+  it('keeps fastModel fallback for the unconfigured stage when only one stage model is set', async () => {
+    const review = new AutoApprovalReview(vi.fn());
+    runSideQueryMock
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockRejectedValueOnce(new Error('stage2 down'));
+
+    const result = await classifyAction(
+      makeInput({
+        review,
+        config: makeConfig({
+          classifier: { stage2Model: 'stage2-only-model' },
+        }),
+      }),
+    );
+
+    expect(sideQueryOptions(0).model).toBeUndefined();
+    expect(sideQueryOptions(1).model).toBe('stage2-only-model');
+    expect(result).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'thinking',
+      model: 'stage2-only-model',
+    });
+    expect(review.snapshot?.stages).toMatchObject([
+      { stage: 'fast', model: 'qwen-turbo-test', status: 'completed' },
+      { stage: 'thinking', model: 'stage2-only-model', status: 'unavailable' },
+    ]);
+  });
+
+  it('falls back to fastModel when stage overrides are blank or syntactically invalid', async () => {
+    escalateThenAllow();
+    const result = await classifyWithSettings({
+      classifier: {
+        stage1Model: '   ',
+        stage2Model: 'openai:',
+      },
+    });
+
+    expect(sideQueryOptions(0).model).toBeUndefined();
+    expect(sideQueryOptions(1).model).toBeUndefined();
+    expect(result.model).toBe('qwen-turbo-test');
+    expect(debugLoggerMock.warn).toHaveBeenCalledWith(
+      expect.stringContaining('stage1Model is blank'),
+    );
+    expect(debugLoggerMock.warn).toHaveBeenCalledWith(
+      expect.stringContaining('stage2Model "openai:" is invalid'),
+    );
+  });
+
+  it('aligns result.model with wire-resolved model reported via onResponse', async () => {
+    const review = new AutoApprovalReview(vi.fn());
+    runSideQueryMock.mockImplementationOnce(
+      (
+        _config: unknown,
+        options: { onResponse?: (model: string, usage?: unknown) => void },
+      ) => {
+        options.onResponse?.('resolved-wire-stage1', {
+          promptTokenCount: 12,
+          candidatesTokenCount: 4,
+        });
+        return { shouldBlock: false };
+      },
+    );
+
+    const result = await classifyAction(
+      makeInput({
+        review,
+        config: makeConfig({
+          classifier: { stage1Model: 'openai:stage1-alias' },
+        }),
+      }),
+    );
+
+    expect(result.model).toBe('resolved-wire-stage1');
+    expect(review.snapshot?.stages).toMatchObject([
+      { stage: 'fast', model: 'resolved-wire-stage1', status: 'completed' },
+    ]);
+  });
+
+  it('triggers main-model fallback when stage1Model differs from main even without fastModel', async () => {
+    const fast = new AbortController();
+    const main = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(fast.signal)
+      .mockReturnValueOnce(main.signal);
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+        throw fast.signal.reason;
+      })
+      .mockResolvedValueOnce({
+        thinking: 'Approved by main model.',
+        shouldBlock: false,
+        reason: '',
+      });
+
+    const config = makeConfig({
+      classifier: { stage1Model: 'custom-stage1' },
+    });
+    vi.spyOn(config, 'getFastModel').mockReturnValue(undefined);
+    const review = new AutoApprovalReview(vi.fn());
+
+    const result = await classifyAction(makeInput({ config, review }));
+
+    expect(result).toMatchObject({
+      shouldBlock: false,
+      stage: 'main',
+      model: 'qwen-max-test',
+    });
+    expect(sideQueryOptions(0).model).toBe('custom-stage1');
+    expect(sideQueryOptions(1).model).toBe('qwen-max-test');
+    expect(review.snapshot?.stages).toMatchObject([
+      { stage: 'fast', model: 'custom-stage1', status: 'unavailable' },
+      { stage: 'main', model: 'qwen-max-test', status: 'completed' },
+    ]);
+  });
+
+  it.each([
+    'qwen-max-test',
+    'inherit',
+    'openai:qwen-max-test',
+    'openai:qwen-max-test\0https://api.example.com/v1',
+  ])(
+    'skips main-model fallback on stage 1 timeout when stage1Model (%s) resolves to the main route',
+    async (stage1Model) => {
+      const fast = new AbortController();
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(fast.signal);
+      runSideQueryMock.mockImplementationOnce(async () => {
+        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+        throw fast.signal.reason;
+      });
+
+      const base = makeConfig({ classifier: { stage1Model } });
+      const config = {
+        ...base,
+        getContentGeneratorConfig: () => ({
+          authType: 'openai',
+          baseUrl: 'https://api.example.com/v1/',
+        }),
+      } as unknown as Config;
+
+      const result = await classifyAction(makeInput({ config }));
+
+      expect(result).toMatchObject({
+        shouldBlock: true,
+        unavailable: true,
+        stage: 'fast',
+      });
+      expect(runSideQueryMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('triggers main-model fallback when stage1Model uses a different authType than main even with the same model ID', async () => {
+    const fast = new AbortController();
+    const main = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(fast.signal)
+      .mockReturnValueOnce(main.signal);
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+        throw fast.signal.reason;
+      })
+      .mockResolvedValueOnce({
+        thinking: 'Approved by main route.',
+        shouldBlock: false,
+        reason: '',
+      });
+
+    const base = makeConfig({
+      classifier: { stage1Model: 'anthropic:qwen-max-test' },
+    });
+    const config = {
+      ...base,
+      getContentGeneratorConfig: () => ({ authType: 'openai' }),
+    } as unknown as Config;
+
+    const result = await classifyAction(makeInput({ config }));
+
+    expect(result).toMatchObject({
+      shouldBlock: false,
+      stage: 'main',
+      model: 'qwen-max-test',
+    });
+    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports resolved stage1Model when prompt construction fails', async () => {
+    const base = makeConfig({
+      classifier: { stage1Model: 'stage1-on-error' },
+    });
+    const config = {
+      ...base,
+      getToolRegistry: () => {
+        throw new Error('registry boom');
+      },
+    } as unknown as Config;
+
+    const result = await classifyAction(makeInput({ config }));
+
+    expect(result).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'fast',
+      model: 'stage1-on-error',
+    });
+  });
 });
 
 // Context-overflow detection is delegated to the shared
