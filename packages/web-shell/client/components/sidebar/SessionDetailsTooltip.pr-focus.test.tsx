@@ -690,6 +690,64 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
     }
   });
 
+  it('closes the sidebar preview when the badge is activated by keyboard', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const pr = {
+      number: 701,
+      url: 'https://github.com/QwenLM/qwen-code/pull/701',
+      state: 'open' as const,
+    };
+    const preventNavigation = (event: Event) => event.preventDefault();
+    container.addEventListener('click', preventNavigation);
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{
+                sessionId: 'badge-keyboard-activate',
+                workspaceCwd: '/workspace',
+                prs: [pr],
+              }}
+              label="Badge activation"
+              time=""
+              completedUnread={false}
+            >
+              <div>
+                <span data-test-title="">Badge activation</span>
+                <SessionPrBadge
+                  sessionId="badge-keyboard-activate"
+                  prs={[pr]}
+                  compact
+                />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const badge = container.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        badge.focus();
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      container.removeEventListener('click', preventNavigation);
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('keeps focus on the PR link when refresh turns it terminal', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

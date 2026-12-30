@@ -1185,6 +1185,7 @@ export function SessionPrBadge({
         {...(tabIndex !== undefined ? { tabIndex } : {})}
         onClick={(event) => {
           event.stopPropagation();
+          if (inDetailsAnchor) dismissSessionDetailsHover();
           dismissSelf();
           // A desktop mouse in a narrow drawer still means "open in a new
           // tab" with a modifier held; the button has no href to honor it.
@@ -1234,6 +1235,7 @@ export function SessionPrBadge({
         {...(tabIndex !== undefined ? { tabIndex } : {})}
         onClick={(event) => {
           event.stopPropagation();
+          if (inDetailsAnchor) dismissSessionDetailsHover();
           // Acknowledge only once the PR is actually opened: the desktop opener
           // is async and can fail (it toasts), and clearing the badge on a
           // failed open would lose the signal with no way to get it back.
