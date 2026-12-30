@@ -173,13 +173,10 @@ describe('personal worker workspace Git', () => {
       'diff.external',
       'include.path',
       'core.worktree',
-      'remote.origin.promisor',
+      'core.sshCommand',
+      'merge.custom.driver',
     ]) {
-      git(
-        'config',
-        key,
-        key.endsWith('promisor') ? 'true' : join(temp, 'outside'),
-      );
+      git('config', key, join(temp, 'outside'));
       expect((await read('diff')).status).toBe(409);
       git('config', '--unset', key);
     }
@@ -188,6 +185,26 @@ describe('personal worker workspace Git', () => {
       temp + '\n',
     );
     expect((await read()).status).toBe(409);
+    await rm(join(root, '.git', 'objects', 'info', 'alternates'));
+    await writeFile(join(root, '.git', 'commondir'), temp + '\n');
+    expect((await read()).status).toBe(409);
+  });
+  it('supports husky hooksPath, worktreeConfig, and partial clone config offline', async () => {
+    await writeFile(join(root, 'tracked.txt'), 'before\n');
+    git('add', 'tracked.txt');
+    git('commit', '-qm', 'init');
+    git('config', 'core.hooksPath', '.husky/_');
+    git('config', 'extensions.worktreeConfig', 'true');
+    git('config', 'remote.origin.url', 'https://example.invalid/repo.git');
+    git('config', 'remote.origin.promisor', 'true');
+    git('config', 'remote.origin.partialclonefilter', 'blob:none');
+    await writeFile(join(root, 'tracked.txt'), 'after\n');
+    const status = await read();
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 1 });
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    expect(JSON.parse(diff.body!).diff).toContain('+after');
   });
   it.skipIf(process.platform === 'win32')(
     'does not follow symlinks for untracked contents or repository metadata',
