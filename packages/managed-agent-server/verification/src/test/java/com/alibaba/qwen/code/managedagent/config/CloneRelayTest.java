@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Binding;
 import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
+import jdk.net.ExtendedSocketOptions;
 import jdk.net.UnixDomainPrincipal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -34,6 +36,7 @@ class CloneRelayTest {
     private static final Binding BASE = new Binding("t", "a", "v", "a".repeat(64), Path.of("/relay"),
             "1:2", "h", "b", "i", "b".repeat(64), 1);
     private static final long TTL = TimeUnit.SECONDS.toNanos(30);
+    private static final UnixDomainPrincipal WORKER = new UnixDomainPrincipal(() -> "worker", () -> "group");
     private long now;
     private long sequence;
 
@@ -56,9 +59,8 @@ class CloneRelayTest {
     void onlyLiveProofReachesListenerIdentityCheckAndExitLocksTheRelay() throws IOException {
         var settings = new ManagedAgentProperties();
         settings.getRuntimeBroker().setProviderOptions(Map.of("git-clone-sha256", BASE.workerSha256()));
-        var worker = new UnixDomainPrincipal(() -> "worker", () -> "group");
         for (String state : new String[]{"missing", "expired", "revoked", "replayed", "live"}) {
-            var relay = new CloneRelay(BASE, settings, worker, address(140, 82));
+            var relay = new CloneRelay(BASE, settings, WORKER, address(140, 82));
             long start = System.nanoTime() - (state.equals("expired") ? TTL : 0);
             var proof = new Proof(BASE, 1, start, TTL);
             if (!state.equals("missing")) {
@@ -192,6 +194,37 @@ class CloneRelayTest {
     }
 
     @Test
+    void admissionRequiresCapacityMatchingPeerAndLiveProof() throws IOException {
+        var relay = liveRelay();
+        var client = mock(SocketChannel.class);
+        var other = new UnixDomainPrincipal(() -> "other", WORKER.group());
+        when(client.getOption(ExtendedSocketOptions.SO_PEERCRED)).thenReturn(other, WORKER);
+        assertThat(relay.canAdmit(client, 8)).isFalse();
+        verify(client, never()).getOption(ExtendedSocketOptions.SO_PEERCRED);
+        assertThat(relay.canAdmit(client, 7)).isFalse();
+        assertThat(relay.canAdmit(client, 7)).isTrue();
+        relay.revoke();
+        assertThat(relay.canAdmit(client, 7)).isFalse();
+    }
+
+    @Test
+    void failedCloseLeavesOtherSessionsAndRenewalsIntact() throws IOException {
+        var relay = liveRelay();
+        var selector = mock(Selector.class);
+        var healthy = relay.new Session(mock(SocketChannel.class));
+        var broken = mock(SocketChannel.class);
+        doThrow(new IOException()).when(broken).close();
+
+        relay.new Session(broken).close();
+        verify(broken).close();
+        assertThat(healthy.step(selector)).isTrue();
+        advanceWithRenewals(relay, TTL);
+        assertThat(healthy.step(selector)).isTrue();
+        relay.revoke();
+        assertThat(healthy.step(selector)).isFalse();
+    }
+
+    @Test
     void activeSessionEndsAtLifetimeEvenWithRenewals() throws IOException {
         var relay = liveRelay();
         var client = mock(SocketChannel.class);
@@ -227,8 +260,7 @@ class CloneRelayTest {
     private CloneRelay liveRelay() throws IOException {
         var settings = new ManagedAgentProperties();
         settings.getRuntimeBroker().setProviderOptions(Map.of("git-clone-sha256", BASE.workerSha256()));
-        var worker = new UnixDomainPrincipal(() -> "worker", () -> "group");
-        var relay = new CloneRelay(BASE, settings, worker, address(140, 82), () -> now);
+        var relay = new CloneRelay(BASE, settings, WORKER, address(140, 82), () -> now);
         relay.renew(new Proof(BASE, ++sequence, now, TTL));
         return relay;
     }

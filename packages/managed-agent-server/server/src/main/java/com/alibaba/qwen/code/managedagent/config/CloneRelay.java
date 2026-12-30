@@ -62,6 +62,18 @@ final class CloneRelay {
         LOG.log(System.Logger.Level.WARNING, "clone relay stopped: {0}", reason);
     }
 
+    private static void sessionEnded(String reason) {
+        LOG.log(System.Logger.Level.INFO, "clone relay session ended: {0}", reason);
+    }
+
+    private static void closeChannels(SocketChannel client, SocketChannel upstream) {
+        try (client; upstream) {
+            // Close both channels even if one close fails.
+        } catch (IOException failure) {
+            LOG.log(System.Logger.Level.WARNING, "clone relay session cleanup failed: close");
+        }
+    }
+
     boolean dialAllowed() {
         long now = clock.getAsLong();
         dialTokens = Math.min(DIAL_BURST, dialTokens + (now - dialRefill) * DIAL_PER_SECOND / 1_000_000_000d);
@@ -108,6 +120,18 @@ final class CloneRelay {
             }
         }
         return true;
+    }
+
+    boolean canAdmit(SocketChannel client, int active) throws IOException {
+        if (active >= 8) {
+            sessionEnded("capacity");
+            return false;
+        }
+        if (!worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED))) {
+            sessionEnded("peer");
+            return false;
+        }
+        return live();
     }
 
     synchronized void run(ServerSocketChannel listener) throws IOException {
@@ -162,8 +186,7 @@ final class CloneRelay {
                             stopped("listener");
                             return;
                         }
-                        if (sessions.size() < 8 && worker.equals(client.getOption(ExtendedSocketOptions.SO_PEERCRED))
-                                && live()) {
+                        if (canAdmit(client, sessions.size())) {
                             client.configureBlocking(false);
                             client.register(selector, SelectionKey.OP_READ);
                             sessions.add(new Session(client));
@@ -171,7 +194,7 @@ final class CloneRelay {
                         }
                     } finally {
                         if (client != null) {
-                            client.close();
+                            closeChannels(client, null);
                         }
                     }
                 }
@@ -213,8 +236,15 @@ final class CloneRelay {
 
         boolean step(Selector selector) throws IOException {
             long now = clock.getAsLong();
-            if (!live() || now - start >= TimeUnit.MINUTES.toNanos(20)
-                    || now - progress >= TimeUnit.SECONDS.toNanos(120)) {
+            if (!live()) {
+                return false;
+            }
+            if (now - start >= TimeUnit.MINUTES.toNanos(20)) {
+                sessionEnded("lifetime");
+                return false;
+            }
+            if (now - progress >= TimeUnit.SECONDS.toNanos(120)) {
+                sessionEnded("idle");
                 return false;
             }
             if (upstream == null && request.buffer.position() < HELLO_PREFIX_BYTES) {
@@ -248,6 +278,7 @@ final class CloneRelay {
             }
             if (!upstream.isConnected()) {
                 if (now - connectStart >= TimeUnit.SECONDS.toNanos(5)) {
+                    sessionEnded("connect-timeout");
                     return false;
                 }
                 if (!upstream.finishConnect()) {
@@ -273,11 +304,7 @@ final class CloneRelay {
         }
 
         void close() {
-            try (client; SocketChannel target = upstream) {
-                // Close both channels even if one close fails.
-            } catch (IOException failure) {
-                revoke();
-            }
+            closeChannels(client, upstream);
         }
     }
 
