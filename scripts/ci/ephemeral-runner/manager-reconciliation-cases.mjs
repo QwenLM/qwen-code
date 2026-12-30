@@ -116,6 +116,22 @@ test('rejects malformed deferred records at every validation boundary', async (t
     { ...record, deferred: { ...base, attempts: 5 } },
     { ...record, deferred: { ...base, attempts: 1.5 } },
     { ...record, deferred: { ...base, retryAt: base.since } },
+    {
+      ...record,
+      deferred: {
+        since: base.since,
+        attempts: 4,
+        retryAt: base.since + 7 * day + 60000,
+      },
+    },
+    {
+      ...record,
+      deferred: {
+        since: 1,
+        attempts: 4,
+        retryAt: base.since + 7 * day + 60000,
+      },
+    },
   ];
   for (const state of invalid) {
     await writeFile(path, JSON.stringify(state));
@@ -168,6 +184,32 @@ test('legacy deferred records from a later retry remain recoverable after upgrad
     }),
   );
   t.mock.timers.tick(60000);
+  f.setRunner({ ...f.runnerList()[0], busy: false });
+  await restart();
+  assert.deepEqual(f.runnerList(), []);
+});
+
+test('defer clamps updatedAt when the clock rolls back past since during listRunners', async (t) => {
+  const { f, read, restart } = await setup(t);
+  t.mock.timers.tick(10000);
+  const rolled = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        t.mock.timers.setTime(999000);
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(rolled.start({ cleanupOnly: true }), {
+    pending: true,
+    retryAt: 1020000,
+  });
+  const record = await read();
+  assert.equal(record.deferred.updatedAt, 1000000);
+  assert.equal(record.deferred.retryAt, 1020000);
+  t.mock.timers.setTime(1020000);
   f.setRunner({ ...f.runnerList()[0], busy: false });
   await restart();
   assert.deepEqual(f.runnerList(), []);

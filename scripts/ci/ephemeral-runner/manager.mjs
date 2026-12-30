@@ -1046,7 +1046,7 @@ export function createManager(config, dependencies = {}) {
           Number.isSafeInteger(busy.retryAt) &&
           busy.retryAt > busy.since &&
           (busy.updatedAt === undefined
-            ? busy.retryAt <= now + clockSkew + 60000
+            ? busy.retryAt <= now + 60000 + Math.max(0, busy.since - now)
             : Number.isSafeInteger(busy.updatedAt) &&
               busy.updatedAt >= busy.since &&
               busy.updatedAt < busy.retryAt &&
@@ -1415,7 +1415,7 @@ export function createManager(config, dependencies = {}) {
       progress.phase = 'remote';
       const deferred = state.deferred;
       const settlement = ({ since, retryAt }) => {
-        const overdue = Date.now() - since >= 600000;
+        const overdue = Math.max(Date.now(), since) - since >= 600000;
         return Object.assign(
           new Error(
             overdue ? 'Runner settlement overdue' : 'Runner settlement pending',
@@ -1485,11 +1485,13 @@ export function createManager(config, dependencies = {}) {
         const defer = async () => {
           const now = Date.now();
           const since = deferred?.since ?? now;
+          const effectiveNow = Math.max(now, since);
           const attempts =
-            now - since >= 600000
+            effectiveNow - since >= 600000
               ? 4
               : Math.min(4, (deferred?.attempts ?? 0) + 1);
-          const retryAt = now + Math.min(60000, 10000 * 2 ** (attempts - 1));
+          const retryAt =
+            effectiveNow + Math.min(60000, 10000 * 2 ** (attempts - 1));
           progress.phase = 'local';
           await assertStillOwner();
           await save(slot, {
@@ -1498,7 +1500,7 @@ export function createManager(config, dependencies = {}) {
             runnerName: runner.name,
             runnerId: runner.id,
             uncertain: false,
-            deferred: { since, attempts, retryAt, updatedAt: now },
+            deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
           });
           throw settlement({ since, retryAt });
         };
