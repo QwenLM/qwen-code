@@ -95,4 +95,46 @@ test('mobile context ring opens a pinned popover with touch-sized compression ac
   await page.screenshot({
     path: testInfo.outputPath('mobile-context-popover-targets.png'),
   });
+  const name = 'extension:review-a-very-long-skill-name-on-mobile-devices';
+  await page.route('**/session/*/context-usage*', (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        sessionId: scenario.sessionId,
+        workspaceCwd: scenario.workspaceCwd,
+        formattedText: '',
+        usage: {
+          modelName: 'qwen-test',
+          totalTokens: 64000,
+          contextWindowSize: 100000,
+          breakdown: {
+            systemPrompt: 1000,
+            builtinTools: 0,
+            mcpTools: 0,
+            memoryFiles: 0,
+            skills: 300,
+            messages: 62700,
+          },
+          builtinTools: [],
+          mcpTools: [],
+          memoryFiles: [],
+          skills: [],
+          showDetails: true,
+          residentSkills: [{ name, bodyTokens: 280 }],
+        },
+      },
+    }),
+  );
+  await popover.getByRole('button', { name: 'View details' }).click();
+  const skill = page.getByText(name, { exact: true });
+  await expect(skill).toBeVisible();
+  await expect(page.getByText('≈280 tokens')).toBeVisible();
+  expect(
+    await skill.evaluate(
+      (el) => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-skill-usage.png'),
+  });
 });

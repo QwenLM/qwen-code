@@ -622,6 +622,27 @@ export function ContextUsageMessage({
           )}
         </>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+      compact &&
+      hasDetails &&
+      usage.residentSkills?.length ? (
+        <div className={styles.detailSection}>
+          <div className={styles.sectionTitle}>
+            {t('contextUsage.residentSkills')}
+          </div>
+          {usage.residentSkills.map(({ name, bodyTokens }) => (
+            <div
+              key={name}
+              className="flex items-baseline justify-between gap-2"
+            >
+              <span className="min-w-0 break-all">{name}</span>
+              <span className="shrink-0 tabular-nums">
+                ≈{formatTokens(bodyTokens)} {t('contextUsage.tokens')}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <details className={styles.advanced} open>
         <summary className={styles.advancedSummary}>
           {compact ? t('contextUsage.composition') : t('contextUsage.advanced')}
@@ -658,7 +679,10 @@ export function ContextUsageMessage({
                     <SkillsSection
                       skills={skills}
                       labels={{
-                        bodyLoaded: t('contextUsage.bodyLoaded'),
+                        bodyLoaded:
+                          import.meta.env.MODE !== 'transcript' && compact
+                            ? t('contextUsage.bodyEstimate')
+                            : t('contextUsage.bodyLoaded'),
                         tokens: t('contextUsage.tokens'),
                       }}
                     />

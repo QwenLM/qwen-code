@@ -232,7 +232,14 @@ describe('ContextUsagePanel', () => {
 
   it('offers a read-only retry after compression succeeded but its reading failed', async () => {
     const compress = vi.fn();
-    const get = vi.fn().mockResolvedValue(fixture());
+    const before = fixture();
+    before.usage.residentSkills = [
+      { name: 'before-compression', bodyTokens: 5 },
+    ];
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(fixture());
     const controls = {
       sessionId: 's-1',
       canCompress: true,
@@ -242,10 +249,12 @@ describe('ContextUsagePanel', () => {
     };
     const { container, rerender } = renderPanel(get, controls);
     await act(async () => {});
+    expect(container.textContent).toContain('before-compression');
     rerender(undefined, 's-1', {
       ...controls,
       result: { kind: 'refreshFailed' },
     });
+    expect(container.textContent).not.toContain('before-compression');
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'Compression completed, but usage could not be refreshed.',
     );
@@ -850,6 +859,24 @@ describe('ContextUsagePanel', () => {
       expect(container.textContent).not.toContain('stale-model');
     },
   );
+
+  it('keeps confirmed estimates separate from billed bodies across sessions', async () => {
+    const first = fixture();
+    first.usage.isEstimated = false;
+    first.usage.residentSkills = [{ name: 'only-here', bodyTokens: 123 }];
+    const current = deferred();
+    const { container, rerender } = renderPanel(
+      vi.fn().mockResolvedValueOnce(first).mockReturnValueOnce(current.promise),
+    );
+    await act(async () => {});
+    expect(container.textContent).toContain('Confirmed loaded skills');
+    expect(container.textContent).toContain('only-here≈123 tokens');
+    rerender(undefined, 's-2');
+    expect(container.textContent).not.toContain('only-here');
+    await act(async () => current.resolve(fixture('s-2')));
+    expect(container.textContent).not.toContain('Confirmed loaded skills');
+    expect(container.textContent).toContain('Body estimate');
+  });
 
   it('ignores stale failures while a new owner is loading', async () => {
     const old = deferred();
