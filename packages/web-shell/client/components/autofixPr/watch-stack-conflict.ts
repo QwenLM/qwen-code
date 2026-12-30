@@ -229,8 +229,11 @@ export function mergeStackActivityHistory(
 export function selectStackConflictActivity(
   snapshots: readonly (StackConflictActivity | undefined)[],
 ): StackConflictActivity | undefined {
+  // A checks-only refresh without a SHA cannot supersede a known head change.
   const present = snapshots.filter(
-    (snapshot): snapshot is StackConflictActivity => snapshot !== undefined,
+    (snapshot): snapshot is StackConflictActivity =>
+      snapshot !== undefined &&
+      (snapshot.headSha !== undefined || snapshot.mergeable !== undefined),
   );
   const withMergeable = present.filter((snapshot) => {
     if (snapshot.mergeable === undefined) return false;

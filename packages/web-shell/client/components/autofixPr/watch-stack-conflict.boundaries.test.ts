@@ -90,6 +90,24 @@ describe('watch stack conflict boundary hardening', () => {
     ).toBeUndefined();
   });
 
+  it('keeps the last known head through a checks-only refresh without a SHA', () => {
+    const conflict = activity('conflicting', {
+      observedAt: observed(120_000),
+      headSha: 'a'.repeat(40),
+    });
+    const checks = { observedAt: observed(), checks: 'passing' } as const;
+    const afterRefresh = (headSha: string) =>
+      selectStackConflictActivity(
+        mergeStackActivityHistory([
+          conflict,
+          { observedAt: observed(60_000), headSha },
+          checks,
+        ]),
+      );
+    expect(afterRefresh('b'.repeat(40))).toBeUndefined();
+    expect(afterRefresh('a'.repeat(40))).toEqual(conflict);
+  });
+
   it('rejects malformed mergeability snapshots even after a headless refresh', () => {
     const malformedConflict = activity('conflicting', {
       observedAt: observed(60_000),
