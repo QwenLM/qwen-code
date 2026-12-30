@@ -493,33 +493,32 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
 
   it('clears previous workspace links and activity when a switched workspace refresh fails', async () => {
     const prUrl = 'https://github.com/org/repo/pull/77';
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'old-sess',
+            workspaceCwd: '/old',
+            displayName: 'Old task',
+            prs: [
+              {
+                number: 77,
+                url: prUrl,
+                state: 'open',
+                activity: {
+                  observedAt: '2026-12-29T00:00:00.000Z',
+                  mergeable: 'conflicting',
+                },
+              },
+            ],
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
-        workspaceByCwd: () => ({
-          listWorkspaceSessionsPage: vi
-            .fn()
-            .mockResolvedValueOnce({
-              sessions: [
-                {
-                  sessionId: 'old-sess',
-                  workspaceCwd: '/old',
-                  displayName: 'Old task',
-                  prs: [
-                    {
-                      number: 77,
-                      url: prUrl,
-                      state: 'open',
-                      activity: {
-                        observedAt: '2026-12-29T00:00:00.000Z',
-                        mergeable: 'conflicting',
-                      },
-                    },
-                  ],
-                },
-              ],
-            })
-            .mockRejectedValueOnce(new Error('offline')),
-        }),
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
       },
       actions: {
         listPrLinks: vi
@@ -547,9 +546,61 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
     expect(result.current.linksByPrUrl.size).toBe(0);
     expect(result.current.activityByPrUrl.size).toBe(0);
     expect(result.current.stackSessions).toBeUndefined();
+  });
+
+  it('publishes the session half when only journal activity is partial', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [
+              {
+                sessionId: 'sess-1',
+                workspaceCwd: '/repo',
+                displayName: 'Primary task',
+                prs: [
+                  {
+                    number: 77,
+                    url: prUrl,
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-29T00:00:00.000Z',
+                      mergeable: 'conflicting',
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({
+          links: [],
+          partial: true,
+          bindingsPartial: false,
+        }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+    expect(result.current.stackSessions).toBeDefined();
   });
 
   it('preserves previous state when listPrLinks reports a partial scan', async () => {

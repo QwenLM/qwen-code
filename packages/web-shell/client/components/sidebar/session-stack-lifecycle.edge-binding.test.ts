@@ -1052,4 +1052,132 @@ describe('explicit PR dependency', () => {
     expect(lifecycle?.state).toBe('upstream-blocked');
     expect(lifecycle?.blockedReasons).toEqual(['checks-failing']);
   });
+
+  it('prefers a valid explicit PR declaration over branch inference', () => {
+    const declaredPr = pr(13, {
+      source: 'create',
+      headRefName: 'feat/dep',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const declared = session('declared', { prs: [declaredPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrs: [{ number: 13, url: declaredPr.url }],
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([decoy, declared, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('declared');
+    expect(lifecycle?.upstreamPr).toBe(declaredPr);
+  });
+
+  it('suppresses branch inference for an active explicit clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('falls back to branch evidence for an unmatched historical declaration', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(20, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'feat/old',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            {
+              number: 99,
+              url: 'https://github.com/acme/widgets/pull/99',
+            },
+          ],
+        }),
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(lifecycle?.state).toBe('upstream-blocked');
+  });
+
+  it('pins the declaring target PR even when it has landed', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/down',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const target = session('down', {
+      prs: [
+        declarer,
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBe(declarer);
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).not.toBe('upstream-blocked');
+  });
 });

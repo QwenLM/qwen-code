@@ -753,6 +753,19 @@ describe('PR layer diff', () => {
     expect(root.querySelectorAll('a')).toHaveLength(1);
   });
 
+  it('keeps comparisons for draft PRs and draft bindings', () => {
+    const draftUp = {
+      ...up,
+      prs: up.prs!.map((bound) => ({ ...bound, state: 'draft' as const })),
+    };
+    const draftDown = {
+      ...down,
+      prs: down.prs!.map((bound) => ({ ...bound, state: 'draft' as const })),
+    };
+    const view = detail([draftUp, draftDown], { ...pr, state: 'draft' });
+    expect(view?.querySelectorAll('a')).toHaveLength(3);
+  });
+
   it('ignores terminal duplicate bindings of the selected PR when resolving ownership', () => {
     const terminalSibling = {
       ...down.prs![0]!,

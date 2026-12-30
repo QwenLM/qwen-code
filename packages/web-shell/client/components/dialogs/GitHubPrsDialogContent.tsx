@@ -725,6 +725,19 @@ export function GitHubPrsContentInner({
     serverAuthor !== undefined ||
     committedSearch !== undefined ||
     limit !== PR_LIST_DEFAULT_LIMIT;
+  const listedPrsComplete =
+    loading ||
+    list?.workspaceCwd !== workspaceCwd ||
+    list.available !== true ||
+    list.truncated === true
+      ? false
+      : serverAuthor !== undefined ||
+          committedSearch !== undefined ||
+          stateFilter !== 'open'
+        ? false
+        : limit !== PR_LIST_DEFAULT_LIMIT
+          ? undefined
+          : true;
   const negotiated =
     githubPrListCache === true && !hasExplicitQuery && limit === 30;
   const [entry, setEntry] = useState<{
@@ -1186,14 +1199,7 @@ export function GitHubPrsContentInner({
           listedPrs={
             list?.workspaceCwd === workspaceCwd ? list.pullRequests : undefined
           }
-          listedPrsComplete={
-            !loading &&
-            list?.workspaceCwd === workspaceCwd &&
-            list.available === true &&
-            list.truncated !== true &&
-            !hasExplicitQuery &&
-            !searchInput.trim()
-          }
+          listedPrsComplete={listedPrsComplete}
           workspaceCwd={workspaceCwd}
           repo={selectedPrRepo}
           now={now}

@@ -274,23 +274,41 @@ function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
 ): UpstreamEdge | null | undefined {
-  const declaring = deliveryPrs(target).filter(
-    (pr) => pr.dependsOnPrs !== undefined,
+  const allDeclaring = deliveryPrs(target).filter(
+    (pr) =>
+      pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
-  if (declaring.length === 0) return undefined;
+  if (allDeclaring.length === 0) return undefined;
+  const activeDeclaring = allDeclaring.filter(isActivePr);
+  const hasActiveDeclaration = activeDeclaring.length > 0;
+  const declaring = hasActiveDeclaration ? activeDeclaring : allDeclaring;
   const refs: string[] = [];
   for (const declaringPr of declaring) {
     const raw = declaringPr.dependsOnPrs;
-    if (!Array.isArray(raw) || raw.length !== 1) return null;
+    if (raw === undefined) {
+      if (hasActiveDeclaration) return null;
+      continue;
+    }
+    if (!Array.isArray(raw) || raw.length !== 1) {
+      if (hasActiveDeclaration) return null;
+      continue;
+    }
     const ref = raw[0];
-    if (!ref || typeof ref !== 'object') return null;
+    if (!ref || typeof ref !== 'object') {
+      if (hasActiveDeclaration) return null;
+      continue;
+    }
     const identity = prBindingIdentity(ref);
-    if (!identity) return null;
+    if (!identity) {
+      if (hasActiveDeclaration) return null;
+      continue;
+    }
     refs.push(identity.url);
   }
+  if (refs.length === 0) return hasActiveDeclaration ? null : undefined;
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return undefined;
     return {
       upstream: lowestId(candidates),
       targetPr: pickDeliveryPr(target),
@@ -314,7 +332,7 @@ function explicitPrDependency(
       matches.push({ upstream, matchedPr: pr });
     }
   }
-  if (matches.length === 0) return null;
+  if (matches.length === 0) return undefined;
   if (matches.length === 1) {
     return {
       ...matches[0],
@@ -364,6 +382,7 @@ function resolveUpstreamEdge(
 
   const explicitPr = explicitPrDependency(candidates, target);
   if (explicitPr === null) return undefined;
+  if (explicitPr) return explicitPr;
 
   if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
     const shortBase = shortBranchName(targetBase);
@@ -397,8 +416,6 @@ function resolveUpstreamEdge(
         : undefined,
     };
   }
-
-  if (explicitPr) return explicitPr;
 
   const dependsOn = declaredDependencyIds(target);
   if (dependsOn.length) {

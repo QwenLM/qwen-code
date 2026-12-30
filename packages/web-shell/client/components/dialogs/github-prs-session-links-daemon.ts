@@ -75,18 +75,29 @@ export function useWorkspacePrSessionLinks(
       typeof listPrLinks === 'function'
         ? Promise.resolve(listPrLinks(workspaceCwd))
             .then((value) => {
-              if (
-                value &&
-                ((value as { partial?: boolean }).partial === true ||
-                  (value as { bindingsPartial?: boolean }).bindingsPartial ===
-                    true)
-              ) {
-                return { ok: false, value: null };
-              }
-              return { ok: true, value: value ?? null };
+              const partial =
+                (value as { partial?: boolean })?.partial === true;
+              const bindingsPartial = (value as { bindingsPartial?: boolean })
+                ?.bindingsPartial;
+              return {
+                ok: true,
+                value: value ?? null,
+                bindingsUsable: !(
+                  bindingsPartial === true ||
+                  (bindingsPartial === undefined && partial)
+                ),
+              };
             })
-            .catch(() => ({ ok: false, value: null }))
-        : Promise.resolve({ ok: false, value: null });
+            .catch(() => ({
+              ok: false,
+              value: null,
+              bindingsUsable: false,
+            }))
+        : Promise.resolve({
+            ok: false,
+            value: null,
+            bindingsUsable: false,
+          });
     const sessionsPromise: Promise<
       | {
           ok: true;
@@ -130,27 +141,33 @@ export function useWorkspacePrSessionLinks(
     void Promise.all([prLinksPromise, sessionsPromise]).then(
       ([prLinksResult, sessionResult]) => {
         if (cancelled) return;
-        if (!prLinksResult.ok || !sessionResult.ok) return;
-        const prLinksRes = prLinksResult.value;
-        const sessions = sessionResult.value.sessions;
-        const complete = sessionResult.value.complete;
-        const titles = new Map<string, string>();
-        for (const session of sessions) {
-          if (session.displayName?.trim()) {
-            titles.set(session.sessionId, session.displayName.trim());
+        const prLinksUsable = prLinksResult.ok && prLinksResult.bindingsUsable;
+        const sessionsOk = sessionResult.ok;
+        if (!prLinksUsable && !sessionsOk) return;
+        const prLinksRes = prLinksUsable ? prLinksResult.value : null;
+        const sessions = sessionsOk ? sessionResult.value.sessions : [];
+        if (sessionsOk) {
+          const titles = new Map<string, string>();
+          for (const session of sessions) {
+            if (session.displayName?.trim()) {
+              titles.set(session.sessionId, session.displayName.trim());
+            }
           }
+          sessionTitlesRef.current = titles;
+          setSnapshot({
+            client,
+            workspaceCwd,
+            sessions,
+            complete: sessionResult.value.complete,
+          });
         }
-        setSnapshot({
-          client,
-          workspaceCwd,
-          sessions,
-          complete,
-        });
-        sessionTitlesRef.current = titles;
+        const titles = sessionTitlesRef.current;
         const fromLinks = prLinksRes?.links
           ? indexPrSessionLinks(prLinksRes.links, titles)
           : new Map<string, LinkedPrSession[]>();
-        const fromSessions = indexPrLinksFromSessions(sessions);
+        const fromSessions = sessionsOk
+          ? indexPrLinksFromSessions(sessions)
+          : new Map<string, LinkedPrSession[]>();
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
         const retainedOptimistic: typeof optimisticBoundSessionsRef.current.entries =
           [];
@@ -176,7 +193,9 @@ export function useWorkspacePrSessionLinks(
         const activitiesFromLinks = prLinksRes?.links
           ? indexPrActivitiesFromLinks(prLinksRes.links)
           : new Map<string, DaemonSessionPrActivity>();
-        const activitiesFromSessions = indexPrActivitiesFromSessions(sessions);
+        const activitiesFromSessions = sessionsOk
+          ? indexPrActivitiesFromSessions(sessions)
+          : new Map<string, DaemonSessionPrActivity>();
         setActivityByPrUrl(
           mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
         );
