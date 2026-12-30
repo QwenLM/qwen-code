@@ -53,6 +53,7 @@ export interface WorkspaceDirectoriesHost {
     options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
+  applySettingsChange?(cwd: string, tightening: boolean): Promise<void>;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -460,7 +461,6 @@ export async function handleWorkspaceDirectories(
 
 const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
   'permissions',
-  'settings',
   'sessionWorkflow',
   'modelProviders',
   'skills',
@@ -481,7 +481,7 @@ export async function handleWorkspaceDirectoryChange(
       SERVE_CONTROL_EXT_METHODS.workspaceChange,
     );
   }
-  if (kind !== 'directories') {
+  if (kind !== 'directories' && kind !== 'settings') {
     throw RequestError.invalidParams(
       undefined,
       'Unsupported workspace change kind',
@@ -491,7 +491,7 @@ export async function handleWorkspaceDirectoryChange(
   if (
     params['v'] !== 1 ||
     typeof revision !== 'number' ||
-    !Number.isInteger(revision) ||
+    !Number.isSafeInteger(revision) ||
     revision < 0 ||
     typeof params['tightening'] !== 'boolean' ||
     typeof params['cwd'] !== 'string' ||
@@ -501,6 +501,14 @@ export async function handleWorkspaceDirectoryChange(
       undefined,
       'Invalid workspace change envelope',
     );
+  }
+  if (kind === 'settings') {
+    if (!host.applySettingsChange)
+      throw RequestError.methodNotFound(
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      );
+    await host.applySettingsChange(params['cwd'], params['tightening']);
+    return { v: 1, revision, acknowledged: true };
   }
   const action = params['action'];
   const rawPath = params['path'];
