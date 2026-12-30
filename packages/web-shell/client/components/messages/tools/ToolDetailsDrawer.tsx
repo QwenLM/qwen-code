@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChartGanttIcon, PanelRightOpenIcon, XIcon } from 'lucide-react';
 import { useIsLargeScreen } from '../../../hooks/useIsLargeScreen';
 import { MODEL_SHEET_QUERY } from '../../../hooks/useIsTouchComposer';
@@ -54,6 +61,7 @@ export function ToolDetailsDrawerScope({
       sessionId
         ? {
             owner: JSON.stringify([workspaceCwd, sessionId]),
+            workspaceCwd,
             collapsedTurns: new Map<string, HTMLElement>(),
             Action: ToolDetailsAction,
           }
@@ -67,9 +75,11 @@ export function ToolDetailsDrawerScope({
   );
 }
 
-function ToolDetailsAction({ tool, target }: ToolDetailsActionProps) {
+function ToolDetailsAction(props: ToolDetailsActionProps) {
+  const { tool } = props;
   const { t } = useI18n();
   const [trigger, setTrigger] = useState<HTMLButtonElement>();
+  const close = useCallback(() => setTrigger(undefined), []);
   const kind = getToolHeaderKind(tool);
   const name = tool.toolName.toLowerCase();
   if (
@@ -95,12 +105,7 @@ function ToolDetailsAction({ tool, target }: ToolDetailsActionProps) {
         <PanelRightOpenIcon size={14} aria-hidden="true" />
       </button>
       {trigger && (
-        <ToolDetailsDrawer
-          tool={tool}
-          target={target}
-          trigger={trigger}
-          close={() => setTrigger(undefined)}
-        />
+        <ToolDetailsDrawer {...props} trigger={trigger} close={close} />
       )}
     </>
   );
@@ -116,6 +121,7 @@ const statusKeys = {
 function ToolDetailsDrawer({
   tool,
   target,
+  onTurnOutputOpen,
   trigger,
   close,
 }: ToolDetailsActionProps & { trigger: HTMLButtonElement; close: () => void }) {
@@ -123,6 +129,16 @@ function ToolDetailsDrawer({
   const mobile = useIsLargeScreen(MODEL_SHEET_QUERY);
   const trajectory = useContext(OpenTrajectory);
   const navigating = useRef(false);
+  const openOutput = useMemo<ToolDetailsActionProps['onTurnOutputOpen']>(
+    () =>
+      onTurnOutputOpen &&
+      ((request) => {
+        navigating.current = true;
+        close();
+        onTurnOutputOpen(request);
+      }),
+    [close, onTurnOutputOpen],
+  );
   const scope = useContext(ToolDetailsActionContext);
   const turnId = useContext(ToolTurnContext);
   const layer = useOverlayLayer({ band: 'drawer', preserveImeEscape: true });
@@ -196,11 +212,17 @@ function ToolDetailsDrawer({
           </div>
           {getToolHeaderKind(tool) === 'read' && (
             <bdi className="block font-mono text-xs">
-              {getToolDescription(tool)}
+              {getToolDescription(tool, scope?.workspaceCwd)}
             </bdi>
           )}
           {specialized ? (
-            <ToolLine tool={tool} forceExpanded hideHeader />
+            <ToolLine
+              tool={tool}
+              forceExpanded
+              hideHeader
+              workspaceCwd={scope?.workspaceCwd}
+              onTurnOutputOpen={openOutput}
+            />
           ) : (
             <>
               <GenericToolDetails

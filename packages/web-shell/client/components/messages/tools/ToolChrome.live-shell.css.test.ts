@@ -36,6 +36,18 @@ function ruleOrder(selector: string): number {
   return index;
 }
 
+it('reserves one icon width per action before the chat summary', () => {
+  expect(declsOf('.trajectoryLink').get('width')).toBe('22px');
+  expect(declsOf('.trajectoryLink + .chatSummary').get('width')).toBe(
+    'calc(100% - 22px)',
+  );
+  const both = '.trajectoryLink + .trajectoryLink + .chatSummary';
+  expect(declsOf(both).get('width')).toBe('calc(100% - 44px)');
+  expect(ruleOrder(both)).toBeGreaterThan(
+    ruleOrder('.trajectoryLink + .chatSummary'),
+  );
+});
+
 describe('waiting shell card and live chevron styling', () => {
   it('tightens the section gap only for the waiting body', () => {
     expect(declsOf('.shellBody').get('gap')).toBe('16px');

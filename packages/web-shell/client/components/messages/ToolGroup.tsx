@@ -2037,7 +2037,11 @@ export const ToolLine = memo(function ToolLine({
         !hideHeader &&
         summaryOnly &&
         transcriptRenderMode === 'interactive' && (
-          <ToolRowActions tool={tool} sourceRecordIds={sourceRecordIds} />
+          <ToolRowActions
+            tool={tool}
+            sourceRecordIds={sourceRecordIds}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
         )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
@@ -2702,6 +2706,7 @@ export const ToolGroup = memo(function ToolGroup({
             <ToolRowActions
               tool={singleTool}
               sourceRecordIds={sourceRecordIds}
+              onTurnOutputOpen={onTurnOutputOpen}
             />
           )}
         <button
