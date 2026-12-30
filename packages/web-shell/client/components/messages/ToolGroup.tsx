@@ -2546,6 +2546,9 @@ const ThoughtLine = memo(function ThoughtLine({
   );
 });
 
+// HTML exports always use document mode; let esbuild prune interactive actions.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export const ToolGroup = memo(function ToolGroup({
   tools,
   sourceRecordIds,
@@ -2756,15 +2759,18 @@ export const ToolGroup = memo(function ToolGroup({
       <div
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
-        {singleTool && !compactToolLines && !documentMode && (
-          <TrajectoryLink
-            target={{
-              callId: singleTool.toolCallId?.trim() || singleTool.callId,
-              records: singleTool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
-          />
-        )}
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          singleTool &&
+          !compactToolLines &&
+          !documentMode && (
+            <TrajectoryLink
+              target={{
+                callId: singleTool.toolCallId?.trim() || singleTool.callId,
+                records: singleTool.sourceRecordIds ?? sourceRecordIds,
+              }}
+              className={styles.trajectoryLink}
+            />
+          )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2773,7 +2779,12 @@ export const ToolGroup = memo(function ToolGroup({
           tabIndex={documentMode ? -1 : undefined}
           className={styles.chatSummary}
           onClick={() => {
-            if (documentMode || unavailableReason) return;
+            if (
+              typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
+              documentMode ||
+              unavailableReason
+            )
+              return;
             if (opensSubagentDetails && singleSubagent && subagentDetails) {
               subagentDetails.onOpen(singleSubagent);
               return;
