@@ -11,7 +11,7 @@ import type { ACPToolCall } from '../../../adapters/types';
 import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
-import { formatElapsed } from './toolDisplay';
+import { formatElapsed, formatFinishedElapsed } from './toolDisplay';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import { useI18n } from '../../../i18n';
 import { useTranscriptRenderMode } from '../../../transcriptRenderMode';
@@ -93,9 +93,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   }, [output, documentMode, active]);
   const elapsed = active
     ? formatElapsed(tool.startTime, now)
-    : tool.endTime !== undefined
-      ? formatElapsed(tool.startTime, tool.endTime)
-      : '';
+    : formatFinishedElapsed(tool);
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const legacyOutputRepeatsCommand =
