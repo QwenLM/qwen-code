@@ -12,6 +12,8 @@ Prefer foreground activity to Thinking; keep thoughts available on expansion. Re
 
 Only running/in_progress with a finite positive A1 `startTime` no later than now can show elapsed seconds. This is live elapsed (possibly since observation), not terminal duration. Never infer execution from time, count pending time separately, or tick ended, cancelled or background calls. Isolate `useSharedNow` in the elapsed leaf; add no polling.
 
+Guard live labels inside the summary as well as at its caller. The static build cannot eliminate a branch based on a React prop alone. Compare the built document renderer with A1: neither live label key may remain, and the JS size must not increase.
+
 ## Acceptance and open questions
 
 Verify state transitions, invalid times, thought precedence, timer cleanup, special cases and localization with focused tests. Check desktop and narrow Chromium for readable status, advancing time and expansion. No open questions.

@@ -1168,7 +1168,8 @@ function SingleToolSummary({
     isActive && !isBackgroundAgent && isSubAgentToolCall(tool);
   const now = useSharedNow(isLiveAgent);
   let runningPrefix = '';
-  if (live) {
+  // The transcript build cannot fold a prop across the component boundary.
+  if (import.meta.env.MODE !== 'transcript' && live) {
     const waiting = tool.status === 'pending';
     if (waiting || !mcpSummary) {
       runningPrefix = t(
