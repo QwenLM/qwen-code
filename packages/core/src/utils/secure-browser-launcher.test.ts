@@ -431,31 +431,6 @@ describe('secure-browser-launcher', () => {
 
       consoleSpy.mockRestore();
     });
-
-    it.each([
-      ['headless', setHeadlessLinux, 0],
-      ['failed launch', () => setPlatform('darwin'), 1],
-    ] as const)(
-      'omits the URL from the %s fallback when requested',
-      async (_mode, setEnvironment, launches) => {
-        setEnvironment();
-        const consoleSpy = warnSpy();
-        const url = 'https://example.com/authorize?resource=project';
-        mockExecFile.mockRejectedValueOnce(new Error(`Could not open ${url}`));
-        try {
-          await openBrowserSecurely(url, { includeUrlInWarnings: false });
-
-          expect(mockExecFile).toHaveBeenCalledTimes(launches);
-          expectWarned(consoleSpy, 'Please open the link from the client');
-          expect(consoleSpy).not.toHaveBeenCalledWith(
-            expect.stringContaining(url),
-          );
-        } finally {
-          mockExecFile.mockReset();
-          consoleSpy.mockRestore();
-        }
-      },
-    );
   });
 
   describe('Error handling', () => {

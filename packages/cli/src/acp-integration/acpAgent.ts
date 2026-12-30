@@ -13097,33 +13097,24 @@ class QwenAgent implements Agent {
           appEvents.on(AppEvent.OauthDisplayMessage, displayListener);
           appEvents.on(AppEvent.OauthAuthUrl, authUrlListener);
           void (async () => {
-            let expandedUrl = false;
             try {
               try {
                 const oauthConfig = server.oauth ?? { enabled: false };
-                const urls = resolveWorkspaceMcpOAuthUrls(
-                  config,
-                  serverName,
-                  server,
-                );
-                expandedUrl = urls.template !== undefined;
+                // The terminal revokes shared credentials using the configured URL.
+                const mcpServerUrl = server.httpUrl || server.url;
                 const authProvider = new MCPOAuthProvider(
                   new MCPOAuthTokenStorage(),
                 );
                 await authProvider.authenticate(
                   serverName,
                   oauthConfig,
-                  urls.url,
+                  mcpServerUrl,
                   appEvents,
-                  { includeUrlInWarnings: !expandedUrl },
                 );
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'succeeded',
                 });
-              } catch (cause) {
-                const error = expandedUrl
-                  ? new Error('MCP OAuth authentication failed')
-                  : cause;
+              } catch (error) {
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'failed',
                   error: error instanceof Error ? error.message : String(error),

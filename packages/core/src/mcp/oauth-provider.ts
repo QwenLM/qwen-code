@@ -1263,7 +1263,6 @@ export class MCPOAuthProvider {
    * @param config OAuth configuration
    * @param mcpServerUrl Optional MCP server URL for OAuth discovery
    * @param events Optional emitter for user-facing messages and the authorization URL
-   * @param options.includeUrlInWarnings Include the authorization URL in browser launch warnings
    * @returns The obtained OAuth token
    */
   async authenticate(
@@ -1271,7 +1270,6 @@ export class MCPOAuthProvider {
     config: MCPOAuthConfig,
     mcpServerUrl?: string,
     events?: EventEmitter,
-    { includeUrlInWarnings = true }: { includeUrlInWarnings?: boolean } = {},
   ): Promise<OAuthToken> {
     // Helper function to display messages through handler or fallback to debugLogger
     const displayMessage = (message: OAuthDisplayPayload) => {
@@ -1478,16 +1476,11 @@ export class MCPOAuthProvider {
 
         // Open browser securely
         try {
-          if (includeUrlInWarnings) {
-            await openBrowserSecurely(authUrl);
-          } else {
-            await openBrowserSecurely(authUrl, { includeUrlInWarnings: false });
-          }
+          await openBrowserSecurely(authUrl);
         } catch (error) {
-          const detail = includeUrlInWarnings
-            ? `: ${getErrorMessage(error)}`
-            : '';
-          debugLogger.warn(`Failed to open browser automatically${detail}`);
+          debugLogger.warn(
+            `Failed to open browser automatically: ${getErrorMessage(error)}`,
+          );
         }
       }
 

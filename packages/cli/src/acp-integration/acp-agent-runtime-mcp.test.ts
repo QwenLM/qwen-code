@@ -5,7 +5,6 @@
  */
 
 import {
-  mockDebugLogger,
   mockMcpApprovals,
   mockGetPendingGatedMcpServers,
   mockConnectionState,
@@ -42,6 +41,7 @@ import {
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-bridge/status';
 import { resolveOutputLanguageOrPreserveAuto } from '@qwen-code/serve/support/i18n/languageUtils.js';
+import { AppEvent } from '../utils/events.js';
 
 // ---------------------------------------------------------------------------
 // T2.8 (#4514): extMethod runtime-add / runtime-remove
@@ -1111,29 +1111,34 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it('uses the expanded project MCP URL without reporting sensitive error details', async () => {
+  it('preserves the configured project URL for credentials the terminal can revoke', async () => {
     const { MCPOAuthProvider } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
     );
-    const pathSecret = 'test-path-secret';
-    const url = `https://mcp.example/${pathSecret}/mcp?tenant=docs`;
-    const message = 'MCP OAuth authentication failed';
+    const oauth = { enabled: true, clientId: 'cid' };
+    const template =
+      'https://mcp.example/mcp?tenant=${QWEN_TEST_PROJECT_MCP_TENANT}';
+    const authUrl = 'https://auth.example/authorize';
     const authenticate = vi
       .spyOn(MCPOAuthProvider.prototype, 'authenticate')
-      .mockRejectedValue(
-        new Error(`Token exchange failed: invalid_target - ${pathSecret}`),
-      );
-    vi.stubEnv('QWEN_TEST_PROJECT_MCP_ENDPOINT', url);
+      .mockImplementation((_serverName, _oauth, _serverUrl, events) => {
+        events?.emit(AppEvent.OauthAuthUrl, authUrl);
+        return Promise.resolve({
+          accessToken: 'test-token',
+          tokenType: 'Bearer',
+        });
+      });
+    vi.stubEnv('QWEN_TEST_PROJECT_MCP_TENANT', 'docs');
     mockConfig = {
       ...mockConfig,
       getWorkingDir: vi.fn().mockReturnValue('/work/project'),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isMcpServerDisabled: vi.fn().mockReturnValue(false),
       getMcpServers: vi.fn().mockReturnValue({
-        docs: {
-          scope: 'project',
-          httpUrl: '${QWEN_TEST_PROJECT_MCP_ENDPOINT}',
-        },
+        docs: { scope: 'project', httpUrl: template, oauth },
+      }),
+      getToolRegistry: vi.fn().mockReturnValue({
+        discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
       }),
     } as unknown as Config;
 
@@ -1144,32 +1149,12 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           serverName: 'docs',
           action: 'authenticate',
         }),
-      ).rejects.toMatchObject({ message });
+      ).resolves.toMatchObject({ authUrl, pending: true });
       expect(authenticate).toHaveBeenCalledWith(
         'docs',
-        { enabled: false },
-        url,
+        oauth,
+        template,
         expect.anything(),
-        { includeUrlInWarnings: false },
-      );
-      vi.mocked(loadSettings).mockReturnValueOnce(mockSettings);
-      await expect(
-        agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {}),
-      ).resolves.toMatchObject({
-        servers: [
-          {
-            name: 'docs',
-            authenticationState: 'failed',
-            authenticationError: message,
-          },
-        ],
-      });
-      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
-        'MCP OAuth authentication failed for docs:',
-        expect.objectContaining({
-          message,
-          stack: expect.not.stringContaining(pathSecret),
-        }),
       );
     } finally {
       authenticate.mockRestore();
