@@ -141,17 +141,22 @@ export function canonicalPrUrl(
  * and surrounding whitespace is ignored as the parser ignores it. Core's
  * fallback keeps such a URL's query, fragment and whitespace.
  */
+function canonicalGitHubHost(host: string): string {
+  const normalized = host.toLowerCase();
+  return normalized === 'www.github.com' ? 'github.com' : normalized;
+}
+
 export function canonicalSessionPrUrl(url: string): string {
   if (typeof url !== 'string') return '';
   try {
     const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname}`
-      .toLowerCase()
-      .replace(/\/+$/, '');
+    const origin = `${parsed.protocol}//${canonicalGitHubHost(parsed.host)}`;
+    return `${origin}${parsed.pathname}`.toLowerCase().replace(/\/+$/, '');
   } catch {
     return url
       .trim()
       .toLowerCase()
+      .replace(/^(https?:\/\/)www\.github\.com(?=\/|$)/, '$1github.com')
       .replace(/[?#].*$/, '')
       .replace(/\/+$/, '');
   }
@@ -176,7 +181,7 @@ export function canonicalDependencyBindingUrl(url: string): string | undefined {
       parsed.pathname,
     );
   if (!match) return undefined;
-  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+  return `https://${canonicalGitHubHost(parsed.host)}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
 }
 
 export function canonicalSessionPrBindingUrl(url: string): string {

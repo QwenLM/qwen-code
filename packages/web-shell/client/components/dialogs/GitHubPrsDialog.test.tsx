@@ -1488,60 +1488,69 @@ describe('GitHubPrsContent', () => {
     expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps stack comparisons when the default PR list is truncated', async () => {
-    const upper = pr({ baseRefName: 'main' });
-    const lower = pr({
-      number: 41,
-      url: 'https://github.com/o/r/pull/41',
-      headRefName: 'lower',
-      baseRefName: 'main',
-    });
-    listWorkspaceSessions.mockResolvedValueOnce([
-      {
-        sessionId: 'multi',
+  it.each([
+    { truncated: true, expectCompare: true },
+    { truncated: false, expectCompare: false },
+  ])(
+    'handles an omitted upstream when the default PR list is truncated=$truncated',
+    async ({ truncated, expectCompare }) => {
+      const upper = pr({ baseRefName: 'main' });
+      const lower = pr({
+        number: 41,
+        url: 'https://github.com/o/r/pull/41',
+        headRefName: 'lower',
+        baseRefName: 'main',
+      });
+      listWorkspaceSessions.mockResolvedValueOnce([
+        {
+          sessionId: 'multi',
+          workspaceCwd: '/repo',
+          prs: [
+            { ...lower, source: 'worktree' },
+            {
+              ...upper,
+              source: 'create',
+              dependsOnPrs: [{ number: lower.number, url: lower.url }],
+            },
+          ],
+        },
+      ]);
+      workspaceGitHubPullRequests.mockResolvedValue({
+        ...listPayload([upper]),
+        truncated,
+        limit: 30,
+      });
+      workspaceGitHubPullRequestFiles.mockResolvedValue({
+        v: 1,
         workspaceCwd: '/repo',
-        prs: [
-          { ...lower, source: 'worktree' },
-          {
-            ...upper,
-            source: 'create',
-            dependsOnPrs: [{ number: lower.number, url: lower.url }],
-          },
-        ],
-      },
-    ]);
-    workspaceGitHubPullRequests.mockResolvedValue({
-      ...listPayload([lower, upper]),
-      truncated: true,
-      limit: 30,
-    });
-    workspaceGitHubPullRequestFiles.mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      available: true,
-      number: 42,
-      files: [],
-      hiddenCount: 0,
-      additions: 0,
-      deletions: 0,
-      headSha: '1234567890',
-    });
-    mount();
-    await flush();
+        available: true,
+        number: 42,
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: '1234567890',
+      });
+      mount();
+      await flush();
 
-    await act(async () => {
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="pr-row-42"]')!
-        .click();
-    });
-    await flush();
+      await act(async () => {
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="pr-row-42"]')!
+          .click();
+      });
+      await flush();
 
-    expect(
-      container.querySelector('a[href*="/compare/"]')?.getAttribute('href'),
-    ).toBe(
-      'https://github.com/o/r/compare/refs/pull/41/head...refs/pull/42/head',
-    );
-  });
+      expect(
+        container.querySelector('a[href*="/compare/"]')?.getAttribute('href') ??
+          null,
+      ).toBe(
+        expectCompare
+          ? 'https://github.com/o/r/compare/refs/pull/41/head...refs/pull/42/head'
+          : null,
+      );
+    },
+  );
 
   it('renders a + New PR shortcut in both populated and empty PR lists when onCreatePr is provided', async () => {
     workspaceGitHubPullRequests.mockResolvedValue(listPayload([]));

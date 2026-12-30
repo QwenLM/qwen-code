@@ -913,6 +913,88 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.stackSessions).toBeUndefined();
   });
 
+  it('prunes an observed unbound session during an incomplete rescan', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const bound = {
+      sessionId: 's',
+      workspaceCwd: '/repo',
+      displayName: 'Bound task',
+      prs: [{ number: 77, url: prUrl, source: 'create', state: 'open' }],
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [bound] })
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 's',
+            workspaceCwd: '/repo',
+            displayName: 'Bound task',
+            prs: [],
+          },
+        ],
+        truncated: true,
+      });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 's', label: 'Bound task' },
+    ]);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
+  });
+
+  it('caps session page walks and keeps the stack catalog unavailable', async () => {
+    let page = 0;
+    const listWorkspaceSessionsPage = vi.fn().mockImplementation(async () => {
+      page += 1;
+      return {
+        sessions: [
+          {
+            sessionId: `sess-${page}`,
+            workspaceCwd: '/repo',
+            displayName: `Task ${page}`,
+            prs: [],
+          },
+        ],
+        nextCursor: `cursor-${page + 1}`,
+      };
+    });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(10);
+    expect(result.current.stackSessions).toBeUndefined();
+  });
+
   it('drops authoritative journal state when only an incomplete session page remains', async () => {
     const prUrl = 'https://github.com/org/repo/pull/77';
     const listPrLinks = vi

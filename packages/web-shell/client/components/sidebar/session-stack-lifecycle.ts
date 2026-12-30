@@ -349,16 +349,6 @@ function samePrSnapshot(first: StackPrInfo, second: StackPrInfo): boolean {
   );
 }
 
-function targetOwnsReferencedPr(
-  target: StackSession,
-  refs: ReadonlySet<string>,
-): boolean {
-  return deliveryPrs(target).some((pr) => {
-    const identity = prBindingIdentity(pr);
-    return Boolean(identity && refs.has(identity.url));
-  });
-}
-
 function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
@@ -384,11 +374,21 @@ function explicitPrDependency(
   if (validEntries.length === 0) {
     return hasActiveDeclaration ? null : undefined;
   }
-  const refs = validEntries.map((entry) => entry.refKey);
-  const validDeclaring = validEntries.map((entry) => entry.pr);
+  const targetOwnedRefs = new Set(
+    deliveryPrs(target)
+      .map((pr) => prBindingIdentity(pr)?.url)
+      .filter((url): url is string => Boolean(url)),
+  );
+  const remainingEntries = validEntries.filter(
+    (entry) => !targetOwnedRefs.has(entry.refKey),
+  );
+  if (remainingEntries.length === 0) {
+    return hasActiveDeclaration ? null : undefined;
+  }
+  const refs = remainingEntries.map((entry) => entry.refKey);
+  const validDeclaring = remainingEntries.map((entry) => entry.pr);
   const uniqueRefs = new Set(refs);
   if (uniqueRefs.size !== 1) {
-    if (targetOwnsReferencedPr(target, uniqueRefs)) return null;
     const owners = new Map<string, StackSession>();
     for (const upstream of candidates) {
       for (const pr of deliveryPrs(upstream)) {
@@ -406,9 +406,8 @@ function explicitPrDependency(
       dependencyAmbiguous: true,
     };
   }
-  if (targetOwnsReferencedPr(target, uniqueRefs)) return null;
   const refUrl = [...uniqueRefs][0]!;
-  const targetPr =
+  const declaringTargetPr =
     [...validDeclaring].reverse().find(isActivePr) ??
     validDeclaring[validDeclaring.length - 1]!;
   const matches: Array<{ upstream: StackSession; matchedPr: StackPrInfo }> = [];
@@ -430,17 +429,24 @@ function explicitPrDependency(
   }
   if (matches.length === 0) return hasActiveDeclaration ? null : undefined;
   if (matches.length === 1) {
+    const matchedPr = matches[0]!.matchedPr;
+    const targetPr =
+      [...deliveryPrs(target)]
+        .reverse()
+        .find(
+          (pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr),
+        ) ?? declaringTargetPr;
     return {
       ...matches[0],
       targetPr,
-      ...(explicitEdgeHasGitEvidence(targetPr, matches[0]!.matchedPr)
+      ...(explicitEdgeHasGitEvidence(targetPr, matchedPr)
         ? {}
         : { dependencyOnly: true }),
     };
   }
   return {
     upstream: lowestId(matches.map((match) => match.upstream)),
-    targetPr,
+    targetPr: pickDeliveryPr(target),
     dependencyOnly: true,
     dependencyAmbiguous: true,
   };

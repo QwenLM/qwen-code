@@ -1857,4 +1857,62 @@ describe('explicit PR dependency', () => {
     expect(lifecycle?.dependencyOnly).toBe(true);
     expect(lifecycle?.state).not.toBe('upstream-blocked');
   });
+
+  it('uses the newest active git-backed downstream PR when the declarer landed', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/old',
+      baseRefName: 'feat/up',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const openChild = pr(22, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'feat/new',
+      baseRefName: 'feat/up',
+    });
+    const target = session('down', {
+      baseCommit: OTHER_SHA,
+      prs: [declarer, openChild],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBe(openChild);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeDefined();
+  });
+
+  it('drops self-owned declared refs per declaration when a sibling ref remains', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const sibling = pr(21, {
+      source: 'create',
+      headRefName: 'feat/self',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const selfChild = pr(22, {
+      source: 'create',
+      headRefName: 'feat/self-child',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 21, url: sibling.url }],
+    });
+    const target = session('down', { prs: [sibling, selfChild] });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
 });

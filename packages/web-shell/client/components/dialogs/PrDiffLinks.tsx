@@ -33,7 +33,13 @@ function identity(pr: { number: number; url: string }) {
     pr.url.includes('\\')
   )
     return;
-  return parsed;
+  if (parsed.host !== 'www.github.com') return parsed;
+  return {
+    ...parsed,
+    host: 'github.com',
+    repoSlug: `github.com/${parsed.owner}/${parsed.repo}`,
+    url: `https://github.com/${parsed.owner}/${parsed.repo}/pull/${parsed.number}`,
+  };
 }
 
 function normalizeRepoSelector(value: string) {

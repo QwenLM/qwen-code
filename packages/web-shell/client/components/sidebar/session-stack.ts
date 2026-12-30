@@ -43,7 +43,8 @@ function sessionPrs(
 }
 
 function canonicalPrHost(host: string): string {
-  return host.toLowerCase();
+  const normalized = host.toLowerCase();
+  return normalized === 'www.github.com' ? 'github.com' : normalized;
 }
 
 const EXACT_DECLARATION_URL =
@@ -98,7 +99,7 @@ export function exactPrDeclarationKey(pr: {
   }
   const number = Number(match[1]);
   if (!Number.isSafeInteger(number) || number !== pr.number) return undefined;
-  return pr.url.toLowerCase();
+  return `https://${canonicalPrHost(parsed.host)}${parsed.pathname.toLowerCase()}`;
 }
 
 function hasValidDeclarationTimestamp(pr: DaemonSessionPrInfo): boolean {

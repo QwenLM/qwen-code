@@ -310,6 +310,37 @@ describe('PR layer diff', () => {
       prs: [{ ...down.prs![0]!, url: `${repo}/pull/2/files` }],
     };
     expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
+
+    const gh = 'https://github.com/o/r';
+    const ghLower = { ...lower, number: 1, url: `${gh}/pull/1` };
+    const wwwUp: DaemonSessionSummary = {
+      ...up,
+      prs: [{ ...ghLower, url: 'https://www.github.com/o/r/pull/1' }],
+    };
+    const wwwDown: DaemonSessionSummary = {
+      ...down,
+      prs: [
+        {
+          ...ghLower,
+          number: 2,
+          url: `${gh}/pull/2`,
+          headRefName: 'upper',
+          baseRefName: 'lower',
+          activity: { ...ghLower.activity, headSha: head },
+        },
+      ],
+    };
+    const wwwSelected = {
+      ...pr,
+      number: 2,
+      url: 'https://www.github.com/o/r/pull/2',
+      headRefName: 'upper',
+      baseRefName: 'lower',
+      headSha: head,
+    };
+    expect(
+      detail([wwwUp, wwwDown], wwwSelected)?.querySelectorAll('a'),
+    ).toHaveLength(3);
   });
 
   it('normalizes branch whitespace and skips empty creation base fields', () => {
@@ -915,7 +946,7 @@ describe('PR layer diff', () => {
       );
       expect(view?.querySelectorAll('a')).toHaveLength(1);
       expect(view?.querySelector('a')?.getAttribute('href')).toBe(
-        `${new URL(selectedUrl).origin}/o/r/pull/2/files`,
+        'https://github.com/o/r/pull/2/files',
       );
     }
   });

@@ -18,6 +18,7 @@ import {
   BARE_PR_NUMBER_PATTERN,
   canRunDirectPrCommand,
   canonicalPrUrl,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrBindingUrl,
   canonicalSessionPrUrl,
   dispatchDirectPrCommand,
@@ -244,6 +245,23 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     } finally {
       if (descriptor) Object.defineProperty(URL, 'canParse', descriptor);
     }
+  });
+
+  it('folds www.github.com only for GitHub PR identity', () => {
+    expect(canonicalSessionPrUrl('https://www.github.com/o/r/pull/42/')).toBe(
+      'https://github.com/o/r/pull/42',
+    );
+    expect(
+      canonicalSessionPrBindingUrl('https://www.github.com/o/r/pull/42/files'),
+    ).toBe('https://github.com/o/r/pull/42');
+    expect(
+      canonicalSessionPrBindingUrl('https://www.ghe.example/o/r/pull/42'),
+    ).toBe('https://www.ghe.example/o/r/pull/42');
+  });
+
+  it('guards non-string inputs in canonicalizers', () => {
+    expect(canonicalSessionPrUrl(null as never)).toBe('');
+    expect(canonicalDependencyBindingUrl(null as never)).toBeUndefined();
   });
 
   it.each([

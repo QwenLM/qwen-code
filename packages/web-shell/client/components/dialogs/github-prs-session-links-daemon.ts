@@ -23,6 +23,8 @@ import {
   type LinkedPrSession,
 } from './github-prs-session-links';
 
+const WORKSPACE_SESSION_PAGE_LIMIT = 10;
+
 function isSessionSummary(value: unknown): value is DaemonSessionSummary {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const session = value as { sessionId?: unknown };
@@ -65,8 +67,8 @@ export function useWorkspacePrSessionLinks(
   const sessionActivityRef = useRef<
     ReadonlyMap<string, DaemonSessionPrActivity>
   >(new Map());
+  const sessionCatalogRef = useRef<readonly DaemonSessionSummary[]>([]);
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
-  const snapshotCompleteRef = useRef(false);
   const optimisticBoundSessionsRef = useRef<{
     workspaceCwd: string;
     entries: Array<{ key: string; sessionId: string; fresh: boolean }>;
@@ -86,11 +88,11 @@ export function useWorkspacePrSessionLinks(
       scopeRef.current = { client, workspaceCwd };
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
       sessionTitlesRef.current = new Map();
-      snapshotCompleteRef.current = false;
       journalLinksRef.current = new Map();
       journalActivityRef.current = new Map();
       sessionLinksRef.current = new Map();
       sessionActivityRef.current = new Map();
+      sessionCatalogRef.current = [];
       setLinksByPrUrl(new Map());
       setActivityByPrUrl(new Map());
       setSnapshot(undefined);
@@ -141,8 +143,14 @@ export function useWorkspacePrSessionLinks(
             let cursor: string | undefined;
             let complete = true;
             let interrupted = false;
+            let pages = 0;
             for (;;) {
               if (cancelled) return { ok: false as const, value: null };
+              if (pages >= WORKSPACE_SESSION_PAGE_LIMIT) {
+                complete = false;
+                break;
+              }
+              pages += 1;
               let page;
               try {
                 page = await ws.listWorkspaceSessionsPage(
@@ -235,11 +243,8 @@ export function useWorkspacePrSessionLinks(
         const prLinksRes = prLinksUsable ? prLinksResult.value : null;
         const sessionsAuthoritative =
           sessionsOk && sessionResult.value.complete === true;
-        const preserveSessionState =
-          snapshotCompleteRef.current && !sessionsAuthoritative;
-        const sessionsApplied = sessionsOk && !preserveSessionState;
         const sessions = sessionsOk ? sessionResult.value.sessions : [];
-        if (sessionsApplied) {
+        if (sessionsOk) {
           const titles = new Map(sessionTitlesRef.current);
           for (const session of sessions) {
             if (typeof session.displayName === 'string') {
@@ -248,13 +253,35 @@ export function useWorkspacePrSessionLinks(
             }
           }
           sessionTitlesRef.current = titles;
-          snapshotCompleteRef.current = sessionResult.value.complete;
-          setSnapshot({
-            client,
-            workspaceCwd,
-            sessions,
-            complete: sessionResult.value.complete,
-          });
+          if (sessionsAuthoritative) {
+            sessionCatalogRef.current = sessions;
+            setSnapshot({
+              client,
+              workspaceCwd,
+              sessions,
+              complete: true,
+            });
+          } else {
+            const observed = new Map(
+              sessions.map((session) => [session.sessionId, session]),
+            );
+            const merged = sessionCatalogRef.current.map(
+              (session) => observed.get(session.sessionId) ?? session,
+            );
+            const known = new Set(merged.map((session) => session.sessionId));
+            for (const session of sessions) {
+              if (known.has(session.sessionId)) continue;
+              merged.push(session);
+              known.add(session.sessionId);
+            }
+            sessionCatalogRef.current = merged;
+          }
+          sessionLinksRef.current = indexPrLinksFromSessions(
+            sessionCatalogRef.current,
+          );
+          sessionActivityRef.current = indexPrActivitiesFromSessions(
+            sessionCatalogRef.current,
+          );
         }
         const titles = sessionTitlesRef.current;
         if (prLinksUsable) {
@@ -264,10 +291,6 @@ export function useWorkspacePrSessionLinks(
           journalActivityRef.current = prLinksRes?.links
             ? indexPrActivitiesFromLinks(prLinksRes.links)
             : new Map();
-        }
-        if (sessionsApplied) {
-          sessionLinksRef.current = indexPrLinksFromSessions(sessions);
-          sessionActivityRef.current = indexPrActivitiesFromSessions(sessions);
         }
         const finalLinks = mergePrSessionLinkMaps(
           journalLinksRef.current,
