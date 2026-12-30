@@ -138,6 +138,9 @@ describe('StandaloneRecents', () => {
       onLoadSession?: (sessionId: string) => Promise<void> | void;
       onNewSession?: () => void;
       onMutated?: () => void;
+      onSessionsChange?: (
+        sessions: DaemonStandaloneSessionSummary[] | null,
+      ) => void;
       onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
       renderRecent?: Parameters<typeof StandaloneRecents>[0]['renderRecent'];
     } = {},
@@ -187,6 +190,7 @@ describe('StandaloneRecents', () => {
           onError={onError}
           onRenameSession={onRenameSession}
           onMutated={onMutated}
+          onSessionsChange={options.onSessionsChange}
           onSessionIdsChange={options.onSessionIdsChange}
           onNotice={vi.fn()}
         />,
@@ -1641,5 +1645,46 @@ describe('StandaloneRecents', () => {
     expect(loadMore).toBeDefined();
     await act(async () => loadMore!.click());
     expect(container.textContent).toContain('Page two chat');
+  });
+
+  it('drops a loadMore row archived while its request is in flight', async () => {
+    const onSessionsChange = vi.fn();
+    let resolvePage!: (page: {
+      sessions: DaemonStandaloneSessionSummary[];
+    }) => void;
+    list
+      .mockResolvedValueOnce({
+        sessions: [summary('active', 'Active chat')],
+        nextCursor: 'next',
+      })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePage = resolve;
+        }),
+      );
+    await render({ onSessionsChange });
+    const loadMore = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'sidebar.showAllSessions',
+    );
+    expect(loadMore).toBeDefined();
+    await act(async () => {
+      loadMore!.click();
+      await Promise.resolve();
+    });
+    act(() => markSessionCatalogArchived(workspace.client, ['page2']));
+    await act(async () => {
+      resolvePage({ sessions: [summary('page2', 'Page two chat')] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Page two chat');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'page2',
+        ),
+    ).toBe(false);
   });
 });
