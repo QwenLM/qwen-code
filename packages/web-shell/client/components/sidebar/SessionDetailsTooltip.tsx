@@ -1228,20 +1228,21 @@ export function SessionDetailsContent({
   );
 }
 
-function getTriggerOverhang(anchor: HTMLElement | null): number {
+function getTriggerSideOffset(anchor: HTMLElement | null): number {
   if (!anchor) return 0;
   const anchorRect = anchor.getBoundingClientRect();
-  let overhang = 0;
+  let offset = 0;
   for (const button of anchor.querySelectorAll('button')) {
     const rect = button.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
-    overhang = Math.max(
-      overhang,
-      rect.right - anchorRect.right,
-      anchorRect.left - rect.left,
+    // Leave a pixel for arrow hit testing, even when the button is flush.
+    offset = Math.max(
+      offset,
+      rect.right - anchorRect.right + 1,
+      anchorRect.left - rect.left + 1,
     );
   }
-  return overhang > 0 ? Math.ceil(overhang) : 0;
+  return Math.ceil(offset);
 }
 
 interface SessionDetailsTooltipProps {
@@ -1372,6 +1373,11 @@ export function SessionDetailsTooltip({
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
     cancelOpenTimer();
+    // An older focus timer must not cancel a newer hover when it fires.
+    const desktop = anchorRef.current?.querySelector('[data-desktop-title]');
+    if (desktop) {
+      dismissSessionDetailsHover();
+    }
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
@@ -1389,10 +1395,7 @@ export function SessionDetailsTooltip({
         anchor?.focus({ preventScroll: true });
       }
       dismissPrBadgeTooltips();
-      if (anchor?.querySelector('[data-desktop-title]')) {
-        dismissSessionDetailsHover();
-      }
-      setPopoverSideOffset(getTriggerOverhang(anchor));
+      setPopoverSideOffset(desktop ? getTriggerSideOffset(anchor) : 0);
       setOpen(true);
     }, 300);
   };

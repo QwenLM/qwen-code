@@ -66,10 +66,10 @@ test('desktop session menu leaves the title and suffix in place @smoke', async (
     actionBox.y + actionBox.height / 2,
   ];
   expect(
-    await page.evaluate(([x, y]) => {
-      const el = document.elementFromPoint(x, y);
-      return el?.closest('button[aria-haspopup="menu"]') !== null;
-    }, clickPoint),
+    await button.evaluate(
+      (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+      clickPoint,
+    ),
   ).toBe(true);
   await page.mouse.click(...clickPoint);
   await expect(page.getByRole('menu')).toBeVisible();
@@ -117,6 +117,57 @@ test('desktop session menu leaves the title and suffix in place @smoke', async (
     .locator('button[aria-haspopup="menu"]')
     .boundingBox())!;
   expect(status.x + status.width).toBeLessThanOrEqual(menu.x);
+  await page.mouse.click(menu.x + menu.width - 2, menu.y + menu.height / 2);
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(child).not.toHaveAttribute('aria-current', 'page');
+});
+
+test('narrow Recent rows ellipsize long tags before the toolbar @smoke', async ({
+  page,
+}, testInfo) => {
+  const tag = '一二三四五六七八九十';
+  const displayName = `修复工作区切换后会话列表丢失的问题 · ${tag}`;
+  const scenario = createWebShellDaemonScenario({ displayName });
+  scenario.capabilities.features.push(
+    'workspace_qualified_rest_core',
+    'session_organization',
+    'session_archive',
+  );
+  scenario.capabilities.workspaces = [
+    { id: 'primary', cwd: scenario.workspaceCwd, trusted: true, primary: true },
+  ];
+  for (const session of scenario.sessions) {
+    session.lastUserPromptAt = '2026-07-03T00:00:00.000Z';
+  }
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-sidebar-width', '276'),
+  );
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'light');
+  const title = page
+    .getByTestId('recent-sessions')
+    .locator('[data-web-shell-session-title]')
+    .filter({ hasText: displayName });
+  await title.hover();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const suffix = title.getByText(tag, { exact: true }).locator('..');
+  const buttons = title.locator('..').locator('button');
+  await expect(buttons).toHaveCount(3);
+  await expect(suffix).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(suffix).toHaveCSS('overflow', 'hidden');
+  expect(await suffix.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  const tail = (await suffix.boundingBox())!;
+  const box = (await title.boundingBox())!;
+  expect(tail.x + tail.width).toBeLessThanOrEqual(box.x + box.width);
+  expect(box.x + box.width).toBeLessThanOrEqual(
+    (await buttons.first().boundingBox())!.x,
+  );
 });
 
 test('flipped RTL details card clears the overhanging trigger @smoke', async ({
@@ -156,10 +207,10 @@ test('flipped RTL details card clears the overhanging trigger @smoke', async ({
   expect(box.x).toBeLessThan(rowBox.x);
   const clickPoint: [number, number] = [box.x + 4, box.y + box.height / 2];
   expect(
-    await page.evaluate(([x, y]) => {
-      const el = document.elementFromPoint(x, y);
-      return el?.closest('button[aria-haspopup="menu"]') !== null;
-    }, clickPoint),
+    await button.evaluate(
+      (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+      clickPoint,
+    ),
   ).toBe(true);
   await page.mouse.click(...clickPoint);
   await expect(page.getByRole('menu')).toBeVisible();

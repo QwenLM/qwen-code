@@ -538,11 +538,8 @@ for (const theme of THEMES) {
             expect(box.x).toBeGreaterThanOrEqual(bounds.left);
             expect(box.x + box.width).toBeLessThanOrEqual(bounds.right + 0.01);
             expect(
-              await page.evaluate(
-                ([x, y]) => {
-                  const el = document.elementFromPoint(x, y);
-                  return el?.closest('button[aria-haspopup="menu"]') !== null;
-                },
+              await runningMenu.evaluate(
+                (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
                 [box.x + box.width - 2, box.y + box.height / 2] as [
                   number,
                   number,
@@ -556,7 +553,13 @@ for (const theme of THEMES) {
             .getByRole('dialog')
             .filter({ hasText: PARITY_TITLE });
           await expect(tooltip.first()).toBeVisible();
-          await runningRow.locator('[class*="sessionMetaSlot"]').hover();
+          // Reach the edge directly, without revealing the running row's
+          // actions by crossing the middle of the slot first.
+          const trigger = (await runningMenu.boundingBox())!;
+          await page.mouse.move(
+            trigger.x + trigger.width - 2,
+            trigger.y + trigger.height / 2,
+          );
           await expectTriggerInBounds();
           await page.mouse.move(0, 0);
           await runningMenu.focus();

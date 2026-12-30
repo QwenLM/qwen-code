@@ -30,19 +30,6 @@ function matchingRules(pattern: RegExp) {
 }
 
 describe('sidebar title gutter rules', () => {
-  it('keeps Managed in-row padding only outside gutter containers', () => {
-    const reserve = matchingRules(
-      /^\.sessionRow\[data-managed-session-id\]:has\(\[data-desktop-title\]\):has\(/,
-    );
-    expect(reserve.map((r) => r.decls['padding-inline-end'])).toEqual(['8px']);
-    expect(reserve[0].decls['padding-inline-end']).toBe('8px');
-
-    const override = matchingRules(
-      /^:is\(\.sidebar, \.collapsedSessionPopover\) \.sessionRow\[data-managed-session-id\]/,
-    );
-    expect(override.map((r) => r.decls['padding-inline-end'])).toEqual(['0']);
-  });
-
   it('disables layout transitions on details cards and lateral slide for overhang cards', () => {
     const tooltip = matchingRules(/^\.sessionDetailsTooltip$/);
     expect(tooltip[0].decls['transition-property']).toBe('none');

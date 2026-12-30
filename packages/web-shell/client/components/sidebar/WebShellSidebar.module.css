@@ -1833,7 +1833,7 @@ button.livePendingSession:hover {
   transition-property: none;
 }
 
-/* When the trigger overhangs the row edge, skip lateral entry slide so the
+/* When the trigger reaches the row edge, skip lateral entry slide so the
    arrow does not cross the trigger hit area while it fades and scales in. */
 .sessionDetailsTooltip[data-trigger-overhang][data-side='left'],
 .sessionDetailsTooltip[data-trigger-overhang][data-side='right'] {
@@ -2660,11 +2660,10 @@ button.livePendingSession:hover {
     min-width: var(--session-actions-width, 78px);
   }
 
-  /* A lone trigger fits the 6px title gap, 10px slot and an 8px trailing
-     gutter. Managed's navigation scrollport has no gutter, so its row
-     reserves the 8px itself. Containers without a gutter keep the old
-     expansion instead of clipping the trigger. */
-  .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
+  /* Managed's scrolling nav has no gutter, even inside a sidebar. Groups
+     portaled out of the nav share the local rows' existing 8px gutter. */
+  [data-managed-sessions-nav]
+    .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
       > .sessionMetaSlot:not(.sessionMetaSlotReserved)
         > .sessionActions:only-child
         > button:only-child
@@ -2672,17 +2671,8 @@ button.livePendingSession:hover {
     padding-inline-end: 8px;
   }
 
-  /* Unified sidebar and collapsed popover rows use the container gutter, so
-     Managed rows keep the same title width and trigger alignment as local rows. */
-  :is(.sidebar, .collapsedSessionPopover)
-    .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
-      > .sessionMetaSlot:not(.sessionMetaSlotReserved)
-        > .sessionActions:only-child
-        > button:only-child
-    ) {
-    padding-inline-end: 0;
-  }
-
+  /* Running rows reveal actions on slot hover. Give the slot the full
+     trigger area, using the 6px title gap, 10px slot and 8px gutter. */
   :is(.sidebar, .collapsedSessionPopover)
     .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
@@ -2692,7 +2682,16 @@ button.livePendingSession:hover {
     .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
       > .sessionActions:only-child > button:only-child
     ) {
-    min-width: 0;
+    min-width: 24px;
+    margin-inline: -6px -8px;
+  }
+
+  :is(.sidebar, .collapsedSessionPopover)
+    .compactTreeRow
+    .sessionMetaSlotReserved:has(
+      > .sessionActions:only-child > button:only-child
+    ) {
+    margin-inline: 8px -8px;
   }
 
   :is(.sidebar, .collapsedSessionPopover)
@@ -2710,7 +2709,6 @@ button.livePendingSession:hover {
     > .sessionActions:only-child
     > button:only-child {
     flex-basis: 24px;
-    margin-inline-end: -8px;
   }
 
   /* Compact rows order a nonempty status slot after the title. Move the

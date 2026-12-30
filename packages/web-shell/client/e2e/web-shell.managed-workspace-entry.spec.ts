@@ -138,8 +138,8 @@ test('keeps mixed workspace names readable in the Russian filter @smoke', async 
   }
 });
 
-async function openManagedSession(page: Page) {
-  await installManagedBoot(page, true);
+async function openManagedSession(page: Page, managedOnly = true) {
+  await installManagedBoot(page, managedOnly);
   const sessions = ['one', 'two'].map((sessionId) => ({
     sessionId,
     title: `Task ${sessionId}`,
@@ -182,6 +182,29 @@ async function openManagedSession(page: Page) {
     return route.fulfill({ json: { data: [], hasMore: false } });
   });
   await page.goto('/?managed=1&managedSession=one');
+}
+
+for (const managedOnly of [true, false]) {
+  test(`keeps the entire Managed menu clickable in the ${managedOnly ? 'standalone' : 'unified'} sidebar @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, managedOnly);
+    const row = page.locator('aside [data-managed-session-id="two"]');
+    const title = row.locator('[data-web-shell-session-title]');
+    const menu = row.locator('button[aria-haspopup="menu"]');
+    await expect(title).toBeVisible();
+    const width = await title.evaluate((el) => el.clientWidth);
+    await title.hover();
+    await expect(page.getByRole('dialog', { name: 'Task two' })).toBeVisible();
+    expect(await title.evaluate((el) => el.clientWidth)).toBe(width);
+    const box = (await menu.boundingBox())!;
+    const bounds = (await row.boundingBox())!;
+    expect(box.x + box.width - (bounds.x + bounds.width)).toBeCloseTo(
+      managedOnly ? 0 : 8,
+    );
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    await expect(page.getByRole('menu')).toBeVisible();
+  });
 }
 
 test('keeps sessions reachable in a short Managed drawer @smoke', async ({

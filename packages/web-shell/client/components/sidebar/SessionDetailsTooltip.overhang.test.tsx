@@ -59,11 +59,57 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe('SessionDetailsTooltip trigger overhang', () => {
+describe('SessionDetailsTooltip desktop rows', () => {
+  it('lets a new hover supersede a pending keyboard reveal', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            {['First', 'Second'].map((label) => (
+              <SessionDetailsTooltip
+                key={label}
+                session={{ sessionId: label, workspaceCwd: '/work/repo' }}
+                label={label}
+                time=""
+                completedUnread={false}
+              >
+                <button type="button">
+                  <span data-desktop-title="">{label}</span>
+                </button>
+              </SessionDetailsTooltip>
+            ))}
+          </I18nProvider>,
+        );
+      });
+      const [first, second] = container.querySelectorAll('button');
+      act(() => {
+        first!.focus();
+        vi.advanceTimersByTime(40);
+        second!.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      const cards = document.querySelectorAll('[role="dialog"]');
+      expect([...cards].map((el) => el.getAttribute('aria-label'))).toEqual([
+        'Second',
+      ]);
+      expect(document.activeElement).toBe(first);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it.each([
-    ['right overhang', [317, 341], 8],
-    ['left overhang', [60, 84], 8],
-    ['contained trigger', [309, 333], 0],
+    ['right overhang', [317, 341], 9],
+    ['left overhang', [60, 84], 9],
+    ['flush right', [309, 333], 1],
+    ['flush left', [68, 92], 1],
+    ['inset trigger', [307, 331], 0],
     ['zero-size hidden trigger', [0, 0], 0],
   ])('sets the side gap for %s', async (_name, [left, right], expected) => {
     vi.useFakeTimers();

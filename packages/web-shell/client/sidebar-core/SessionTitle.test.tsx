@@ -47,6 +47,7 @@ it.each([
   '修复 #23104 后续',
   'CSS4.6',
   'S4.6',
+  ' · 桌面端',
 ])('leaves %s intact for end truncation', (label) => {
   const inner = title(label);
   expect(inner.textContent).toBe(label);
