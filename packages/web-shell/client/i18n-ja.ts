@@ -1332,6 +1332,8 @@ ${v.url}`
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':
