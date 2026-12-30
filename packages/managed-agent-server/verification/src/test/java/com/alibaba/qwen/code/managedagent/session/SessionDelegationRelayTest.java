@@ -429,6 +429,13 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         jdbc.update("UPDATE ma_session_record SET state = 'resolved' WHERE tenant_id = ? AND session_id = ?"
                 + " AND record_kind = 'ACTION'", tenant, row.targetSessionId());
         assertThat(task(tasks, session).state()).isEqualTo("running");
+
+        // A Turn may end with its Action still unanswered.
+        jdbc.update("UPDATE ma_session_record SET state = 'requested' WHERE tenant_id = ? AND session_id = ?"
+                + " AND record_kind = 'ACTION'", tenant, row.targetSessionId());
+        ends(row, "FAILED");
+        step(session);
+        assertThat(task(tasks, session).state()).isEqualTo("failed");
     }
 
     @Test

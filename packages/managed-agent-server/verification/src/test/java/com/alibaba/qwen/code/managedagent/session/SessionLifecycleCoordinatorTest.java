@@ -150,11 +150,12 @@ class SessionLifecycleCoordinatorTest {
         }
     }
 
-    @Test
-    void aCloseStaysOwedWhileADelegationStillRuns() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = OperationKind.class, names = {"CLOSE", "DELETE"})
+    void aCloseStaysOwedWhileADelegationStillRuns(OperationKind kind) throws Exception {
         var store = Mockito.mock(AgentStateStore.class);
         Mockito.when(store.requireSession("tenant", "session")).thenReturn(Mockito.mock(StoreModels.SessionRecord.class));
-        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", OperationKind.CLOSE,
+        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", kind,
                 "digest", "DELIVERING", "ACCEPTED", "CLOSING", "ACTIVE", "receipt", "server", 1, 1, null, 0);
         var harness = Mockito.mock(HarnessConnector.class);
         var children = Mockito.mock(JdbcChildResultRelayStore.class);

@@ -165,6 +165,9 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String asking = session("ws-a", "default");
         delegate(asking, RUN, "ws-b", "sent", promptOf(asking));
         assertRefused(asking, "delegation_approval_mode");
+        // Without access, not even the destination's mode shows.
+        grant("ws-b", OWNER, null);
+        assertUnavailable(asking, "hidden", "ws-b", promptOf(asking));
     }
 
     @Test
