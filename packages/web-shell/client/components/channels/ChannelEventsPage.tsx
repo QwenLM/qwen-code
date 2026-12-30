@@ -298,6 +298,7 @@ export function ChannelEventsPage({
     ? activeWorkspace.cwd
     : undefined;
   const resolvedWorkspaceRef = useRef(workspaceCwd !== undefined);
+  const userSelectedWorkspaceRef = useRef(false);
   const [selection, setSelection] = useState({
     workspaceCwd,
     channel: initialChannel,
@@ -305,13 +306,24 @@ export function ChannelEventsPage({
   const channel =
     selection.workspaceCwd === workspaceCwd ? selection.channel : undefined;
   if (selection.workspaceCwd !== workspaceCwd) {
+    const preserveInitial =
+      selection.workspaceCwd === undefined &&
+      !resolvedWorkspaceRef.current &&
+      !userSelectedWorkspaceRef.current &&
+      initialChannel !== undefined &&
+      selection.channel === initialChannel;
     setSelection({
       workspaceCwd,
-      channel:
-        selection.workspaceCwd === undefined && !resolvedWorkspaceRef.current
-          ? (selection.channel ?? initialChannel)
-          : undefined,
+      channel: preserveInitial ? initialChannel : undefined,
     });
+  } else if (
+    workspaceCwd === undefined &&
+    !resolvedWorkspaceRef.current &&
+    !userSelectedWorkspaceRef.current &&
+    selection.channel === undefined &&
+    initialChannel !== undefined
+  ) {
+    setSelection({ workspaceCwd, channel: initialChannel });
   }
   if (workspaceCwd !== undefined) resolvedWorkspaceRef.current = true;
   const [type, setType] = useState<EventTypeFilter>('all');
@@ -360,10 +372,14 @@ export function ChannelEventsPage({
 
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
+      if (cwd !== workspaceCwd) {
+        userSelectedWorkspaceRef.current = true;
+        setSelection({ workspaceCwd, channel: undefined });
+      }
       setSelectedWorkspaceCwd(cwd);
       onWorkspaceCwdChange?.(cwd);
     },
-    [onWorkspaceCwdChange],
+    [onWorkspaceCwdChange, workspaceCwd],
   );
 
   const { data, loading, error, reload } = useChannelEvents({

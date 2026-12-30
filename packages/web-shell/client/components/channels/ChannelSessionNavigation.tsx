@@ -162,11 +162,10 @@ function useNavigationFocus() {
       old.button.closest(
         '[data-testid="channels-hub-page"], [data-web-shell-chat-pane]',
       ) ?? old.panel;
-    panel
-      ?.querySelector<HTMLElement>(
-        'button[aria-pressed="true"], [role="tab"][aria-selected="true"], [data-web-shell-message-list]',
-      )
-      ?.focus({ preventScroll: true });
+    const selector = panel?.matches('[data-testid="channels-hub-page"]')
+      ? 'button[aria-pressed="true"], [role="tab"][aria-selected="true"]'
+      : '[data-web-shell-message-list]';
+    panel?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
   }, []);
 }
 

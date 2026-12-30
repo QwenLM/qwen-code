@@ -24,6 +24,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const registered = [{ id: 'a', cwd: '/a', trusted: true }];
 const journal = vi.hoisted(() => vi.fn());
+const channelsHook = vi.hoisted(() => vi.fn());
 const sdk = {
   capabilities: {
     features: ['channel_management'] as string[],
@@ -62,7 +63,10 @@ const sdk = {
 };
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useChannelEvents: journal,
-  useChannels: () => ({ channels: sdk.channels, catalog: [] }),
+  useChannels: (options: unknown) => {
+    channelsHook(options);
+    return { channels: sdk.channels, catalog: [] };
+  },
   useStatusReport: () => ({}),
   useWorkspace: () => ({ capabilities: sdk.capabilities }),
   useConnection: () => sdk.connection,
@@ -95,6 +99,7 @@ beforeEach(() => {
     },
   };
   journal.mockReset();
+  channelsHook.mockReset();
 });
 
 it('requires live registration even when the locked workspace is still cached', () => {
@@ -672,6 +677,49 @@ it('shows backfilled timestamps without reviving old session links and keeps tru
   expect(host.querySelectorAll('time')).toHaveLength(1);
   expect(host.textContent).toContain('Older events are not shown.');
   expect(host.querySelector('[aria-label="Recent session: bot"]')).toBeNull();
+  act(() => root.unmount());
+});
+
+it('blocks the settings tab without reading a fallback workspace when none is allowed', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  registered.push({ id: 'b', cwd: '/b', trusted: true });
+  sdk.capabilities = {
+    features: ['channel_management'],
+    workspaceCwd: '/a',
+    workspaces: registered,
+  };
+  const onWorkspaceCwdChange = vi.fn();
+  const render = (workspaces: string[]) =>
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelSessionNavigation.Provider
+            value={{ workspaces, open: vi.fn() }}
+          >
+            <ChannelsManagerPage
+              workspaceCwd="/a"
+              onWorkspaceCwdChange={onWorkspaceCwdChange}
+            />
+          </ChannelSessionNavigation.Provider>
+        </I18nProvider>,
+      ),
+    );
+  render([]);
+  expect(host.textContent).toContain('Workspace unavailable or untrusted');
+  expect(host.textContent).toContain('No trusted workspace is available.');
+  expect(channelsHook).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false, autoLoad: false }),
+  );
+  render(['/b']);
+  expect(channelsHook).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false, autoLoad: false }),
+  );
+  const button = Array.from(host.querySelectorAll('button')).find(
+    (candidate) => candidate.textContent === '/b',
+  );
+  act(() => button!.click());
+  expect(onWorkspaceCwdChange).toHaveBeenCalledWith('/b');
   act(() => root.unmount());
 });
 

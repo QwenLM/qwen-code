@@ -373,6 +373,10 @@ export function ChannelsManagerPage({
   const activeWorkspace = registeredWorkspaces.find(
     (entry) => entry.cwd === activeWorkspaceCwd,
   );
+  const activeWorkspaceReady =
+    supportsManagement &&
+    Boolean(activeWorkspaceCwd) &&
+    activeWorkspace?.trusted === true;
   const {
     catalog,
     snapshot,
@@ -389,8 +393,8 @@ export function ChannelsManagerPage({
     pairing,
     qrLogin,
   } = useChannels({
-    autoLoad: supportsManagement,
-    enabled: supportsManagement,
+    autoLoad: activeWorkspaceReady,
+    enabled: activeWorkspaceReady,
     workspaceCwd: activeWorkspaceCwd,
     // A cleared session can retain its client ID. Only its live workspace
     // bridge can attribute a QR login to this tab.
@@ -916,6 +920,45 @@ export function ChannelsManagerPage({
       </Button>
     );
   };
+
+  if (navigation && !navigation.legacyPrimary && !activeWorkspace?.trusted) {
+    return (
+      <div
+        className={
+          embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+        }
+      >
+        <div className={styles.pageBody}>
+          <Alert role="alert">
+            <AlertCircleIcon />
+            <AlertTitle>
+              {t('capacityChoice.blocked.runtime_unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {navigation.workspaces.length > 0 ? (
+                <div className="flex flex-col items-start gap-2">
+                  {navigation.workspaces.map((cwd) => (
+                    <Button
+                      key={cwd}
+                      variant="outline"
+                      className="max-w-full"
+                      onClick={() => handleSelectWorkspace(cwd)}
+                    >
+                      <span className="truncate" dir="auto">
+                        {cwd}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                t('channels.workspace.noneAvailable')
+              )}
+            </AlertDescription>
+          </Alert>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

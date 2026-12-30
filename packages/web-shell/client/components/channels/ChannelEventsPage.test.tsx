@@ -683,6 +683,34 @@ describe('ChannelEventsPage', () => {
     ).not.toBeNull();
   });
 
+  it('does not revive an old seed when the parent retains initialChannel across a user workspace choice', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/a',
+      initialChannel: 'secret',
+    });
+    const recovery = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === '/workspace/demo',
+    );
+    await act(async () => recovery!.click());
+    await renderPage('en', {
+      workspaceCwd: '/workspace/b',
+      initialChannel: 'secret',
+    });
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'b', cwd: '/workspace/b', primary: false, trusted: true },
+    ];
+    eventsMock.mockClear();
+    await renderPage('en', {
+      workspaceCwd: '/workspace/b',
+      initialChannel: 'secret',
+    });
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/b' });
+    expect(lastCall?.channel).toBeUndefined();
+  });
+
   it('keeps a return channel when the initial workspace resolves after first render', async () => {
     workspaceState.current.capabilities.workspaces = undefined;
     eventsState.current.data = { truncated: false, events: [] };
@@ -720,6 +748,34 @@ describe('ChannelEventsPage', () => {
         channel: 'fresh-bot',
       }),
     );
+  });
+
+  it('clears a delayed seed when the user chooses another workspace first', async () => {
+    workspaceState.current.capabilities.workspaces = undefined;
+    const onWorkspaceCwdChange = vi.fn();
+    eventsState.current.data = { truncated: false, events: [] };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/a',
+      initialChannel: 'secret',
+      onWorkspaceCwdChange,
+    });
+    const recovery = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === '/workspace/demo',
+    );
+    expect(recovery).toBeDefined();
+    await act(async () => recovery!.click());
+    expect(onWorkspaceCwdChange).toHaveBeenCalledWith('/workspace/demo');
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'demo', cwd: '/workspace/demo', primary: true, trusted: true },
+    ];
+    eventsMock.mockClear();
+    await renderPage('en', {
+      workspaceCwd: '/workspace/demo',
+      onWorkspaceCwdChange,
+    });
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/demo' });
+    expect(lastCall?.channel).toBeUndefined();
   });
 
   it('keeps events visible when only the channel list fails', async () => {
