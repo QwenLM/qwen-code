@@ -129,6 +129,7 @@ export class ViewSurface {
   private fittedWidth = 0;
   private tabs = new DiagramTabs();
   private tabBarRetries = new WeakMap<Element, TabBarRetry>();
+  private fadingTabFocus?: TabSelection;
   private readonly rememberUnavailableTabBar = (bar: Element) => {
     const retry = this.tabBarRetries.get(bar);
     if (typeof retry === 'object') {
@@ -207,6 +208,7 @@ export class ViewSurface {
     this.cleanup?.();
     this.tabs = new DiagramTabs();
     this.tabBarRetries = new WeakMap();
+    this.fadingTabFocus = undefined;
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -252,9 +254,18 @@ export class ViewSurface {
       }
       const bars = Array.from(doc.body.querySelectorAll(TAB_BAR));
       const inactiveBars = bars.filter((bar) => !isActiveTabBar(bar));
-      // A fading bar with no selected tab needs a full fit to become active.
+      const target = event.target as Element;
       if (event.type === 'animationend' && inactiveBars.length) {
-        this.fit();
+        const animatedBar = target.closest(TAB_BAR);
+        // An effect outside the bars can change where their buttons are hittable.
+        if (!animatedBar) {
+          this.fit();
+        } else {
+          // Finishing one fade must not restart a different bar's entrance.
+          this.fit({ retryBars: new Set([animatedBar]) });
+          if (isActiveTabBar(animatedBar))
+            this.tabBarRetries.delete(animatedBar);
+        }
         return;
       }
       const starting =
@@ -265,7 +276,6 @@ export class ViewSurface {
         event.type === 'transitionend' || event.type === 'animationend';
       if (starting || completed || canceled) {
         if (starting && !inactiveBars.length) return;
-        const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
         const animating = animatingTabElements(doc);
         const retryBars = new Set<Element>();
@@ -325,7 +335,10 @@ export class ViewSurface {
       settle();
     };
     let focusRecovery: ReturnType<typeof setTimeout> | undefined;
-    const clearFocusRecovery = () => clearTimeout(focusRecovery);
+    const clearFocusRecovery = () => {
+      clearTimeout(focusRecovery);
+      this.fadingTabFocus = undefined;
+    };
     const recoverTabFocus = (event: FocusEvent) => {
       clearFocusRecovery();
       if (event.relatedTarget) return;
@@ -347,6 +360,7 @@ export class ViewSurface {
     doc.body.addEventListener('toggle', refit, true);
     doc.body.addEventListener('focusin', clearFocusRecovery);
     doc.body.addEventListener('focusout', recoverTabFocus);
+    doc.body.addEventListener('pointerdown', clearFocusRecovery);
     for (const type of layoutEvents) {
       doc.addEventListener(type, checkTabVisibility, type === scrollEvent);
     }
@@ -403,6 +417,7 @@ export class ViewSurface {
       doc.body.removeEventListener('keydown', navigate);
       doc.body.removeEventListener('focusin', clearFocusRecovery);
       doc.body.removeEventListener('focusout', recoverTabFocus);
+      doc.body.removeEventListener('pointerdown', clearFocusRecovery);
       for (const type of layoutEvents) {
         doc.removeEventListener(type, checkTabVisibility, type === scrollEvent);
       }
@@ -626,6 +641,7 @@ export class ViewSurface {
     if (!body || !view || this.stopped) return;
     const width = this.layoutWidth();
     if (width !== this.fittedWidth) {
+      retryBars = undefined;
       for (const bar of body.querySelectorAll(TAB_BAR)) {
         this.queueTabBarRetry(bar);
       }
@@ -634,12 +650,13 @@ export class ViewSurface {
     const laidOut = this.fittedWidth > 0;
     if (!laidOut && !redrawIcons && !selection) return;
 
+    const previouslyFocused = findTabButton(focusedViewElement(view.document));
     this.tabs.layout(
       body,
       {
         laidOut,
         selection,
-        focusedTab,
+        focusedTab: focusedTab ?? this.fadingTabFocus,
         retryBars,
         onUnavailable: this.rememberUnavailableTabBar,
       },
@@ -648,6 +665,18 @@ export class ViewSurface {
         redrawIcons = false;
       },
     );
+    // Remember only focus temporarily released by layout during a bar's entrance.
+    const releasedFocus =
+      focusedViewElement(view.document) === body
+        ? (previouslyFocused ?? this.fadingTabFocus)
+        : undefined;
+    const fadingBar = releasedFocus?.button.parentElement;
+    this.fadingTabFocus =
+      fadingBar?.matches('[role=tablist]') &&
+      body.contains(fadingBar) &&
+      !isActiveTabBar(fadingBar)
+        ? releasedFocus
+        : undefined;
     // Keep transition retries for bars left expanded after fitting.
     for (const bar of body.querySelectorAll(TAB_BAR)) {
       if (

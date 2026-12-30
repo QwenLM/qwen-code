@@ -725,13 +725,32 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
   );
 
   it.each([
-    '@keyframes fade{from{opacity:0}} .gu-tabs{animation:fade 180ms 60ms both}',
-    '@keyframes fade{from{opacity:0}} #bar[role=tablist]{animation:fade 180ms 60ms both}',
-    '#bar {opacity:1;transition:opacity 180ms 60ms} @starting-style {#bar {opacity:0}}',
+    [
+      '@keyframes fade{from{opacity:0}} .gu-tabs{animation:fade 180ms 60ms both}',
+      '',
+    ],
+    [
+      '@keyframes fade{from{opacity:0}} #bar[role=tablist]{animation:fade 180ms 60ms both}',
+      '',
+    ],
+    [
+      '#bar {opacity:1;transition:opacity 180ms 60ms} @starting-style {#bar {opacity:0}}',
+      '',
+    ],
+    [
+      `#cover { position: absolute; z-index: 2; inset: 0 0 auto; height: 66px; animation: leave 180ms 180ms both }
+       @keyframes leave { to { transform: translateY(-100%) } }`,
+      '<div id="cover">Loading</div>',
+    ],
   ])(
     'enables diagram tabs when an entrance effect finishes (%s)',
-    async (css) => {
-      const { view } = await openDiagram(css);
+    async (css, extraHtml) => {
+      const { view } = await openDiagram(
+        css,
+        760,
+        ['Paths', 'Timeouts'],
+        extraHtml,
+      );
       await view.getByRole('tab', { name: 'Timeouts' }).tap({ timeout: 4000 });
       expect(await view.locator('section:visible').allTextContents()).toEqual([
         'Timeouts',
@@ -739,6 +758,101 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     },
     30_000,
   );
+
+  it.each([false, true])(
+    'restores focus after a responsive tab entrance only if the user stays (clicked away: %s)',
+    async (clickedAway) => {
+      const timing = clickedAway ? '600ms 300ms' : '180ms 60ms';
+      const { page, view } = await openDiagram(
+        `@media (max-width:600px) { #bar[role=tablist] { animation: fade ${timing} both } }
+         @keyframes fade { from { opacity: 0 } }`,
+        760,
+        ['Paths', 'Timeouts'],
+        '<p id="note">Read this note</p>',
+      );
+      await view.getByRole('tab', { name: 'Paths' }).focus();
+      await page.keyboard.press('ArrowRight');
+      expect(
+        await view.getByRole('tab', { selected: true }).textContent(),
+      ).toBe('Timeouts');
+      await page.locator('iframe').evaluate((frame) => {
+        const element = frame as HTMLIFrameElement;
+        const bar = element.contentDocument!.getElementById('bar')!;
+        bar.addEventListener(
+          'animationstart',
+          () => bar.setAttribute('data-fading', ''),
+          { once: true },
+        );
+        bar.addEventListener(
+          'animationend',
+          () => bar.setAttribute('data-faded', ''),
+          { once: true },
+        );
+        element.style.width = '560px';
+      });
+      if (clickedAway) {
+        await view.locator('#bar[data-fading] > button:last-child').focus();
+        await view.locator('#note').click();
+        expect(await view.locator('#bar button:focus').count()).toBe(0);
+      }
+      await view.locator('#bar[data-faded] [aria-selected=true]').waitFor();
+      expect(
+        await view.locator('#bar [aria-selected=true]:focus').count(),
+      ).toBe(clickedAway ? 0 : 1);
+      await page.keyboard.press('ArrowLeft');
+      expect(await view.locator('section:visible').allTextContents()).toEqual([
+        clickedAway ? 'Timeouts' : 'Paths',
+      ]);
+    },
+    30_000,
+  );
+
+  it('ends both tab entrances when their lower rows are clipped', async () => {
+    const labels = ['Paths', 'Retries', 'Workers', 'Limits', 'Delivery'];
+    const { page, view } = await openDiagram(
+      `@media (max-width:420px) {
+         .gu-tabs > div { max-height: 44px; overflow: hidden }
+         .gu-tabs > div > button { min-width: 140px }
+         .gu-tabs > [role=tablist] { animation: fade 180ms 60ms linear both }
+       }
+       @keyframes fade { from { opacity: 0 } }`,
+      760,
+      labels,
+      '<div class="gu-tabs"><div id="other">' +
+        labels.map((label) => `<button>${label}</button>`).join('') +
+        '</div>' +
+        labels.map((label) => `<section>${label}</section>`).join('') +
+        '</div>',
+    );
+    await view.locator('#other[role=tablist]').waitFor();
+    const running = await page.locator('iframe').evaluate(async (frame) => {
+      const element = frame as HTMLIFrameElement;
+      const doc = element.contentDocument!;
+      const finished = Array.from(
+        doc.querySelectorAll('#bar,#other'),
+        (bar) =>
+          new Promise<void>((resolve) => {
+            bar.addEventListener('animationend', () => resolve(), {
+              once: true,
+            });
+          }),
+      );
+      element.style.width = '308px';
+      await Promise.all(finished);
+      await new Promise(requestAnimationFrame);
+      return doc
+        .getAnimations()
+        .some(
+          (animation) => animation.pending || animation.playState === 'running',
+        );
+    });
+    expect(running).toBe(false);
+    expect(await view.getByRole('tab').count()).toBe(0);
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      ...labels,
+      ...labels,
+    ]);
+  }, 30_000);
 
   it('clears a canceled tab role when the entrance leaves the bar hidden', async () => {
     const { page, view } = await openDiagram(
@@ -1209,6 +1323,28 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['Details']);
   }, 30_000);
 
+  it('selects a visible tab after the selected label finishes fading out', async () => {
+    const { page, view } = await openDiagram(
+      `@media (max-width:600px) { #bar button:last-child { animation: leave 180ms 60ms both } }
+       @keyframes leave { to { opacity: 0 } }`,
+      760,
+      ['Paths', 'Limits', 'Timeouts'],
+      '<div class="gu-tabs"><div><button disabled>Other</button></div><section>Other</section></div>',
+    );
+    await view.getByRole('tab', { name: 'Timeouts' }).click();
+    await page.locator('iframe').evaluate((frame) => {
+      (frame as HTMLIFrameElement).style.width = '560px';
+    });
+    await view
+      .getByRole('tab', { name: 'Paths', selected: true })
+      .waitFor({ timeout: 4000 });
+    await page.keyboard.press('ArrowRight');
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Limits',
+      'Other',
+    ]);
+  }, 30_000);
+
   it.each(['button', 'bar', 'color transition', 'same checkbox'])(
     'restores tabs after an editing transition (%s)',
     async (variant) => {
@@ -1275,40 +1411,52 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     30_000,
   );
 
-  it('restores tabs after editing following a completed role animation', async () => {
-    const { page, view } = await openDiagram(
-      `#bar { opacity: 1; transition: opacity 160ms 180ms }
-       @media (max-width: 420px) { #bar { opacity: 0 } }
-       #bar[role=tablist] button:first-child { animation: accent 290ms both }
-       @keyframes accent { from { opacity: 0.7 } }
-       #bar button:last-child { transition: opacity 150ms }
-       body:has(#filter:focus) #bar button:last-child { opacity: 0.55; pointer-events: none }`,
-      380,
-      ['Paths', 'Timeouts'],
-      '<label>Filter <input id="filter"></label><button id="done">Done</button>',
-    );
-    await page.locator('iframe').evaluate((frame) => {
-      const element = frame as HTMLIFrameElement;
-      const bar = element.contentDocument!.getElementById('bar')!;
-      bar.addEventListener('animationend', (event) => {
-        if (event.animationName === 'accent')
-          bar.setAttribute('data-animation-ended', '');
+  it.each([
+    `#bar { opacity: 1; transition: opacity 160ms 180ms }
+     @media (max-width: 420px) { #bar { opacity: 0 } }
+     #bar[role=tablist] button:first-child { animation: accent 290ms both }
+     @keyframes accent { from { opacity: 0.7 } }`,
+    `#bar { visibility: visible; transition: visibility 180ms 80ms }
+     @media (max-width: 420px) { #bar { visibility: hidden } }
+     @media (min-width: 421px) { #bar[role=tablist] { animation: accent 180ms 60ms both } }
+     @keyframes accent { from { opacity: 0 } }`,
+  ])(
+    'restores tabs after editing following a completed role animation (%s)',
+    async (entranceCss) => {
+      const { page, view } = await openDiagram(
+        `${entranceCss}
+         #bar button:last-child { transition: opacity 150ms }
+         body:has(#filter:focus) #bar button:last-child { opacity: 0.55; pointer-events: none }`,
+        380,
+        ['Paths', 'Timeouts'],
+        '<label>Filter <input id="filter"></label><button id="done">Done</button>',
+      );
+      await page.locator('iframe').evaluate((frame) => {
+        const element = frame as HTMLIFrameElement;
+        const bar = element.contentDocument!.getElementById('bar')!;
+        bar.addEventListener('animationend', (event) => {
+          if (event.animationName === 'accent')
+            bar.setAttribute('data-animation-ended', '');
+        });
+        element.style.width = '760px';
       });
-      element.style.width = '760px';
-    });
-    await view
-      .locator('#bar[role=tablist][data-animation-ended]')
-      .waitFor({ timeout: 4000 });
-    const filter = view.getByRole('textbox', { name: 'Filter' });
-    await filter.focus();
-    const visible = () =>
-      view.locator('#bar ~ section:visible').allTextContents();
-    await expect.poll(visible).toEqual(['Paths', 'Timeouts']);
-    await filter.press('Tab');
-    expect(await view.locator('#done:focus').count()).toBe(1);
-    await view.getByRole('tab', { name: 'Timeouts' }).click({ timeout: 4000 });
-    expect(await visible()).toEqual(['Timeouts']);
-  }, 30_000);
+      await view
+        .locator('#bar[role=tablist][data-animation-ended]')
+        .waitFor({ timeout: 4000 });
+      const filter = view.getByRole('textbox', { name: 'Filter' });
+      await filter.focus();
+      const visible = () =>
+        view.locator('#bar ~ section:visible').allTextContents();
+      await expect.poll(visible).toEqual(['Paths', 'Timeouts']);
+      await filter.press('Tab');
+      expect(await view.locator('#done:focus').count()).toBe(1);
+      await view
+        .getByRole('tab', { name: 'Timeouts' })
+        .click({ timeout: 4000 });
+      expect(await visible()).toEqual(['Timeouts']);
+    },
+    30_000,
+  );
 
   it.each(['before', 'after'])(
     'restores the only enabled tab when its fade is canceled %s the start',
