@@ -556,6 +556,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'shell.card.aborted': 'تم الإيقاف',
   'shell.card.timedOut': 'انتهت المهلة',
   'shell.card.failed': 'فشل',
+  'toolSummary.matches': (v) => `التطابقات: ${v?.count}`,
   'shell.card.exitCode': (v) => `رمز الخروج ${v?.code}`,
   'shell.card.rerun': 'تشغيل مرة أخرى',
   'shell.card.edit': 'تحرير الأمر',

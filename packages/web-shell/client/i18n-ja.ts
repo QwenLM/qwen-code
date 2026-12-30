@@ -5596,6 +5596,7 @@ ${v?.facts ?? ''}`,
       ? `実行中 ${v?.count ?? 0}ツール: ${v?.name ?? 'ツール'}`
       : `実行中 ${v?.name ?? 'ツール'}`,
   'toolGroup.runningPrefix': '実行中',
+  'toolSummary.matches': (v) => `${v?.count} 件一致`,
   'toolSummary.explicitFailed': (v) => {
     const action = String(v?.action ?? '操作');
     return action.endsWith('失敗') ? action : `${action}に失敗しました`;

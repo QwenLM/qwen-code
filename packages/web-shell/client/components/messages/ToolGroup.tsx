@@ -97,6 +97,7 @@ import {
   isMachineToolDescription,
   getAdvisorDisplayText,
   getToolSummaryDescription,
+  getCollapsedToolResult,
   getToolResultSummary,
   isAdvisorToolName,
   isAskUserQuestionToolName,
@@ -1115,9 +1116,11 @@ function getSingleToolSummaryInfo(
 
 function SingleToolSummary({
   tool,
+  showResult,
   workspaceCwd,
 }: {
   tool: ACPToolCall;
+  showResult: boolean;
   workspaceCwd?: string;
 }) {
   const { t, language } = useI18n();
@@ -1148,6 +1151,10 @@ function SingleToolSummary({
   }
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
+  const result =
+    import.meta.env.MODE !== 'transcript' &&
+    showResult &&
+    getCollapsedToolResult(tool, baseInfo.description, t);
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
     ? {
@@ -1167,6 +1174,7 @@ function SingleToolSummary({
           <span className={styles.lineName}>{info.displayName}</span>
         )}
         <ToolHeaderExtra info={info} />
+        {result && <bdi className="shrink-0 tabular-nums">· {result}</bdi>}
       </span>
     </>
   );
@@ -2779,6 +2787,9 @@ export const ToolGroup = memo(function ToolGroup({
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
+                showResult={
+                  !showGroupContent && !documentMode && !renderToolHeaderExtra
+                }
                 workspaceCwd={workspaceCwd}
               />
             ) : (

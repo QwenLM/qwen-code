@@ -5380,6 +5380,7 @@ export const ZH: Messages = {
       ? `正在执行 ${v?.count ?? 0} 个工具：${v?.name ?? '工具'}`
       : `正在执行 ${v?.name ?? '工具'}`,
   'toolGroup.runningPrefix': '正在执行',
+  'toolSummary.matches': (v) => `${v?.count} 处匹配`,
   'toolSummary.explicitFailed': (v) => {
     const action = String(v?.action ?? '操作');
     return action.endsWith('失败') ? action : `${action}失败`;

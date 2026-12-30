@@ -1,4 +1,5 @@
 import type { ACPToolCall } from '../../adapters/types.js';
+import { isShellResultDisplay } from '../../utils/shell-result-display.js';
 import { isActiveToolStatus } from '../../adapters/toolClassification.js';
 import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
 
@@ -788,6 +789,92 @@ export function hasRecordedOutput(tool: ACPToolCall): boolean {
 
 export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function getCollapsedToolResult(
+  tool: ACPToolCall,
+  description: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  const { args, rawOutput: raw, status } = tool;
+  if (
+    tool.wasCancelled ||
+    tool.toolResult ||
+    (status !== 'completed' && status !== 'failed')
+  )
+    return '';
+  const name = tool.toolName.toLowerCase();
+  if (isShellToolName(name)) {
+    if (
+      !isShellResultDisplay(raw) ||
+      raw.exitCode === null ||
+      raw.outcome === 'cancelled' ||
+      raw.outcome === 'timed_out' ||
+      tool.executionMode === 'background' ||
+      tool.backgroundResultPending ||
+      args?.is_background ||
+      args?.run_in_background
+    )
+      return '';
+    if (
+      raw.exitCode === 0 &&
+      (status === 'failed' ||
+        raw.outcome !== 'completed' ||
+        raw.error ||
+        raw.signal !== null)
+    )
+      return '';
+    return t('shell.card.exitCode', { code: raw.exitCode });
+  }
+  if (status !== 'completed') return '';
+  if (name === 'grep_search' || name === 'grep' || name === 'search') {
+    if (typeof raw !== 'string' || raw.length > 48 || !parseGrepSummary(raw))
+      return '';
+    const count = raw === 'No matches found' ? 0 : Number(raw.split(' ')[1]);
+    return Number.isSafeInteger(count)
+      ? t('toolSummary.matches', { count }) +
+          (raw.endsWith('(truncated)') ? '…' : '')
+      : '';
+  }
+  if (name === 'read_file' || name === 'read' || name === 'readfile') {
+    const { offset, limit, range, pages } = args ?? {};
+    if (pages != null || description.includes(readFileTitleSuffix(args)))
+      return '';
+    if (range != null) {
+      if (
+        offset != null ||
+        limit != null ||
+        !Array.isArray(range) ||
+        range.length !== 2
+      )
+        return '';
+      const [start, end] = range;
+      return isCount(start) && start > 0 && isCount(end) && end >= start
+        ? `L${start}–${end}`
+        : '';
+    }
+    const from = offset ?? 0;
+    if (!isCount(from) || !isCount(limit) || !limit || !isCount(from + limit))
+      return '';
+    return `L${from + 1}–${from + limit}`;
+  }
+  if (
+    ['edit', 'editfile', 'write', 'write_file'].includes(name) &&
+    raw &&
+    typeof raw === 'object' &&
+    'diffStat' in raw
+  ) {
+    const stat = raw.diffStat as Record<string, unknown> | null;
+    if (!stat || stat.user_added_lines !== 0 || stat.user_removed_lines !== 0)
+      return '';
+    const { model_added_lines: added, model_removed_lines: removed } = stat;
+    if (isCount(added) && isCount(removed)) return `+${added} −${removed}`;
+  }
+  return '';
 }
 
 export function getToolResultSummary(tool: ACPToolCall): string {
