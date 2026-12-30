@@ -8,6 +8,9 @@ import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Binding;
 import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
 import com.alibaba.qwen.code.managedagent.config.LinuxExt4CloneCapacity.Expected;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -196,5 +199,73 @@ class CloneAuthorizationTest {
         renew.accept(proof(2));
         assertThat(live(active)).isFalse();
         assertThat(events).containsExactly("acquire", "subscribe", "revoked", "unsubscribe", "release");
+    }
+
+    @Test
+    void missingChannelClosesAuthorizationBeforeContextShutdown() throws Exception {
+        var supervisor = mock(LocalGitCloneSupervisor.class);
+        var factory = mock(LocalGitCloneSupervisor.Factory.class);
+        when(factory.createCloneSupervisor(settings)).thenReturn(supervisor);
+        when(supervisor.available()).thenReturn(true);
+        RestartFence checked = (inventory, revoke) -> {
+            var handle = fence.acquireAfterReconciliation(inventory, revoke);
+            return () -> {
+                events.add(live(active) ? "still live" : "revoked");
+                handle.close();
+            };
+        };
+        try (var disks = mockConstruction(LinuxExt4CloneCapacity.class, (disk, context) ->
+                when(disk.hardLimit(ROOT, 1024)).thenReturn(true));
+                var authorization = connect(settings, launcher, checked, manager)) {
+            active = authorization;
+            var grant = ManagedGitCloneConfiguration.grant(settings, authorization, authorization, factory);
+            assertThat(grant).isNotNull();
+            assertThat(grant.allows("t", "a")).isTrue();
+            when(supervisor.available()).thenReturn(false);
+            var store = mock(WorkspaceCreationStore.class);
+            when(store.enabled()).thenReturn(true);
+            var channel = new ManagedGitCloneConfiguration().workspaceGitCloneChannel(grant, store, authorization);
+            assertThat(channel).isNull();
+            assertThat(live(authorization)).isFalse();
+            assertThat(events).containsExactly("acquire", "subscribe", "unsubscribe", "revoked", "release");
+            renew.accept(proof(2));
+            assertThat(live(authorization)).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void springChannelRefusalClosesAuthorizationBeforeContextShutdown() throws Exception {
+        var supervisor = mock(LocalGitCloneSupervisor.class);
+        when(supervisor.available()).thenReturn(false);
+        var grant = new WorkspaceGitCloneJobs.Grant("t", "a", "v", supervisor, () -> true);
+        try (var disks = mockConstruction(LinuxExt4CloneCapacity.class, (disk, context) ->
+                when(disk.hardLimit(ROOT, 1024)).thenReturn(true));
+                var context = new AnnotationConfigApplicationContext()) {
+            var factory = context.getDefaultListableBeanFactory();
+            factory.registerSingleton("settings", settings);
+            factory.registerSingleton("workspaceGitCloneGrant", grant);
+            factory.registerSingleton("store", storeEnabled());
+            factory.registerSingleton("guard", mock(WorkspaceStorageGuard.class));
+            factory.registerSingleton("journal", mock(WorkspaceGitJournal.class));
+            context.registerBean(ProtectedLauncher.class, () -> launcher);
+            context.registerBean(RestartFence.class, () -> fence);
+            context.registerBean(AuthenticatedManager.class, () -> manager);
+            context.register(CloneAuthorizationConfiguration.class, ManagedGitCloneConfiguration.class);
+            context.refresh();
+            active = context.getBean(CloneAuthorization.class);
+            assertThat(active).isNotNull();
+            assertThat(live(active)).isFalse();
+            assertThat(context.getBeanFactory().getBean("workspaceGitCloneChannel")).isNull();
+            assertThat(events).containsExactly("acquire", "subscribe", "revoked", "unsubscribe", "release");
+            renew.accept(proof(2));
+            assertThat(live(active)).isFalse();
+        }
+    }
+
+    private static WorkspaceCreationStore storeEnabled() {
+        var store = mock(WorkspaceCreationStore.class);
+        when(store.enabled()).thenReturn(true);
+        return store;
     }
 }

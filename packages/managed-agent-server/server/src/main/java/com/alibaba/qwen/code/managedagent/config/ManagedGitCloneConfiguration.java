@@ -92,9 +92,20 @@ public class ManagedGitCloneConfiguration {
 
     @Bean
     @Nullable
+    WorkspaceGitCloneChannel workspaceGitCloneChannel(@Nullable Grant grant, @Nullable WorkspaceCreationStore creation,
+            @Nullable CloneAuthorization authorization) {
+        if (grant != null && creation != null && creation.enabled() && grant.allows(grant.tenant(), grant.actor())) {
+            return new WorkspaceGitCloneChannel(grant.supervisor(), grant.version());
+        }
+        if (authorization != null) {
+            authorization.close();
+        }
+        return null;
+    }
+
+    @Nullable
     WorkspaceGitCloneChannel workspaceGitCloneChannel(@Nullable Grant grant, @Nullable WorkspaceCreationStore creation) {
-        return grant != null && creation != null && creation.enabled() && grant.allows(grant.tenant(), grant.actor())
-                ? new WorkspaceGitCloneChannel(grant.supervisor(), grant.version()) : null;
+        return workspaceGitCloneChannel(grant, creation, null);
     }
 
     @Bean
