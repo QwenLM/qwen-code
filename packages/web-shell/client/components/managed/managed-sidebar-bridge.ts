@@ -303,6 +303,8 @@ export function syncManagedSessionSummary(
 
 export interface ManagedSidebarHostFilters {
   readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
+  /** Both sources have rows, so the sidebar labels each one. */
+  readonly mixed?: boolean;
   readonly workspaceFilter: string;
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
@@ -843,6 +845,7 @@ export function useManagedSidebarHostSync({
   onFiltersRef.current = onManagedHostFiltersChange;
   const hasFiltersCallback = onManagedHostFiltersChange !== undefined;
   const {
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,
@@ -851,6 +854,7 @@ export function useManagedSidebarHostSync({
   useEffect(() => {
     onFiltersRef.current?.({
       ...(workspaceTargets.size ? { workspaceTargets } : {}),
+      ...(mixed ? { mixed } : {}),
       workspaceFilter,
       archivedSearchQuery,
       archivedWorkspaceFilter,
@@ -859,6 +863,7 @@ export function useManagedSidebarHostSync({
   }, [
     hasFiltersCallback,
     workspaceTargets,
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,

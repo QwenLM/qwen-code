@@ -176,7 +176,7 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar managed workspace import wiring', () => {
-  it('respects saved local ranks without persisting managed ids as paths', () => {
+  it('applies a saved local rank without sinking managed rows', () => {
     const local = capabilities.workspaces[0]!;
     const first = { ...local, id: 'z', cwd: '/tmp/zulu' };
     const managed = { workspaceId: local.cwd, label: 'alpha' };
@@ -185,7 +185,9 @@ describe('WebShellSidebar managed workspace import wiring', () => {
       [managed],
       [first.cwd],
     );
-    expect(rows).toEqual([first, managed, local]);
+    // `alpha` still leads by label; the saved rank only swaps the two
+    // same-named local rows among themselves.
+    expect(rows).toEqual([managed, first, local]);
     expect(ordered).toEqual([first, local]);
   });
 

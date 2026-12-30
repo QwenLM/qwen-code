@@ -96,6 +96,7 @@ async function renderMenu({
   onDetailedChange = vi.fn(),
   questionEnabled,
   menuWorkspaces = workspaces,
+  menuWorkspaceOrder = [],
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -113,6 +114,7 @@ async function renderMenu({
   onDetailedChange?: (next: boolean) => void;
   questionEnabled?: boolean;
   menuWorkspaces?: readonly DaemonWorkspaceCapability[];
+  menuWorkspaceOrder?: readonly string[];
 } = {}) {
   await act(async () =>
     root.render(
@@ -129,6 +131,7 @@ async function renderMenu({
           groupEnabled={groupEnabled}
           workspaces={menuWorkspaces}
           managedWorkspaces={managedWorkspaces}
+          workspaceOrder={menuWorkspaceOrder}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           questionEnabled={questionEnabled}
@@ -467,6 +470,42 @@ describe('recency sorting compatibility', () => {
       '2026-12-03T00:00:00Z',
     );
   });
+});
+
+it('applies a saved local order when no managed source is present', async () => {
+  await renderMenu({
+    menuWorkspaceOrder: ['/tmp/opencode', '/tmp/qwen-code'],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  expect(radioItems().map((item) => item.textContent)).toEqual([
+    'All',
+    'No workspace',
+    'opencode',
+    'Qwen Code',
+    'Live sessions',
+  ]);
+});
+
+it('keeps the execution hint in the option name', async () => {
+  await renderMenu({
+    managedWorkspaces: [
+      {
+        workspaceId: 'ws-remote',
+        label: 'fastjson2',
+        executionLabel: 'MacBook Pro',
+        remoteWorker: true,
+      },
+    ],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  const remote = radioItems().find((item) =>
+    item.textContent?.includes('fastjson2'),
+  );
+  expect(remote?.getAttribute('aria-label')).toBe(
+    'fastjson2 · Managed · MacBook Pro',
+  );
 });
 
 it.each([

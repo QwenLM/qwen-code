@@ -3286,7 +3286,7 @@ function ManagedSessionsContent({
           sessionId={sessionId}
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
-          mixed={home && sidebarHostFilters !== undefined}
+          mixed={home && sidebarHostFilters?.mixed === true}
           workspaceTargets={
             home ? sidebarHostFilters?.workspaceTargets : undefined
           }

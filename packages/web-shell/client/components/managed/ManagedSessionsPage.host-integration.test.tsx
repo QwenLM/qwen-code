@@ -643,9 +643,11 @@ describe('ManagedSessionsPage host integration', () => {
     mocks.client.getSession.mockResolvedValue(detail);
     const nav = document.createElement('aside');
     const slot = document.createElement('div');
+    document.body.append(slot);
     const selector = '[data-managed-session-id="s1"]';
     await render('s1', 'en', provider, nav, true, {
       sidebarHostFilters: {
+        mixed: true,
         workspaceFilter: 'all',
         archivedSearchQuery: '',
         archivedWorkspaceFilter: 'all',
@@ -658,6 +660,7 @@ describe('ManagedSessionsPage host integration', () => {
     expect(nav.querySelector(selector)).toBeNull();
     await render('s1', 'en', provider, nav, true, {
       sidebarHostFilters: {
+        mixed: true,
         workspaceFilter: 'managed:ws-a',
         archivedSearchQuery: '',
         archivedWorkspaceFilter: 'all',
@@ -669,6 +672,7 @@ describe('ManagedSessionsPage host integration', () => {
     ).toContain('Managed');
     expect(slot.childElementCount).toBe(0);
     expect(nav.querySelector(selector)).not.toBeNull();
+    slot.remove();
   });
 
   it('keeps managed placeholder copy on the creation screen when host alignment is off', async () => {

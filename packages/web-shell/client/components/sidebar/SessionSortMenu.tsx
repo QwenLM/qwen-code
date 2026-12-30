@@ -19,6 +19,7 @@ import {
   type WorkspaceFilterOption,
 } from './SessionSortSheet';
 import { mixedWorkspaceRows } from './MixedWorkspaceList';
+import { orderWorkspaces } from './workspaceOrder';
 import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
   isManagedWorkspaceFilter,
@@ -222,7 +223,7 @@ export function SessionSortMenu({
   const mixed = managedWorkspaces.length > 0 && workspaces.length > 0;
   const rows = mixed
     ? mixedWorkspaceRows(workspaces, managedWorkspaces, workspaceOrder).rows
-    : [...workspaces, ...managedWorkspaces];
+    : [...orderWorkspaces(workspaces, workspaceOrder), ...managedWorkspaces];
   const workspaceOptions = rows.map<WorkspaceFilterOption>((row) => {
     const local = 'cwd' in row;
     const live = local && row.kind === 'live';
@@ -236,11 +237,15 @@ export function SessionSortMenu({
         ? t(local ? 'managed.localMode' : 'managed.managedMode')
         : undefined;
     const label = source ? `${name} · ${source}` : name;
+    const executionLabel = local ? undefined : row.executionLabel;
     return {
       value: local
         ? `workspace:${row.cwd}`
         : `${MANAGED_WORKSPACE_FILTER_PREFIX}${row.workspaceId}`,
       label,
+      // The pill renders inside the option, so the explicit name has to carry
+      // the same execution hint or assistive tech loses it.
+      ariaLabel: executionLabel ? `${label} · ${executionLabel}` : label,
       title: local ? label : (row.title ?? label),
       execution: local
         ? undefined
@@ -424,7 +429,7 @@ export function SessionSortMenu({
                   key={option.value}
                   value={option.value}
                   title={option.title}
-                  aria-label={option.label}
+                  aria-label={option.ariaLabel}
                   data-workspace-execution={option.execution}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">

@@ -19,15 +19,25 @@ export function mixedWorkspaceRows<T extends DaemonWorkspaceCapability>(
     const ordered = orderWorkspaces(local, order);
     return { ordered, rows: ordered };
   }
-  const ranks = new Map(order.map((cwd, index) => [cwd, index]));
-  const rank = (row: T | ManagedSidebarWorkspaceOption) =>
-    ('cwd' in row ? ranks.get(row.cwd) : undefined) ?? order.length;
   const label = (row: T | ManagedSidebarWorkspaceOption) =>
     'cwd' in row ? workspaceLabel(row) : row.label;
-  const rows = [...local, ...managed].sort(
-    (a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)),
+  const merged = [...local, ...managed].sort((a, b) =>
+    label(a).localeCompare(label(b)),
   );
-  return { ordered: rows.filter((row): row is T => 'cwd' in row), rows };
+  const ranks = new Map(order.map((cwd, index) => [cwd, index]));
+  // A saved order only carries local cwds, so it may reorder local rows but
+  // never push a managed row out of its label position.
+  const ordered = merged
+    .filter((row): row is T => 'cwd' in row)
+    .sort(
+      (a, b) =>
+        (ranks.get(a.cwd) ?? order.length) - (ranks.get(b.cwd) ?? order.length),
+    );
+  const localQueue = [...ordered];
+  const rows = merged.map((row) =>
+    'cwd' in row ? (localQueue.shift() ?? row) : row,
+  );
+  return { ordered, rows };
 }
 
 export function ManagedWorkspaceSlot({

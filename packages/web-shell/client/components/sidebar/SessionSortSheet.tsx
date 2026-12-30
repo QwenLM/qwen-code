@@ -26,6 +26,7 @@ import type {
 export interface WorkspaceFilterOption {
   value: WorkspaceFilter;
   label: string;
+  ariaLabel: string;
   title: string;
   execution?: 'remote-worker' | 'local';
   content: ReactNode;
@@ -493,7 +494,7 @@ export function SessionSortSheet({
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
-                      aria-label={option.label}
+                      aria-label={option.ariaLabel}
                       title={option.title}
                       data-workspace-execution={option.execution}
                       className={OPTION_ROW_CLASS}

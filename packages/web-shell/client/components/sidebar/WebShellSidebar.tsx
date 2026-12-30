@@ -8847,6 +8847,11 @@ export function WebShellSidebar({
       onSearchQueryChange?.('');
     },
     filters: {
+      // The managed page labels its groups from this, so both sources have to
+      // agree on what "mixed" means even while a filter hides one of them.
+      mixed:
+        sidebarWorkspaces.length > 0 &&
+        Boolean(managedSidebarSnapshot?.workspaces.length),
       workspaceFilter,
       archivedSearchQuery,
       archivedWorkspaceFilter,

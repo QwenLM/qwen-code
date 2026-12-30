@@ -8,9 +8,9 @@ Managed groups precede local projects and ignore the projects toggle. Unify navi
 
 ## Design
 
-WebShellSidebar orders known workspace slots by display name, not partially loaded session timestamps. Explicit local ranks take precedence; only local paths enter daemon ordering. Use separate keys even for identical labels. Pass mounted targets through the sidebar bridge so ManagedWorkspaceNavigation can portal each group with its existing actions, context and source label. Keep status, pagination and groups missing from the catalog in the original host. Collapse hides both sources without unmounting them.
+WebShellSidebar orders known workspace slots by display name, not partially loaded session timestamps. A saved order holds local paths only, so it permutes local rows among their label positions instead of moving them ahead of every managed group. Use separate keys even for identical labels. Pass mounted targets through the sidebar bridge so ManagedWorkspaceNavigation can portal each group with its existing actions, context and source label, and keep a group inline when the host still holds a detached slot. Keep status, pagination and groups missing from the catalog in the original host. Collapse hides both sources without unmounting them.
 
-Desktop and touch filters share the sidebar ordering and label each source independently of execution location. A filtered managed row retains its source even outside a mixed-list slot.
+Desktop and touch filters share the sidebar ordering and label each source independently of execution location. A filtered managed row retains its source even outside a mixed-list slot, and the sidebar decides what counts as a mixed list so the badge and the menu agree.
 
 ## Acceptance
 

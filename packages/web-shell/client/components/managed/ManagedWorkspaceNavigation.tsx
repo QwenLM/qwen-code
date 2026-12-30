@@ -335,7 +335,10 @@ export function ManagedWorkspaceNavigation({
                 .includes(query),
             );
         if (!matchesWorkspace && !visible.length) return null;
-        const target = id && workspaceTargets?.get(id);
+        // The host can still hold a slot node the sidebar already unmounted, and
+        // a portal into a detached node renders the group nowhere.
+        const mounted = id ? workspaceTargets?.get(id) : undefined;
+        const target = mounted?.isConnected ? mounted : undefined;
         const key = JSON.stringify([provider.storageKey, id]);
         const row = (
           <ManagedWorkspaceGroup
