@@ -7062,6 +7062,12 @@ describe('CoreToolScheduler', () => {
     const harness = hookedAutoScheduler(askingTool({ execute }));
 
     await scheduleAndSettle(harness, shellRequest('auto-approved', 'npm test'));
+    const approvals = reportedCalls(harness.onToolCallsUpdate).flatMap(
+      (c) => c.autoApproval ?? [],
+    );
+    expect(approvals[0]?.stages[0]?.status).toBe('running');
+    expect(approvals.at(-1)?.result).toBe('approved');
+    expect(new Set(approvals.map((s) => s.id)).size).toBe(1);
     expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(harness.hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
@@ -10201,6 +10207,10 @@ describe('CoreToolScheduler request queueing', () => {
     expect(permissionManager.evaluate).toHaveBeenCalled();
     expect(runSideQueryMock).toHaveBeenCalled();
     expect(setAutoModeDenialState).toHaveBeenCalledWith(blockedState(0));
+    expect(lastBatch(onToolCallsUpdate)[0]?.autoApproval).toMatchObject({
+      source: 'classifier',
+      result: 'approved',
+    });
     expect(lastBatch(onToolCallsUpdate)[0]?.status).toBe('scheduled');
   });
 
@@ -10223,6 +10233,11 @@ describe('CoreToolScheduler request queueing', () => {
     const denied = reportedCalls(onToolCallsUpdate).find(
       (c) => c.status === 'error',
     );
+    expect(denied?.autoApproval).toMatchObject({
+      result: 'blocked',
+      reasonCode: 'classifier_blocked',
+      stages: [{ stage: 'fast' }, { stage: 'thinking' }],
+    });
     expect(denied?.response.error?.message).toContain(
       PERMISSION_DENIED_RETRY_NOTE,
     );
@@ -10264,17 +10279,28 @@ describe('CoreToolScheduler request queueing', () => {
       (call) => call.status === 'cancelled',
     ) as CompletedToolCall | undefined;
     expect(cancelledCall?.response.executionStatus).toBe('not_started');
+    expect(cancelledCall?.autoApproval).toMatchObject({
+      result: 'cancelled',
+      stages: [{ status: 'completed' }, { status: 'cancelled' }],
+    });
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
   it('keeps pending protected writes awaiting approval during AUTO fallback', async () => {
     runSideQueryMock.mockReset();
-    const { internals, hookSystem } = await autoApprovePendingProtectedWrite({
-      denialState: blockedState(3),
-      disableHooks: false,
-    });
+    const { internals, hookSystem, onToolCallsUpdate } =
+      await autoApprovePendingProtectedWrite({
+        denialState: blockedState(3),
+        disableHooks: false,
+      });
 
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
+    expect(lastBatch(onToolCallsUpdate)[0]?.autoApproval).toMatchObject({
+      source: 'fallback',
+      result: 'fallback',
+      reasonCode: 'consecutive_block',
+      stages: [],
+    });
     expect(internals.toolCalls[0]?.status).toBe('awaiting_approval');
     expect(
       internals.autoModeFallbackCallIds.has('pending-protected-write'),

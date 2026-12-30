@@ -239,6 +239,10 @@ import {
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
+import { createAutoApprovalReviews } from './auto-approval-scheduler.js';
+import type { AutoApprovalReview } from '../permissions/auto-approval.js';
+import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
+export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
   formatDenialStateLog,
   isApproveOutcome,
@@ -782,20 +786,6 @@ export type WaitingToolCall = {
 };
 
 export type Status = ToolCall['status'];
-
-export type ToolCall =
-  | ValidatingToolCall
-  | ScheduledToolCall
-  | ErroredToolCall
-  | SuccessfulToolCall
-  | ExecutingToolCall
-  | CancelledToolCall
-  | WaitingToolCall;
-
-export type CompletedToolCall =
-  | SuccessfulToolCall
-  | CancelledToolCall
-  | ErroredToolCall;
 
 /**
  * Closed allowlist of tool names whose inputs name actual filesystem
@@ -2394,6 +2384,7 @@ export class CoreToolScheduler {
       }
 
       // currentCall is a non-terminal state here and should have startTime and tool.
+      this.autoReviews.cancel(currentCall.request);
       const existingStartTime = currentCall.startTime;
       const toolInstance = currentCall.tool;
       const invocation = currentCall.invocation;
@@ -2584,6 +2575,7 @@ export class CoreToolScheduler {
         return call;
       }
 
+      this.autoReviews.cancel(call.request);
       const invocationOrError = runInRequestGoalContext(call.request, () =>
         this.buildInvocation(
           call.tool,
@@ -4284,6 +4276,8 @@ export class CoreToolScheduler {
           }
 
           if (finalPermission === 'deny') {
+            if (approvalMode === ApprovalMode.AUTO)
+              this.autoReviews.start(reqInfo).policy('blocked');
             // Hard deny: security violation or PM explicit deny
             this.denyByPermission(reqInfo, denyMessage);
             continue;
@@ -4402,6 +4396,7 @@ export class CoreToolScheduler {
             // call just worked silently.
             if (approvalMode === ApprovalMode.AUTO) {
               recordAutoModeAllow(this.config, canonicalName, toolParams);
+              this.autoReviews.allow(reqInfo, pmExplicitAllow);
             }
             this.setToolCallOutcome(
               reqInfo.callId,
@@ -4430,7 +4425,7 @@ export class CoreToolScheduler {
             !preToolUseAsk &&
             shouldRunAutoModeForCall(approvalMode, canonicalName)
           ) {
-            const { actionFingerprint, denialState, decision } =
+            const { actionFingerprint, denialState, decision, review } =
               await this.evaluateCallInAutoMode(toolCall, flowResult, signal);
             if (isStalePlanRead(this.config, flowResult)) {
               rejectPlanCall(
@@ -4501,6 +4496,7 @@ export class CoreToolScheduler {
                 continue;
               }
             }
+            review?.finish(decision, outcome);
             switch (outcome.kind) {
               case 'approved': {
                 const automaticApproval = await confirmAutomaticReviewOnAllow(
@@ -6571,6 +6567,11 @@ export class CoreToolScheduler {
     );
   }
 
+  private readonly autoReviews = createAutoApprovalReviews(
+    () => this.notifyToolCallsUpdate(),
+    () => this.activeSessionId ?? this.config.getSessionId?.(),
+  );
+
   private evaluateCallInAutoMode(
     { request, invocation }: ValidatingToolCall | WaitingToolCall,
     flow: PermissionFlowResult,
@@ -6585,6 +6586,7 @@ export class CoreToolScheduler {
             flow,
             signal,
             this.schedulerOptions.hasSessionAccess?.bind(undefined, request),
+            this.autoReviews.start(request),
           ),
         ),
       ),
@@ -8763,7 +8765,9 @@ export class CoreToolScheduler {
     );
 
     if (this.toolCalls.length > 0 && allCallsAreTerminal) {
-      let completedCalls = [...this.toolCalls] as CompletedToolCall[];
+      let completedCalls = this.toolCalls.map(
+        this.autoReviews.project,
+      ) as CompletedToolCall[];
       const provenanceByCall = new Map(
         completedCalls.map((call) => [
           call.request.callId,
@@ -9418,7 +9422,10 @@ export class CoreToolScheduler {
       return;
     }
     try {
-      this.onToolCallsUpdate([...this.toolCalls, ...this.nestedToolCalls]);
+      this.onToolCallsUpdate([
+        ...this.toolCalls.map(this.autoReviews.project),
+        ...this.nestedToolCalls,
+      ]);
     } catch (error) {
       debugLogger.error(
         `Tool call update observer failed: ${
@@ -9468,6 +9475,7 @@ export class CoreToolScheduler {
     ) as WaitingToolCall[];
 
     for (const pendingTool of pendingTools) {
+      let pendingReview: AutoApprovalReview | undefined;
       try {
         if (!isActive()) return;
         if (!this.toolCalls.includes(pendingTool)) continue;
@@ -9538,9 +9546,13 @@ export class CoreToolScheduler {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const { actionFingerprint, denialState, decision } =
+          const { actionFingerprint, denialState, decision, review } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
-          if (isStalePlanRead(this.config, flowResult)) continue;
+          if (isStalePlanRead(this.config, flowResult)) {
+            review?.cancel();
+            continue;
+          }
+          pendingReview = review;
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
           if (
@@ -9590,6 +9602,7 @@ export class CoreToolScheduler {
           ) {
             continue;
           }
+          review?.finish(decision, outcome);
           switch (outcome.kind) {
             case 'approved':
               this.setToolCallOutcome(
@@ -9688,6 +9701,8 @@ export class CoreToolScheduler {
         }
 
         if (finalPermission === 'allow') {
+          if (this.config.getApprovalMode() === ApprovalMode.AUTO)
+            this.autoReviews.allow(pendingTool.request, pmExplicitAllow);
           this.setToolCallOutcome(
             pendingTool.request.callId,
             ToolConfirmationOutcome.ProceedAlways,
@@ -9722,6 +9737,8 @@ export class CoreToolScheduler {
         // and the actual decision/source would be lost. If the user
         // never responds, the 30-min TTL in session-tracing.ts cleans
         // up the span (#4321 codex P3 review).
+      } finally {
+        pendingReview?.cancel();
       }
     }
   }

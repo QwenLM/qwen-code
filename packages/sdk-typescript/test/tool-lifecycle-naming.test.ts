@@ -57,6 +57,63 @@ function lifecycleEnvelope(opts: {
   };
 }
 
+it('retains only bounded AUTO fields through ordinary tool updates', () => {
+  const id = '2f000000-0000-4000-8000-000000000001';
+  const stage = {
+    stage: 'fast',
+    model: 'small',
+    status: 'completed',
+    startedAt: 4,
+    inputTokens: 0,
+  };
+  const approval = {
+    id,
+    source: 'classifier',
+    result: 'approved',
+    stages: [stage],
+  };
+  const events = [
+    { status: 'pending' },
+    {
+      _meta: {
+        autoApproval: {
+          ...approval,
+          reasonCode: 'private',
+          stages: [{ ...stage, thinking: 'private', outputTokens: -1 }],
+        },
+      },
+    },
+    { _meta: { autoApproval: { ...approval, stages: [stage, stage, stage] } } },
+    { status: 'completed' },
+  ].flatMap((data, i) =>
+    normalizeDaemonEvent({
+      v: 1,
+      id: i + 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'one',
+          ...data,
+        },
+      },
+    }),
+  );
+  const state = reduceDaemonTranscriptEvents(
+    createDaemonTranscriptState({ now: 1 }),
+    events,
+    { now: 2 },
+  );
+  expect(state.blocks).toHaveLength(1);
+  expect(state.blocks[0]).toMatchObject({
+    kind: 'tool',
+    status: 'completed',
+    autoApproval: approval,
+  });
+  expect(JSON.stringify(events)).not.toContain('private');
+  expect(JSON.stringify(events)).not.toContain('outputTokens');
+});
+
 describe('tool lifecycle naming follow-ups (#16442)', () => {
   describe('subagentId isolation and colliding call ids', () => {
     it('prevents a subagent lifecycle frame from renaming a main-session block with the same call id', () => {

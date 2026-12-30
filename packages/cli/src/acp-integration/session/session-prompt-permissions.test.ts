@@ -3746,6 +3746,20 @@ describe('Session', () => {
 
       expect(permissionManager.evaluate).toHaveBeenCalled();
       expect(getHistoryTail).toHaveBeenCalled();
+      const approvals = vi
+        .mocked(mockClient.sessionUpdate)
+        .mock.calls.flatMap(([{ update }]) =>
+          update.sessionUpdate === 'tool_call_update' &&
+          update.toolCallId === 'call-protected-write' &&
+          update._meta?.['autoApproval']
+            ? [update._meta['autoApproval']]
+            : [],
+        );
+      expect(approvals).toMatchObject([
+        { result: 'reviewing', stages: [{ stage: 'fast', status: 'running' }] },
+        { result: 'reviewing', stages: [{ status: 'completed' }] },
+        { source: 'classifier', result: 'approved' },
+      ]);
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(executeSpy).toHaveBeenCalled();
     });

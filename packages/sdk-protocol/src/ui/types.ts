@@ -5,6 +5,7 @@
  */
 
 import type { ShellResultDisplay } from '../shellResult.js';
+import type { AutoApprovalSnapshot } from './normalizer.js';
 export type {
   DaemonTranscriptTimingMeta,
   DaemonTranscriptToolPhaseBreakdown,
@@ -312,6 +313,7 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
    * main-session and sub-agent tool calls.
    */
   subagentId?: string;
+  autoApproval?: AutoApprovalSnapshot;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -1198,6 +1200,7 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   titleIsMachine?: boolean;
   status: string;
   toolName?: string;
+  autoApproval?: AutoApprovalSnapshot;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;

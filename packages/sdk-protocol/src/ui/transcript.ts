@@ -1394,6 +1394,7 @@ function upsertToolBlock(
     if (existing.promptId === undefined && promptId !== undefined) {
       existing.promptId = promptId;
     }
+    if (event.autoApproval) existing.autoApproval = event.autoApproval;
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
     if (completedAt !== undefined) existing.completedAt ??= completedAt;
@@ -1575,6 +1576,7 @@ function upsertToolBlock(
     id: allocateBlockId(state, 'tool'),
     kind: 'tool',
     toolCallId: event.toolCallId,
+    ...(event.autoApproval && { autoApproval: event.autoApproval }),
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     ...(completedAt !== undefined ? { completedAt } : {}),

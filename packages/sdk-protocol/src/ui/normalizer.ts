@@ -1488,6 +1488,102 @@ function extractAssistantUsage(
   };
 }
 
+interface AutoApprovalStage {
+  stage: 'fast' | 'thinking' | 'main';
+  model: string;
+  status: 'running' | 'completed' | 'unavailable' | 'cancelled';
+  startedAt: number;
+  durationMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
+export type AutoApprovalSnapshot = NonNullable<
+  ReturnType<typeof parseAutoApproval>
+>;
+
+function parseAutoApproval(value: unknown) {
+  if (!isRecord(value)) return;
+  const { id, source, result, stages, reasonCode, durationMs } = value;
+  if (
+    typeof id !== 'string' ||
+    !/^[a-f0-9-]{36}$/i.test(id) ||
+    !Array.isArray(stages) ||
+    stages.length > 2
+  )
+    return;
+  const via = (
+    [
+      'policy',
+      'allow-rule',
+      'classifier',
+      'fallback',
+      'fast-path:non-shell',
+      'blocked:destructive-command',
+    ] as const
+  ).find((v) => v === source);
+  const outcome = (
+    ['reviewing', 'approved', 'blocked', 'fallback', 'cancelled'] as const
+  ).find((v) => v === result);
+  if (!via || !outcome) return;
+  const code = (
+    [
+      'classifier_blocked',
+      'destructive_command',
+      'safety_check',
+      'ask_rule',
+      'plan_mode_floor',
+      'org_ask_ceiling',
+      'classifier_unavailable',
+      'external_write',
+      'external_read',
+      'external_directory',
+      'classifier_blocked_retry',
+      'consecutive_block',
+      'consecutive_unavailable',
+      'total_denial',
+    ] as const
+  ).find((v) => v === reasonCode);
+  const count = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const safe: AutoApprovalStage[] = [];
+  for (const raw of stages) {
+    if (!isRecord(raw)) return;
+    const { stage, model, status, startedAt } = raw;
+    if (
+      (stage !== 'fast' && stage !== 'thinking' && stage !== 'main') ||
+      typeof model !== 'string' ||
+      model.length > 256 ||
+      !count(startedAt) ||
+      (status !== 'running' &&
+        status !== 'completed' &&
+        status !== 'unavailable' &&
+        status !== 'cancelled')
+    )
+      return;
+    const entry: AutoApprovalStage = { stage, model, status, startedAt };
+    for (const key of [
+      'durationMs',
+      'inputTokens',
+      'outputTokens',
+      'totalTokens',
+    ] as const) {
+      const n = raw[key];
+      if (count(n)) entry[key] = n;
+    }
+    safe.push(entry);
+  }
+  return {
+    id,
+    source: via,
+    result: outcome,
+    stages: safe,
+    ...(code && { reasonCode: code }),
+    ...(count(durationMs) && { durationMs }),
+  };
+}
+
 function normalizeToolUpdate(
   update: Record<string, unknown>,
   base: NormalizedEventBase,
@@ -1594,12 +1690,14 @@ function normalizeToolUpdate(
     (metadata ? getString(metadata, 'subagentId') : undefined) ??
     lifecycle?.subagentId;
   const agent = extractAgentIdentity(update);
+  const autoApproval = parseAutoApproval(metadata?.['autoApproval']);
   const startedAt = numberField(metadata, 'startedAt');
   const durationMs = numberField(metadata, 'durationMs');
   return {
     ...base,
     type: 'tool.update',
     toolCallId,
+    ...(autoApproval && { autoApproval }),
     ...(startedAt !== undefined && startedAt >= 0 ? { startedAt } : {}),
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
