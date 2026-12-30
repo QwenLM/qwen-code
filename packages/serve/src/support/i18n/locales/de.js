@@ -1014,7 +1014,7 @@ export default {
   'No plugins available in this marketplace.':
     'In diesem Marketplace sind keine Plugins verfügbar.',
   'Select a plugin to install from marketplace "{{name}}":':
-    'Wählen Sie ein Plugin zur Installation aus Marketplace "{{name}}":',
+    'Wählen Sie ein Plugin zur Installation aus dem Marketplace "{{name}}":',
   'Plugin selection cancelled.': 'Plugin-Auswahl abgebrochen.',
   'Select a plugin from "{{name}}"': 'Plugin aus "{{name}}" auswählen',
   'Use ↑↓ or j/k to navigate, Enter to select, Escape to cancel':
@@ -1124,7 +1124,7 @@ export default {
   // Hooks - Disabled Step
   'Hook Configuration - Disabled': 'Hook-Konfiguration - Deaktiviert',
   'All hooks are currently disabled. You have {{count}} that are not running.':
-    'Alle Hooks sind derzeit deaktiviert. {{count}} werden nicht ausgeführt.',
+    'Alle Hooks sind derzeit deaktiviert. Nicht ausgeführt: {{count}}.',
   '{{count}} configured hook': '{{count}} konfigurierter Hook',
   '{{count}} configured hooks': '{{count}} konfigurierte Hooks',
   'When hooks are disabled:': 'Wenn Hooks deaktiviert sind:',
@@ -1709,7 +1709,7 @@ export default {
     'Keine Tools für diesen Server verfügbar.',
   destructive: 'destruktiv',
   'read-only': 'schreibgeschützt',
-  'open-world': 'Zugriff auf externe Systeme',
+  'open-world': 'extern',
   idempotent: 'idempotent',
   'Tools for {{serverName}}': 'Tools für {{serverName}}',
   '{{current}}/{{total}}': '{{current}}/{{total}}',
@@ -2511,7 +2511,7 @@ export default {
     'Bereich von "{{name}}" auf {{scope}} gesetzt.',
   Sources: 'Quellen',
   'Type to search · Space to toggle · Enter to view · Ctrl+R refresh · Esc to go back':
-    'Tippen zum Suchen · Leertaste zum Umschalten · Enter zum Anzeigen · Ctrl+R zum Neuladen · Esc zum Zurückgehen',
+    'Tippen: suchen · Leertaste: umschalten · Enter: anzeigen · Ctrl+R: neu laden · Esc: zurück',
   Uninstall: 'Deinstallieren',
   'Uninstalled "{{name}}".': '"{{name}}" deinstalliert.',
   'Update Now': 'Jetzt aktualisieren',
@@ -2549,7 +2549,7 @@ export default {
   '↑↓ navigate · Enter select · d remove marketplace · Esc close':
     '↑↓ navigieren · Enter auswählen · d Marketplace entfernen · Esc schließen',
   '↑↓ navigate · Space enable/disable · f favorite · Enter details · Esc close':
-    '↑↓ navigieren · Leertaste aktivieren/deaktivieren · f Favorit · Enter Details · Esc schließen',
+    '↑↓ navigieren · Leertaste an/aus · f Favorit · Enter Details · Esc schließen',
   '↓ more below': '↓ weitere unten',
   '⚠ Make sure you trust an extension before installing, updating, or using it. We cannot verify what MCP servers, files, or other software an extension includes, or that it works as intended. See the extension homepage for more information.':
     '⚠ Installieren, aktualisieren und verwenden Sie nur Erweiterungen, denen Sie vertrauen. Wir können nicht prüfen, welche MCP-Server, Dateien oder andere Software eine Erweiterung enthält oder ob sie wie vorgesehen funktioniert. Weitere Informationen finden Sie auf der Homepage der Erweiterung.',
