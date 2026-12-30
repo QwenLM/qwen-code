@@ -63,6 +63,7 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { useTerminalRename } from './use-terminal-rename';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -448,6 +449,7 @@ export type ArtifactPanelTab =
       workspaceCwd?: string;
       initialized?: boolean;
       selectedAt?: number;
+      unavailable?: boolean;
     }
   | {
       id: string;
@@ -599,6 +601,7 @@ interface ArtifactPanelProps {
   onOpenTerminal?: () => void;
   onCreateTerminal?: () => void;
   onRenameTerminal?: (id: string, title: string) => void;
+  onTerminalUnavailable?: (id: string, unavailable: boolean) => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -883,6 +886,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onCreateTerminal,
   onRenameTerminal,
+  onTerminalUnavailable,
   onOpenTrajectory,
   trajectoryTabId,
   trajectoryNavigation,
@@ -1042,7 +1046,8 @@ export function ArtifactPanel({
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
   );
-  const showTerminalMenuItem = Boolean(onOpenTerminal);
+  const terminalMenuAction = onCreateTerminal ?? onOpenTerminal;
+  const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
   const showTrajectoryMenuItem =
@@ -1229,10 +1234,10 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
+    ...(terminalMenuAction && (showChangesMenuItem || showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
-    ...(showTerminalMenuItem
+    ...(terminalMenuAction
       ? [
           {
             key: 'terminal',
@@ -1246,25 +1251,11 @@ export function ArtifactPanel({
             label: onCreateTerminal
               ? t('terminal.tabs.new')
               : t('terminal.title'),
-            onSelect: () => (onCreateTerminal ?? onOpenTerminal)?.(),
+            onSelect: () => terminalMenuAction(),
           },
         ]
       : []),
-    ...(activeTab?.kind === 'terminal' && onRenameTerminal
-      ? [
-          {
-            key: 'rename-terminal',
-            label: t('terminal.tabs.rename'),
-            onSelect: () => {
-              const title = window
-                .prompt(t('terminal.tabs.rename'), activeTab.title)
-                ?.trim();
-              if (title && title !== activeTab.title)
-                onRenameTerminal(activeTab.id, title);
-            },
-          },
-        ]
-      : []),
+    ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
           {
@@ -1640,6 +1631,7 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                onUnavailable={onTerminalUnavailable}
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}
                 enabled={tab.initialized !== false}
@@ -2098,7 +2090,10 @@ export function ArtifactPanel({
     </RightPanelShell>
   );
   return (
-    <TableComposerProvider value={panelComposer}>{panel}</TableComposerProvider>
+    <TableComposerProvider value={panelComposer}>
+      {panel}
+      {rename.dialog}
+    </TableComposerProvider>
   );
 }
 

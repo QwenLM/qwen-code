@@ -30,6 +30,7 @@ interface TerminalPanelProps {
   cwd?: string;
   active?: boolean;
   enabled?: boolean;
+  onUnavailable?: (id: string, unavailable: boolean) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -131,6 +132,7 @@ export function TerminalPanel({
   cwd,
   active = true,
   enabled = true,
+  onUnavailable,
 }: TerminalPanelProps) {
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
@@ -140,6 +142,8 @@ export function TerminalPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const unavailableRef = useRef(onUnavailable);
+  unavailableRef.current = onUnavailable;
   const activeRef = useRef(active);
   activeRef.current = active;
   // The mount effect does not re-run on a language switch, so hand the surface
@@ -155,6 +159,7 @@ export function TerminalPanel({
 
   useEffect(() => {
     if (!runtime || runtime === 'failed') {
+      if (runtime === 'failed') unavailableRef.current?.(terminalId, true);
       const release = () =>
         releaseDetachedWebTerminal(baseUrl, terminalId, cwd);
       releaseCallbacks.set(terminalId, release);
@@ -173,6 +178,10 @@ export function TerminalPanel({
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
+    const markUnavailable = () => {
+      surface.markEnded();
+      unavailableRef.current?.(terminalId, true);
+    };
     const surface = new TerminalSurface({
       runtime,
       container,
@@ -186,7 +195,14 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
+      onReady: () => {
+        if (!surface.ended && wsRef.current?.readyState === WebSocket.OPEN)
+          unavailableRef.current?.(terminalId, false);
+      },
+      onExit: markUnavailable,
+      onFailure: markUnavailable,
       onProtocolMismatch: () => {
+        markUnavailable();
         // The mismatch branch already released this PTY; keep release()
         // from opening a second, release-only socket.
         releaseRequested = true;
@@ -271,8 +287,11 @@ export function TerminalPanel({
             startReleaseFallback();
           return;
         }
-        if (disposed) return;
-        if (surface.ended || NON_RETRYABLE_CLOSE_CODES.has(event.code)) return;
+        if (disposed || wsRef.current !== ws || surface.ended) return;
+        if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
+          markUnavailable();
+          return;
+        }
         surface.abortRestore();
         surface.writeReconnectNotice();
         if (availability) await availability.check();
@@ -352,7 +371,7 @@ export function TerminalPanel({
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, runtime, availability]);
+  }, [enabled, runtime, availability, terminalId]);
 
   useEffect(() => {
     const surface = surfaceRef.current;

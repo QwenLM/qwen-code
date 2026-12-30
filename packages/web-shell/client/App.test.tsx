@@ -2957,6 +2957,7 @@ describe('task activity key', () => {
               kind: 'terminal',
               title: 'Terminal',
               workspaceCwd: '/tmp/project',
+              selectedAt: 1700000000000,
               output: 'untrusted terminal scrollback',
             },
             {
@@ -2989,6 +2990,7 @@ describe('task activity key', () => {
         .querySelector('[data-terminal-id="terminal:inactive"]')
         ?.getAttribute('data-enabled'),
     ).toBe('false');
+    vi.spyOn(Date, 'now').mockReturnValue(1700000001000);
     act(() => {
       container
         .querySelector<HTMLButtonElement>('button[title="Terminal (2)"]')
@@ -3010,13 +3012,14 @@ describe('task activity key', () => {
         kind: 'terminal',
         title: 'Terminal',
         workspaceCwd: '/tmp/project',
+        selectedAt: 1700000000000,
       },
       {
         id: 'terminal:inactive',
         kind: 'terminal',
         title: 'Terminal (2)',
         workspaceCwd: '/tmp/project',
-        selectedAt: expect.any(Number),
+        selectedAt: 1700000001000,
       },
     ]);
 

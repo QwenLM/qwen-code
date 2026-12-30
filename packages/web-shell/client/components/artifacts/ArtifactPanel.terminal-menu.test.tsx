@@ -1,0 +1,122 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { ArtifactPanel } from './ArtifactPanel';
+
+vi.mock('../terminal/TerminalPanel', () => ({ TerminalPanel: () => null }));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useWorkspace: () => ({ capabilities: {} }),
+  useWorkspaceActions: () => ({}),
+  useActions: () => ({}),
+  useConnection: () => ({}),
+}));
+
+const container = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+function renderMenu() {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const create = vi.fn();
+  const rename = vi.fn();
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[{ id: 'term', kind: 'terminal', title: 'Shell' }]}
+          activeTabId="term"
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onCreateTerminal={create}
+          onRenameTerminal={rename}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  act(() => {
+    container
+      .querySelector('button[aria-label="Add panel"]')!
+      .dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+  });
+  return { create, rename };
+}
+
+function click(label: string) {
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"], button'),
+  ).find((element) => element.textContent === label);
+  act(() => item!.click());
+}
+
+it('creates a terminal without an open callback or event argument', () => {
+  const { create } = renderMenu();
+  click('New terminal');
+  expect(create).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('rejects blank and oversized titles and submits the trimmed title', () => {
+  const { rename } = renderMenu();
+  click('Rename terminal');
+  const input = document.querySelector<HTMLInputElement>(
+    '[role="dialog"] input',
+  )!;
+  expect(input.value).toBe('Shell');
+  expect(input.maxLength).toBe(256);
+  const save = input.form!.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  )!;
+  const change = (value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  for (const invalid of ['   ', 'x'.repeat(257)]) {
+    change(invalid);
+    expect(save.disabled).toBe(true);
+    act(() => {
+      input.form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(rename).not.toHaveBeenCalled();
+  }
+  change('  build  ');
+  act(() => save.click());
+  expect(rename).toHaveBeenCalledExactlyOnceWith('term', 'build');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('cancels without renaming', () => {
+  const { rename } = renderMenu();
+  click('Rename terminal');
+  click('cancel');
+  expect(rename).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});

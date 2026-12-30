@@ -10,6 +10,7 @@ import { Input } from '../ui/input';
 import { DialogShell } from './DialogShell';
 
 interface SessionRenameDialogProps {
+  title?: string;
   value: string;
   busy: boolean;
   error?: string;
@@ -20,6 +21,7 @@ interface SessionRenameDialogProps {
 }
 
 export function SessionRenameDialog({
+  title,
   value,
   busy,
   error,
@@ -50,7 +52,11 @@ export function SessionRenameDialog({
   const alertMessage = error || suggestError;
 
   return (
-    <DialogShell title={t('sidebar.rename')} size="sm" onClose={handleClose}>
+    <DialogShell
+      title={title ?? t('sidebar.rename')}
+      size="sm"
+      onClose={handleClose}
+    >
       <form
         className="flex flex-col gap-4"
         onSubmit={(event) => {
@@ -66,7 +72,7 @@ export function SessionRenameDialog({
           <Input
             ref={inputRef}
             autoFocus
-            aria-label={t('sidebar.rename')}
+            aria-label={title ?? t('sidebar.rename')}
             className="min-w-0 flex-1"
             maxLength={256}
             value={value}

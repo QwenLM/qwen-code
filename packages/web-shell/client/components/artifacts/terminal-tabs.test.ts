@@ -33,6 +33,12 @@ it('uses selection order within the workspace, falling back to tab order for old
   expect(recentTerminal(tabs, '4', '/missing')).toBeUndefined();
 });
 
+it('skips unavailable terminals even when active or selected most recently', () => {
+  const ended = { ...one, selectedAt: 20, unavailable: true };
+  expect(recentTerminal([ended, other], '1', '/one')).toBeUndefined();
+  expect(recentTerminal([three, ended], null, '/one')).toBe(three);
+});
+
 it('fills gaps without duplicating numbered or renamed terminals', () => {
   expect(nextTerminalTitle([one, three], 'Terminal')).toBe('Terminal (2)');
   expect(

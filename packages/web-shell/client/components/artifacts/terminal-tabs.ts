@@ -44,6 +44,19 @@ export function useTerminalTabs({
     setActiveId(id);
     setOpen(true);
   }, [workspaceCwd, t, setTabs, setActiveId, setOpen]);
+  const setTerminalUnavailable = useCallback(
+    (id: string, unavailable: boolean) => {
+      setTabs((tabs) => {
+        const target = tabs.find((tab) => tab.id === id);
+        if (target?.kind !== 'terminal' || !!target.unavailable === unavailable)
+          return tabs;
+        return tabs.map((tab) =>
+          tab === target ? { ...target, unavailable } : tab,
+        );
+      });
+    },
+    [setTabs],
+  );
   const renameTerminalTab = useCallback(
     (id: string, title: string) => {
       setTabs((tabs) =>
@@ -79,6 +92,7 @@ export function useTerminalTabs({
   return {
     createTerminalTab,
     renameTerminalTab,
+    setTerminalUnavailable,
     openTerminalTab,
     canCloseTabs,
   };
@@ -93,7 +107,8 @@ export function recentTerminal(
 ): TerminalTab | undefined {
   let recent: TerminalTab | undefined;
   for (const tab of tabs) {
-    if (tab.kind !== 'terminal' || tab.workspaceCwd !== cwd) continue;
+    if (tab.kind !== 'terminal' || tab.workspaceCwd !== cwd || tab.unavailable)
+      continue;
     if (tab.id === activeId) return tab;
     if ((tab.selectedAt ?? 0) >= (recent?.selectedAt ?? 0)) recent = tab;
   }

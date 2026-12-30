@@ -8196,6 +8196,7 @@ export function App({
   const {
     createTerminalTab,
     renameTerminalTab,
+    setTerminalUnavailable,
     openTerminalTab,
     canCloseTabs,
   } = useTerminalTabs({
@@ -15829,8 +15830,8 @@ export function App({
   // btw capture-phase Escape handler from dismissing hidden content and
   // swallowing the Escape that shrinks the panel. Managed home also hides
   // this daemon composer; its shortcuts must not reach the Local session.
-  const interactionBlocked =
-    managedMode || dialogOpen || mainView !== 'chat' || artifactPanelFullscreen;
+  const chatViewBlocked = managedMode || dialogOpen || mainView !== 'chat';
+  const interactionBlocked = chatViewBlocked || artifactPanelFullscreen;
   chatFocusBlockedRef.current = interactionBlocked;
   const mainVoiceTarget = useMemo(
     () =>
@@ -25801,7 +25802,7 @@ export function App({
         if (
           e.defaultPrevented ||
           !webTerminalAvailable ||
-          interactionBlocked ||
+          chatViewBlocked ||
           pendingApproval ||
           artifactPanelRestoring
         )
@@ -25810,9 +25811,7 @@ export function App({
           (tab) => tab.id === activeArtifactPanelTabIdRef.current,
         );
         open =
-          artifactPanelOpenRef.current &&
-          active?.kind === 'terminal' &&
-          active.workspaceCwd === panelWorkspaceCwd
+          artifactPanelOpenRef.current && active?.kind === 'terminal'
             ? closeArtifactPanel
             : openTerminalTab;
       } else if (e.shiftKey && e.code === 'KeyO') {
@@ -25832,10 +25831,13 @@ export function App({
       }
       if (!open) return;
       // Covering surfaces keep the keyboard: a shell modal or a host
-      // interaction block (both in modalDialogOpen), the docked fullscreen
-      // artifact panel, a component-owned modal (dialog, confirm, drawer),
-      // and the web terminal.
-      if (modalDialogOpen || artifactPanelFullscreen) return;
+      // interaction block (both in modalDialogOpen), a component-owned modal,
+      // and the web terminal. Fullscreen still allows its own panel shortcut.
+      if (
+        modalDialogOpen ||
+        (artifactPanelFullscreen && e.code !== 'Backquote')
+      )
+        return;
       if (isWebTerminalTarget(e)) return;
       // Other editable targets — Session Overview search, session rename,
       // settings inputs, the Live shortcut recorder — must not have the view
@@ -25861,9 +25863,8 @@ export function App({
     artifactPanelFullscreen,
     artifactPanelRestoring,
     closeArtifactPanel,
-    interactionBlocked,
+    chatViewBlocked,
     openTerminalTab,
-    panelWorkspaceCwd,
     pendingApproval,
     webTerminalAvailable,
     handleSplitExit,
@@ -28417,6 +28418,8 @@ export function App({
     error: artifactsError,
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
+    onTerminalUnavailable: setTerminalUnavailable,
+    onOpenTerminal: webTerminalAvailable ? openTerminalTab : undefined,
     onCreateTerminal: webTerminalAvailable ? createTerminalTab : undefined,
     onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
@@ -32835,9 +32838,6 @@ export function App({
                     <WebShellCustomizationProvider value={customization}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         variant="drawer"
                       />
                     </WebShellCustomizationProvider>
@@ -32912,9 +32912,6 @@ export function App({
                     <div className={styles.artifactPanelClip}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         panelWidth={artifactPanelWidth}
                       />
                     </div>

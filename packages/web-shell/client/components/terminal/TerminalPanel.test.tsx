@@ -205,6 +205,8 @@ describe('TerminalPanel', () => {
     vi.unstubAllGlobals();
   });
 
+  const onUnavailable = vi.fn();
+
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {
       root.render(
@@ -212,6 +214,7 @@ describe('TerminalPanel', () => {
           terminalId="terminal:one"
           cwd="/workspace"
           active={active}
+          onUnavailable={onUnavailable}
         />,
       );
     });
@@ -433,12 +436,53 @@ describe('TerminalPanel', () => {
     },
   );
 
+  it('keeps a reconnect eligible and reports recovery only after replay', async () => {
+    const ws = await render();
+    ws.open();
+    ws.closeWith(1006);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const next = FakeWebSocket.instances[1]!;
+    next.open();
+    next.message(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    );
+    next.message(new ArrayBuffer(0));
+    expect(onUnavailable).not.toHaveBeenCalled();
+    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+      'terminal:one',
+      false,
+    );
+  });
+
+  it.each(['exit', 'error'])(
+    'reports %s before close and ignores late restore',
+    async (type) => {
+      const ws = await render();
+      ws.open();
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00' + JSON.stringify({ type }));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+        'terminal:one',
+        true,
+      );
+    },
+  );
+
   it.each([4000, 4001, 4002, 4004])(
     'does not reconnect after non-retryable close code %s',
     async (code) => {
       const ws = await render();
       act(() => ws.open());
       act(() => ws.closeWith(code));
+      expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+        'terminal:one',
+        true,
+      );
       await act(async () => vi.advanceTimersByTimeAsync(30_000));
       expect(FakeWebSocket.instances).toHaveLength(1);
     },
