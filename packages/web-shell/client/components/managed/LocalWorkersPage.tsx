@@ -3,8 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { createContext, useContext } from 'react';
-import { ArrowLeftIcon, RefreshCwIcon } from 'lucide-react';
+import { createContext, useContext, useState } from 'react';
+import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { Button } from '../ui/button';
 import {
@@ -64,6 +64,39 @@ const labels = {
 
 export function workerLabels(language: WebShellLanguage) {
   return labels[language] ?? labels.en;
+}
+
+export function useLocalWorkersNavigation(closeSidebar: () => void) {
+  const available = useContext(LocalWorkersContext);
+  const { language } = useI18n();
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  function leave<T extends unknown[]>(action?: (...args: T) => void) {
+    if (!open || !action) return action;
+    return (...args: T) => {
+      close();
+      action(...args);
+    };
+  }
+  return {
+    close,
+    leave,
+    page: open && available ? <LocalWorkersPage close={close} /> : null,
+    entry: available && (
+      <Button
+        variant="ghost"
+        className="w-full justify-start"
+        aria-current={open ? 'page' : undefined}
+        onClick={() => {
+          closeSidebar();
+          setOpen(true);
+        }}
+      >
+        <ServerIcon />
+        {workerLabels(language)[0]}
+      </Button>
+    ),
+  };
 }
 
 export function LocalWorkersPage({ close }: { close: () => void }) {

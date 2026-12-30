@@ -114,12 +114,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
-import {
-  LocalWorkersContext,
-  LocalWorkersPage,
-  workerLabels,
-} from './LocalWorkersPage';
-import { ServerIcon } from 'lucide-react';
+import { useLocalWorkersNavigation } from './LocalWorkersPage';
 import { ManagedGatewayNavigation } from './ManagedGatewayNavigation';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
@@ -542,8 +537,7 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const workersAvailable = useContext(LocalWorkersContext);
-  const [workersOpen, setWorkersOpen] = useState(false);
+  const workersNav = useLocalWorkersNavigation(() => setSidebarOpen(false));
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
   const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
@@ -3055,7 +3049,7 @@ function ManagedSessionsContent({
   discardPendingRef.current = discardPending;
 
   function goHome() {
-    setWorkersOpen(false);
+    workersNav.close();
     approvals.cancelInboxFocus();
     onSelectSession(undefined);
     setError(undefined);
@@ -3072,7 +3066,7 @@ function ManagedSessionsContent({
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
-    setWorkersOpen(false);
+    workersNav.close();
     approvals.cancelInboxFocus();
     if (gateway) {
       setSidebarOpen(false);
@@ -3299,42 +3293,21 @@ function ManagedSessionsContent({
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
-          onSelectWorkspace={
-            workersOpen && onSelectWorkspace
-              ? (id) => {
-                  setWorkersOpen(false);
-                  onSelectWorkspace(id);
-                }
-              : onSelectWorkspace
-          }
+          onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
           onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) => {
-                  setWorkersOpen(false);
+                  workersNav.close();
                   setArtifactLibraryWorkspace({ workspaceId, label });
                 }
               : undefined
           }
-          onOpenGit={
-            workersOpen && git.openGit
-              ? (...args) => {
-                  setWorkersOpen(false);
-                  return git.openGit?.(...args);
-                }
-              : git.openGit
-          }
+          onOpenGit={workersNav.leave(git.openGit)}
           gitWorkspace={git.gitWorkspace}
-          onOpenGitHubPrs={
-            workersOpen && githubPrs.openWorkspace
-              ? (...args) => {
-                  setWorkersOpen(false);
-                  return githubPrs.openWorkspace?.(...args);
-                }
-              : githubPrs.openWorkspace
-          }
+          onOpenGitHubPrs={workersNav.leave(githubPrs.openWorkspace)}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
@@ -5169,20 +5142,7 @@ function ManagedSessionsContent({
       navigation={navigation}
       primaryNavigation={
         <>
-          {workersAvailable && (
-            <Button
-              variant="ghost"
-              className="w-full justify-start"
-              aria-current={workersOpen ? 'page' : undefined}
-              onClick={() => {
-                setSidebarOpen(false);
-                setWorkersOpen(true);
-              }}
-            >
-              <ServerIcon />
-              {workerLabels(language)[0]}
-            </Button>
-          )}
+          {workersNav.entry}
           <ManagedGatewayNavigation
             provider={provider}
             clientId={clientId}
@@ -5192,14 +5152,14 @@ function ManagedSessionsContent({
             openPullRequests={githubPrs.openWorkspace}
             onHome={goHome}
             onSessions={() => {
-              setWorkersOpen(false);
+              workersNav.close();
               setTitleQuery(undefined);
               setArchiveState('unarchived');
               sessionsNavRef.current?.focus({ preventScroll: true });
               sessionsNavRef.current?.scrollIntoView?.({ block: 'start' });
             }}
             onCloseSidebar={() => {
-              setWorkersOpen(false);
+              workersNav.close();
               setSidebarOpen(false);
             }}
             onOpenSession={openSession}
@@ -5241,11 +5201,7 @@ function ManagedSessionsContent({
       onRetrySearch={retrySearch}
       onSelectSession={openSession}
     >
-      {workersOpen && workersAvailable ? (
-        <LocalWorkersPage close={() => setWorkersOpen(false)} />
-      ) : (
-        page
-      )}
+      {workersNav.page ?? page}
     </ManagedStandaloneSidebar>
   ) : (
     page
