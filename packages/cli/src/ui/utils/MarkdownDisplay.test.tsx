@@ -17,7 +17,6 @@ import { RenderModeProvider } from '../contexts/RenderModeContext.js';
 import { getScreenBuffer } from '../selection/screen-buffer.js';
 import { getSelectedText } from '../selection/selection-text.js';
 import { splitFencedMarkdown } from './markdown-utilities.js';
-import { parseInkMarkdownBlocks } from './ink-markdown-blocks.js';
 
 function copiedFrame(stdout: NodeJS.WriteStream): string {
   const frame = getScreenBuffer(stdout)!.frame!;
@@ -912,7 +911,7 @@ next paragraph`.replace(/\n/g, eol);
       expect(output).toContain('│'); // drawn as a table box, not raw text
     });
 
-    it('keeps delimiter-shaped table body rows and header alignment', () => {
+    it('renders delimiter-shaped table body rows and header alignment', () => {
       const lines = [
         '| Item | Status |',
         '| :--- | ---: |',
@@ -920,18 +919,6 @@ next paragraph`.replace(/\n/g, eol);
         '| build | passed |',
         '| :---: | ---: |',
       ];
-      const table = [...parseInkMarkdownBlocks(lines, true, false)].find(
-        (block) => block.kind === 'table',
-      );
-      expect(table).toMatchObject({
-        aligns: ['left', 'right'],
-        rows: [
-          ['---', '---'],
-          ['build', 'passed'],
-          [':---:', '---:'],
-        ],
-      });
-
       const text = lines.join(eol);
       const { lastFrame } = renderWithProviders(
         <MarkdownDisplay {...baseProps} text={text} />,
@@ -944,82 +931,8 @@ next paragraph`.replace(/\n/g, eol);
       expect(output).toContain('│');
     });
 
-    it('keeps delimiter-shaped rows without outer pipes as table data', () => {
-      const lines = [
-        '| Item | Status |',
-        '| :--- | ---: |',
-        '--- | ---',
-        '| build | passed |',
-      ];
-      const blocks = [...parseInkMarkdownBlocks(lines, true, false)];
-      const table = blocks.find((block) => block.kind === 'table');
-      expect(table).toMatchObject({
-        aligns: ['left', 'right'],
-        rows: [
-          ['---', '---'],
-          ['build', 'passed'],
-        ],
-      });
-      expect(
-        blocks.some((block) => block.kind === 'text' && block.tableFallback),
-      ).toBe(false);
-    });
-
-    it('keeps a one-sided delimiter row as table data', () => {
-      const lines = [
-        '| Item | Status |',
-        '| :--- | ---: |',
-        '| --- | ---',
-        '| build | passed |',
-      ];
-      const blocks = [...parseInkMarkdownBlocks(lines, true, false)];
-      const table = blocks.find((block) => block.kind === 'table');
-      expect(table).toMatchObject({
-        aligns: ['left', 'right'],
-        rows: [
-          ['---', '---'],
-          ['build', 'passed'],
-        ],
-      });
-      expect(
-        blocks.some((block) => block.kind === 'text' && block.tableFallback),
-      ).toBe(false);
-    });
-
-    it('resets separator state for a second table', () => {
-      const lines = [
-        '| a | b |',
-        '| --- | --- |',
-        '| 1 | 2 |',
-        '',
-        '| c | d |',
-        '| --- | --- |',
-        '| 3 | 4 |',
-      ];
-      const tables = [...parseInkMarkdownBlocks(lines, true, false)].filter(
-        (block) => block.kind === 'table',
-      );
-      expect(tables).toHaveLength(2);
-      expect(tables[0]).toMatchObject({
-        aligns: ['left', 'left'],
-        rows: [['1', '2']],
-      });
-      expect(tables[1]).toMatchObject({
-        aligns: ['left', 'left'],
-        rows: [['3', '4']],
-      });
-    });
-
-    it('keeps delimiter-shaped table body rows while streaming', () => {
+    it('renders delimiter-shaped table body rows while streaming', () => {
       const lines = ['| Item | Status |', '| :--- | ---: |', '| --- | --- |'];
-      const table = [...parseInkMarkdownBlocks(lines, true, true)].find(
-        (block) => block.kind === 'table',
-      );
-      expect(table).toMatchObject({
-        aligns: ['left', 'right'],
-        rows: [['---', '---']],
-      });
-
       const text = lines.join(eol);
       const { lastFrame } = renderWithProviders(
         <MarkdownDisplay

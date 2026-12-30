@@ -219,7 +219,11 @@ export function fitPendingSlice(
     }
     if (isTableStart(allLines, i)) {
       let j = i + 2;
-      while (j < allLines.length && parseTableRow(allLines[j]!) !== undefined)
+      while (
+        j < allLines.length &&
+        (TABLE_ROW_RE.test(allLines[j]!) ||
+          TABLE_SEPARATOR_RE.test(allLines[j]!))
+      )
         j++;
       const dataRows = j - (i + 2);
       // TableRenderer renders EITHER the horizontal format (each row as tall as

@@ -10,6 +10,7 @@ import {
   estimateWrappedRows,
   isTableStart,
   fitPendingSlice,
+  parseTableRow,
   splitMarkdownTableRow,
   CODE_FENCE_RE,
   isClosingCodeFence,
@@ -62,6 +63,24 @@ describe('splitMarkdownTableRow', () => {
       'c',
     ]);
   });
+});
+
+describe('parseTableRow', () => {
+  it.each([
+    ['| --- | --- |', ['---', '---']],
+    ['| --- | ---', ['---', '---']],
+    ['--- | --- |', ['---', '---']],
+    ['--- | ---', ['---', '---']],
+  ])('parses delimiter-shaped row %j as table data', (line, cells) => {
+    expect(parseTableRow(line)).toEqual(cells);
+  });
+
+  it.each(['plain text', '---', ''])(
+    'returns undefined for non-table line %j',
+    (line) => {
+      expect(parseTableRow(line)).toBeUndefined();
+    },
+  );
 });
 
 describe('estimateWrappedRows', () => {
