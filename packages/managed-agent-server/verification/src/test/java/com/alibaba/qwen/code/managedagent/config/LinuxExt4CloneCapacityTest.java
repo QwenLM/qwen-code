@@ -10,9 +10,14 @@ import org.junit.jupiter.api.Timeout;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -136,6 +141,34 @@ class LinuxExt4CloneCapacityTest {
         mode.set("ok");
         release.countDown();
         assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
+    }
+
+    @Test
+    void timedOutProbesKeepTheirSlotsUntilTheyExit() throws Exception {
+        var probes = new ConcurrentLinkedQueue<Thread>();
+        var release = new CompletableFuture<Void>();
+        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
+            probes.add(Thread.currentThread());
+            release.join(); // Simulate a kernel read that ignores interruption.
+            return sample("2", MOUNT);
+        });
+        var factory = Thread.ofVirtual().name("capacity-caller-", 0).factory();
+        try (var callers = Executors.newThreadPerTaskExecutor(factory)) {
+            Callable<Boolean> check = () -> capacity.hardLimit(ROOT, 1024);
+            for (var result : callers.invokeAll(Collections.nCopies(4, check))) {
+                assertThat(result.get()).isFalse();
+            }
+            assertThat(probes).hasSize(4);
+            assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+            assertThat(probes).hasSize(4);
+        } finally {
+            release.complete(null);
+            for (var probe : probes) {
+                probe.join();
+            }
+        }
+        assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
+        assertThat(probes).hasSize(5);
     }
 
     @Test
