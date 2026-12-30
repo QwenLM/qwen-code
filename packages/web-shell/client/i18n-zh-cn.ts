@@ -932,6 +932,7 @@ export const ZH: Messages = {
   'toolName.run_shell_command': '运行命令',
   'toolName.todo_write': '任务清单',
   'toolName.get_goal': '目标',
+  'toolName.get_worker_info': 'Worker 信息',
   'toolName.update_goal': '更新目标',
   'toolName.propose_goal': '提议目标',
   'toolName.save_memory': '保存记忆',
