@@ -213,7 +213,11 @@ test('status-less transport errors do not shorten a synthetic quota window', asy
   assert.equal(quota.resetSynthetic, true);
   t.mock.timers.tick(2000);
   await assert.rejects(manager.cycle(1), (error) => {
-    assert.equal(error.retryAt, 1_030_000);
+    assert.equal(
+      error.retryAt,
+      1_030_000,
+      `${error.message} status=${error.status} left=${quota.left} resetAt=${quota.resetAt}`,
+    );
     return true;
   });
 });

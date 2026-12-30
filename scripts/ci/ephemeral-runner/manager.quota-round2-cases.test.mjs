@@ -107,6 +107,73 @@ test('normal start retires a marker-only slot above reduced capacity', async (t)
   );
 });
 
+test('overflow marker settlement persists without creating a slot state', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const { createHash } = await import('node:crypto');
+  const markerName = 'ecs-qwen-trial-3-dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const markerRunner = 'ecs-qwen-trial-03-dddddddd';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-3.${digest}.rejected.json`);
+  await writeFile(
+    marker,
+    JSON.stringify({
+      name: markerName,
+      runnerName: markerRunner,
+      runnerId: 3,
+      rejected: true,
+    }),
+  );
+  f.setRunner({ id: 3, name: markerRunner, status: 'online', busy: true });
+  f.setFailDelete(true, 422);
+  const manager = createManager(f.config, f);
+  await assert.rejects(manager.cleanup(3, null, true), (error) => {
+    assert.equal(error.pending, true);
+    return true;
+  });
+  assert.equal(
+    (await readdir(f.config.stateDir)).includes('slot-3.json'),
+    false,
+  );
+  assert.equal(JSON.parse(await readFile(marker, 'utf8')).deferred.attempts, 1);
+  advance(10_000);
+  f.setFailDelete(false);
+  f.setRunner({ id: 3, name: markerRunner, status: 'offline' });
+  let next;
+  next = createManager(f.config, {
+    ...f,
+    sleep: async () => {
+      next.stop();
+    },
+  });
+  const running = next.start();
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      await readFile(marker);
+    } catch (error) {
+      if (error.code === 'ENOENT') break;
+      throw error;
+    }
+    if (Date.now() > deadline)
+      throw new Error('overflow rejected marker was not retired');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  next.stop();
+  await running;
+  assert.equal(
+    (await readdir(f.config.stateDir)).includes('slot-3.json'),
+    false,
+  );
+  assert.equal(
+    f.runnerList().some((runner) => runner.id === 3),
+    false,
+  );
+});
+
 for (const quotaSlot of [1, 2])
   test(`resource-anchored quota error and real cleanup error both surface (quota slot ${quotaSlot})`, async (t) => {
     const f = await managerFixture(t);
@@ -967,6 +1034,12 @@ test('cleanup rolls back a label-recovered identity when the slot is replaced', 
     'qwen.slot': '1',
     'qwen.instance': oldName,
   });
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-aaaaaaaa',
+    status: 'offline',
+  });
+  f.setExtraRunners([{ id: 2, name: successor.runnerName, status: 'offline' }]);
   let mutated = false;
   const manager = createManager(f.config, {
     ...f,
@@ -994,12 +1067,15 @@ test('cleanup rolls back a label-recovered identity when the slot is replaced', 
     name.endsWith('.rejected.json'),
   );
   assert.equal(markers.length, 1);
-  assert.equal(
-    JSON.parse(await readFile(join(f.config.stateDir, markers[0]), 'utf8'))
-      .name,
-    oldName,
+  const marker = JSON.parse(
+    await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
   );
-  f.setRunner({ id: 2, name: successor.runnerName, status: 'offline' });
+  assert.equal(marker.name, oldName);
+  assert.equal(marker.runnerId, 1);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [2],
+  );
   await manager.cleanup(1, successor);
   await assert.rejects(readFile(slot), { code: 'ENOENT' });
   assert.deepEqual(f.runnerList(), []);

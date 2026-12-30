@@ -1630,6 +1630,7 @@ export function createManager(config, dependencies = {}) {
       await run('docker', ['rm', '-f', '-v', id]).catch(() => {});
     for (const id of ownNetworks)
       await run('docker', ['network', 'rm', id]).catch(() => {});
+    let markerState = state;
     const hasRunnerId =
       Number.isSafeInteger(state.runnerId) && state.runnerId > 0;
     if (hasRunnerId) {
@@ -1642,8 +1643,42 @@ export function createManager(config, dependencies = {}) {
       } catch {
         // The identity marker below remains the reconciliation anchor.
       }
+    } else if (!state.runnerName) {
+      try {
+        const successor = await load(slot);
+        const prefix = `${runnerName(slot)}-`;
+        const candidates = (await listRunners()).filter(
+          (runner) =>
+            (runner.name === state.name ||
+              runner.name === runnerName(slot) ||
+              (typeof runner.name === 'string' &&
+                runner.name.startsWith(prefix) &&
+                /^[0-9a-f]{8}$/.test(runner.name.slice(prefix.length)))) &&
+            runner.id !== successor?.runnerId &&
+            runner.name !== successor?.runnerName,
+        );
+        if (candidates.length === 1) {
+          const [runner] = candidates;
+          markerState = {
+            ...state,
+            runnerName: runner.name,
+            runnerId: runner.id,
+          };
+          try {
+            await gh([
+              '-X',
+              'DELETE',
+              `/repos/${config.repo}/actions/runners/${runner.id}`,
+            ]);
+          } catch {
+            // The identity marker below remains the reconciliation anchor.
+          }
+        }
+      } catch {
+        // Leave the name-only identity marker as the reconciliation anchor.
+      }
     }
-    await markOwnershipLostRejected(slot, state);
+    await markOwnershipLostRejected(slot, markerState);
   }
 
   async function cleanup(
@@ -2012,12 +2047,11 @@ export function createManager(config, dependencies = {}) {
             },
           };
           if (state.identityMarker) {
-            if (!(await saveSlotIfAbsent(slot, deferredState)))
-              await markOwnershipLostRejected(
-                slot,
-                state,
-                deferredState.deferred,
-              );
+            await markOwnershipLostRejected(
+              slot,
+              state,
+              deferredState.deferred,
+            );
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         }
@@ -2115,12 +2149,11 @@ export function createManager(config, dependencies = {}) {
             deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
           };
           if (state.identityMarker) {
-            if (!(await saveSlotIfAbsent(slot, deferredState)))
-              await markOwnershipLostRejected(
-                slot,
-                state,
-                deferredState.deferred,
-              );
+            await markOwnershipLostRejected(
+              slot,
+              state,
+              deferredState.deferred,
+            );
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         };
