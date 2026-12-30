@@ -431,7 +431,8 @@ time for final cleanup. Run `systemctl daemon-reload` and enable only the
 fleet unit with `systemctl enable --now qwen-runner-fleet.service`.
 
 At startup and after shutdown of a manager, fleet takes the manager lock
-and reconciles only slots with local state files, containers or networks.
+and reconciles slots with local state files, identity markers, containers
+or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
 reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
@@ -608,7 +609,11 @@ lock loss is handled the same way: provisioning and cleanup preserve successor
 resources and roll back only this manager's own runner, container and network;
 rejected or ambiguous JIT failures persist an identity-scoped marker for later
 reconciliation, and the manager stops instead of adopting the successor on the
-next cycle. If filesystem failures prevent
+next cycle. Cleanup checks the marker against its filename, pool and slot.
+It keeps invalid records for manual reconciliation and processes markers
+that arrive during a deletion in a new pass. A definitive JIT rejection
+never authorizes deleting a matching registration, even at zero quota.
+If filesystem failures prevent
 persisting the rejected marker, or a reconciled registration is deleted but
 the slot record cannot be removed, the manager (shared across fleet manager
 replacements) remembers that identity for its retries; after a restart the

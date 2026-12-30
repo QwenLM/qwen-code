@@ -1177,6 +1177,52 @@ export function createManager(config, dependencies = {}) {
   }
 
   const scope = (slot) => ({ repo: config.repo, poolId: config.poolId, slot });
+  function validInstanceName(slot, value) {
+    if (typeof value !== 'string') return false;
+    const name = value.replace(/^ecs-/, '');
+    const prefix = `qwen-${config.poolId}-${slot}-`;
+    return (
+      name.startsWith(prefix) && INSTANCE_ID.test(name.slice(prefix.length))
+    );
+  }
+
+  // Both slot records and markers can predate the unique registration suffix.
+  function validRunnerName(slot, value) {
+    const base = runnerName(slot);
+    return (
+      typeof value === 'string' &&
+      (value === base ||
+        (value.startsWith(`${base}-`) &&
+          /^[0-9a-f]{8}$/.test(value.slice(base.length + 1))))
+    );
+  }
+
+  function validDeferred(busy) {
+    const now = Date.now();
+    const clockSkew = 7 * 24 * 60 * 60 * 1000;
+    return (
+      busy === undefined ||
+      (typeof busy === 'object' &&
+        busy !== null &&
+        !Array.isArray(busy) &&
+        Number.isSafeInteger(busy.since) &&
+        busy.since >= 0 &&
+        busy.since <= now + clockSkew &&
+        Number.isSafeInteger(busy.attempts) &&
+        busy.attempts >= 1 &&
+        busy.attempts <= 4 &&
+        Number.isSafeInteger(busy.retryAt) &&
+        busy.retryAt > busy.since &&
+        (busy.updatedAt === undefined
+          ? busy.retryAt <= now + clockSkew + 60000
+          : Number.isSafeInteger(busy.updatedAt) &&
+            busy.updatedAt >= busy.since &&
+            busy.updatedAt < busy.retryAt &&
+            busy.retryAt - busy.updatedAt <= 60000 &&
+            busy.updatedAt <= now + clockSkew))
+    );
+  }
+
   async function load(slot) {
     try {
       const raw = await readFile(slotPath(slot), 'utf8');
@@ -1186,48 +1232,7 @@ export function createManager(config, dependencies = {}) {
       } catch {
         throw new Error('Invalid slot state; manual reconciliation required');
       }
-      // Reconcile identities created before the ECS-compatible name prefix.
-      const name =
-        typeof state?.name === 'string' ? state.name.replace(/^ecs-/, '') : '';
-      const prefix = `qwen-${config.poolId}-${slot}-`;
-      // Main wrote the bare display name before registrations gained a
-      // unique suffix; accept that legacy shape so a deploy over a running
-      // host loads (and then cleans up) its existing slots. The next start()
-      // writes the suffixed name.
-      //
-      // The registration name is checked in three places: here, the
-      // identity-less sweep's `owned` filter, and the label-recovery matcher
-      // below. They must agree — a registration one of them accepts and
-      // another rejects is either leaked or deleted by guesswork — so change
-      // all three together (or lift them into one predicate) rather than one.
-      const validRunnerName = (value) =>
-        value === runnerName(slot) ||
-        (value.startsWith(`${runnerName(slot)}-`) &&
-          /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
       const busy = state?.deferred;
-      const now = Date.now();
-      const clockSkew = 7 * 24 * 60 * 60 * 1000;
-      const validDeferred =
-        busy === undefined ||
-        (typeof busy === 'object' &&
-          busy !== null &&
-          !Array.isArray(busy) &&
-          !state.uncertain &&
-          Number.isSafeInteger(busy.since) &&
-          busy.since >= 0 &&
-          busy.since <= now + clockSkew &&
-          Number.isSafeInteger(busy.attempts) &&
-          busy.attempts >= 1 &&
-          busy.attempts <= 4 &&
-          Number.isSafeInteger(busy.retryAt) &&
-          busy.retryAt > busy.since &&
-          (busy.updatedAt === undefined
-            ? busy.retryAt <= now + clockSkew + 60000
-            : Number.isSafeInteger(busy.updatedAt) &&
-              busy.updatedAt >= busy.since &&
-              busy.updatedAt < busy.retryAt &&
-              busy.retryAt - busy.updatedAt <= 60000 &&
-              busy.updatedAt <= now + clockSkew));
       const scoped =
         state?.repo !== undefined ||
         state?.poolId !== undefined ||
@@ -1240,12 +1245,11 @@ export function createManager(config, dependencies = {}) {
             state.poolId !== config.poolId ||
             state.slot !== slot ||
             typeof state.runnerName !== 'string')) ||
-        !validDeferred ||
-        !name.startsWith(prefix) ||
-        !INSTANCE_ID.test(name.slice(prefix.length)) ||
+        !validDeferred(busy) ||
+        (busy !== undefined && state.uncertain) ||
+        !validInstanceName(slot, state?.name) ||
         (state.runnerName !== undefined &&
-          (typeof state.runnerName !== 'string' ||
-            !validRunnerName(state.runnerName))) ||
+          !validRunnerName(slot, state.runnerName)) ||
         (state.rejected !== undefined &&
           (state.rejected !== true || !state.uncertain)) ||
         typeof state.uncertain !== 'boolean' ||
@@ -1262,20 +1266,15 @@ export function createManager(config, dependencies = {}) {
             state.rateLimited = true;
         } else {
           try {
-            const raw = await readFile(
+            const marker = await readMarker(
+              slot,
               rejectedMarkerPath(slot, state.name),
-              'utf8',
             );
             state.rejected = true;
             knownRejected.set(slot, state.name);
-            try {
-              const marker = JSON.parse(raw);
-              if (marker?.rateLimited === true) {
-                state.rateLimited = true;
-                knownRateLimited.set(slot, state.name);
-              }
-            } catch {
-              // A malformed marker still counts as an ordinary rejection.
+            if (marker.rateLimited === true) {
+              state.rateLimited = true;
+              knownRateLimited.set(slot, state.name);
             }
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
@@ -1295,11 +1294,44 @@ export function createManager(config, dependencies = {}) {
     return join(stateDir, `slot-${slot}.${digest}.rejected.json`);
   }
 
-  async function slotHasRejectedMarkers(slot) {
-    return (await readdir(stateDir).catch(() => [])).some(
-      (name) =>
-        name.startsWith(`slot-${slot}.`) && name.endsWith('.rejected.json'),
-    );
+  async function readMarker(slot, path) {
+    const raw = await readFile(path, 'utf8');
+    let marker;
+    try {
+      marker = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        'Invalid rejected marker; manual reconciliation required',
+      );
+    }
+    if (
+      !validInstanceName(slot, marker?.name) ||
+      path !== rejectedMarkerPath(slot, marker.name) ||
+      marker.rejected !== true ||
+      (marker.runnerName !== undefined &&
+        marker.runnerName !== marker.name &&
+        !validRunnerName(slot, marker.runnerName)) ||
+      (marker.runnerId !== undefined &&
+        (!Number.isSafeInteger(marker.runnerId) || marker.runnerId < 1)) ||
+      !validDeferred(marker.deferred)
+    )
+      throw new Error(
+        'Invalid rejected marker; manual reconciliation required',
+      );
+    return marker;
+  }
+
+  async function rejectedMarkers(slot) {
+    const entries = await readdir(stateDir).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return entries
+      .filter(
+        (name) =>
+          name.startsWith(`slot-${slot}.`) && name.endsWith('.rejected.json'),
+      )
+      .map((name) => join(stateDir, name));
   }
 
   async function markOwnershipLostRejected(slot, state, deferred) {
@@ -1310,6 +1342,11 @@ export function createManager(config, dependencies = {}) {
         await writeState(path, {
           name: state.name,
           rejected: true,
+          ...(state.rejected &&
+            !state.rateLimited &&
+            !state.runnerId && {
+              registrationRejected: true,
+            }),
           ...(state.rateLimited && { rateLimited: true }),
           ...(state.runnerName && { runnerName: state.runnerName }),
           ...(state.runnerId && { runnerId: state.runnerId }),
@@ -1494,13 +1531,9 @@ export function createManager(config, dependencies = {}) {
   // A killed `docker create` CLI can still leave a container behind after the
   // slot state is gone, so the instance label is the surviving identity.
   async function recoverIdentity(slot, names) {
-    const prefix = `qwen-${config.poolId}-${slot}-`;
-    const identified = [...new Set(names)].filter((name) => {
-      const bare = name.replace(/^ecs-/, '');
-      return (
-        bare.startsWith(prefix) && INSTANCE_ID.test(bare.slice(prefix.length))
-      );
-    });
+    const identified = [...new Set(names)].filter((name) =>
+      validInstanceName(slot, name),
+    );
     if (identified.length !== 1 || names.some((name) => name !== identified[0]))
       throw new Error(
         identified.length === 0
@@ -1661,14 +1694,10 @@ export function createManager(config, dependencies = {}) {
     } else if (!state.runnerName) {
       try {
         const successor = await load(slot);
-        const prefix = `${runnerName(slot)}-`;
         const candidates = (await listRunners()).filter(
           (runner) =>
             (runner.name === state.name ||
-              runner.name === runnerName(slot) ||
-              (typeof runner.name === 'string' &&
-                runner.name.startsWith(prefix) &&
-                /^[0-9a-f]{8}$/.test(runner.name.slice(prefix.length)))) &&
+              validRunnerName(slot, runner.name)) &&
             runner.id !== successor?.runnerId &&
             runner.name !== successor?.runnerName,
         );
@@ -1705,6 +1734,11 @@ export function createManager(config, dependencies = {}) {
     const progress = { phase: 'local', interruptible };
     try {
       await cleanResources(slot, state, progress);
+      while ((await rejectedMarkers(slot)).length) {
+        state = null;
+        progress.recoveredState = undefined;
+        await cleanResources(slot, state, progress);
+      }
       outstanding.delete(slot);
     } catch (error) {
       const identityState = state?.name ? state : progress.recoveredState;
@@ -1855,64 +1889,47 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Local runner identity mismatch');
       }
     }
+    const markerPaths = await rejectedMarkers(slot);
     const markerStates = [];
-    for (const entry of await readdir(stateDir).catch(() => [])) {
-      if (
-        !entry.startsWith(`slot-${slot}.`) ||
-        !entry.endsWith('.rejected.json')
-      )
-        continue;
-      try {
-        const marker = JSON.parse(
-          await readFile(join(stateDir, entry), 'utf8'),
-        );
-        if (typeof marker?.name === 'string' && state?.name !== marker.name) {
-          const now = Date.now();
-          const markerDeferred = marker.deferred;
-          const usableDeferred =
-            markerDeferred !== undefined &&
-            typeof markerDeferred === 'object' &&
-            markerDeferred !== null &&
-            !Array.isArray(markerDeferred) &&
-            Number.isSafeInteger(markerDeferred.since) &&
-            markerDeferred.since >= 0 &&
-            markerDeferred.since <= now + 7 * 24 * 60 * 60 * 1000 &&
-            Number.isSafeInteger(markerDeferred.attempts) &&
-            markerDeferred.attempts >= 1 &&
-            markerDeferred.attempts <= 4 &&
-            Number.isSafeInteger(markerDeferred.retryAt) &&
-            markerDeferred.retryAt > markerDeferred.since &&
-            (markerDeferred.updatedAt === undefined
-              ? markerDeferred.retryAt <= now + 7 * 24 * 60 * 60 * 1000 + 60000
-              : Number.isSafeInteger(markerDeferred.updatedAt) &&
-                markerDeferred.updatedAt >= markerDeferred.since &&
-                markerDeferred.updatedAt < markerDeferred.retryAt &&
-                markerDeferred.retryAt - markerDeferred.updatedAt <= 60000 &&
-                markerDeferred.updatedAt <= now + 7 * 24 * 60 * 60 * 1000);
-          markerStates.push({
-            name: marker.name,
-            rejected: true,
+    for (const path of markerPaths) {
+      const marker = await readMarker(slot, path);
+      if (marker.registrationRejected === true) continue;
+      if (state?.name === marker.name) {
+        if (
+          (state.runnerId &&
+            marker.runnerId &&
+            state.runnerId !== marker.runnerId) ||
+          (state.runnerName &&
+            marker.runnerName &&
+            state.runnerName !== marker.runnerName)
+        )
+          throw new Error(
+            'Runner identity mismatch; manual reconciliation required',
+          );
+        // A leftover network identifies the instance, but only its marker
+        // may still carry the exact registration and its settlement deadline.
+        if (!state.runnerId && marker.runnerId) {
+          state = {
+            ...state,
+            runnerId: marker.runnerId,
+            runnerName: marker.runnerName ?? state.runnerName,
+            deferred: marker.deferred,
             identityMarker: true,
-            ...(marker.rateLimited === true && { rateLimited: true }),
             uncertain: false,
-            ...(usableDeferred && { deferred: markerDeferred }),
-            ...(typeof marker.runnerName === 'string' && {
-              runnerName: marker.runnerName,
-            }),
-            ...(Number.isSafeInteger(marker.runnerId) && {
-              runnerId: marker.runnerId,
-            }),
-            ...(typeof state?.runnerName === 'string' && {
-              excludeRunnerName: state.runnerName,
-            }),
-            ...(Number.isSafeInteger(state?.runnerId) && {
-              excludeRunnerId: state.runnerId,
-            }),
-          });
+          };
+          if (progress.recoveredState) progress.recoveredState = state;
         }
-      } catch {
-        // Unreadable or malformed markers are ignored during recovery.
+        continue;
       }
+      markerStates.push({
+        name: marker.name,
+        runnerName: marker.runnerName,
+        runnerId: marker.runnerId,
+        rejected: true,
+        identityMarker: true,
+        uncertain: false,
+        deferred: marker.deferred,
+      });
     }
     let orphanSweepBlocked = false;
     if (!state?.name && orphanLabels) {
@@ -1935,19 +1952,10 @@ export function createManager(config, dependencies = {}) {
       else {
         // A registration not reported offline may belong to a live runner
         // outside this host's view; only sweep ones GitHub already reports
-        // offline. The name test is the same naming scheme as
-        // `validRunnerName` in the slot-state validation above (bare legacy
-        // display name, or that name plus a `-<8 hex>` suffix); the three
-        // copies change together.
+        // offline.
         progress.phase = 'remote';
-        const matching = (await listRunners()).filter(
-          (runner) =>
-            typeof runner.name === 'string' &&
-            (runner.name === runnerName(slot) ||
-              (runner.name.startsWith(`${runnerName(slot)}-`) &&
-                /^[0-9a-f]{8}$/.test(
-                  runner.name.slice(runnerName(slot).length + 1),
-                ))),
+        const matching = (await listRunners()).filter((runner) =>
+          validRunnerName(slot, runner.name),
         );
         if (matching.some((runner) => runner.status !== 'offline')) {
           progress.phase = 'local';
@@ -2076,22 +2084,11 @@ export function createManager(config, dependencies = {}) {
       await assertNotInterrupted();
       await assertOwnsSlotRecord();
       progress.phase = 'identity';
-      // A recorded runnerName is exact. A label-recovered identity carries
-      // only the instance name: main registered under the bare display name,
-      // this version under a suffixed one, so match either form and let the
-      // runnerId checks below reject anything ambiguous. This is the third
-      // copy of the naming scheme (`validRunnerName` in the slot-state
-      // validation is the reference); the three change together.
+      // A label-recovered identity may predate unique registration names.
       const matches = state.runnerName
         ? (runner) => runner.name === state.runnerName
         : (runner) =>
-            runner.name === state.name ||
-            runner.name === runnerName(slot) ||
-            (typeof runner.name === 'string' &&
-              runner.name.startsWith(`${runnerName(slot)}-`) &&
-              /^[0-9a-f]{8}$/.test(
-                runner.name.slice(runnerName(slot).length + 1),
-              ));
+            runner.name === state.name || validRunnerName(slot, runner.name);
       const runners = all
         .filter(matches)
         .filter(
@@ -2326,7 +2323,11 @@ export function createManager(config, dependencies = {}) {
       for (const markerState of markerStates) {
         await assertNotInterrupted();
         await assertOwnsSlotRecord();
-        state = markerState;
+        state = {
+          ...markerState,
+          excludeRunnerName: currentState?.runnerName,
+          excludeRunnerId: currentState?.runnerId,
+        };
         await reconcileRegistration();
         registrationReconciled = true;
         knownRejected.set(slot, state.name);
@@ -2342,23 +2343,14 @@ export function createManager(config, dependencies = {}) {
     progress.phase = 'local';
     await assertStillOwner();
     await assertOwnsSlotRecord();
-    await rm(slotPath(slot), { force: true });
-    if (state?.name) {
-      await rm(rejectedMarkerPath(slot, state.name), { force: true }).catch(
-        () => {},
-      );
-      if (knownRejected.get(slot) === state.name) {
-        knownRejected.delete(slot);
-        knownRateLimited.delete(slot);
-      }
-    }
-    for (const entry of await readdir(stateDir).catch(() => [])) {
-      if (
-        !entry.startsWith(`slot-${slot}.`) ||
-        !entry.endsWith('.rejected.json')
-      )
-        continue;
-      await rm(join(stateDir, entry), { force: true }).catch(() => {});
+    if (expectedSlotName !== undefined)
+      await rm(slotPath(slot), { force: true });
+    // A displaced manager can publish a different identity during a DELETE.
+    // Only remove the markers that this pass actually reconciled.
+    for (const path of markerPaths) await rm(path, { force: true });
+    if (state?.name && knownRejected.get(slot) === state.name) {
+      knownRejected.delete(slot);
+      knownRateLimited.delete(slot);
     }
     log(`slot ${slot}: cleaned`);
   }
@@ -2371,7 +2363,7 @@ export function createManager(config, dependencies = {}) {
       state ||
       (await listContainers(slot)).length ||
       (await listNetworks(slot)).length ||
-      (await slotHasRejectedMarkers(slot))
+      (await rejectedMarkers(slot)).length
     ) {
       await assertStillOwner();
       await cleanup(slot, state);
@@ -2456,9 +2448,12 @@ export function createManager(config, dependencies = {}) {
         error.status === 403 ||
         error.status === 429 ||
         (!error.status && rateLimited);
+      // Exhausting quota on a definitive rejection does not make a
+      // pre-existing registration with the requested name ours.
+      if (discard || rejected4xx) state.rejected = true;
+      else if (rateLimited) state.rateLimited = true;
       let replaced = false;
       if (ownershipError) {
-        if (rateLimited) state.rateLimited = true;
         let stillOwned = false;
         try {
           stillOwned = (await ownedSlotName(slot)) === state.name;
@@ -2475,7 +2470,6 @@ export function createManager(config, dependencies = {}) {
         if (current && current !== state.name) replaced = true;
       } else if (rejected4xx || rateLimited) {
         state.rejected = true;
-        if (rateLimited) state.rateLimited = true;
         let rejectedSaved = false;
         let slotStillOwned = false;
         try {
@@ -3284,22 +3278,6 @@ export function createManager(config, dependencies = {}) {
           await assertStillOwner();
           try {
             await cleanup(slot, await load(slot), true);
-            for (;;) {
-              const markers = (await readdir(stateDir).catch(() => [])).filter(
-                (name) =>
-                  name.startsWith(`slot-${slot}.`) &&
-                  name.endsWith('.rejected.json'),
-              );
-              if (!markers.length) break;
-              const before = markers.length;
-              await cleanup(slot, null, true);
-              const after = (await readdir(stateDir).catch(() => [])).filter(
-                (name) =>
-                  name.startsWith(`slot-${slot}.`) &&
-                  name.endsWith('.rejected.json'),
-              ).length;
-              if (after >= before) break;
-            }
             return;
           } catch (error) {
             if (error.ownershipLost || error.slotReplaced) {
@@ -3342,24 +3320,6 @@ export function createManager(config, dependencies = {}) {
             try {
               await assertStillOwner();
               await cleanup(slot, await load(slot), true);
-              for (;;) {
-                const markers = (
-                  await readdir(stateDir).catch(() => [])
-                ).filter(
-                  (name) =>
-                    name.startsWith(`slot-${slot}.`) &&
-                    name.endsWith('.rejected.json'),
-                );
-                if (!markers.length) break;
-                const before = markers.length;
-                await cleanup(slot, null, true);
-                const after = (await readdir(stateDir).catch(() => [])).filter(
-                  (name) =>
-                    name.startsWith(`slot-${slot}.`) &&
-                    name.endsWith('.rejected.json'),
-                ).length;
-                if (after >= before) break;
-              }
               return;
             } catch (error) {
               if (error?.slotReplaced) stop();

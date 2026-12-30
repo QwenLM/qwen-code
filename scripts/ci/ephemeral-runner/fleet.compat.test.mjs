@@ -87,6 +87,21 @@ function fixture(
   return { shutdown, requests, events, managers, stats, run };
 }
 
+test('a rejected report cancels the unread tail of an oversized response', async (t) => {
+  const cancel = t.mock.fn();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(4097));
+    },
+    cancel,
+  });
+  const f = fixture();
+  await f.run([() => new Response(body, { status: 403 })]);
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal(body.locked, false);
+  assert.deepEqual(f.events, []);
+});
+
 test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
   const a = await managerFixture(t);
   const b = await managerFixture(t);

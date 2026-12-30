@@ -27,6 +27,7 @@ import './manager.quota-review-cases.test.mjs';
 import './manager.quota-shutdown-cases.test.mjs';
 import './manager.quota-reset-cases.test.mjs';
 import './manager.quota-round2-cases.test.mjs';
+import './manager.marker-cases.test.mjs';
 import './manager.drain-cases.test.mjs';
 import './manager-reconciliation-cases.mjs';
 import './manager-orphan-cases.mjs';

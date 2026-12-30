@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,17 +25,10 @@ function response(remaining, reset, body) {
 
 test('an orphan rejected marker above configured capacity does not block start', async (t) => {
   const f = await managerFixture(t);
-  const marker = join(
-    f.config.stateDir,
-    'slot-3.1234567890abcdef.rejected.json',
-  );
-  await writeFile(
-    marker,
-    JSON.stringify({
-      name: 'ecs-qwen-trial-3-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-      rejected: true,
-    }),
-  );
+  const name = 'ecs-qwen-trial-3-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const digest = hash('sha256', name).slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-3.${digest}.rejected.json`);
+  await writeFile(marker, JSON.stringify({ name, rejected: true }));
   let manager;
   manager = createManager(
     { ...f.config, slots: 2 },
