@@ -6778,6 +6778,9 @@ export class Session implements SessionContext {
             }),
           );
         const turnTiming = tt.startHostTurnTiming(promptId);
+        let skillActivation:
+          | import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation
+          | undefined;
         const promptInteractionPromise = withInteractionSpan(
           this.config,
           {
@@ -7000,9 +7003,18 @@ export class Session implements SessionContext {
                 this.config
                   .getLlmClient()!
                   .stripOrphanedUserEntriesFromHistory() ?? [];
-            } else if (!deferSlashRecording) {
-              // /clear rotates the recorder, so record it before its action.
-              // Private command candidates wait until command resolution.
+            }
+            let inputRecorded = false;
+            const recordInput = () => {
+              if (
+                inputRecorded ||
+                goalTurn?.origin === 'runtime' ||
+                isRetry ||
+                isContinue ||
+                isRestoreAskUserQuestion
+              )
+                return;
+              inputRecorded = true;
               const attachmentReferences = readDaemonAttachmentReferences(
                 promptMetadata?.[DAEMON_ATTACHMENT_REFERENCES_META_KEY],
               );
@@ -7020,6 +7032,7 @@ export class Session implements SessionContext {
                 payload:
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
+                  skillActivation ||
                   attachmentReferences ||
                   storedReferences.length > 0 ||
                   resourceLinks.length > 0
@@ -7027,6 +7040,7 @@ export class Session implements SessionContext {
                         displayText: promptDisplayText ?? promptText,
                         hookContext: '',
                         ...(inputAnnotations ? { inputAnnotations } : {}),
+                        ...(skillActivation && { skillActivation }),
                         ...(attachmentReferences
                           ? { attachmentReferences }
                           : {}),
@@ -7036,7 +7050,8 @@ export class Session implements SessionContext {
                 promptId,
                 daemonPromptId,
               });
-            }
+            };
+            if (!isSlashInput) recordInput();
 
             if (
               !isSlashInput &&
@@ -7079,6 +7094,10 @@ export class Session implements SessionContext {
                 this.config,
                 this.settings,
                 {
+                  // `/clear` rotates the recorder before its action returns.
+                  ...(!deferSlashRecording && {
+                    beforeNonSkillAction: recordInput,
+                  }),
                   // `/clear` swaps in a new Goal runtime under this
                   // long-lived Session; without this the goal-state
                   // subscription stays on the disposed instance.
@@ -7106,7 +7125,10 @@ export class Session implements SessionContext {
                     : {}),
                 },
                 this.slashCommandPolicy,
-              );
+              ).catch((error: unknown) => {
+                if (!deferSlashRecording) recordInput();
+                throw error;
+              });
               const resolvedCommandInfo = slashCommandResult.resolvedCommand;
               if (
                 slashCommandResult.type === 'message' &&
@@ -7146,33 +7168,15 @@ export class Session implements SessionContext {
                   resolvedCommandInfo.name,
                 )
               );
-              if (
-                deferSlashRecording &&
-                shouldRecordSlashCommand &&
-                goalTurn?.origin !== 'runtime' &&
-                !isRetry
-              ) {
-                const storedReferences =
-                  storedTextAttachmentReferences(modelPromptBlocks);
-                recordUserTurn(this.config, {
-                  kind: 'user',
-                  message: storedReferences.length
-                    ? [...storedReferences, { text: promptText }]
-                    : promptText,
-                  goalPermit: goalTurn?.permit,
-                  payload:
-                    promptDisplayText !== undefined ||
-                    inputAnnotations ||
-                    storedReferences.length > 0
-                      ? {
-                          displayText: promptDisplayText ?? promptText,
-                          hookContext: '',
-                          ...(inputAnnotations ? { inputAnnotations } : {}),
-                        }
-                      : undefined,
-                  promptId,
-                  daemonPromptId,
-                });
+              if (shouldRecordSlashCommand) {
+                if (
+                  slashCommandResult.type === 'submit_prompt' &&
+                  !isRetry &&
+                  goalTurn?.origin !== 'runtime'
+                ) {
+                  skillActivation = slashCommandResult.skillActivation;
+                }
+                recordInput();
               }
 
               try {
@@ -8226,10 +8230,20 @@ export class Session implements SessionContext {
           (result: { stopReason: PromptResponse['stopReason'] }) =>
             result.stopReason === 'cancelled' ? 'cancelled' : 'ok',
         );
-        return await turnTiming.settlePrompt(
+        const result = await turnTiming.settlePrompt(
           promptInteractionPromise,
           promptMetadata,
         );
+        return skillActivation
+          ? {
+              ...result,
+              _meta: {
+                ...result._meta,
+                skillActivation,
+                promptId: daemonPromptId ?? promptId,
+              },
+            }
+          : result;
       },
     ).finally(() => {
       if (
