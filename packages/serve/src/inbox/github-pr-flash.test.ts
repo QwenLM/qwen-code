@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -12,16 +14,27 @@ import { join } from 'node:path';
 import { it, expect, vi } from 'vitest';
 import { listenPrFlash } from './github-pr-flash.js';
 
-async function fixture(maxRequests = 3, maxTokens = 20) {
+async function fixture(
+  maxRequests = 3,
+  maxTokens = 20,
+  requestTimeoutMs?: number,
+) {
   const dir = await mkdtemp(join(tmpdir(), 'pr-model-'));
   const usageFile = join(dir, 'usage.jsonl');
+  const socketPath = join(dir, 'model.sock');
   const onBudgetDenied = vi.fn();
   const stop = await listenPrFlash(
     dir,
     'flash',
     new URL('https://example.invalid/v1'),
     'fixture',
-    { maxRequests, maxTokens, usageFile, onBudgetDenied },
+    {
+      maxRequests,
+      maxTokens,
+      usageFile,
+      onBudgetDenied,
+      ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
+    },
   );
   const upstream = vi
     .spyOn(globalThis, 'fetch')
@@ -29,6 +42,7 @@ async function fixture(maxRequests = 3, maxTokens = 20) {
   return {
     onBudgetDenied,
     usageFile,
+    socketPath,
     get records() {
       return readFileSync(usageFile, 'utf8')
         .trim()
@@ -39,11 +53,11 @@ async function fixture(maxRequests = 3, maxTokens = 20) {
       return this.records.map((record) => record.usage);
     },
     upstream,
-    send: (stream = false) =>
+    send: (stream = false, payload: Record<string, unknown> = {}) =>
       new Promise((resolve, reject) => {
         const req = request(
           {
-            socketPath: join(dir, 'model.sock'),
+            socketPath,
             method: 'POST',
             path: '/v1/chat/completions',
           },
@@ -58,7 +72,7 @@ async function fixture(maxRequests = 3, maxTokens = 20) {
           },
         );
         req.on('error', reject);
-        req.end(JSON.stringify({ model: 'flash', stream }));
+        req.end(JSON.stringify({ model: 'flash', stream, ...payload }));
       }),
     close: async () => {
       upstream.mockRestore();
@@ -96,9 +110,11 @@ it.skipIf(process.platform === 'win32')(
       )
       .mockResolvedValueOnce(new Response(usage));
     expect(await f.send(true)).toEqual({ status: 200, body: text });
-    expect(f.upstream.mock.calls[0]?.[1]?.body).toContain(
-      '"include_usage":true',
-    );
+    expect(JSON.parse(String(f.upstream.mock.calls[0]?.[1]?.body))).toEqual({
+      model: 'flash',
+      stream: true,
+      stream_options: { include_usage: true },
+    });
     expect(await f.send()).toEqual({ status: 200, body: usage });
     expect(f.onBudgetDenied).not.toHaveBeenCalled();
     expect(await f.send()).toMatchObject({ status: 429 });
@@ -154,8 +170,292 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+  'keeps an earlier SSE usage frame when a later line exceeds the inspection bound',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const body = `data: {"usage":{"total_tokens":10}}\n\ndata: ${'x'.repeat(1024 * 1024)}\n\ndata: [DONE]\n\n`;
+    f.upstream.mockResolvedValueOnce(new Response(body));
+    expect(await f.send(true)).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      totalTokens: 10,
+      unknownRequests: 0,
+    });
+    f.upstream.mockResolvedValueOnce(
+      new Response('{"usage":{"total_tokens":1}}'),
+    );
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'keeps the previous SSE usage frame when a later frame has an empty usage object',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const body =
+      'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n' +
+      'data: {"usage":{}}\n\n';
+    f.upstream.mockResolvedValueOnce(new Response(body));
+    expect(await f.send(true)).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      totalTokens: 5,
+      unknownRequests: 0,
+    });
+    f.upstream.mockResolvedValueOnce(
+      new Response(
+        '{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}',
+      ),
+    );
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'records top-level cached_tokens and keeps later nested cache totals non-null',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const top = JSON.stringify({
+      usage: {
+        prompt_tokens: 4,
+        completion_tokens: 1,
+        cached_tokens: 2,
+        total_tokens: 5,
+      },
+    });
+    const nested = JSON.stringify({
+      usage: {
+        prompt_tokens: 4,
+        completion_tokens: 1,
+        prompt_tokens_details: { cached_tokens: 2 },
+        total_tokens: 5,
+      },
+    });
+    f.upstream
+      .mockResolvedValueOnce(new Response(top))
+      .mockResolvedValueOnce(new Response(nested))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            usage: {
+              prompt_tokens: 1,
+              completion_tokens: 1,
+              prompt_tokens_details: { cached_tokens: -1 },
+              cached_tokens: 3,
+              total_tokens: 2,
+            },
+          }),
+        ),
+      );
+    expect(await f.send()).toEqual({ status: 200, body: top });
+    expect(f.records[0].request.cachedTokens).toBe(2);
+    expect(await f.send()).toEqual({ status: 200, body: nested });
+    expect(f.records[1].request.cachedTokens).toBe(2);
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.records[2].request.cachedTokens).toBe(3);
+    expect(f.snapshots[2]).toMatchObject({
+      cachedTokens: 7,
+      totalTokens: 12,
+    });
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'releases the lease after an upstream refusal without marking usage unknown',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const ok = JSON.stringify({
+      usage: {
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        prompt_tokens_details: { cached_tokens: 0 },
+        total_tokens: 2,
+      },
+    });
+    f.upstream
+      .mockResolvedValueOnce(new Response('busy', { status: 500 }))
+      .mockResolvedValueOnce(new Response(ok));
+    expect(await f.send()).toEqual({ status: 500, body: '' });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+    expect(await f.send()).toEqual({ status: 200, body: ok });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+    expect(f.upstream).toHaveBeenCalledTimes(2);
+    expect(f.records[0].request).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      cachedTokens: null,
+      totalTokens: null,
+    });
+    expect(f.snapshots).toEqual([
+      {
+        requests: 1,
+        unknownRequests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0,
+      },
+      {
+        requests: 2,
+        unknownRequests: 0,
+        inputTokens: 1,
+        outputTokens: 1,
+        cachedTokens: 0,
+        totalTokens: 2,
+      },
+    ]);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'counts an upstream refusal against the request limit without poisoning usage',
+  async ({ onTestFinished }) => {
+    const f = await fixture(1);
+    onTestFinished(f.close);
+    f.upstream.mockResolvedValueOnce(new Response('', { status: 500 }));
+    expect(await f.send()).toEqual({ status: 500, body: '' });
+    expect(await f.send()).toEqual({ status: 429, body: '' });
+    expect(f.onBudgetDenied).toHaveBeenCalledOnce();
+    expect(f.onBudgetDenied).toHaveBeenCalledWith('request_budget_exceeded');
+    expect(f.upstream).toHaveBeenCalledOnce();
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 0,
+    });
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'merges stream_options while forcing include_usage',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const body = 'data: {"usage":{"total_tokens":5}}\n\n';
+    f.upstream.mockResolvedValueOnce(new Response(body));
+    expect(
+      await f.send(true, {
+        stream_options: { include_usage: false, continuous_usage_stats: true },
+      }),
+    ).toEqual({ status: 200, body });
+    expect(JSON.parse(String(f.upstream.mock.calls[0]?.[1]?.body))).toEqual({
+      model: 'flash',
+      stream: true,
+      stream_options: { include_usage: true, continuous_usage_stats: true },
+    });
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'expires a stalled response and blocks the next request with usage_unknown',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 20, 100);
+    onTestFinished(f.close);
+    f.upstream.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          },
+        }),
+      ),
+    );
+    const stalled = request(
+      {
+        socketPath: f.socketPath,
+        method: 'POST',
+        path: '/v1/chat/completions',
+      },
+      (res) => {
+        res.on('error', () => {});
+      },
+    );
+    stalled.on('error', () => {});
+    onTestFinished(() => {
+      stalled.destroy();
+    });
+    stalled.end(JSON.stringify({ model: 'flash', stream: true }));
+    await vi.waitFor(() => expect(f.upstream).toHaveBeenCalledOnce());
+    await vi.waitFor(
+      () => expect(f.records[0]?.usage.unknownRequests).toBe(1),
+      { timeout: 3000 },
+    );
+    expect(await f.send()).toEqual({ status: 429, body: '' });
+    expect(f.onBudgetDenied).toHaveBeenCalledOnce();
+    expect(f.onBudgetDenied).toHaveBeenCalledWith('usage_unknown');
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'recovers a stale socket but rejects a live listener',
+  async ({ onTestFinished }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'pr-model-'));
+    const cleanup: { stop?: () => Promise<void> } = {};
+    const upstream = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () => new Response('{"usage":{"total_tokens":1}}'),
+      );
+    onTestFinished(async () => {
+      upstream.mockRestore();
+      await cleanup.stop?.();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const socketPath = join(dir, 'model.sock');
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const net = require('node:net'); const s = net.createServer(); s.listen(${JSON.stringify(socketPath)}, () => process.kill(process.pid, 'SIGKILL'));`,
+      ],
+      { stdio: 'ignore' },
+    );
+    await once(child, 'exit');
+    expect(statSync(socketPath).isSocket()).toBe(true);
+    cleanup.stop = await listenPrFlash(
+      dir,
+      'flash',
+      new URL('https://example.invalid/v1'),
+      'fixture',
+      { maxRequests: 1, maxTokens: 20, usageFile: join(dir, 'usage.jsonl') },
+    );
+    await expect(
+      listenPrFlash(
+        dir,
+        'flash',
+        new URL('https://example.invalid/v1'),
+        'fixture',
+        {
+          maxRequests: 1,
+          maxTokens: 20,
+          usageFile: join(dir, 'usage.jsonl'),
+        },
+      ),
+    ).rejects.toThrow('EADDRINUSE');
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        { socketPath, method: 'POST', path: '/v1/chat/completions' },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ model: 'flash' }));
+    });
+    expect(status).toBe(200);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
   'preserves an existing usage file and stops forwarding after a write failure',
   async ({ onTestFinished }) => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const f = await fixture();
     onTestFinished(f.close);
     await writeFile(f.usageFile, 'existing');
@@ -168,6 +468,7 @@ it.skipIf(process.platform === 'win32')(
       aborted: true,
       body: '{"usage":{"total_tokens":1}}',
     });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('EEXIST'));
     expect(await f.send()).toEqual({ status: 429, body: '' });
     expect(f.onBudgetDenied).toHaveBeenCalledOnce();
     expect(f.upstream).toHaveBeenCalledOnce();
@@ -178,12 +479,34 @@ it.skipIf(process.platform === 'win32')(
 it.skipIf(process.platform === 'win32')(
   'returns an empty 502 when recording fails before any response bytes',
   async ({ onTestFinished }) => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const f = await fixture();
     onTestFinished(f.close);
     await writeFile(f.usageFile, 'existing');
     f.upstream.mockResolvedValueOnce(new Response(''));
     expect(await f.send()).toEqual({ status: 502, body: '' });
     expect(f.onBudgetDenied.mock.calls).toEqual([['usage_unknown']]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('EEXIST'));
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'returns an empty 502 when a refusal cannot be recorded',
+  async ({ onTestFinished }) => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const f = await fixture();
+    onTestFinished(f.close);
+    await writeFile(f.usageFile, 'existing');
+    f.upstream.mockResolvedValueOnce(new Response('busy', { status: 500 }));
+    expect(await f.send()).toEqual({ status: 502, body: '' });
+    expect(f.onBudgetDenied.mock.calls).toEqual([['usage_unknown']]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('EEXIST'));
+    expect(await f.send()).toEqual({ status: 429, body: '' });
+    expect(f.onBudgetDenied).toHaveBeenCalledOnce();
+    expect(f.upstream).toHaveBeenCalledOnce();
+    expect(readFileSync(f.usageFile, 'utf8')).toBe('existing');
   },
 );
 

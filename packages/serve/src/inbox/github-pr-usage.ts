@@ -32,11 +32,15 @@ function parseUsage(text: string) {
     if (!usage || typeof usage !== 'object') return;
     const input = count(usage.prompt_tokens);
     const output = count(usage.completion_tokens);
+    const total = count(usage.total_tokens) ?? add(input, output);
+    if (input === null && output === null && total === null) return;
     return {
       input,
       output,
-      cached: count(usage.prompt_tokens_details?.cached_tokens),
-      total: count(usage.total_tokens) ?? add(input, output),
+      cached:
+        count(usage.prompt_tokens_details?.cached_tokens) ??
+        count(usage.cached_tokens),
+      total,
     };
   } catch {
     return undefined;
@@ -90,8 +94,9 @@ export function createPrBudget(options: {
       if (pending.length + part.length > MAX_CHARS) overflow = true;
       if (!overflow) pending += part;
       if (!end) return;
-      if (overflow) last = undefined;
-      else if (!stream) last = parseUsage(pending);
+      if (overflow) {
+        if (!stream) last = undefined;
+      } else if (!stream) last = parseUsage(pending);
       else if (pending.startsWith('data:')) {
         last = parseUsage(pending.slice(5)) ?? last;
       }
@@ -116,42 +121,65 @@ export function createPrBudget(options: {
         callback();
       },
     });
-    return {
-      meter,
-      finish() {
+    let settled = false;
+    const record = (refused: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (!refused) {
         if (!meter.writableFinished) last = undefined;
         if (last?.total == null) usage.unknownRequests++;
         usage.inputTokens = add(usage.inputTokens, last?.input ?? null);
         usage.outputTokens = add(usage.outputTokens, last?.output ?? null);
         usage.cachedTokens = add(usage.cachedTokens, last?.cached ?? null);
         usage.totalTokens = add(usage.totalTokens, last?.total ?? null);
-        const request = {
-          inputTokens: last?.input ?? null,
-          outputTokens: last?.output ?? null,
-          cachedTokens: last?.cached ?? null,
-          totalTokens: last?.total ?? null,
-        };
-        try {
-          appendFileSync(
-            options.usageFile,
-            JSON.stringify({
-              request,
-              usage,
-              maxRequests: options.maxRequests,
-              maxTokens: options.maxTokens,
-              elapsedMs: Math.round(performance.now() - started),
-            }) + '\n',
-            {
-              mode: 0o600,
-              flag: usage.requests === 1 ? 'wx' : 'a',
-            },
-          );
-        } catch {
-          state = 'failed';
-          options.onBudgetDenied?.('usage_unknown');
-          throw new Error('usage_unknown');
-        }
-        state = 'idle';
+      }
+      const request = refused
+        ? {
+            inputTokens: null,
+            outputTokens: null,
+            cachedTokens: null,
+            totalTokens: null,
+          }
+        : {
+            inputTokens: last?.input ?? null,
+            outputTokens: last?.output ?? null,
+            cachedTokens: last?.cached ?? null,
+            totalTokens: last?.total ?? null,
+          };
+      try {
+        appendFileSync(
+          options.usageFile,
+          JSON.stringify({
+            request,
+            usage,
+            maxRequests: options.maxRequests,
+            maxTokens: options.maxTokens,
+            elapsedMs: Math.round(performance.now() - started),
+          }) + '\n',
+          {
+            mode: 0o600,
+            flag: usage.requests === 1 ? 'wx' : 'a',
+          },
+        );
+      } catch (error) {
+        state = 'failed';
+        process.emitWarning(
+          `pr-flash usage write failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        options.onBudgetDenied?.('usage_unknown');
+        throw new Error('usage_unknown', { cause: error });
+      }
+      state = 'idle';
+    };
+    return {
+      meter,
+      finish() {
+        record(false);
+      },
+      refuse() {
+        record(true);
       },
     };
   };

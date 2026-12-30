@@ -6,17 +6,54 @@
 
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { lstat, unlink } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createPrBudget } from './github-pr-usage.js';
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
+const SOCKET_PROBE_TIMEOUT_MS = 1000;
+
+async function clearStaleSocket(path: string) {
+  const stats = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  });
+  if (!stats?.isSocket()) return;
+  const live = await new Promise<boolean>((resolve, reject) => {
+    const socket = connect(path);
+    socket.setTimeout(SOCKET_PROBE_TIMEOUT_MS, () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      socket.destroy();
+      if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT')
+        resolve(false);
+      else reject(error);
+    });
+  });
+  if (!live) {
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }
+}
 
 export async function listenPrFlash(
   directory: string,
   model: string,
   upstream: URL,
   apiKey: string,
-  options: Parameters<typeof createPrBudget>[0],
+  options: Parameters<typeof createPrBudget>[0] & {
+    requestTimeoutMs?: number;
+  },
 ) {
   const admit = createPrBudget(options);
   if (
@@ -72,6 +109,11 @@ export async function listenPrFlash(
         res.writeHead(429).end();
         return;
       }
+      const deadline = new AbortController();
+      const timer = setTimeout(() => {
+        deadline.abort();
+        res.destroy();
+      }, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
       try {
         if (stream) {
           const existing = 'stream_options' in data && data.stream_options;
@@ -85,14 +127,25 @@ export async function listenPrFlash(
         const response = await fetch(target, {
           method: 'POST',
           redirect: 'error',
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, deadline.signal]),
           headers: {
             authorization: `Bearer ${apiKey}`,
             'content-type': 'application/json',
           },
           body: JSON.stringify(data),
         });
-        if (!response.ok || !response.body) {
+        if (!response.ok) {
+          try {
+            charge.refuse();
+            res.writeHead(response.status || 502).end();
+          } finally {
+            if (response.body) {
+              void response.body.cancel().catch(() => {});
+            }
+          }
+          return;
+        }
+        if (!response.body) {
           res.writeHead(502).end();
           return;
         }
@@ -103,16 +156,19 @@ export async function listenPrFlash(
         const source = Readable.from(response.body);
         await pipeline(source, charge.meter, res, { end: false });
       } finally {
+        clearTimeout(timer);
         charge.finish();
       }
       res.end();
     } catch (error) {
-      if (res.headersSent) res.destroy();
+      if (res.headersSent || res.destroyed) res.destroy();
       else res.writeHead(error instanceof SyntaxError ? 400 : 502).end();
     }
   });
   server.maxConnections = 4;
-  server.listen(join(directory, 'model.sock'));
+  const socketPath = join(directory, 'model.sock');
+  await clearStaleSocket(socketPath);
+  server.listen(socketPath);
   await once(server, 'listening');
   return async () => {
     const closed = once(server, 'close');
