@@ -115,6 +115,8 @@ describe('workspaceMoveActions', () => {
     ]);
     workspaceMoveActions('/a', true, 1, 3, move).moveDown();
     expect(move).toHaveBeenCalledWith('/a', 1);
+    workspaceMoveActions('/a', true, 1, 3, move).moveUp();
+    expect(move).toHaveBeenCalledWith('/a', -1);
   });
 
   it('skips the ends and refuses when reordering is off', () => {

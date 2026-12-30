@@ -278,6 +278,60 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     expect(toggle?.getAttribute('aria-expanded')).toBe(String(!collapsed));
   });
 
+  it('expands the list when a managed group is picked while collapsed', async () => {
+    connection.capabilities = {
+      ...capabilities,
+      workspaces: [
+        ...capabilities.workspaces,
+        { id: 'second', cwd: '/tmp/second', primary: false, trusted: true },
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:projects',
+      'false',
+    );
+    renderSidebar({
+      managedWorkspaces: <nav data-testid="managed-host" />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: vi.fn(),
+    });
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((button) => button.textContent === 'Workspaces');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    const display = container.querySelector<HTMLElement>(
+      'button[aria-label="Display options"]',
+    )!;
+    await act(async () => click(display));
+    const workspaceTrigger = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Workspace'))!;
+    await act(async () => {
+      workspaceTrigger.focus();
+      workspaceTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const option = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find(
+      (item) =>
+        (item.getAttribute('aria-label') ?? item.textContent) ===
+        'alpha · Managed',
+    )!;
+    await act(async () => click(option));
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container
+        .querySelector('[data-testid="managed-host"]')
+        ?.closest('[hidden]'),
+    ).toBeNull();
+  });
+
   it('still offers a relative move when a managed group separates the rows', async () => {
     connection.capabilities = {
       ...capabilities,
