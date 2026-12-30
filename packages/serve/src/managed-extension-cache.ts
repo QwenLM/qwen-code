@@ -261,7 +261,6 @@ export class ManagedExtensionCache {
       }
       const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
       let quarantined = false;
-      let published = false;
       try {
         try {
           await fs.rename(target, quarantine);
@@ -272,18 +271,11 @@ export class ManagedExtensionCache {
           }
         }
         await fs.rename(temporary, target);
-        published = true;
       } finally {
         if (quarantined) {
-          const qStat = await fs.lstat(quarantine).catch(() => null);
-          if (published || qStat?.isDirectory()) {
-            await fs
-              .rm(quarantine, { recursive: true, force: true })
-              .catch(() => undefined);
-          } else {
-            await fs.link(quarantine, target).catch(() => undefined);
-            await fs.rm(quarantine, { force: true }).catch(() => undefined);
-          }
+          await fs
+            .rm(quarantine, { recursive: true, force: true })
+            .catch(() => undefined);
         }
       }
     } finally {
@@ -294,8 +286,8 @@ export class ManagedExtensionCache {
   private async acquireReplaceLock(
     lockPath: string,
   ): Promise<() => Promise<void>> {
+    const staleMs = 5_000;
     const deadline = Date.now() + 10_000;
-    const staleMs = 30_000;
     while (true) {
       try {
         const handle = await fs.open(lockPath, 'wx', 0o600);
@@ -309,10 +301,15 @@ export class ManagedExtensionCache {
         }
         const stat = await fs.lstat(lockPath).catch(() => null);
         if (stat && (!stat.isFile() || Date.now() - stat.mtimeMs > staleMs)) {
-          await fs
+          const removed = await fs
             .rm(lockPath, { recursive: true, force: true })
-            .catch(() => undefined);
-          continue;
+            .then(
+              () => true,
+              () => false,
+            );
+          if (removed && Date.now() < deadline) {
+            continue;
+          }
         }
         if (Date.now() >= deadline) {
           throw new Error(

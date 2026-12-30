@@ -35,8 +35,8 @@ qwen managed-runtime-worker seed-extension-cache \
 ```
 
 - `--cache-dir <abs-path>`：必填，非空且不含 NUL 字节的绝对路径。
-  - 省略绑定身份参数时，`--cache-dir` 直接表示 `ManagedExtensionCache` 的包缓存目录（例如预填充卷/基础目录或调用方已计算好的 `packages` 路径）。
-  - 提供 `--tenant-id`、`--workspace-id` 与 `--workspace-generation` 时，三者必须全部提供（全有或全无），且不经裁剪直接满足 Worker 启动解析器规则：`--tenant-id` 与 `--workspace-id` 满足 `isManagedIdentifier`（`/^[A-Za-z0-9._:-]{1,128}$/`），`--workspace-generation` 满足 `isCanonicalDecimalText`（`1`..`9223372036854775807` 的规范十进制正整数文本）。此时 `--cache-dir` 被视为 `extensionConfiguration.cacheDirectory`，目标目录通过 `resolveManagedExtensionPackagesCacheDir(cacheRoot, scope)` 派生。
+  - 省略绑定身份参数时（直接包目录模式），`--cache-dir` 直接表示一个 `ManagedExtensionCache` 的包缓存目录（例如容器镜像构建/预热阶段填充的基础包目录——认领时由容器运行时复制或挂载至对应工作区的作用域 `packages/` 目录——或调用方已计算好的 `packages` 路径）。不带作用域参数传入 `extensionConfiguration.cacheDirectory` 不会让 `ManagedExtensionRuntime` 探测跨租户无作用域根目录，Worker 缓存仍严格按 `(tenantId, workspaceId, workspaceGeneration)` 隔离。
+  - 提供 `--tenant-id`、`--workspace-id` 与 `--workspace-generation` 时（Worker 作用域模式），三者必须全部提供（全有或全无），且不经裁剪直接满足 Worker 启动解析器规则：`--tenant-id` 与 `--workspace-id` 满足 `isManagedIdentifier`（`/^[A-Za-z0-9._:-]{1,128}$/`），`--workspace-generation` 满足 `isCanonicalDecimalText`（`1`..`9223372036854775807` 的规范十进制正整数文本）。此时 `--cache-dir` 被视为 `extensionConfiguration.cacheDirectory`，目标目录通过 `resolveManagedExtensionPackagesCacheDir(cacheRoot, scope)` 派生。
 - `--manifest <file>` 或 `--stdin`：必须且只能提供一种清单输入源。
 - `--help` / `-h`：必须单独传入；向 stdout 输出用法并退出 `0`。
 

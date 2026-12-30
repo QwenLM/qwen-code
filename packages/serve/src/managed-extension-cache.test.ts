@@ -446,4 +446,55 @@ describe('ManagedExtensionCache', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('reclaims stale or non-file replace locks and enforces the deadline when a lock cannot be removed', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'lock-recovery-cache');
+    const target = path.join(cachePath, `${digest}.tar.gz`);
+    const lockPath = path.join(cachePath, `.replace-lock-${digest}`);
+
+    // Stale lock (>5s old) is reclaimed and directory target is replaced cleanly.
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.writeFile(lockPath, '');
+    const staleDate = new Date(Date.now() - 10_000);
+    await fs.utimes(lockPath, staleDate, staleDate);
+    const cache = new ManagedExtensionCache(cachePath);
+    await cache.upload(digest, Readable.from(bytes));
+    expect(await cache.hasArchive(digest)).toBe(true);
+    expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+
+    // Non-file directory occupying the lock path is reclaimed cleanly.
+    await fs.rm(target, { force: true });
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.mkdir(lockPath);
+    await cache.upload(digest, Readable.from(bytes));
+    expect(await cache.hasArchive(digest)).toBe(true);
+    expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+
+    // An unremovable stale/non-file lock respects the wait deadline instead of spinning forever.
+    await fs.rm(target, { force: true });
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.mkdir(lockPath);
+    const origRm = fs.rm.bind(fs);
+    let nowMs = 1_000_000;
+    let rmFailures = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (p, opts) => {
+      if (String(p) === lockPath) {
+        rmFailures += 1;
+        if (rmFailures >= 2) nowMs += 11_000;
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return origRm(p, opts);
+    });
+    try {
+      await expect(cache.upload(digest, Readable.from(bytes))).rejects.toThrow(
+        'Timed out waiting for cache archive replacement lock.',
+      );
+      expect(rmFailures).toBe(2);
+    } finally {
+      rmSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });
