@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -38,6 +39,8 @@ class QwenHostedHarnessShellEnvironmentTest {
     private static final String PROMPT_ID = "66666666-6666-4666-8666-666666666666";
     private static final List<Map<String, Object>> CONTENT = List.of(Map.of("type", "text", "text", "hi"));
     private static final String DIGEST = SubmitHarnessTurn.computePayloadDigest(CONTENT);
+    private static final ToolResultResourceRef INSTRUCTIONS = new ToolResultResourceRef("host-instructions-a",
+            "managed-host-instructions", 1, 5, "a".repeat(64));
 
     @Test
     void aSessionWithValuesNeverGoesToAnOlderHarness() {
@@ -57,13 +60,7 @@ class QwenHostedHarnessShellEnvironmentTest {
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(new SessionRecord(TENANT, SESSION_ID, "qwen-code",
                 null, null, "ACTIVE", null, null, 0, 0, 0, 0, 0, null, 0, new ContextBinding(TENANT, "workspace", 1,
                         "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", null));
-        var turn = mock(TurnRecord.class);
-        when(turn.promptId()).thenReturn(PROMPT_ID);
-        when(turn.input()).thenReturn(CONTENT);
-        var active = mock(TurnSummary.class);
-        when(active.turnId()).thenReturn("turn-1");
-        when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID, active));
-        when(sessions.findTurn(TENANT, SESSION_ID, "turn-1")).thenReturn(Optional.of(turn));
+        activeTurn(sessions);
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
                 .thenReturn(new TurnSelection(null, Map.of("PROJECT_ID", "alpha")));
         assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
@@ -91,6 +88,58 @@ class QwenHostedHarnessShellEnvironmentTest {
 
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
         assertThat(sent(sessions, client(List.of("model-selection/1")))).doesNotContainKey("shellEnvironment");
+    }
+
+    @Test
+    void aSessionWithInstructionsNeverGoesToAnOlderHarness() {
+        var sessions = mock(AgentStateStore.class);
+        var older = connector(sessions, List.of("shell-environment/1"));
+        assertThat(older.supportsHostInstructions()).isFalse();
+        assertThat(connector(sessions, List.of("host-instructions/1")).supportsHostInstructions()).isTrue();
+
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false, true)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false, true));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        // The text of one Turn counts too: the Session itself never had any.
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        activeTurn(sessions);
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
+    }
+
+    @Test
+    void submitSendsTheFrozenInstructionsAndRefusesAnOlderHarnessBeforeSending() {
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS));
+
+        var oldClient = client(List.of("shell-environment/1"));
+        assertThatThrownBy(() -> submit(sessions, oldClient)).hasMessageContaining("host instructions");
+        verify(oldClient, never()).submitTurn(any());
+
+        assertThat(sent(sessions, client(List.of("host-instructions/1")))).containsEntry("hostInstructionsRef",
+                Map.of("resourceId", "host-instructions-a", "kind", "managed-host-instructions", "schemaVersion", 1,
+                        "byteLength", 5L, "digest", "a".repeat(64)));
+
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        assertThat(sent(sessions, client(List.of("shell-environment/1")))).doesNotContainKey("hostInstructionsRef");
+    }
+
+    private static void activeTurn(AgentStateStore sessions) {
+        var turn = mock(TurnRecord.class);
+        when(turn.promptId()).thenReturn(PROMPT_ID);
+        when(turn.input()).thenReturn(CONTENT);
+        var active = mock(TurnSummary.class);
+        when(active.turnId()).thenReturn("turn-1");
+        when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID, active));
+        when(sessions.findTurn(TENANT, SESSION_ID, "turn-1")).thenReturn(Optional.of(turn));
     }
 
     private static Map<String, Object> sent(AgentStateStore sessions, HostedHarnessClient client) {
@@ -132,15 +181,22 @@ class QwenHostedHarnessShellEnvironmentTest {
         var properties = new ManagedAgentProperties();
         properties.getHarness().setEnabled(true);
         properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getSessionStore().setBaseUrl("http://127.0.0.1:1/internal/managed-session-store/v1");
+        properties.getSessionStore().setWorkspaceId("default");
         properties.getHarness().setToken("token");
         properties.getHarness().setCapabilityDigest("sha256:" + "a".repeat(64));
         return properties;
     }
 
     private static SessionRecord sessionRecord(boolean shellEnvironment) {
+        return sessionRecord(shellEnvironment, false);
+    }
+
+    private static SessionRecord sessionRecord(boolean shellEnvironment, boolean hostInstructions) {
         return new SessionRecord(
                 TENANT, SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null,
                 0L, 0L, 0L, 0L, 0L, null, 0L, null, "default", null, null, 0,
-                null, null, false, null, null, false, true, false, shellEnvironment);
+                null, null, false, null, null, false, true, false, shellEnvironment, hostInstructions);
     }
 }
