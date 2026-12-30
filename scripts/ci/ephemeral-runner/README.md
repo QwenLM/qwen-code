@@ -538,14 +538,17 @@ remove unrelated runners or run a global Docker prune.
 A container or network whose slot state was lost is reconciled from its
 `qwen.instance` label, so an interrupted `docker create` no longer wedges the
 slot permanently. With no slot state, every leftover in the slot's namespace
-is an orphan: when the labels disagree about the identity, the whole pile is
-swept without a GitHub identity and the slot replenishes. Registrations are
-then swept by the slot's naming scheme, but only when every leftover carried
-this slot's identity prefix and GitHub reports the registration offline —
-this relies on each host having a unique `poolId`, so the prefix cannot name
-another host's runners. A foreign or missing identity label still blocks
-registration sweeping for manual reconciliation (the foreign resource itself
-is removed from the slot namespace). The label carries the instance name, not
+is an orphan. Registrations are swept by the slot's naming scheme only when
+every leftover `qwen.instance` label is this slot's full 36-character UUID
+identity and GitHub reports each match offline; this relies on each host
+having a unique `poolId`, so the prefix cannot name another host's runners.
+When labels disagree but are all identifiable, the whole pile is removed;
+online or unknown-status matches keep one labelled network anchor per
+identity until the registrations settle offline, without deleting them early.
+A foreign, missing, or legacy eight-character identity label is not accepted
+for identity-less sweeping: registration sweeping is skipped and reports
+manual reconciliation while the leftover pile is removed from the slot
+namespace. The label carries the instance name, not
 the registration's display name, so
 recovery matches registrations under both the bare display name written by
 older versions and the current suffixed one; an ambiguous match still blocks

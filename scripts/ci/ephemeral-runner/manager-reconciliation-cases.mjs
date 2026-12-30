@@ -297,6 +297,10 @@ test('new slot records are scoped before the JIT request', async (t) => {
     { repo: written.repo, poolId: written.poolId, slot: written.slot },
     { repo: f.config.repo, poolId: f.config.poolId, slot: 1 },
   );
+  assert.ok(written.name.startsWith('ecs-qwen-trial-1-'));
+  assert.ok(written.runnerName.startsWith('ecs-qwen-trial-01-'));
+  assert.equal(written.uncertain, true);
+  assert.ok(!Number.isNaN(Date.parse(written.createdAt)));
 });
 
 test('rejects malformed repository and pool identifiers', async (t) => {

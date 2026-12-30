@@ -621,10 +621,10 @@ test('the identity-less sweep never deletes an online registration', async (t) =
   );
   assert.equal(
     f.networkIds().length,
-    1,
-    'a surviving labelled network anchors the next reconciliation',
+    2,
+    'each recovered identity keeps a labelled network anchor',
   );
-  await assert.rejects(manager.cycle(1), /not reported offline/);
+  await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
   assert.equal(
     f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
       .length,
@@ -913,10 +913,58 @@ test('the identity-less sweep blocks while a matching registration has no confir
     );
     assert.equal(
       f.networkIds().length,
-      1,
-      'a slot-labelled network remains as the retry anchor',
+      2,
+      'each recovered identity keeps a slot-labelled network anchor',
     );
   }
+});
+
+test('multi-identity online anchors do not wedge after registrations become offline', async (t) => {
+  const f = await fixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+  });
+  f.setRunner({
+    id: 77,
+    name: 'ecs-qwen-trial-01-cafe1234',
+    status: 'online',
+    busy: true,
+  });
+  f.setExtraRunners([{ id: 78, name: 'ecs-qwen-trial-01-beef5678' }]);
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
+  assert.equal(f.networkIds().length, 2);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
+    2,
+  );
+  await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length,
+    0,
+  );
+  f.setRunner({ ...f.runnerList()[0], status: 'offline', busy: false });
+  await manager.cycle(1);
+  const deleted = f.calls
+    .filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+    .map((c) =>
+      c.args
+        .find((arg) => arg.startsWith('/'))
+        .split('/')
+        .pop(),
+    )
+    .filter((id) => ['77', '78'].includes(id));
+  assert.deepEqual(deleted.sort(), ['77', '78']);
+  assert.ok(
+    !f.runnerList().some((entry) => entry.id === 77 || entry.id === 78),
+  );
 });
 
 test('the identity-less sweep only deletes registrations under the slot naming scheme', async (t) => {

@@ -1437,8 +1437,13 @@ export function createManager(config, dependencies = {}) {
           progress.phase = 'identity';
           // No refusal keeps the containers: a surviving container keeps the
           // runner heartbeating, so it would re-enter this same gate forever.
-          // Keep a labelled network as the retry anchor, then release compute.
-          if (!networks.length) await createNetwork(slot, orphanLabels[0]);
+          // Keep one labelled network anchor per recovered identity, then
+          // release compute; collapsing a multi-identity pile to one anchor
+          // would hide the ambiguity and wedge later reconciliation.
+          const anchored = new Set(await collectIdentities([], networks));
+          for (const name of new Set(orphanLabels)) {
+            if (!anchored.has(name)) await createNetwork(slot, name);
+          }
           for (const id of containers) {
             await captureDiagnostics(id);
             await removeContainer(id);
