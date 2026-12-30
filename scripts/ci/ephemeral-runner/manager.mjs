@@ -18,6 +18,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
+const FLEET_POOL_PATTERN = 'fleet-[0-9a-f]{32}';
+const INSTANCE_ID_PATTERN = '[0-9a-f-]{36}';
+const FLEET_POOL_ID = new RegExp(`^${FLEET_POOL_PATTERN}$`);
+const INSTANCE_ID = new RegExp(`^${INSTANCE_ID_PATTERN}$`);
+const FLEET_LOG = new RegExp(
+  `^qwen-(${FLEET_POOL_PATTERN})-\\d+-(?:orphan|${INSTANCE_ID_PATTERN})-`,
+);
 const MAX_SLOTS = 64;
 
 const sleep = (ms) =>
@@ -1001,7 +1008,7 @@ export function createManager(config, dependencies = {}) {
       // host loads (and then cleans up) its existing slots. The next start()
       // writes the suffixed name.
       //
-      // This naming scheme is spelled out in three places: here, the
+      // The registration name is checked in three places: here, the
       // identity-less sweep's `owned` filter, and the label-recovery matcher
       // below. They must agree — a registration one of them accepts and
       // another rejects is either leaked or deleted by guesswork — so change
@@ -1012,7 +1019,7 @@ export function createManager(config, dependencies = {}) {
           /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
       if (
         !name.startsWith(prefix) ||
-        !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
+        !INSTANCE_ID.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
         (state.rejected !== undefined && state.rejected !== true) ||
@@ -1121,8 +1128,7 @@ export function createManager(config, dependencies = {}) {
     const identified = [...new Set(names)].filter((name) => {
       const bare = name.replace(/^ecs-/, '');
       return (
-        bare.startsWith(prefix) &&
-        /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
+        bare.startsWith(prefix) && INSTANCE_ID.test(bare.slice(prefix.length))
       );
     });
     if (identified.length !== 1)
@@ -1204,10 +1210,7 @@ export function createManager(config, dependencies = {}) {
     const files = [];
     for (const entry of await readdir(logDir, { withFileTypes: true })) {
       const name = entry.name.replace(/^ecs-/, '');
-      const pool =
-        /^qwen-(fleet-[0-9a-f]{32})-\d+-(?:orphan|[0-9a-f-]{36})-/.exec(
-          name,
-        )?.[1];
+      const pool = FLEET_LOG.exec(name)?.[1];
       if (
         !entry.isFile() ||
         (!name.startsWith(`qwen-${config.poolId}-`) &&
@@ -2173,7 +2176,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid fleet pool state');
       }
       const isFleetPool = (id) =>
-        typeof id === 'string' && /^fleet-[0-9a-f]{32}$/.test(id);
+        typeof id === 'string' && FLEET_POOL_ID.test(id);
       if (
         typeof previous?.repo !== 'string' ||
         !isFleetPool(previous.poolId) ||
@@ -2206,8 +2209,8 @@ export function createManager(config, dependencies = {}) {
         await assertStillOwner();
         try {
           retiredPools = await pruneLogs();
-        } catch {
-          log('could not prune retired runner diagnostics');
+        } catch (error) {
+          log(`could not prune retired runner diagnostics: ${error.message}`);
         }
       }
       if (

@@ -362,11 +362,7 @@ test('concurrent slots keep distinct resources when both register before Docker 
     registered.resolve();
     running.resolve();
   }, 5_000);
-  try {
-    await manager.start();
-  } finally {
-    clearTimeout(watchdog);
-  }
+  await manager.start().finally(() => clearTimeout(watchdog));
   assert.ok(!timedOut, 'both slots must register and start within 5 seconds');
   const ids = [];
   for (const slot of [1, 2]) {
@@ -375,16 +371,7 @@ test('concurrent slots keep distinct resources when both register before Docker 
     ).trim();
     assert.ok(id);
     ids.push(id);
-    const network = (
-      await f.command('docker', [
-        'network',
-        'ls',
-        '--filter',
-        `label=qwen.slot=${slot}`,
-      ])
-    ).trim();
-    assert.ok(network);
-    assert.equal(f.containerNetwork(id), network);
+    assert.equal(f.containerNetworkSlot(id), String(slot));
   }
   assert.notEqual(ids[0], ids[1]);
   assert.equal(f.networkIds().length, 2);
@@ -451,25 +438,55 @@ test('a replacement pairing retains then expires only its own predecessor diagno
   const path = join(f.config.stateDir, 'fleet-pool.json');
   const { repo, poolId } = JSON.parse(await readFile(path, 'utf8'));
   await writeFile(path, JSON.stringify({ repo, poolId }));
-  const recover = (fleetNodeId) =>
-    createManager(f.config, { ...f, fleetNodeId }).start({
+  const recover = async (fleetNodeId) => {
+    await createManager(f.config, { ...f, fleetNodeId }).start({
       cleanupOnly: true,
     });
-  await recover('b');
-  await recover('c');
+    return JSON.parse(await readFile(path, 'utf8'));
+  };
+  const b = await recover('b');
+  assert.deepEqual(b.retiredPools, [poolId]);
   const logs = await readdir(f.config.logDir);
   assert.equal(logs.length, 2);
-  const orphan = `qwen-${poolId}-1-orphan-container.log`;
+  const orphan = `qwen-${b.poolId}-1-orphan-container.log`;
   await writeFile(join(f.config.logDir, orphan), 'predecessor');
+  await recover('c');
+  const reactivated = await recover('a');
+  assert.equal(reactivated.poolId, poolId);
+  assert.deepEqual(reactivated.retiredPools, [b.poolId]);
+  await recover('c');
   const foreign = `ecs-qwen-fleet-${'f'.repeat(32)}-1-orphan-other.log`;
   await writeFile(join(f.config.logDir, foreign), 'another pool');
   const past = new Date(Date.now() - 8 * 86400000);
   for (const name of [...logs, orphan, foreign]) {
     await utimes(join(f.config.logDir, name), past, past);
   }
-  await recover('c');
+  assert.deepEqual((await recover('c')).retiredPools, []);
   assert.deepEqual(await readdir(f.config.logDir), [foreign]);
-  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).retiredPools, []);
+});
+
+test('a failed startup prune reports the filesystem error and preserves the pool for retry', async (t) => {
+  const f = await managerFixture(t);
+  const path = join(f.config.stateDir, 'fleet-pool.json');
+  const poolId = `fleet-${'a'.repeat(32)}`;
+  await writeFile(path, JSON.stringify({ repo: f.config.repo, poolId }));
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(message));
+  const manager = createManager(f.config, {
+    ...f,
+    fleetNodeId: 'b',
+    async command(...args) {
+      await rm(f.config.logDir, { recursive: true, force: true });
+      return f.command(...args);
+    },
+  });
+  await manager.start({ cleanupOnly: true });
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).retiredPools, [
+    poolId,
+  ]);
+  const message = messages.find((line) => line.includes('could not prune'));
+  assert.match(message, /ENOENT/);
+  assert.ok(message.includes(f.config.logDir));
 });
 
 test('a new pairing can find predecessor resources even after loss of the slot file', async (t) => {
@@ -485,40 +502,24 @@ test('a new pairing can find predecessor resources even after loss of the slot f
   assert.equal(await f.command('docker', ['ps']), '');
 });
 
-test('retired pool metadata cannot select a standalone pool for log pruning', async (t) => {
+test('a malformed predecessor cannot select a standalone pool for cleanup or log pruning', async (t) => {
   const f = await managerFixture(t);
-  const path = join(f.config.stateDir, 'fleet-pool.json');
-  await writeFile(
-    path,
-    JSON.stringify({
-      repo: f.config.repo,
-      poolId: `fleet-${'a'.repeat(32)}`,
-      retiredPools: [f.config.poolId],
-    }),
-  );
-  await assert.rejects(
-    createManager(f.config, { ...f, fleetNodeId: 'b' }).start({
-      cleanupOnly: true,
-    }),
-    /Invalid fleet pool state/,
-  );
-  assert.deepEqual(f.calls, []);
-});
-
-test('a malformed predecessor cannot select a standalone pool for cleanup', async (t) => {
-  const f = await managerFixture(t);
-  await writeFile(
-    join(f.config.stateDir, 'fleet-pool.json'),
-    JSON.stringify({
-      repo: f.config.repo,
-      poolId: f.config.poolId,
-    }),
-  );
-  const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
-  await assert.rejects(
-    manager.start({ cleanupOnly: true }),
-    /Invalid fleet pool state/,
-  );
+  const poolId = `fleet-${'a'.repeat(32)}`;
+  for (const record of [
+    { poolId: f.config.poolId },
+    { poolId, retiredPools: [f.config.poolId] },
+    { poolId, retiredPools: poolId },
+  ]) {
+    await writeFile(
+      join(f.config.stateDir, 'fleet-pool.json'),
+      JSON.stringify({ repo: f.config.repo, ...record }),
+    );
+    const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
+    await assert.rejects(
+      manager.start({ cleanupOnly: true }),
+      /Invalid fleet pool state/,
+    );
+  }
   assert.deepEqual(f.calls, []);
 });
 

@@ -205,7 +205,8 @@ export async function managerFixture(t) {
       return id;
     },
     networkIds: () => [...networks.keys()],
-    containerNetwork: (id) => containers.get(id)?.network,
+    containerNetworkSlot: (id) =>
+      networks.get(containers.get(id)?.network)?.labels['qwen.slot'],
     setFailRemove: (v) => {
       failRemove = v;
     },
