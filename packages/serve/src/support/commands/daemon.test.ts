@@ -1184,6 +1184,7 @@ describe('qwen daemon command', () => {
       writeDaemonDiscovery({
         ...entry(4171).record,
         pid: process.pid,
+        scratchRoot: path.join(dir, 'plain scratch root'),
       });
       const run = (args: string[]) =>
         yargs([])
@@ -1197,9 +1198,12 @@ describe('qwen daemon command', () => {
         .map(([text]) => String(text).trim())
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(
-        rows.find((row) => row['port'] === 4170)?.['managedLocal'],
-      ).toEqual({ enabled: true, dataDirectory });
+      const managed = rows.find((row) => row['port'] === 4170);
+      expect(managed?.['managedLocal']).toEqual({
+        enabled: true,
+        dataDirectory,
+      });
+      expect(managed).not.toHaveProperty('scratchRoot');
       const plain = rows.find((row) => row['port'] === 4171);
       expect(plain).toBeDefined();
       expect(Object.hasOwn(plain!, 'managedLocal')).toBe(false);
