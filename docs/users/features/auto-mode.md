@@ -281,19 +281,21 @@ Auto Mode protects you from getting stuck:
   classifier go straight to manual approval for **30 seconds**, even if you
   choose **Allow once** each time. Cancellation, oversized conversations and
   local prompt errors don't count as service failures. If reviews overlap,
-  opening the pause discards any review still in flight; while no pause is
-  open, a success only clears failures that started before it.
+  opening the pause freezes its state: any review still in flight no longer
+  affects the pause; while no pause is open, a success only clears failures
+  that started before it.
 - After the pause, the next eligible action uses the normal classifier unless
-  the 2-consecutive-unavailable guard below is active. Other actions needing
-  classification still ask while that review runs. A valid decision (including
-  a block) restores normal reviews. Another service failure doubles the pause
-  up to five minutes. There are no background checks.
+  an existing denial limit is active, including the 2-consecutive-unavailable
+  guard below. Other actions needing classification still ask while that review
+  runs. A valid decision (including a block) restores normal reviews. Another
+  service failure doubles the pause up to five minutes. There are no background
+  checks.
 - Separately, after **2 consecutive unavailable** results (classifier API
   failures), later calls skip the known-broken classifier and go directly to
   manual approval, even after the 30-second pause. The first unavailable result
   already asks; the threshold avoids repeatedly waiting for classifier retries.
   Rejecting the prompt leaves this guard active; approving a fallback, allowing
-  an action, or switching modes restores normal reviews.
+  an action, or switching modes clears the consecutive counters.
 
 The pause applies only to the current session and model configuration. Switching
 approval modes resets it. Existing manual approval rules and denial limits still
