@@ -121,7 +121,7 @@ test('rejects malformed deferred records at every validation boundary', async (t
       deferred: {
         since: base.since,
         attempts: 4,
-        retryAt: base.since + 7 * day + 60000,
+        retryAt: base.since + 8 * day,
       },
     },
     {
@@ -129,7 +129,7 @@ test('rejects malformed deferred records at every validation boundary', async (t
       deferred: {
         since: 1,
         attempts: 4,
-        retryAt: base.since + 7 * day + 60000,
+        retryAt: base.since + 8 * day,
       },
     },
   ];
@@ -184,6 +184,70 @@ test('legacy deferred records from a later retry remain recoverable after upgrad
     }),
   );
   t.mock.timers.tick(60000);
+  f.setRunner({ ...f.runnerList()[0], busy: false });
+  await restart();
+  assert.deepEqual(f.runnerList(), []);
+});
+
+test('legacy far-future retryAt is rebased to a bounded wait', async (t) => {
+  const { path, record, read, restart } = await setup(t);
+  const day = 24 * 60 * 60 * 1000;
+  const retryAt = 7 * day + 60000;
+  for (const expected of [
+    { pending: true, retryAt: 1060000 },
+    { issue: 'timeout', retryAt: 1060000 },
+  ]) {
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...record,
+        deferred: {
+          since: expected.pending ? 1000000 : 1,
+          attempts: 4,
+          retryAt: 1000000 + retryAt,
+        },
+      }),
+    );
+    await assert.rejects(restart(), expected);
+    const saved = (await read()).deferred;
+    assert.equal(saved.updatedAt, 1000000);
+    assert.equal(saved.retryAt, 1060000);
+  }
+});
+
+test('defer preserves persisted updatedAt and retryAt after rollback past since', async (t) => {
+  const { f, path, record, read, restart } = await setup(t);
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: {
+        since: 1000000,
+        attempts: 4,
+        updatedAt: 1070000,
+        retryAt: 1130000,
+      },
+    }),
+  );
+  t.mock.timers.setTime(1130000);
+  const rolled = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        t.mock.timers.setTime(1000000);
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(rolled.start({ cleanupOnly: true }), {
+    pending: true,
+    retryAt: 1130000,
+  });
+  const saved = (await read()).deferred;
+  assert.equal(saved.updatedAt, 1070000);
+  assert.equal(saved.retryAt, 1130000);
+  t.mock.timers.setTime(1130000);
   f.setRunner({ ...f.runnerList()[0], busy: false });
   await restart();
   assert.deepEqual(f.runnerList(), []);

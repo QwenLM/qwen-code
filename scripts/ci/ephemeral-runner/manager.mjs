@@ -1046,7 +1046,7 @@ export function createManager(config, dependencies = {}) {
           Number.isSafeInteger(busy.retryAt) &&
           busy.retryAt > busy.since &&
           (busy.updatedAt === undefined
-            ? busy.retryAt <= now + 60000 + Math.max(0, busy.since - now)
+            ? busy.retryAt <= now + clockSkew + 60000
             : Number.isSafeInteger(busy.updatedAt) &&
               busy.updatedAt >= busy.since &&
               busy.updatedAt < busy.retryAt &&
@@ -1423,7 +1423,34 @@ export function createManager(config, dependencies = {}) {
           { retryAt, ...(overdue ? { issue: 'timeout' } : { pending: true }) },
         );
       };
-      if (deferred?.retryAt > Date.now()) throw settlement(deferred);
+      if (deferred?.retryAt > Date.now()) {
+        if (
+          deferred.updatedAt === undefined &&
+          deferred.retryAt - Date.now() > 60000
+        ) {
+          const now = Date.now();
+          const effectiveNow = Math.max(now, deferred.since);
+          const delay = Math.min(60000, 10000 * 2 ** (deferred.attempts - 1));
+          const retryAt = effectiveNow + delay;
+          progress.phase = 'local';
+          await assertStillOwner();
+          await save(slot, {
+            ...scope(slot),
+            name: state.name,
+            runnerName: state.runnerName,
+            runnerId: state.runnerId,
+            uncertain: false,
+            deferred: {
+              since: deferred.since,
+              attempts: deferred.attempts,
+              retryAt,
+              updatedAt: effectiveNow,
+            },
+          });
+          throw settlement({ since: deferred.since, retryAt });
+        }
+        throw settlement(deferred);
+      }
       const all = await listRunners();
       progress.phase = 'identity';
       // A recorded runnerName is exact. A label-recovered identity carries
@@ -1485,13 +1512,19 @@ export function createManager(config, dependencies = {}) {
         const defer = async () => {
           const now = Date.now();
           const since = deferred?.since ?? now;
-          const effectiveNow = Math.max(now, since);
+          const timeBase = Math.max(now, since);
           const attempts =
-            effectiveNow - since >= 600000
+            timeBase - since >= 600000
               ? 4
               : Math.min(4, (deferred?.attempts ?? 0) + 1);
-          const retryAt =
-            effectiveNow + Math.min(60000, 10000 * 2 ** (attempts - 1));
+          const delay = Math.min(60000, 10000 * 2 ** (attempts - 1));
+          const effectiveNow = Math.max(
+            now,
+            since,
+            deferred?.updatedAt ?? 0,
+            (deferred?.retryAt ?? 0) - delay,
+          );
+          const retryAt = effectiveNow + delay;
           progress.phase = 'local';
           await assertStillOwner();
           await save(slot, {
