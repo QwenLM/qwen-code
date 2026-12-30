@@ -5,18 +5,22 @@ import {
   useMemo,
   useRef,
   useState,
+  useContext,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react';
 import {
+  CheckSquareIcon,
   LightbulbIcon,
   SplitIcon,
+  SquareIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
 import { SideTaskQuoteButton } from './SideTaskQuoteButton';
+import { SideTaskQuoteSelectionContext } from '../reply-quote-bridge';
 import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -123,6 +127,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
+  const quoteSelection = useContext(SideTaskQuoteSelectionContext);
   const documentMode = renderMode === 'document';
   const { renderAssistantTurnFooter } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -337,6 +342,45 @@ export const AssistantMessage = memo(function AssistantMessage({
                   !agentMessage &&
                   !isBlankAgentText(displayContent) && (
                     <SideTaskQuoteButton content={displayContent} />
+                  )}
+                {import.meta.env.MODE !== 'transcript' &&
+                  quoteSelection &&
+                  renderMode === 'interactive' &&
+                  !agentMessage &&
+                  !isBlankAgentText(displayContent) &&
+                  messageId && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className={styles.copyButton}
+                          aria-label={
+                            quoteSelection.isSelected(messageId)
+                              ? t('sideTask.removeQuoteSelection')
+                              : t('sideTask.selectQuote')
+                          }
+                          aria-pressed={quoteSelection.isSelected(messageId)}
+                          data-side-task-quote-select={messageId}
+                          onClick={() =>
+                            quoteSelection.toggle({
+                              messageId,
+                              answer: displayContent,
+                            })
+                          }
+                        >
+                          {quoteSelection.isSelected(messageId) ? (
+                            <CheckSquareIcon aria-hidden="true" />
+                          ) : (
+                            <SquareIcon aria-hidden="true" />
+                          )}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" variant="black">
+                        {quoteSelection.isSelected(messageId)
+                          ? t('sideTask.removeQuoteSelection')
+                          : t('sideTask.selectQuote')}
+                      </TooltipContent>
+                    </Tooltip>
                   )}
                 <ReadAloudButton
                   content={displayContent}

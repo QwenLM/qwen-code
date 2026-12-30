@@ -2,7 +2,7 @@
 
 [English](web-shell-side-task-wave3.md) | [简体中文](web-shell-side-task-wave3.zh-CN.md)
 
-**Proposal only · 2026-12-30 · integration baseline `ed5e39a408c88`**. The baseline below is a source review, not runtime verification. All subsequent contracts and tests are proposed.
+**S12a local implementation update · 2026-12-30 · integration baseline `ed5e39a408c88`**. The S8/S9/S12b contracts below remain proposals; S12a is implemented and runtime-verified as recorded in staged acceptance.
 
 ## Problem and scope
 
@@ -48,9 +48,15 @@ Closing a tab, detaching or archiving does not release a restorable checkout. Bl
 
 ## S12: two explicit exits
 
-### Collect answers into the parent draft
+### S12a: local batch quote into the parent draft
 
-Keep the single quote. Add a local selection per workspace and parent across connected children. Capture completed assistant text, title and stable child/message identity, deduplicate by identity, preview in selection order and allow removal. Exclude streaming, tools and reasoning. Clear on owner switch. Revalidate sources and the owning non-shell editor at confirmation; stale, disconnected or unavailable items block the entire append until removed or reselected.
+This slice implements the draft exit only. The selection is local to the currently selected side-task session, because `ArtifactPanel` mounts one side-task transcript at a time and changing the selected task must clear the selection. Each completed assistant answer can be selected from its existing footer action, and the selection preview preserves the order in which the user selected answers. The selection is not persisted or restored. The existing single-answer quote action remains available and keeps its S4 behavior.
+
+At confirmation, the client revalidates the connected child, the parent/workspace scope and the current non-shell parent editor before constructing all blockquotes and calling `insertText` once. A parent draft beginning with a shell or slash command rejects the whole batch without editing. The batch preserves existing draft text and attachments, never sends, queues or cancels a request, and uses no new backend protocol. A successful append clears the local selection; a rejected append keeps it available for removal or retry.
+
+### S12b: collect answers across side tasks
+
+Keep the single quote. A future slice may add a local selection per workspace and parent across connected children. It must capture completed assistant text, title and stable child/message identity, deduplicate by identity, preview in selection order and allow removal. It must exclude streaming, tools and reasoning, clear on owner switch, and revalidate every source and the owning non-shell editor at confirmation. Stale, disconnected or unavailable items must block the entire append until removed or reselected. S12a deliberately does not implement cross-task collection because changing the selected task clears its local selection.
 
 Quote every title and body, including command-like lines, then append once at the end using the existing editor path. Preserve draft text, attachments and selection; never target the focused split by default. Reject oversized batches without truncation or partial edits. Clear only after insertion; deferred reveal may focus but never write. No model call, enqueue, cancellation or new server API.
 
@@ -62,9 +68,9 @@ Propose `POST /session/:id/side-task/promote` on the child owner with `requestId
 
 Return the new session ID, refresh both catalogs and open only if the owner is still current. The original stays intact and independently archivable. Before commit, failure leaves no visible copy; after commit, restore failure returns the recoverable ID. Retry by the same operation key, not another copy. Never send a prompt as part of promotion.
 
-## Staged acceptance (not yet run)
+## Staged acceptance
 
-1. **S12 draft first:** component tests and desktop/narrow keyboard flows collect two children, remove duplicates, preserve attachments and append once. Switch owner or enter shell mode before confirmation: zero edits. Assert zero prompt and cancel requests.
+1. **S12a draft:** component tests and desktop/narrow keyboard flows collect two completed answers from the selected side task, remove one, preserve attachments and append once. Switch owner or enter shell mode before confirmation: zero edits. Assert zero prompt and cancel requests. Verified by the focused Vitest suite and the desktop/narrow Chromium flow on 2026-12-30. Cross-task collection remains S12b.
 2. **S8 with shared execution:** protocol fixtures cover old/new clients, unsupported engines and secondary workspaces. Inspect persisted history and first model input using distinct markers before opening, before the cut and after it. Verify only eligible history, exactly the selected excerpt or neither, including after restore. Race a running parent, duplicate submit, lost response and resend; one child, no silent fallback.
 3. **S9 independently gated:** real temporary repositories verify shared visibility, pinned clean checkout, dirty parent exclusion and unchanged parent files. Exercise write paths including direct APIs and restart under read-only; any unguarded path blocks release. Inject allocation, restore and cleanup failures, active borrowers and changed markers; prove retention and safe retry.
 4. **S12 copy last:** race promotion with new messages, archive and duplicate requests. Verify one top-level copy, correct history disclosure, unchanged child, no grant transfer and recovery after restart. Reject unsupported directories and stale owners without mutation.

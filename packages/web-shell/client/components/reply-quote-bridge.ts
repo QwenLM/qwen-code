@@ -20,8 +20,22 @@ export interface ReplyQuoteScrollHandle {
   ) => boolean;
 }
 
+export interface SideTaskQuoteSelection {
+  messageId: string;
+  answer: string;
+}
+
+export interface SideTaskQuoteSelectionContextValue {
+  toggle: (quote: SideTaskQuoteSelection) => void;
+  isSelected: (messageId: string) => boolean;
+}
+
 export const SideTaskQuoteContext = createContext<
   ((answer: string) => boolean) | undefined
+>(undefined);
+
+export const SideTaskQuoteSelectionContext = createContext<
+  SideTaskQuoteSelectionContextValue | undefined
 >(undefined);
 
 export interface ReplyQuoteBridgeValue {

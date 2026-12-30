@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DaemonSessionProvider,
   useActions,
@@ -26,9 +26,17 @@ import type {
 } from '../../unavailableModels';
 import { ChatPane } from '../ChatPane';
 import { isCommandPrefix } from '../composer/shell-mode-input';
-import { SideTaskQuoteContext } from '../reply-quote-bridge';
+import {
+  SideTaskQuoteContext,
+  SideTaskQuoteSelectionContext,
+  type SideTaskQuoteSelection,
+} from '../reply-quote-bridge';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
-import { formatReplyQuoteBodyAsBlockquote } from '../../utils/reply-quote';
+import {
+  exceedsExpandedPromptLength,
+  formatReplyQuoteBodyAsBlockquote,
+  MAX_QUOTED_PROMPT_LENGTH,
+} from '../../utils/reply-quote';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
@@ -442,24 +450,51 @@ function SideTaskSession({
     tabId,
   ]);
 
+  const [selectedQuotes, setSelectedQuotes] = useState<
+    readonly SideTaskQuoteSelection[]
+  >([]);
+  useEffect(() => {
+    setSelectedQuotes([]);
+  }, [parentComposer?.scope, sessionId, workspaceCwd]);
+
   const taskTitle = connection.displayName?.trim() || title;
-  const quoteToMain = useCallback(
-    (answer: string) => {
-      const editor = parentComposer?.editor.current;
+  const quoteReady =
+    parentComposer?.enabled &&
+    connection.status === 'connected' &&
+    connection.sessionId === sessionId &&
+    connection.workspaceCwd === workspaceCwd &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp;
+  const appendQuotes = useCallback(
+    (quotes: readonly SideTaskQuoteSelection[], batch = false) => {
+      if (!quoteReady || !parentComposer?.enabled) return false;
+      const editor = parentComposer.editor.current;
       if (
-        !parentComposer?.enabled ||
         !parentComposer.isCurrent() ||
         !editor?.insertText ||
         editor.isShellMode()
       )
         return false;
-      const draft = editor.getText();
-      if (isCommandPrefix(draft)) return false;
+      const original = editor.getText();
+      if (isCommandPrefix(original)) return false;
       const source = t('sideTask.quoteSource', {
         title: taskTitle.replace(/\s+/g, ' '),
       });
-      const quote = formatReplyQuoteBodyAsBlockquote(`${source}\n${answer}`);
-      editor.insertText(`${draft ? '\n\n' : ''}${quote}\n\n`, {
+      const quoted = quotes
+        .map(({ answer }) =>
+          formatReplyQuoteBodyAsBlockquote(`${source}\n${answer}`),
+        )
+        .join('\n\n');
+      const insertion = `${original ? '\n\n' : ''}${quoted}\n\n`;
+      if (
+        batch &&
+        exceedsExpandedPromptLength(
+          original + insertion,
+          MAX_QUOTED_PROMPT_LENGTH,
+        )
+      )
+        return false;
+      editor.insertText(insertion, {
         position: 'end',
         suppressSessionSuggestion: true,
       });
@@ -474,8 +509,35 @@ function SideTaskSession({
       requestAnimationFrame(focus);
       return true;
     },
-    [parentComposer, taskTitle, t],
+    [parentComposer, quoteReady, t, taskTitle],
   );
+  const quoteToMain = useCallback(
+    (answer: string) => {
+      return appendQuotes([{ messageId: 'single', answer }]);
+    },
+    [appendQuotes],
+  );
+  const toggleQuote = useCallback((quote: SideTaskQuoteSelection) => {
+    setSelectedQuotes((current) => {
+      if (current.some((item) => item.messageId === quote.messageId)) {
+        return current.filter((item) => item.messageId !== quote.messageId);
+      }
+      return [...current, quote];
+    });
+  }, []);
+  const isQuoteSelected = useCallback(
+    (messageId: string) =>
+      selectedQuotes.some((quote) => quote.messageId === messageId),
+    [selectedQuotes],
+  );
+  const quoteSelection = useMemo(
+    () => ({ toggle: toggleQuote, isSelected: isQuoteSelected }),
+    [isQuoteSelected, toggleQuote],
+  );
+  const appendSelectedQuotes = () => {
+    if (!selectedQuotes.length || !appendQuotes(selectedQuotes, true)) return;
+    setSelectedQuotes([]);
+  };
 
   if (!connection.sessionId) {
     return (
@@ -484,31 +546,90 @@ function SideTaskSession({
       </div>
     );
   }
-  const canQuote =
-    parentComposer?.enabled &&
-    connection.status === 'connected' &&
-    connection.sessionId === sessionId &&
-    connection.workspaceCwd === workspaceCwd &&
-    !connection.loadingTranscript &&
-    !connection.catchingUp;
   return (
-    <SideTaskQuoteContext.Provider value={canQuote ? quoteToMain : undefined}>
-      <ChatPane
-        title={taskTitle}
-        workspaceCwd={workspaceCwd}
-        onError={onError}
-        onImageIngestionNotice={onImageIngestionNotice}
-        embedded
-        onFirstPromptAdmitted={
-          canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
+    <SideTaskQuoteContext.Provider value={quoteReady ? quoteToMain : undefined}>
+      <SideTaskQuoteSelectionContext.Provider
+        value={
+          quoteReady || selectedQuotes.length > 0 ? quoteSelection : undefined
         }
-        onRightPanelOpen={onRightPanelOpen}
-        onPaneArtifactsChange={onArtifactsChange}
-        sessionWorkflowEnabled={sessionWorkflowEnabled}
-        modelManagement={modelManagement}
-        unavailableModels={unavailableModels}
-        mountUnavailableModelTooltip={mountUnavailableModelTooltip}
-      />
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {selectedQuotes.length > 0 && (
+            <div
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+              data-side-task-quote-selection=""
+            >
+              <ol
+                className="flex min-w-0 max-w-full flex-1 flex-wrap gap-x-3 gap-y-1"
+                aria-label={t('sideTask.selectedQuotes', {
+                  count: selectedQuotes.length,
+                })}
+                data-side-task-quote-order=""
+              >
+                {selectedQuotes.map((quote, index) => (
+                  <li
+                    key={quote.messageId}
+                    className="flex min-w-0 max-w-full items-center gap-1"
+                  >
+                    <span className="max-w-48 truncate">
+                      {index + 1}.{' '}
+                      {quote.answer.replace(/\s+/g, ' ').slice(0, 120)}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded px-1 text-muted-foreground hover:bg-secondary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      aria-label={`${t('sideTask.removeQuoteSelection')} ${index + 1}`}
+                      onClick={() => toggleQuote(quote)}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              <div className="ms-auto flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-8 [@media(any-pointer:coarse)]:min-h-9"
+                  data-side-task-quote-append=""
+                  disabled={!quoteReady}
+                  onClick={appendSelectedQuotes}
+                >
+                  {t('sideTask.appendSelectedQuotes')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="min-h-8 [@media(any-pointer:coarse)]:min-h-9"
+                  aria-label={t('sideTask.clearQuoteSelection')}
+                  onClick={() => setSelectedQuotes([])}
+                >
+                  {t('sideTask.clearQuoteSelection')}
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="min-h-0 flex-1">
+            <ChatPane
+              title={taskTitle}
+              workspaceCwd={workspaceCwd}
+              onError={onError}
+              onImageIngestionNotice={onImageIngestionNotice}
+              embedded
+              onFirstPromptAdmitted={
+                canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
+              }
+              onRightPanelOpen={onRightPanelOpen}
+              onPaneArtifactsChange={onArtifactsChange}
+              sessionWorkflowEnabled={sessionWorkflowEnabled}
+              modelManagement={modelManagement}
+              unavailableModels={unavailableModels}
+              mountUnavailableModelTooltip={mountUnavailableModelTooltip}
+            />
+          </div>
+        </div>
+      </SideTaskQuoteSelectionContext.Provider>
     </SideTaskQuoteContext.Provider>
   );
 }

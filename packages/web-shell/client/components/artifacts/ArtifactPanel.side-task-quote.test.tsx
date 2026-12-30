@@ -6,13 +6,14 @@
 
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import {
   cleanupReact,
   mountReact,
   rerenderReact,
 } from '../../test/reactHarness';
+import { MAX_QUOTED_PROMPT_LENGTH } from '../../utils/reply-quote';
 import { ArtifactPanel } from './ArtifactPanel';
 
 const connection = vi.hoisted(() => ({
@@ -49,11 +50,28 @@ vi.mock('../ChatPane', async () => {
             return null;
           }}
         </SideTaskQuoteContext.Consumer>
-        <AssistantMessage content={'First\r\n/review'} showFooterActions />
-        <AssistantMessage content="Second" showFooterActions />
-        <AssistantMessage content="Streaming" isStreaming showFooterActions />
-        <AssistantMessage content={' \u200b'} showFooterActions />
-        <AssistantMessage content="Intermediate" />
+        <AssistantMessage
+          messageId="first"
+          content={'First\r\n/review'}
+          showFooterActions
+        />
+        <AssistantMessage
+          messageId="second"
+          content="Second"
+          showFooterActions
+        />
+        <AssistantMessage
+          messageId="streaming"
+          content="Streaming"
+          isStreaming
+          showFooterActions
+        />
+        <AssistantMessage
+          messageId="blank"
+          content={' \u200b'}
+          showFooterActions
+        />
+        <AssistantMessage messageId="intermediate" content="Intermediate" />
       </>
     ),
   };
@@ -63,6 +81,12 @@ afterEach(() => {
   cleanupReact();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  connection.sessionId = 'child';
+  connection.workspaceCwd = '/work';
+  connection.status = 'connected';
 });
 
 function setup() {
@@ -81,15 +105,21 @@ function setup() {
     enabled: true,
     reveal: vi.fn(),
   };
-  const panel = (parent = 'parent', cwd = '/work', split = false) => (
+  const panel = (
+    parent = 'parent',
+    cwd = '/work',
+    split = false,
+    child = 'child',
+    tabId = 'task',
+  ) => (
     <I18nProvider language="en">
       <ArtifactPanel
         artifacts={[]}
         tabs={[
           {
             kind: 'side_task',
-            id: 'task',
-            sessionId: 'child',
+            id: tabId,
+            sessionId: child,
             parentSessionId: 'parent',
             workspaceCwd: '/work',
             title: 'Old title',
@@ -254,3 +284,319 @@ it.each([
     Object.assign(connection, original);
   }
 });
+
+it('selects answers in interaction order and appends them once', () => {
+  const editor = {
+    getText: () => 'draft',
+    insertText: vi.fn(),
+    focus: vi.fn(),
+    addTags: vi.fn(),
+    isShellMode: () => false,
+  };
+  const target = {
+    scope: 'parent',
+    editor: { current: editor },
+    isCurrent: vi.fn(() => true),
+    enabled: true,
+    reveal: vi.fn(),
+  };
+  const container = mountReact(
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={[
+          {
+            kind: 'side_task',
+            id: 'task',
+            sessionId: 'child',
+            parentSessionId: 'parent',
+            workspaceCwd: '/work',
+            title: 'Old title',
+          },
+        ]}
+        currentSessionId="parent"
+        workspaceCwd="/work"
+        activeTabId="task"
+        tableComposer={target}
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onOpenFilePreview={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  const selectButtons = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      'button[data-side-task-quote-select]',
+    );
+  const append = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[data-side-task-quote-append]',
+    );
+
+  expect(selectButtons()).toHaveLength(2);
+  act(() => selectButtons()[1]!.click());
+  act(() => selectButtons()[0]!.click());
+  expect(
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).toContain('1. Second');
+  expect(
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).toContain('2. First');
+  expect(editor.insertText).not.toHaveBeenCalled();
+
+  act(() => append()?.click());
+  expect(editor.insertText).toHaveBeenCalledOnce();
+  expect(editor.insertText).toHaveBeenCalledWith(
+    '\n\n> Side task: Build\n> Second\n\n> Side task: Build\n> First\n> /review\n\n',
+    { position: 'end', suppressSessionSuggestion: true },
+  );
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).toBeNull();
+});
+
+it('keeps a batch selection when the expanded prompt is oversized', () => {
+  const { editor, container } = setup();
+  editor.getText.mockReturnValue('x'.repeat(MAX_QUOTED_PROMPT_LENGTH));
+  const selectButtons = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-side-task-quote-select]',
+  );
+  act(() => selectButtons[0]!.click());
+  act(() => selectButtons[1]!.click());
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
+      ?.click(),
+  );
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+});
+
+it('removes a selected answer and clears selections when the task changes', () => {
+  const editor = {
+    getText: () => 'draft',
+    insertText: vi.fn(),
+    focus: vi.fn(),
+    addTags: vi.fn(),
+    isShellMode: () => false,
+  };
+  const target = {
+    scope: 'parent',
+    editor: { current: editor },
+    isCurrent: vi.fn(() => true),
+    enabled: true,
+    reveal: vi.fn(),
+  };
+  const container = mountReact(
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={[
+          {
+            kind: 'side_task',
+            id: 'task',
+            sessionId: 'child',
+            parentSessionId: 'parent',
+            workspaceCwd: '/work',
+            title: 'Old title',
+          },
+        ]}
+        currentSessionId="parent"
+        workspaceCwd="/work"
+        activeTabId="task"
+        tableComposer={target}
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onOpenFilePreview={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  const selectButtons = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      'button[data-side-task-quote-select]',
+    );
+  act(() => selectButtons()[0]!.click());
+  act(() => selectButtons()[1]!.click());
+  const remove = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 1"]',
+  );
+  expect(remove).not.toBeNull();
+  act(() => remove!.click());
+  expect(
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).toContain('1. Second');
+  expect(
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).not.toContain('First');
+
+  rerenderReact(
+    container,
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={[
+          {
+            kind: 'side_task',
+            id: 'other-task',
+            sessionId: 'child',
+            parentSessionId: 'parent',
+            workspaceCwd: '/work',
+            title: 'Other title',
+          },
+        ]}
+        currentSessionId="parent"
+        workspaceCwd="/work"
+        activeTabId="other-task"
+        tableComposer={target}
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onOpenFilePreview={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).toBeNull();
+});
+
+it('keeps a batch selection when the parent owner or editor becomes invalid', () => {
+  let shellMode = false;
+  const editor = {
+    getText: () => 'draft',
+    insertText: vi.fn(),
+    focus: vi.fn(),
+    addTags: vi.fn(),
+    isShellMode: () => shellMode,
+  };
+  const isCurrent = vi.fn(() => true);
+  const target = {
+    scope: 'parent',
+    editor: { current: editor },
+    isCurrent,
+    enabled: true,
+    reveal: vi.fn(),
+  };
+  const container = mountReact(
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={[
+          {
+            kind: 'side_task',
+            id: 'task',
+            sessionId: 'child',
+            parentSessionId: 'parent',
+            workspaceCwd: '/work',
+            title: 'Old title',
+          },
+        ]}
+        currentSessionId="parent"
+        workspaceCwd="/work"
+        activeTabId="task"
+        tableComposer={target}
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onOpenFilePreview={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  const selectButtons = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-side-task-quote-select]',
+  );
+  act(() => selectButtons[0]!.click());
+  act(() => selectButtons[1]!.click());
+  const append = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[data-side-task-quote-append]',
+    );
+
+  isCurrent.mockReturnValue(false);
+  act(() => append()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+
+  isCurrent.mockReturnValue(true);
+  shellMode = true;
+  act(() => append()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+});
+
+it.each(['/review', '!ls', '！ls'])(
+  'rejects a batch when the parent draft starts with %s',
+  (draft) => {
+    const editor = {
+      getText: () => draft,
+      insertText: vi.fn(),
+      focus: vi.fn(),
+      addTags: vi.fn(),
+      isShellMode: () => false,
+    };
+    const target = {
+      scope: 'parent',
+      editor: { current: editor },
+      isCurrent: vi.fn(() => true),
+      enabled: true,
+      reveal: vi.fn(),
+    };
+    const container = mountReact(
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[
+            {
+              kind: 'side_task',
+              id: 'task',
+              sessionId: 'child',
+              parentSessionId: 'parent',
+              workspaceCwd: '/work',
+              title: 'Old title',
+            },
+          ]}
+          currentSessionId="parent"
+          workspaceCwd="/work"
+          activeTabId="task"
+          tableComposer={target}
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const selectButtons = container.querySelectorAll<HTMLButtonElement>(
+      'button[data-side-task-quote-select]',
+    );
+    act(() => selectButtons[0]!.click());
+    act(() => selectButtons[1]!.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
+        ?.click(),
+    );
+    expect(editor.insertText).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-side-task-quote-selection]'),
+    ).not.toBeNull();
+  },
+);

@@ -3102,6 +3102,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sideTask.renameFailed': 'Failed to name side task',
   'sideTask.quoteToMain': 'Quote to main chat',
   'sideTask.quoteSource': (v) => `Side task: ${v?.['title']}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.selectQuote': 'Select for batch quote',
+        'sideTask.removeQuoteSelection': 'Remove from batch quote',
+        'sideTask.selectedQuotes': (v) => `${v?.count ?? 0} answers selected`,
+        'sideTask.appendSelectedQuotes': 'Add selected quotes',
+        'sideTask.clearQuoteSelection': 'Clear selection',
+      }),
   'sideTask.quoteBlocked':
     "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
   'turnOutputs.preview': 'Preview',
