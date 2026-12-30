@@ -152,8 +152,8 @@ dev:managed-local` 提示。
 - `--java-home <dir>` / `--java-home=<dir>`：显式指定 Java 21 目录（无效或非 21
   时直接报错，不回退）。
 - `--skip-java-build`：跳过 SDK 与 Server 的 Maven 构建，复用已有的
-  `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
-- `--skip-js-build`：跳过 `npm run build` 与 `npm run bundle`，复用已有的
+  `packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`。
+- `--skip-js-build`：跳过委托的 Managed JS/Web Shell 构建，复用已有的
   `dist/cli.js`。
 - `--runtime-dir <dir>` / `--runtime-dir=<dir>`：自定义本地装配的 `managed-runtime`
   缓存目录（默认 `.qwen/managed-local-dev/managed-runtime/<cliVersion>/<target>`）。
@@ -195,27 +195,32 @@ dev:managed-local` 提示。
    - 剥离注释与 `<parent>`/`<dependencies>`/`<build>`/`<profiles>`/`<properties>`
      等非项目块后解析 `pom.xml` 项目 `<version>`；遇到未解析的 `${...}` 占位符或
      非法坐标快速失败。
-   - 按 Maven 优先级解析实际本地仓库（`MAVEN_ARGS` 中的 `-Dmaven.repo.local` >
-     `MAVEN_OPTS` > Maven settings 的 `<localRepository>` > `~/.m2/repository`），
-     结合 worktree 级指纹文件（`.qwen/managed-local-dev/sdk-java-stamp.json`，记
+   - 按优先级解析实际本地仓库（`QWEN_MANAGED_MAVEN_REPO_LOCAL` 覆盖值 >
+     `MAVEN_ARGS` 中的 `-Dmaven.repo.local` > `MAVEN_OPTS` > Maven settings 的
+     `<localRepository>` > `~/.m2/repository`），展开覆盖值开头的 `~`，并通过
+     `-Dmaven.repo.local` 显式传入解析结果，确保校验与安装位置一致；结合
+     worktree 级指纹文件（`.qwen/managed-local-dev/sdk-java-stamp.json`，记
      录 `repoRoot`、`sdkVersion`、`m2RepoDir` 与 JAR mtime），既防止跨 worktree
      同号旧构件污染，也在使用 `-Dmaven.repo.local` 时保证二次启动复用。
    - 过期且未传 `--skip-java-build` 时，以探测到的 `JAVA_HOME` 执行
-     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`。
+     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`。
 2. **Managed Agent Server（`packages/managed-agent-server`）**：
    - 解析项目 `<version>`（遇到子 POM 缺直接项目版本或 `${...}` 占位符时快速失败）。
-   - 目标产物：`packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
+   - 目标产物：`packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`。
    - 当产物缺失、刚重装了 SDK 或 `packages/managed-agent-server`（排除
      `target/`、`verification/` 与 `distribution/`）以及
      `packages/core/src/managed-runtime/contracts` 下任一源码/契约/POM 新于产物
      时，执行
-     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
+     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server-local -am -Pmanaged-local-aot clean package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
 3. **CLI JS Bundle（`dist/cli.js`）**：
-   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
-     `esbuild.config.js`、`scripts/copy_bundle_assets.js`、`packages/cli` 以及从
-     `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含 `--cli-only`
-     额外构建项；排除 `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），按序执行
-     `npm run build -- --cli-only` 与 `npm run bundle`。
+   - 未传 `--skip-js-build` 时，`dist/web-shell` 和 `packages/web-shell/dist` 至少有一个目录必须同时包含 `index.html` 和 `assets/`。若两处均不完整，即使 `dist/cli.js` 时间戳最新也会触发委托构建。 如果构建记录显示当前 CLI 由 `--no-web` 生成，即使已有完整 UI，也会委托构建检查 Web Shell 的输入，防止较新的 CLI 时间戳掩盖界面改动。
+   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于共享全局构建输入（`GLOBAL_BUILD_INPUT_PATHS`：根 `package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig.json`、`.npmrc`、`.pnpmfile.mjs`、`esbuild.config.js`、共享 Managed 构建配方脚本与 `patches`）、OpenAPI 规范（`packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`）、bundle 额外输入（`scripts/esbuild-shims.js`、`scripts/copy_bundle_assets.js`、`integrations/external-context/src`、`docs/users`）、`packages/cli` 以及从
+     `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含
+     `worker-gateway` / `generated-ui` 额外构建项；排除
+     `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），执行
+     `npm run build -- --managed --no-java`；增量复用与阶段跳过由
+     `.qwen/cache/managed-build-stamps.json` 中的 Managed 构建缓存戳控制。启动器在委托前采样监听源文件 mtime（钳制到构建开始时间），委托构建成功后写入 `.qwen/managed-local-dev/js-build-stamp.json` 作为基线，后续判定与该基线比较，使内容未变的 touch 即使 `npm run bundle` 跳过重写 `dist/cli.js` 也能收敛，同时构建期间的新保存与未来时间戳源文件仍会触发重建。
+   - 启动器忽略 TypeScript 缓存文件（`*.tsbuildinfo`），并检查 `docs/users` 及其子目录的修改时间，以识别文档删除和重命名。若整个目录已删除，但 `dist/bundled/qc-helper/docs` 中仍有文件，启动器会触发重建。
 4. **装配 `managed-runtime` 目录**：
    - 按被拉起 CLI 一致的优先级解析 `cliVersion`（`env.CLI_VERSION || package.json.version`），确保暂存清单与 `getCliVersion()` 始终匹配。
    - 若目标目录是合法的 managed-runtime 载荷且 `manifest.json` 匹配 `cliVersion`、

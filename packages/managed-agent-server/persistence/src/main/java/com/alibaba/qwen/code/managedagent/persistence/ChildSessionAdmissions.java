@@ -285,10 +285,11 @@ final class ChildSessionAdmissions {
             Long childContextWindow = null;
             String childReasoningEfforts = null;
             int childHostCatalog = 0;
-            if (parent.modelConfigDigest() == null && !snapshot.path("modelRoute").has("origin")) {
+            String childReasoningEffort = null;
+            if (parent.modelConfigDigest() == null) {
                 String sourcePromptId = snapshot.path("sourcePromptId").asText();
                 var sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                        + " is_host_catalog_model FROM ma_turn"
+                        + " is_host_catalog_model, reasoning_effort FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
                         (row, index) -> {
                             long window = row.getLong("model_context_window");
@@ -297,12 +298,14 @@ final class ChildSessionAdmissions {
                                 row.getString("model_id"),
                                 contextWindow,
                                 row.getString("model_reasoning_efforts"),
-                                row.getInt("is_host_catalog_model")
+                                row.getInt("is_host_catalog_model"),
+                                row.getString("reasoning_effort")
                             };
                         }, tenantId, parentSessionId, sourcePromptId);
                 if (sourceRows.isEmpty()) {
                     sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                            + " is_host_catalog_model FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                            + " is_host_catalog_model, reasoning_effort FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id = ?",
                             (row, index) -> {
                                 long window = row.getLong("model_context_window");
                                 Long contextWindow = row.wasNull() ? null : window;
@@ -310,24 +313,32 @@ final class ChildSessionAdmissions {
                                     row.getString("model_id"),
                                     contextWindow,
                                     row.getString("model_reasoning_efforts"),
-                                    row.getInt("is_host_catalog_model")
+                                    row.getInt("is_host_catalog_model"),
+                                    row.getString("reasoning_effort")
                                 };
                             }, tenantId, parentSessionId);
                 }
-                if (!sourceRows.isEmpty() && childModelId.equals(sourceRows.getFirst()[0])) {
-                    childContextWindow = (Long) sourceRows.getFirst()[1];
-                    childReasoningEfforts = (String) sourceRows.getFirst()[2];
-                    childHostCatalog = (Integer) sourceRows.getFirst()[3];
+                var origin = snapshot.path("modelRoute").path("origin");
+                String sourceModelId = origin.isMissingNode() ? childModelId : origin.path("modelId").asText();
+                if (!sourceRows.isEmpty() && sourceModelId.equals(sourceRows.getFirst()[0])) {
+                    if (origin.isMissingNode()) {
+                        childContextWindow = (Long) sourceRows.getFirst()[1];
+                        childReasoningEfforts = (String) sourceRows.getFirst()[2];
+                        childHostCatalog = (Integer) sourceRows.getFirst()[3];
+                    }
+                    // The child's provider pin was captured with the source Turn's effort applied.
+                    childReasoningEffort = (String) sourceRows.getFirst()[4];
                 }
             }
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"
                             + " approval_mode=?, selected_approval_mode=?,"
                             + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1,"
-                            + " model_context_window=?, model_reasoning_efforts=?, is_host_catalog_model=?"
+                            + " model_context_window=?, model_reasoning_efforts=?, is_host_catalog_model=?,"
+                            + " reasoning_effort=?"
                             + " WHERE tenant_id=? AND session_id=?",
                     external ? externalPackageProof.toJson() : null, mode, inheritedRules == null ? null : mode,
                     inheritedRules == null ? 0 : 1, inheritedRules,
-                    childModelId, childContextWindow, childReasoningEfforts, childHostCatalog,
+                    childModelId, childContextWindow, childReasoningEfforts, childHostCatalog, childReasoningEffort,
                     tenantId, sessionId);
         }
         if (turnId != null) {

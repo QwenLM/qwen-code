@@ -234,4 +234,5 @@ export interface WorkerGatewayConfig {
   readonly maxPayloadBytes?: number;
   readonly sweepIntervalMs?: number;
   readonly now?: () => number;
+  readonly monotonic?: () => number;
 }

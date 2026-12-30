@@ -34,6 +34,19 @@ describe('pullRequestRepoSelector', () => {
     );
   });
 
+  it('normalises uppercase PULL paths and diff suffix variants', () => {
+    for (const url of [
+      'https://github.com/O/R/PULL/42',
+      'https://github.com/o/r/pull/42.DIFF',
+      'https://github.com/o/r/pull/42.PATCH',
+    ]) {
+      expect(pullRequestKey(url)).toEqual({
+        repo: 'github.com/o/r',
+        number: 42,
+      });
+    }
+  });
+
   it('declines a url that names no pull request', () => {
     // Host trust is a separate gate (isAllowedPrSelectorHost); this spelling
     // only answers "does the url name a PR, and where".

@@ -37,7 +37,7 @@ public final class WorkspaceGitCloneChannel {
         var facts = (Map<?, ?>) entry.data().get("evidence");
         Entry bound = stopped.get();
         if (!facts.containsKey("isolationId")) {
-            // Cancellation closes the isolation CAS. A running claim needs a local reservation rejection.
+            // Cancellation closes the isolation CAS. A running claim needs a local rejection before dispatch.
             if (("cancelling".equals(entry.state()) || entry.equals(bound))
                     && ((Map<?, ?>) entry.data().get("intent")).containsKey("receiptKey")
                     && supervisor.hostId().equals(facts.get("hostId")) && supervisor.bootId().equals(facts.get("bootId"))) {
@@ -71,10 +71,10 @@ public final class WorkspaceGitCloneChannel {
                 var intent = (Map<?, ?>) claim.data().get("intent");
                 require("running".equals(claim.state()) && !facts.containsKey("isolationId")
                         && supervisor.hostId().equals(facts.get("hostId")) && supervisor.bootId().equals(facts.get("bootId"))
-                        && url.equals(intent.get("url")) && root.getFileName().toString().equals(intent.get("receiptKey"))
-                        && !cancelled.getAsBoolean());
+                        && url.equals(intent.get("url")) && root.getFileName().toString().equals(intent.get("receiptKey")));
                 Domain domain;
                 try {
+                    require(!cancelled.getAsBoolean());
                     domain = supervisor.reserve(root);
                 } catch (RuntimeException rejected) {
                     stopped.set(claim);

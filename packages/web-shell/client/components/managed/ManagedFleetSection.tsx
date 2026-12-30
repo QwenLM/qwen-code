@@ -128,6 +128,7 @@ const KNOWN_TASK_KINDS = new Set<ManagedFleetTaskPreview['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 const KNOWN_TASK_STATES = new Set([

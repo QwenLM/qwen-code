@@ -705,7 +705,7 @@ public final class JdbcRuntimeBindingRepository
             }
         }
         for (ToolExecutionRecord execution : JdbcToolExecutionRepository.findHarnessExecutions(connection, tenantId, harnessSessionId)) {
-            if (!execution.isSettled()) {
+            if (!ToolExecutionStopProof.holds(connection, execution)) {
                 throw new RuntimeBrokerException(
                         409,
                         "workspace_lifecycle_resources_unsettled",
