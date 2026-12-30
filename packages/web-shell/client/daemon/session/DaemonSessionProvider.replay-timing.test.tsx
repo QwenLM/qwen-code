@@ -127,7 +127,7 @@ function queueSession(
     replayDegraded: false,
     consumeReplaySnapshot: () => ({ compactedReplay, liveJournal }),
     heartbeat: async () => ({ ok: true }),
-    async *events ({ signal }: { signal: AbortSignal }) {
+    async *events({ signal }: { signal: AbortSignal }) {
       yield* stream;
       if (!signal.aborted)
         await new Promise<void>((resolve) =>
