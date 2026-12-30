@@ -354,6 +354,7 @@ async function verifyHistorySessionWithIndex(
   const selected = await verifyHistoryFile(history, id, state, match.root);
   return {
     ...selected,
+    legacyShadow: legacy,
     assertUnchanged() {
       assertSessionArchiveReadIdentity(selected.file, selected.identity, true);
       if (legacy)
@@ -406,7 +407,7 @@ async function verifyHistoryFile(
       throw new SessionNotFoundError(id);
   }
   assertSessionArchiveReadIdentity(file, identity, true);
-  return { file, identity, worktree };
+  return { file, identity, worktree, root };
 }
 
 export async function verifyHistorySession(

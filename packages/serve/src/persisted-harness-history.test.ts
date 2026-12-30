@@ -12,6 +12,7 @@ import { expect, it, vi } from 'vitest';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHarnessProjectDir } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
 import { holdHistoryOwner } from '@qwen-code/qwen-code-core/services/history-ownership.js';
+import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   app,
   chats,
@@ -171,6 +172,8 @@ it('archives and restores the same Harness bytes across restarts and refuses a c
 it('keeps the original session intact when restoring a duplicate Harness title', async () => {
   const active = harness(first);
   const before = fs.readFileSync(active);
+  const legacy = write(second, true);
+  const legacyBytes = fs.readFileSync(legacy);
   const archived = harness(second, true);
   fs.appendFileSync(
     archived,
@@ -185,6 +188,9 @@ it('keeps the original session intact when restoring a duplicate Harness title',
     errors: [],
   });
   expect(fs.readFileSync(active)).toEqual(before);
+  expect(fs.readFileSync(path.join(chats, second + '.jsonl'))).toEqual(
+    legacyBytes,
+  );
   expect((await get('/sessions').expect(200)).body.sessions).toContainEqual(
     expect.objectContaining({
       sessionId: second,
@@ -194,25 +200,217 @@ it('keeps the original session intact when restoring a duplicate Harness title',
   expect((await move(second)).body.archived).toEqual([second]);
 });
 
-it('does not move a shadow copy or a conflicting archived transcript', async () => {
-  for (const [id, archived] of [
-    [first, false],
-    [second, true],
-  ] as const) {
-    const legacy = write(id);
-    const next = harness(id, archived);
-    if (!archived) {
-      const transcript = await get('/session/' + id + '/transcript').expect(
-        200,
-      );
-      expect(JSON.stringify(transcript.body.events)).toContain('Harness reply');
-    } else {
-      await get('/session/' + id + '/transcript').expect(409);
-    }
-    const before = [legacy, next].map((file) => fs.readFileSync(file));
-    expect((await move(id)).body.errors).toHaveLength(1);
-    expect([legacy, next].map((file) => fs.readFileSync(file))).toEqual(before);
+function archivedPath(file: string) {
+  return path.join(path.dirname(file), 'archive', path.basename(file));
+}
+
+it('moves two different histories and their sidecar together and fences both generations', async () => {
+  const legacy = write(first);
+  const native = harness(first);
+  const bookmark = path.join(chats, first + '.bookmarks.json');
+  fs.writeFileSync(bookmark, '{}');
+  const files = [legacy, native, bookmark];
+  const bytes = files.map((file) => fs.readFileSync(file));
+  const generations = () =>
+    [legacy, native].map((file) =>
+      fs.readFileSync(file + '.archive-generation', 'utf8'),
+    );
+  const lease = await SessionWriterLease.acquire({
+    runtimeBaseDir: root,
+    sessionId: first,
+    transcriptPath: legacy,
+  });
+  try {
+    expect((await move(first)).body).toMatchObject({
+      archived: [],
+      errors: [{ sessionId: first }],
+    });
+    await lease.assertOwnedAndUnchanged();
+  } finally {
+    await lease.release();
   }
+  expect((await move(first)).body).toMatchObject({
+    archived: [first],
+    errors: [],
+  });
+  const archivedGenerations = generations();
+  expect((await move(first)).body.alreadyArchived).toEqual([first]);
+  expect(generations()).toEqual(archivedGenerations);
+  for (const [i, file] of files.entries()) {
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readFileSync(archivedPath(file))).toEqual(bytes[i]);
+  }
+  install();
+  await get('/session/' + first + '/transcript').expect(409);
+  expect((await move(first, 'unarchive')).body).toMatchObject({
+    unarchived: [first],
+    errors: [],
+  });
+  expect((await move(first, 'unarchive')).body.alreadyActive).toEqual([first]);
+  generations().forEach((value, i) =>
+    expect(value).not.toBe(archivedGenerations[i]),
+  );
+  for (const [i, file] of files.entries()) {
+    expect(fs.existsSync(archivedPath(file))).toBe(false);
+    expect(fs.readFileSync(file)).toEqual(bytes[i]);
+  }
+  const transcript = await get('/session/' + first + '/transcript').expect(200);
+  expect(JSON.stringify(transcript.body.events)).toContain('Harness reply');
+  expect(fs.existsSync(cwd)).toBe(false);
+});
+
+it.each(['split', 'foreign', 'managed', 'pending legacy', 'pending Harness'])(
+  'refuses a %s pair without moving either file',
+  async (reason) => {
+    const legacy = write(
+      first,
+      false,
+      reason === 'foreign' ? path.join(root, 'other') : cwd,
+    );
+    const native = harness(first, reason === 'split');
+    if (reason === 'split')
+      await get('/session/' + first + '/transcript').expect(409);
+    if (reason === 'managed')
+      fs.appendFileSync(
+        legacy,
+        JSON.stringify({
+          sessionId: first,
+          type: 'system',
+          subtype: 'managed_session_header_v1',
+        }) + '\n',
+      );
+    if (reason.startsWith('pending')) {
+      const isLegacy = reason === 'pending legacy';
+      fs.appendFileSync(
+        isLegacy ? legacy : native,
+        JSON.stringify({
+          sessionId: first,
+          cwd,
+          uuid: randomUUID(),
+          type: 'user',
+          message: {
+            role: 'user',
+            ...(isLegacy
+              ? { parts: [{ text: 'waiting' }] }
+              : { content: 'waiting' }),
+          },
+        }) + '\n',
+      );
+    }
+    const before = [legacy, native].map((file) => fs.readFileSync(file));
+    for (const action of ['archive', 'unarchive']) {
+      const { body } = await move(first, action);
+      expect(body.errors).toMatchObject([{ sessionId: first }]);
+      expect([legacy, native].map((file) => fs.readFileSync(file))).toEqual(
+        before,
+      );
+    }
+  },
+);
+
+it.each(['append', 'rewrite', 'remove', 'replace'])(
+  'blocks a legacy %s between completion and the Core snapshot',
+  async (change) => {
+    const legacy = write(first);
+    const native = harness(first);
+    const original = fs.readFileSync(native);
+    const archive = SessionService.prototype.archiveSessions;
+    const spy = vi
+      .spyOn(SessionService.prototype, 'archiveSessions')
+      .mockImplementationOnce(async function (
+        this: SessionService,
+        ids,
+        guards,
+      ) {
+        if (change === 'append') fs.appendFileSync(legacy, '\n');
+        if (change === 'rewrite') {
+          const content = fs
+            .readFileSync(legacy, 'utf8')
+            .replace('done', 'busy');
+          fs.writeFileSync(legacy, content);
+          fs.utimesSync(legacy, 1, 1);
+        }
+        if (change === 'remove' || change === 'replace')
+          fs.renameSync(legacy, legacy + '.old');
+        if (change === 'replace') write(first);
+        return archive.call(this, ids, guards);
+      });
+    expect((await move(first)).body).toMatchObject({
+      archived: [],
+      errors: [{ sessionId: first }],
+    });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(native)).toEqual(original);
+    expect(fs.existsSync(archivedPath(legacy))).toBe(false);
+  },
+);
+
+it.each(['legacy', 'Harness'])(
+  'refuses to restore either file if the %s generation changes',
+  async (format) => {
+    const legacy = write(first);
+    const native = harness(first);
+    expect((await move(first)).body.archived).toEqual([first]);
+    const restore = SessionService.prototype.unarchiveSessions;
+    const spy = vi
+      .spyOn(SessionService.prototype, 'unarchiveSessions')
+      .mockImplementationOnce(async function (
+        this: SessionService,
+        ids,
+        guards,
+      ) {
+        const active = format === 'legacy' ? legacy : native;
+        fs.writeFileSync(active + '.archive-generation', randomUUID());
+        return restore.call(this, ids, guards);
+      });
+    expect((await move(first, 'unarchive')).body).toMatchObject({
+      unarchived: [],
+      errors: [{ sessionId: first }],
+    });
+    expect(spy).toHaveBeenCalledOnce();
+    for (const file of [legacy, native]) {
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.existsSync(archivedPath(file))).toBe(true);
+    }
+  },
+);
+
+it('rolls back the first rename when the second fails and allows retry', async () => {
+  const legacy = write(first);
+  const native = harness(first);
+  const before = [legacy, native].map((file) => fs.readFileSync(file));
+  const rename = fs.renameSync;
+  const moves = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (from === native) throw new Error('failed second rename');
+    rename(from, to);
+  });
+  expect((await move(first)).body).toMatchObject({
+    archived: [],
+    errors: [{ sessionId: first }],
+  });
+  expect(moves).toHaveBeenCalledWith(archivedPath(legacy), legacy);
+  expect([legacy, native].map((file) => fs.readFileSync(file))).toEqual(before);
+  moves.mockRestore();
+  expect((await move(first)).body.archived).toEqual([first]);
+});
+
+it('does not report success when only the preferred file reaches the destination', async () => {
+  const legacy = write(first);
+  harness(first);
+  const archive = SessionService.prototype.archiveSessions;
+  const spy = vi
+    .spyOn(SessionService.prototype, 'archiveSessions')
+    .mockImplementationOnce(async function (this: SessionService, ids, guards) {
+      const result = await archive.call(this, ids, guards);
+      fs.renameSync(archivedPath(legacy), legacy + '.lost');
+      return result;
+    });
+  expect((await move(first)).body).toMatchObject({
+    archived: [],
+    errors: [{ sessionId: first }],
+  });
+  expect(spy).toHaveBeenCalledOnce();
+  expect(fs.existsSync(legacy + '.lost')).toBe(true);
 });
 
 it('paginates a mixed catalog without duplicates and checks both copies', async () => {

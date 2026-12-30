@@ -17,7 +17,7 @@ import {
   type SessionArchiveState,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
-import { assertSessionArchiveReadIdentity } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
+import { readSessionArchiveGeneration } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { readManagedExecutionEvidenceSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import {
   openNoFollow,
@@ -302,7 +302,7 @@ export function canMoveIdleSession(
 function checkMaintenance(
   history: PersistedWorkspaceHistory,
   id: string,
-  source: string,
+  sources: ReadonlyArray<{ file: string }>,
   from: SessionArchiveState,
   sourceSidecarNames: Map<string, string>,
 ) {
@@ -351,7 +351,9 @@ function checkMaintenance(
   }
   if (requiresTaskMaintenance(tasks, id))
     throw new HistoryWriteError('Scheduled tasks require online maintenance');
-  if (readManagedExecutionEvidenceSync(source) !== false)
+  if (
+    sources.some(({ file }) => readManagedExecutionEvidenceSync(file) !== false)
+  )
     throw new HistoryWriteError('Session requires online maintenance');
   sourceSidecarNames.clear();
   const sidecars = from === 'active' ? history.chats : legacyArchive;
@@ -381,7 +383,8 @@ function checkMaintenance(
       seen.add(name);
       if (active && name === generation) continue;
       if (name === id + '.jsonl') {
-        if (file !== source) throw new SessionConflictError(id);
+        if (!sources.some((copy) => copy.file === file))
+          throw new SessionConflictError(id);
         continue;
       }
       if (dir === history.harness || dir === harnessArchive)
@@ -430,23 +433,34 @@ export async function changeHistoryArchive(
     if (located.storedId !== id) {
       throw new HistoryWriteError('Session requires online maintenance');
     }
-    if (located.shadowed) throw new SessionConflictError(id);
     const from = await service.getSessionTranscriptLocationForLifecycle(id);
     if (!from) {
       notFound.push(id);
       return;
     }
-    if (from === 'conflict') throw new SessionConflictError(id);
-    const { file, identity, worktree } = await verifyHistorySession(
-      history,
-      id,
-      from,
-    );
+    if (from !== located.state) throw new SessionConflictError(id);
+    const source = await verifyHistorySession(history, id, from);
+    const { file, identity, worktree, legacyShadow } = source;
+    if (source.root !== located.root || !!legacyShadow !== located.shadowed)
+      throw new SessionConflictError(id);
     if (worktree)
       throw new HistoryWriteError(
         'Worktree sessions require online maintenance',
       );
-    checkMaintenance(history, id, file, from, sourceSidecarNames);
+    const sources = legacyShadow ? [source, legacyShadow] : [source];
+    checkMaintenance(history, id, sources, from, sourceSidecarNames);
+    // The lease excludes writers by session ID but tracks the content of
+    // only the preferred file. A restore may append a title to that file.
+    const shadowStat =
+      legacyShadow && fs.lstatSync(legacyShadow.file, { bigint: true });
+    // Archived files use the generations beside their active paths.
+    const generations =
+      from === 'archived'
+        ? sources.map(({ root }) => {
+            const active = path.join(root, id + '.jsonl');
+            return { active, generation: readSessionArchiveGeneration(active) };
+          })
+        : [];
     await withHistoryMaintenance(
       runtimeBaseDir,
       workspaceCwd,
@@ -463,14 +477,30 @@ export async function changeHistoryArchive(
           const assertCanMutate = () => {
             lease.assertCleanupOwned();
             assertExclusive();
-            checkMaintenance(history, id, file, from, sourceSidecarNames);
+            checkMaintenance(history, id, sources, from, sourceSidecarNames);
             if (registry.resolveLiveSessionOwner(id).kind !== 'not_found')
               throw new HistoryWriteError('Session may be in use');
-            assertSessionArchiveReadIdentity(file, identity, true);
+            source.assertUnchanged();
+            for (const { active, generation } of generations) {
+              if (readSessionArchiveGeneration(active) !== generation)
+                throw new SessionConflictError(id);
+            }
+            if (legacyShadow && shadowStat) {
+              const current = fs.lstatSync(legacyShadow.file, { bigint: true });
+              if (
+                current.size !== shadowStat.size ||
+                current.mtimeNs !== shadowStat.mtimeNs ||
+                current.ctimeNs !== shadowStat.ctimeNs
+              )
+                throw new SessionConflictError(id);
+            }
           };
           const assertStorageUnchanged = async () => {
             const current = await history.assertCurrent(id);
-            if (current?.root !== located.root || current.shadowed)
+            if (
+              current?.root !== located.root ||
+              current.shadowed !== located.shadowed
+            )
               throw new SessionConflictError(id);
             if ((await verifyHistorySession(history, id, from)).worktree)
               throw new HistoryWriteError(
@@ -482,7 +512,11 @@ export async function changeHistoryArchive(
             located.root === history.harness
               ? await completedHarnessReply(file, id, workspaceCwd)
               : await hasCompletedReply(file, id);
-          if (!completed) throw new HistoryWriteError('Session may be in use');
+          if (
+            !completed ||
+            (legacyShadow && !(await hasCompletedReply(legacyShadow.file, id)))
+          )
+            throw new HistoryWriteError('Session may be in use');
           await assertStorageUnchanged();
           assertCanMutate();
           if (from === target) {
@@ -509,8 +543,11 @@ export async function changeHistoryArchive(
             },
           );
           if (
+            final.root !== source.root ||
             final.identity.dev !== identity.dev ||
-            final.identity.ino !== identity.ino
+            final.identity.ino !== identity.ino ||
+            final.legacyShadow?.identity.dev !== legacyShadow?.identity.dev ||
+            final.legacyShadow?.identity.ino !== legacyShadow?.identity.ino
           )
             throw new SessionConflictError(id);
           moved.push(id);

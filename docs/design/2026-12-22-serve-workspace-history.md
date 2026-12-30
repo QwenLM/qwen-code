@@ -136,10 +136,24 @@ legacy artifact snapshot and returns an empty library.
 
 Apply H2 to the actual Harness source. The Qwen CLI host publishes a claim
 for the startup workspace and Harness config home when creating a session
-framework, through process exit. Older writers without claims must be
-stopped first. A single writer lease cannot protect two transcripts, so
-leave same-ID pairs read-only. Check both layouts again under the lock.
-Keep legacy sidecars in the corresponding chats directory.
+framework, through process exit. The CLI writes the existing owner marker
+without loading Serve or legacy Core. Stop older writers without claims
+first. Keep legacy sidecars in the corresponding chats directory.
+
+For a verified same-state pair, keep one lease keyed by session ID on
+the preferred Harness file. Check completion and managed execution
+evidence separately for each file. Record the legacy file's identity,
+size, modification and change times before checking completion. Reject
+changes to either file or the set of sources before the move. Hand the
+pair to Core once under its two archive locks. Core may append a title
+to the preferred file during restore. Verify that both original files
+reached their respective destinations before reporting success.
+
+The two histories can differ after resume. Never merge their content
+or resolve a split active/archived pair automatically. Core attempts
+rollback on a failed rename. A crash or failed rollback can still split
+the pair, which requires online maintenance. Verify with a resumed legacy
+fixture, concurrent writes, rename failures and repeated archive/restore.
 
 Stream the original entries under the lease. Require an assistant text
 reply ending in `end_turn`, no unresolved tool calls and consistent leaf
