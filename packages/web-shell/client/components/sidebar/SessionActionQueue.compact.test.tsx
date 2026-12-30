@@ -5,7 +5,13 @@
  */
 
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import {
@@ -15,7 +21,7 @@ import {
 
 afterEach(cleanup);
 
-it('keeps every action and PR accessible in the manual filter and selects the original row', () => {
+it('keeps every action and PR accessible in the manual filter and selects the original row', async () => {
   const row: SessionActionQueueRow = {
     sessionId: 'one',
     title: '检查构建',
@@ -56,17 +62,32 @@ it('keeps every action and PR accessible in the manual filter and selects the or
     screen.getByRole('button', { name: /未知 人工介入 · CI 失败/ }),
   ).toBeTruthy();
   const [title, reason, detail] = Array.from(button.children);
-  expect(button.className).toContain('group');
-  expect(title.className).toContain('pointer-coarse:whitespace-normal');
-  expect(title.className).toContain('group-focus-visible:whitespace-normal');
-  expect(title.getAttribute('title')).toBe('检查构建');
-  expect(reason.className).toContain('pointer-coarse:whitespace-normal');
-  expect(reason.className).toContain('group-focus-visible:whitespace-normal');
-  expect(reason.getAttribute('title')).toBe(
-    '待批准 · 需输入 · 人工介入 · CI 失败',
+  expect(title.className).toContain(
+    '[@media(any-pointer:coarse)]:whitespace-normal',
+  );
+  expect(title.className).not.toContain(
+    'group-focus-visible:whitespace-normal',
+  );
+  expect(reason.className).toContain(
+    '[@media(any-pointer:coarse)]:whitespace-normal',
+  );
+  expect(reason.className).not.toContain(
+    'group-focus-visible:whitespace-normal',
   );
   expect(detail.className).not.toContain('truncate');
   expect(detail.textContent).toBe('项目 · app#1 · lib#2');
+  fireEvent.focus(button);
+  await waitFor(() => {
+    const content = document.querySelector('[data-slot="tooltip-content"]');
+    expect(content?.textContent).toContain('检查构建');
+    expect(content?.textContent).toContain(
+      '待批准 · 需输入 · 人工介入 · CI 失败',
+    );
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      '检查构建 · 待批准 · 需输入 · 人工介入 · CI 失败',
+    );
+  });
+  expect(button.getAttribute('aria-describedby')).toBeNull();
   fireEvent.click(button);
   expect(onSelect.mock.calls[0][0]).toBe(row);
 });

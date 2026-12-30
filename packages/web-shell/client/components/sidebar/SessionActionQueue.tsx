@@ -12,6 +12,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../ui/tooltip';
 
 const states = ['todo', 'running', 'waiting'] as const;
 const reasons = [
@@ -104,18 +110,17 @@ export function SessionActionQueue({
     question: t('sidebar.userInputNeededShort'),
     needsHuman: labels.manual,
   };
-  function reasonLabel(row: SessionActionQueueRow) {
-    const label = Array.from(new Set(row.reasons), (reason) =>
+  function reasonText(row: SessionActionQueueRow) {
+    return Array.from(new Set(row.reasons), (reason) =>
       reason === 'manual' && row.manualReasons?.length
         ? row.manualReasons.map((key) => manualLabels[key]).join(' · ')
         : labels[reason],
     ).join(' · ');
+  }
+  function reasonLabel(row: SessionActionQueueRow) {
     return (
-      <span
-        className="min-w-0 truncate font-medium pointer-coarse:whitespace-normal group-focus-visible:whitespace-normal"
-        title={label}
-      >
-        {label}
+      <span className="min-w-0 truncate font-medium [@media(any-pointer:coarse)]:whitespace-normal">
+        {reasonText(row)}
       </span>
     );
   }
@@ -282,35 +287,53 @@ export function SessionActionQueue({
             )}
             {complete && !visible.length && <div>{labels.empty}</div>}
           </div>
-          <ul className="m-0 list-none p-0">
-            {visible.map((row) => (
-              <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
-                <button
-                  type="button"
-                  className="group grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
-                  aria-current={row.current ? 'page' : undefined}
-                  onClick={() => onSelect(row)}
-                >
-                  <bdi
-                    className="truncate text-sm font-medium pointer-coarse:whitespace-normal group-focus-visible:whitespace-normal"
-                    title={row.title || row.sessionId}
-                  >
-                    {row.title || row.sessionId}
-                  </bdi>
-                  {row.reasons.length > 0 && reasonLabel(row)}
-                  <span className="col-span-2 text-muted-foreground">
-                    <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
-                    {row.pullRequests?.map((pr) => (
-                      <span key={pr}>
-                        {' '}
-                        · <bdi>{pr}</bdi>
-                      </span>
-                    ))}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <TooltipProvider delayDuration={300} disableHoverableContent>
+            <ul className="m-0 list-none p-0">
+              {visible.map((row) => {
+                const title = row.title || row.sessionId;
+                const reason = reasonText(row);
+                return (
+                  <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
+                    <Tooltip>
+                      <TooltipTrigger asChild aria-describedby={undefined}>
+                        <button
+                          type="button"
+                          className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_fit-content(50%)] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
+                          aria-current={row.current ? 'page' : undefined}
+                          onClick={() => onSelect(row)}
+                        >
+                          <bdi className="truncate text-sm font-medium [@media(any-pointer:coarse)]:whitespace-normal">
+                            {title}
+                          </bdi>
+                          {row.reasons.length > 0 && reasonLabel(row)}
+                          <span className="col-span-2 text-muted-foreground">
+                            <bdi>{row.workspaceLabel || row.workspaceCwd}</bdi>
+                            {row.pullRequests?.map((pr) => (
+                              <span key={pr}>
+                                {' '}
+                                · <bdi>{pr}</bdi>
+                              </span>
+                            ))}
+                          </span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent
+                        side="top"
+                        align="start"
+                        aria-label={reason ? `${title} · ${reason}` : title}
+                        className="pointer-events-none whitespace-normal"
+                      >
+                        <span className="flex min-w-0 flex-col items-start gap-0.5 [overflow-wrap:anywhere]">
+                          <bdi className="font-medium">{title}</bdi>
+                          {reason && <span>{reason}</span>}
+                        </span>
+                      </TooltipContent>
+                    </Tooltip>
+                  </li>
+                );
+              })}
+            </ul>
+          </TooltipProvider>
         </section>
       )}
     </>

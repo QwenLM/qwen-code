@@ -232,6 +232,13 @@
  * pages. Keeping animation: none lets Radix Presence unmount immediately
  * instead of waiting on animationend.
  */
+:is([data-web-shell-root], [data-web-shell-portal-root])
+  [data-radix-popper-content-wrapper]:has(
+    > [data-slot='tooltip-content'][class~='pointer-events-none']
+  ) {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :is(
       [data-web-shell-root]:where([data-web-shell-shadcn]),
