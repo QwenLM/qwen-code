@@ -226,6 +226,15 @@ class CloneEgressLeaseTest {
     }
 
     @Test
+    void futureRenewalStaysRejectedWhenItsChallengeTimeArrives() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        lease.renew(new Proof(BASE, 1, now, 10));
+        lease.renew(new Proof(BASE, 2, now + 1, 10));
+        now++;
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
     void rejectsUnboundedFutureStaleAndReplayedRenewals() {
         for (var proof : List.of(new Proof(BASE, 3, now, TimeUnit.SECONDS.toNanos(30) + 1),
                 new Proof(BASE, 3, 101, 10), new Proof(BASE, 3, 99, 1), new Proof(BASE, 3, now, 0),
