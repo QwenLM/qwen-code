@@ -121,6 +121,11 @@ import {
   extractCommandRules,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
+import {
+  isUnpromptedShellRead,
+  needsRuleForEveryPart,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
   applySedSubstitution,
@@ -3322,7 +3327,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
    * - Substitution-bearing commands → 'ask'
-   * - Read-only commands (via AST analysis) → 'allow'
+   * - Read-only commands on paths `read_file` may read unasked → 'allow'
    * - All other commands → 'ask'
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
@@ -3340,9 +3345,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // AST-based read-only detection
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         this.params.directory || this.config.getTargetDir(),
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -3413,15 +3419,22 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Split compound command and filter out already-allowed (read-only) sub-commands
     const subCommands = splitCommands(command);
+    const canRead = canReadWithoutApproval(this.config);
+    const listsEveryPart = await needsRuleForEveryPart(
+      command,
+      subCommands,
+      cwd,
+      canRead,
+    );
     const confirmableSubCommands: string[] = [];
     for (const sub of subCommands) {
-      if (this.config.getShellExecutionSandbox?.()) {
+      if (listsEveryPart || this.config.getShellExecutionSandbox?.()) {
         confirmableSubCommands.push(sub);
         continue;
       }
       let isReadOnly = false;
       try {
-        isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+        isReadOnly = await isUnpromptedShellRead(sub, cwd, canRead);
       } catch {
         // conservative: treat unknown commands as requiring confirmation
       }
