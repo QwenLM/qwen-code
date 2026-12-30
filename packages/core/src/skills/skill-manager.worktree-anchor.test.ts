@@ -144,4 +144,25 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     });
     expect(projectSkills.map((s) => s.name)).toEqual(['worktree-skill']);
   });
+
+  it('falls back to the workspace root when worktree.root is invalid', async () => {
+    const wsRoot = createTempDir('qwen-skill-wt-badroot-');
+    writeSkill(wsRoot, 'workspace-only-skill');
+
+    const config = new Config({
+      sessionId: 'worktree-skill-anchor-invalid-root-test',
+      targetDir: wsRoot,
+      cwd: wsRoot,
+      storageTargetDir: wsRoot,
+      worktree: { root: '../escape' },
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+    });
+
+    const projectSkills = await new SkillManager(config).listSkills({
+      level: 'project',
+    });
+    expect(projectSkills.map((s) => s.name)).toEqual(['workspace-only-skill']);
+  });
 });

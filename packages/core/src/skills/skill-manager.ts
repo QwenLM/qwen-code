@@ -1148,13 +1148,22 @@ export class SkillManager {
     // Worktrees are created under the repository top level, which is an
     // ancestor of the bound workspace when a session binds a subdirectory.
     const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
-    return isPathInsideWorktreeRoot(
-      sessionRoot,
-      this.config.getWorktreeRoot?.(),
-      repoRoot,
-    )
-      ? sessionRoot
-      : workspaceRoot;
+    try {
+      return isPathInsideWorktreeRoot(
+        sessionRoot,
+        this.config.getWorktreeRoot?.(),
+        repoRoot,
+      )
+        ? sessionRoot
+        : workspaceRoot;
+    } catch (error) {
+      // `worktree.root` reaches Config unvalidated, so a malformed value must
+      // not turn skill discovery into a startup failure.
+      debugLogger.debug(
+        `Invalid worktree.root, anchoring project skills at ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return workspaceRoot;
+    }
   }
 
   /**
