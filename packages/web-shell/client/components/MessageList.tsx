@@ -168,6 +168,7 @@ import {
   TurnTooltipProvider,
 } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
+import * as swarm from './swarm/SwarmOpenActions';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import {
@@ -3733,7 +3734,7 @@ export const MessageList = memo(
         lastId = message.id;
         turnIndex += 1;
       }
-      return { lastId, turnIndexById };
+      return { lastId, turnIndexById, ...swarm.collectSwarmTurns(messages) };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
       messages,
@@ -6816,14 +6817,23 @@ export const MessageList = memo(
             );
           }
 
+          const links = { sourceSessionId, workspaceCwd, onTurnOutputOpen };
           if (displayItem.type === 'turn_collapse') {
+            const { turnCollapse, tools } = displayItem;
             return (
-              <TurnCollapseRow
-                tools={displayItem.tools}
-                turnCollapse={displayItem.turnCollapse}
-                onToggleCollapse={handleToggleCollapse}
-                layout={turnLayout}
-              />
+              <>
+                <TurnCollapseRow
+                  tools={tools}
+                  turnCollapse={turnCollapse}
+                  onToggleCollapse={handleToggleCollapse}
+                  layout={turnLayout}
+                />
+                {import.meta.env.MODE !== 'transcript' &&
+                  turnCollapse.collapsed &&
+                  !editableUserTurn.swarmTurns.has(turnCollapse.turnId) && (
+                    <swarm.SwarmOpenActionRow tools={tools} {...links} />
+                  )}
+              </>
             );
           }
 
@@ -6900,7 +6910,7 @@ export const MessageList = memo(
                 }
               : undefined;
 
-          return (
+          const row = (
             <MessageItem
               message={displayItem.message}
               overflowKey={historicalTurns?.promptKeys.get(
@@ -7036,6 +7046,12 @@ export const MessageList = memo(
               onQuoteReply={effectiveOnQuoteReply}
               onLocateReplyQuote={handleLocateReplyQuote}
             />
+          );
+          return swarm.wrapSwarmUserRow(
+            row,
+            displayItem.message,
+            editableUserTurn,
+            links,
           );
         };
 
