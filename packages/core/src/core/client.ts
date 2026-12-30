@@ -4401,18 +4401,20 @@ export class LlmClient {
     const currentPushCount = () =>
       this.getChat().getUserContentPushCount?.() ?? 0;
 
-    // Settle a carrier exactly once. With `pushCountBefore`, acceptance
-    // compares the user-content push counter against that snapshot — for
-    // the attached carrier the snapshot published by `GeminiChat`
-    // immediately before this send's own push, for the recursive
-    // continuations below the snapshot taken immediately before their
-    // send. Without it (`undefined`), the send provably never pushed its
-    // user content — blocked by a UserPromptSubmit hook, or any exit
-    // before the push site — so restore unconditionally instead of
-    // comparing the push counter: the counter is global, and a concurrent
-    // submission admitted in the meantime pushes its own content into the
-    // same counter, which would read as "accepted" for content THIS send
-    // never pushed.
+    // Settle a carrier exactly once. Delivery outranks the push
+    // accounting: when `delivered`, the model consumed the request and the
+    // carrier is accepted regardless of the counter. Otherwise
+    // `pushCountBefore` decides: acceptance compares the user-content push
+    // counter against that snapshot — for the attached carrier the snapshot
+    // published by `GeminiChat` immediately before this send's own push,
+    // for the recursive continuations below the snapshot taken immediately
+    // before their send. Without it (`undefined`), the send provably never
+    // pushed its user content — blocked by a UserPromptSubmit hook, or any
+    // exit before the push site — so an undelivered carrier restores
+    // unconditionally instead of comparing the push counter: the counter is
+    // global, and a concurrent submission admitted in the meantime pushes
+    // its own content into the same counter, which would read as
+    // "accepted" for content THIS send never pushed.
     const settleSteerInput = (
       steerInput: SteerInput | undefined,
       pushCountBefore?: number,

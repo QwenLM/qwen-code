@@ -236,4 +236,21 @@ describe('LlmClient steer carrier settlement by delivery', () => {
     expect(accept).toHaveBeenCalledOnce();
     expect(restore).not.toHaveBeenCalled();
   });
+
+  it('restores the attached carrier when the stream exits after a Retry with no model input', async () => {
+    // The Retry-exit arm: the stream ends without any model-input event,
+    // so the outer settle runs with delivered = false and no published
+    // snapshot — the send provably never pushed, so the carrier restores
+    // instead of being accepted.
+    const { client } = setupSteerClient();
+    turnMocks.run.mockImplementationOnce(() =>
+      streamOf({ type: LlmEventType.Retry }),
+    );
+    const { accept, restore, options } = steerCarrier();
+
+    await steerRun(client, 'prompt-steer-retry-exit', options);
+
+    expect(restore).toHaveBeenCalledOnce();
+    expect(accept).not.toHaveBeenCalled();
+  });
 });

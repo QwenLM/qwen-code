@@ -7213,11 +7213,12 @@ export const useLlmStream = (
       }
       // Settle the drained batch exactly once. The settlement carrier below
       // is passed through the existing `steerInput` option so GeminiClient
-      // settles it next to the actual history push: acceptance compares the
+      // settles it on delivery: once the model consumes the request the
+      // carrier is accepted, and otherwise acceptance compares the
       // user-content push counter against the snapshot GeminiChat publishes
       // on the request immediately before that push (no await between the
-      // snapshot and the push), and any exit that provably never pushed
-      // (hook block, cancel or failure before the push) restores the
+      // snapshot and the push). Any exit that provably never pushed (hook
+      // block, cancel or failure before the push) restores an undelivered
       // carrier unconditionally instead of consulting the global counter —
       // a concurrent /btw push can therefore not supply the observed push.
       const settleDrainedTeammates = (accepted: boolean) => {
