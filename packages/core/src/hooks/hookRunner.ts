@@ -1542,6 +1542,7 @@ export class HookRunner {
       trackHttpRequest?: true;
       asyncMode?: boolean;
       onSuppressedMissingCommand?: () => void;
+      executionPolicy?: CommandExecutionPolicy;
     },
   ): Promise<HookExecutionResult> {
     const timeout = resolveCommandHookTimeoutMs(
