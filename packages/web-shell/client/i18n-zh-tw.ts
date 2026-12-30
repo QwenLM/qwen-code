@@ -7714,6 +7714,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.kind.monitor': '監視',
   'managed.tasks.kind.automation_run': '自動化執行',
   'managed.tasks.kind.channel_delivery': 'channel 投遞',
+  'managed.tasks.kind.session_delegation': '跨工作區委派',
   'managed.tasks.kind.other': '任務',
   'managed.tasks.close': '關閉任務面板',
   'managed.tasks.back': '返回任務列表',
