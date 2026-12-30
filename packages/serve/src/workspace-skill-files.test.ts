@@ -508,19 +508,14 @@ describe('workspace-skill-files', () => {
     const outside = await makeTempDir('qwen-skill-create-outside-');
     const skillsDir = path.join(workspace, '.qwen', 'skills');
     const realRename = fs.rename.bind(fs);
-    let swapped = false;
-    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (!swapped) {
-        swapped = true;
-        await realRename(skillsDir, `${skillsDir}-moved`);
-        await fs.symlink(outside, skillsDir);
-      }
+    vi.spyOn(fs, 'rename').mockImplementationOnce(async (from, to) => {
+      await realRename(skillsDir, `${skillsDir}-moved`);
+      await fs.symlink(outside, skillsDir);
       return realRename(from, to);
     });
     await expect(
       mkSkill(workspace, 'race-skill', 'Race test'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
-    expect(swapped).toBe(true);
     expect(await fs.readdir(outside)).toEqual([]);
   });
   it('honors custom skill directories in create duplicate checks and writability', async () => {

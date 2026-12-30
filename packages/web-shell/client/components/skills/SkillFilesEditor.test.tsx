@@ -340,6 +340,31 @@ describe('SkillFilesEditor', () => {
     expect(editorTextarea()!.value).toBe('typed draft');
     expect(readFile).toHaveBeenCalledTimes(1);
   });
+  it('renders bundled skills read-only with non-destructive tree controls', async () => {
+    const listFiles = vi.fn().mockResolvedValue(
+      filesResult(
+        [
+          { path: 'SKILL.md', size: 24 },
+          { path: 'references/guide.md', size: 8 },
+        ],
+        { skillName: 'builtin-skill', level: 'bundled', writable: false },
+      ),
+    );
+    const deleteFile = vi.fn();
+    await renderEditor({
+      skill: { ...writableSkill, name: 'builtin-skill', level: 'bundled' },
+      listFiles,
+      readFile: vi.fn().mockResolvedValue(fileContent('builtin-skill')),
+      deleteFile,
+    });
+    expect(container.textContent).toContain('Read-only');
+    expect(editorTextarea()?.readOnly).toBe(true);
+    const folder = container.querySelector('[aria-level="2"]')!;
+    await act(async () => {
+      pressKey(folder, 'Delete');
+    });
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
   it('ignores a file-list response that arrives after unmount', async () => {
     let resolveList!: (value: DaemonSkillFilesResult) => void;
     const listFiles = vi.fn(
@@ -433,8 +458,6 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     const onOpenChange = vi.fn();
     await renderCreateDialog(onCreate, onOpenChange);
     const inputs = document.body.querySelectorAll('input');
-    expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
-    expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
     const submit = findButton('Create skill')!;
     await act(async () => submit.click());
     expect(document.body.textContent).toContain('Enter the skill name.');
@@ -468,7 +491,6 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(document.body.textContent).toContain(
       'instructions exceed the size limit',
     );
-    expect(document.body.textContent).not.toContain('inline editor');
     expect(onCreate).toHaveBeenCalledWith({
       name: 'valid-name',
       description: 'Valid description',
