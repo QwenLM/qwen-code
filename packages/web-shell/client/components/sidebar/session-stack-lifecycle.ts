@@ -8,7 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { collectStackCandidates, prRepoKey } from './session-stack';
+import { collectStackCandidates, isDelivery, prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -91,19 +91,19 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 /**
  * A stack edge must come from a binding that is this session's own delivery
- * unit. A `review` binding is a PR the session merely reviewed, so letting it
- * define the edge would stack unrelated work. Active bindings outrank terminal
- * ones, matching every other PR summary surface.
+ * unit. Review and verification bindings belong to somebody else's PR, so
+ * letting them define the edge would stack unrelated work. Active bindings
+ * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review' && isActivePr(pr)) return pr;
+    if (isDelivery(pr) && isActivePr(pr)) return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review') return pr;
+    if (isDelivery(pr)) return pr;
   }
   return undefined;
 }
@@ -172,11 +172,11 @@ function matchingUpstreamPr(
   const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepoKey(pr.url) !== targetRepo) continue;
+    if (prRepoKey(pr) !== targetRepo) continue;
     return pr;
   }
   return undefined;
@@ -189,18 +189,12 @@ interface UpstreamEdge {
   dependencyAmbiguous?: boolean;
 }
 
-function isDependencyDelivery(pr: StackPrInfo): boolean {
-  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
-}
-
 function isActivePr(pr: StackPrInfo): boolean {
   return pr.state === undefined || pr.state === 'open';
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(
-    isDependencyDelivery,
-  );
+  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(isDelivery);
 }
 
 function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
@@ -221,9 +215,9 @@ function dependencyPr(
   const deliveries = deliveryPrs(upstream);
   if (deliveries.length !== 1) return undefined;
   const pr = deliveries[0]!;
-  const repo = prRepoKey(pr.url);
+  const repo = prRepoKey(pr);
   if (!repo) return undefined;
-  if (deliveryPrs(target).some((other) => prRepoKey(other.url) !== repo)) {
+  if (deliveryPrs(target).some((other) => prRepoKey(other) !== repo)) {
     return undefined;
   }
   return pr;
@@ -243,7 +237,7 @@ function bindingForBranch(
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
@@ -262,9 +256,9 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     if (!pr.baseRefName?.trim()) continue;
-    if (!prRepoKey(pr.url)) return undefined;
+    if (!prRepoKey(pr)) return undefined;
     return pr;
   }
   return undefined;
@@ -295,7 +289,7 @@ function resolveUpstreamEdge(
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
   const targetBase = targetPr?.baseRefName?.trim();
-  const targetRepo = targetPr ? prRepoKey(targetPr.url) : undefined;
+  const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = sessions.filter(
     (session) =>
       session.sessionId !== target.sessionId &&

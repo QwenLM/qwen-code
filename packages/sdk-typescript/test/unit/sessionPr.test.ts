@@ -26,6 +26,58 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('checks both identities on a dependency without rejecting foreign same-number PRs', () => {
+    const delivery = { ...valid, source: 'create' };
+    const ref = { ...valid, url: 'https://github.com/a/b/pull/9517' };
+    expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs: [ref] })).toBe(
+      true,
+    );
+    for (const dependsOnPrs of [
+      [valid],
+      [{ ...ref, number: 2 }],
+      [{ ...ref, url: ref.url + '?x' }],
+      [{ ...ref, url: 'https://github.com./a/b/pull/9517' }],
+      [{ ...ref, url: 'https://github..com/a/b/pull/9517' }],
+      [{ ...ref, extra: true }],
+      [null],
+      'bad',
+    ]) {
+      expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs })).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        number: 42,
+        dependsOnPrs: [ref],
+      }),
+    ).toBe(false);
+    for (const invalid of [
+      { ...delivery, source: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'verify', dependsOnPrs: [ref] },
+      {
+        ...delivery,
+        role: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      {
+        ...delivery,
+        source: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      { ...delivery, dependsOnPrsUpdatedAt: 'not-a-date' },
+      { ...delivery, dependsOnPrsUpdatedAt: 123 },
+    ]) {
+      expect(isDaemonSessionPrInfo(invalid)).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      }),
+    ).toBe(true);
+  });
+
   it('accepts only bounded, unique inbox reasons for the activity head', () => {
     const headSha = 'abcdef1';
     const observedAt = '2026-12-10T00:00:00Z';

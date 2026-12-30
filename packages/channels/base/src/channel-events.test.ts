@@ -97,6 +97,30 @@ describe('channel events journal', async () => {
     });
   });
 
+  it('withholds session routing when a sanitized label names a different journal', async () => {
+    for (const channel of ['team\u200bbot', 'team bot']) {
+      appendChannelEvent(channel, cwd, {
+        type: 'task',
+        outcome: 'delivered',
+        sessionId: channel === 'team bot' ? 'exact' : 'alias',
+        sessionWorkspaceCwd: '/other',
+      });
+    }
+    const { events } = await readChannelEvents({
+      scopeDirs: [channelEventScopeDir(cwd)],
+    });
+    expect(events).toHaveLength(2);
+    expect(events.find((e) => e.sessionId === 'alias')).toMatchObject({
+      channel: 'team bot',
+    });
+    expect(events.find((e) => e.sessionId === 'alias')).not.toHaveProperty(
+      'sessionWorkspaceCwd',
+    );
+    expect(
+      events.find((e) => e.sessionId === 'exact')?.sessionWorkspaceCwd,
+    ).toBe('/other');
+  });
+
   it('drops a non-string session owner workspace', async () => {
     const record = normalizeChannelEventRecord({
       at: new Date().toISOString(),

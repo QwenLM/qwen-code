@@ -27,12 +27,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /**
  * Manages shared local physical {@code managed-runtime-worker} processes that
@@ -61,7 +62,7 @@ final class LocalPhysicalWorkerPool {
     private final ReentrantLock lock = new ReentrantLock();
     private final ConcurrentLinkedQueue<ActiveWorker> workers = new ConcurrentLinkedQueue<>();
     private final Map<RuntimeProvisionSeed, ActiveWorker> placements = new HashMap<>();
-    private final List<ReentrantLock> seedLocks = Stream.generate(ReentrantLock::new).limit(64).toList();
+    private final ConcurrentMap<RuntimeProvisionSeed, SeedLock> seedLocks = new ConcurrentHashMap<>();
     private final List<byte[]> recoveryKeys;
     private CompletableFuture<ActiveWorker> pendingSpawn;
     private volatile boolean closed;
@@ -94,15 +95,25 @@ final class LocalPhysicalWorkerPool {
     }
 
     // Durable requests are already serialized by LocalRuntimeStore. For ephemeral
-    // leases serialize adoption, rollback and release without blocking the whole pool.
+    // leases serialize adoption, rollback and release per seed without blocking
+    // unrelated workspaces or the whole pool.
     <T> T withSeed(RuntimeProvisionSeed seed, Supplier<T> operation) {
-        ReentrantLock guard = seedLocks.get(Math.floorMod(seed.hashCode(), seedLocks.size()));
-        guard.lock();
+        SeedLock guard = seedLocks.compute(seed, (key, existing) -> {
+            SeedLock entry = existing != null ? existing : new SeedLock();
+            entry.waiters++;
+            return entry;
+        });
+        guard.lock.lock();
         try {
             return operation.get();
         } finally {
-            guard.unlock();
+            guard.lock.unlock();
+            seedLocks.computeIfPresent(seed, (key, existing) -> --existing.waiters == 0 ? null : existing);
         }
+    }
+
+    int seedLockCount() {
+        return seedLocks.size();
     }
 
     ActiveWorker registerContext(Map<String, Object> bootDocument, RuntimeProvisionSeed seed,
@@ -704,6 +715,11 @@ final class LocalPhysicalWorkerPool {
 
     private static RuntimeBrokerException provisionFailed(String message, Throwable cause) {
         return new RuntimeBrokerException(503, "runtime_provision_failed", message, false, cause);
+    }
+
+    private static final class SeedLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int waiters;
     }
 
     private record ControlResponse(int status, byte[] body) {}

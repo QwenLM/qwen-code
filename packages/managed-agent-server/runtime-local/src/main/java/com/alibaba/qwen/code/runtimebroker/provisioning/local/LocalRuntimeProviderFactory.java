@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -19,11 +21,73 @@ import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
 import java.util.Base64;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
-public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
+public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory,
+        LocalGitCloneSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
+
+    @Override
+    public LocalGitCloneSupervisor createCloneSupervisor(ManagedAgentSettings settings) throws IOException {
+        Path groups = requireGitIsolation(settings);
+        var broker = settings.getRuntimeBroker();
+        var options = broker.getProviderOptions();
+        String socket = options.get("git-clone-relay");
+        String identity = options.get("git-clone-relay-id");
+        String digest = options.get("git-clone-sha256");
+        String limit = options.get("git-clone-max-bytes");
+        String root = broker.getWorkspaceCreationRoot();
+        if (StringUtils.isAnyBlank(socket, identity, digest, limit, root)
+                || !socket.startsWith("/") || !root.startsWith("/") || !identity.matches("[0-9]+:[0-9]+")
+                || !digest.matches("[0-9a-f]{64}") || !limit.matches("[1-9][0-9]{0,17}")) {
+            throw new IOException("Invalid Clone deployment options.");
+        }
+        return new LinuxGitCloneSupervisor(groups, Path.of(broker.privateRootfs()),
+                Path.of(socket), identity, digest, Path.of(broker.getWorkspaceCreationRoot()), Long.parseLong(limit));
+    }
+
+    @Override
+    public LocalGitSupervisor createGitSupervisor(ManagedAgentSettings settings) throws IOException {
+        Path groups = requireGitIsolation(settings);
+        return new LinuxGitSupervisor(groups, Path.of(settings.getRuntimeBroker().privateRootfs()));
+    }
+
+    Path requireGitIsolation(ManagedAgentSettings settings) throws IOException {
+        validate(settings);
+        var broker = settings.getRuntimeBroker();
+        if (!broker.isEnabled() || !kinds().contains(broker.getProvisioner()) || broker.privateRootfs() == null
+                || !settings.getHarness().isWorkspaceFilesEnabled()
+                || StringUtils.isBlank(broker.getWorkspaceCreationRoot())
+                || broker.isPhysicalWorkerPoolEnabled() || broker.isExternalWorkspaceCompanionEnabled()
+                || broker.isLocalDirectoryImportEnabled()
+                || !broker.getWorkspaceMounts().isEmpty() || broker.getSsh().isEnabled()) {
+            throw new IOException("Git requires an exclusive private local Runtime.");
+        }
+        Path image = Path.of(broker.privateRootfs());
+        Path root = Path.of(broker.getWorkspaceCreationRoot());
+        RuntimeStateFiles.validateDirectory(root);
+        if (root.startsWith(image) || image.startsWith(root)) {
+            throw new IOException("Git image and Workspace creation root must be separate.");
+        }
+        return gitCgroupRoot(broker.getProviderOptions());
+    }
+
+    static Path gitCgroupRoot(Map<String, String> options) throws IOException {
+        String configured = options.get("git-cgroup-root");
+        if (StringUtils.isBlank(configured)) {
+            throw new IOException("Git requires provider-options.git-cgroup-root.");
+        }
+        Path git = Path.of(configured);
+        Path runtime = Path.of(options.get(CGROUP_ROOT));
+        if (!git.equals(git.toRealPath()) || !runtime.equals(runtime.toRealPath())
+                || git.startsWith(runtime) || runtime.startsWith(git) || Files.isSameFile(git, runtime)) {
+            throw new IOException("Git and Runtime cgroup roots must be canonical and separate.");
+        }
+        return git;
+    }
+
     @Override
     public Set<String> kinds() {
         return Set.of(LocalProcessRuntimeProvisioner.KIND);
