@@ -8,7 +8,7 @@
 
 给定的 `607147cd423e` 历史观测：两个工作区共享一个物理进程。正常注销最后一个槽位后未执行 trim，观察到 65 s 时进程仍存活。显式 trim 后约 20 ms 退出；重新接管后通过 `closeIfEmpty` 约 16 ms 退出。这是分场景观测，不代表 TTL、泄漏诊断、退出时限或 RSS 收益。
 
-下述三个 Java 类到 `fc03a26a9818` 和实现基线 `b7e4cd3749e4` 均未变化。未重复历史计时实验。
+`LocalRuntimeProviderFactory`、`LocalPhysicalWorkerPool` 和 `LocalProcessRuntimeProvisioner` 到 `fc03a26a9818` 和实现基线 `b7e4cd3749e4` 均未变化。未重复历史计时实验。
 
 本地对照：临时 JDK 21 夹具使用持久化提供方及从本工作树转译的真实 `runManagedRuntimeAttestationWorker` 入口，而非完整打包的 CLI。在独占 `flock` 和回环隔离下，两个租户共占 17 槽、两个进程。按顺序普通排空后等待一秒，测得 Worker 合计 PSS（`smaps_rollup`）与下一次 `ensureResource` + `provision` 耗时：
 

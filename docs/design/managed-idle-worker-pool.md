@@ -8,7 +8,7 @@
 
 Historical observation supplied for `607147cd423e`: two workspaces shared one physical process. After the last normal unregister without trim it was still alive at 65 s. With explicit trim, exit took about 20 ms; after takeover with `closeIfEmpty`, about 16 ms. These are separate observations, not a TTL, a leak diagnosis, exit deadlines or evidence of RSS savings.
 
-The three Java classes below were unchanged through `fc03a26a9818` and the implementation base `b7e4cd3749e4`. The historical timing experiment was not repeated.
+`LocalRuntimeProviderFactory`, `LocalPhysicalWorkerPool` and `LocalProcessRuntimeProvisioner` were unchanged through `fc03a26a9818` and the implementation base `b7e4cd3749e4`. The historical timing experiment was not repeated.
 
 Local comparison: a temporary JDK 21 fixture used the durable provisioner and the actual `runManagedRuntimeAttestationWorker` entry transpiled from this checkout, not the packaged CLI. Under exclusive `flock` and loopback isolation, two tenants occupied 17 slots on two processes. One second after sequential normal drains, summed worker PSS (`smaps_rollup`) and the next `ensureResource` + `provision` latency were:
 

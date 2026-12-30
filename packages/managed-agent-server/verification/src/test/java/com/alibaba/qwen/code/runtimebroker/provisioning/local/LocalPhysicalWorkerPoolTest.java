@@ -224,13 +224,19 @@ class LocalPhysicalWorkerPoolTest {
                         active.pid(), active.started(), active.endpoint(), true));
                 return null;
             });
+            assertEquals(LocalRuntimeStore.State.REGISTERED,
+                    store.locked(b, seedB, handleB, false, (resource, reg) -> reg.state()));
             var draining = new RuntimeBindingRecord("binding-b", b, seedB, 1, RuntimeBindingRecord.State.DRAINING,
                     null, handleB, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
             assertTrue(join(provider.stopDrained(draining)).matches(draining));
+            assertEquals(LocalRuntimeStore.State.RETIRED,
+                    store.locked(b, seedB, handleB, false, (resource, reg) -> reg.state()));
             join(provider.confirm(a, lease));
             var last = new RuntimeBindingRecord("binding-a", a, seedA, 1, RuntimeBindingRecord.State.DRAINING,
                     lease, handleA, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
             assertTrue(join(provider.stopDrained(last)).matches(last));
+            assertEquals(LocalRuntimeStore.State.RETIRED,
+                    store.locked(a, seedA, handleA, false, (resource, reg) -> reg.state()));
             spawnedWorkers.getFirst().onExit().get(5, TimeUnit.SECONDS);
         }
     }
@@ -274,6 +280,14 @@ class LocalPhysicalWorkerPoolTest {
             var staleB = new RuntimeBindingRecord("binding-trim-b", reqB, seedB, 1,
                     RuntimeBindingRecord.State.DRAINING, staleLease, handleB, 1, true, null, null, 0, 0, null,
                     Instant.now(), Instant.now());
+            provisioner.trimIdleWorker(staleB);
+            assertTrue(recordA.process().isAlive());
+
+            store.locked(reqB, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.RETIRED,
+                        recordA.pid(), staleStarted, recordA.endpoint(), true));
+                return null;
+            });
             provisioner.trimIdleWorker(staleB);
             assertTrue(recordA.process().isAlive());
 
@@ -351,8 +365,10 @@ class LocalPhysicalWorkerPoolTest {
                     "epoch", seed.getEpoch(),
                     "workspaceId", seed.getProvisionRequestId(),
                     "mountRoot", root.toString());
-            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
+            var failure = assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
                     worker -> { throw new IOException("directory sync failed"); }));
+            assertTrue(pool.isPlacementWriteFailure(failure));
+            await().atMost(Duration.ofSeconds(5)).until(() -> childPids().size() == before.size() + 1);
             pool.forgetUnstartedPlacement(seed);
             await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
         } finally {
@@ -386,7 +402,10 @@ class LocalPhysicalWorkerPoolTest {
                     worker -> { throw new IOException("directory sync failed"); }));
             var closing = pool.snapshotProcessesAndClose();
             assertEquals(1, closing.size());
-            closing.forEach(Process::destroy);
+            closing.forEach(process -> {
+                spawnedWorkers.add(process.toHandle());
+                process.destroy();
+            });
             await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
         } finally {
             readers.shutdownNow();
