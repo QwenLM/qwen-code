@@ -50,7 +50,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prListTimeout':
     'Refresh timed out. Showing the last successful result.',
   'managed.workspaceRemovedList': 'Removed workspaces',
-  'managed.workspaceCreateAnyway': 'Import without restoring',
+  'managed.workspaceBackToDirectory': 'Back to directory path',
   'managed.workspaceRestore': 'Restore workspace',
   'managed.workspaceRestoreChoose': 'Choose a workspace to restore.',
   'managed.workspaceRestoreConfirm':
@@ -316,7 +316,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prListTimeout':
     '更新がタイムアウトしました。前回取得した結果を表示しています。',
   'managed.workspaceRemovedList': '削除済みのワークスペース',
-  'managed.workspaceCreateAnyway': '復元せずにインポート',
+  'managed.workspaceBackToDirectory': 'ディレクトリ入力に戻る',
   'managed.workspaceRestore': 'ワークスペースを復元',
   'managed.workspaceRestoreChoose':
     '復元するワークスペースを選択してください。',
@@ -588,7 +588,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prListExpired': '列表已过期，请刷新。',
   'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
   'managed.workspaceRemovedList': '已移除的工作区',
-  'managed.workspaceCreateAnyway': '不恢复，作为新工作区导入',
+  'managed.workspaceBackToDirectory': '返回目录输入',
   'managed.workspaceRestore': '恢复工作区',
   'managed.workspaceRestoreChoose': '选择要恢复的工作区。',
   'managed.workspaceRestoreConfirm':
@@ -845,7 +845,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prListExpired': '清單已過期，請重新整理。',
   'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
   'managed.workspaceRemovedList': '已移除的工作區',
-  'managed.workspaceCreateAnyway': '不恢復，作為新工作區匯入',
+  'managed.workspaceBackToDirectory': '返回目錄輸入',
   'managed.workspaceRestore': '還原工作區',
   'managed.workspaceRestoreChoose': '選擇要還原的工作區。',
   'managed.workspaceRestoreConfirm':
@@ -1104,7 +1104,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prListTimeout':
     'Время обновления истекло. Показан последний успешный результат.',
   'managed.workspaceRemovedList': 'Удалённые рабочие области',
-  'managed.workspaceCreateAnyway': 'Импортировать без восстановления',
+  'managed.workspaceBackToDirectory': 'Назад к вводу каталога',
   'managed.workspaceRestore': 'Восстановить рабочую область',
   'managed.workspaceRestoreChoose':
     'Выберите рабочую область для восстановления.',
@@ -1376,7 +1376,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
   'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
   'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
-  'managed.workspaceCreateAnyway': 'استيراد دون استعادة',
+  'managed.workspaceBackToDirectory': 'العودة إلى إدخال المسار',
   'managed.workspaceRestore': 'استعادة مساحة العمل',
   'managed.workspaceRestoreChoose': 'اختر مساحة العمل المراد استعادتها.',
   'managed.workspaceRestoreConfirm':

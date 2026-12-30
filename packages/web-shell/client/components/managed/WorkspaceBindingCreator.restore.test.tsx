@@ -110,7 +110,7 @@ async function clickButton(label: string) {
   );
 }
 
-it('imports a fresh workspace instead when the user declines restore', async () => {
+it('returns to the directory form with the typed path when the user declines restore', async () => {
   const localPath = '/Users/local/project';
   const old = { workspaceId: 'original-id', displayName: 'Previous' };
   const binding = {
@@ -140,17 +140,22 @@ it('imports a fresh workspace instead when the user declines restore', async () 
         );
     });
     expect(document.body.textContent).toContain('Previous · original-id');
-    await clickButton('Import without restoring');
-    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('Import without restoring');
+    await clickButton('Back to directory path');
+    const form = document.querySelector('[role="dialog"] form');
+    expect(form).not.toBeNull();
+    const input = form!.querySelector('input') as HTMLInputElement;
+    expect(input.value.replace(/\/+$/, '')).toBe(localPath);
+    expect(onAdd).not.toHaveBeenCalled();
     expect(binding.restoreWorkspace).not.toHaveBeenCalled();
     expect(onRestored).not.toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
   }
 });
 
-it('offers retry and direct import after a lookup failure', async () => {
+it('offers retry after a lookup failure', async () => {
   const localPath = '/Users/local/project';
   const old = { workspaceId: 'original-id', displayName: 'Previous' };
   const binding = {

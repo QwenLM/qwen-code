@@ -56,6 +56,7 @@ export function ManagedDirectoryImport({
 }: RestoreProps &
   ComponentProps<typeof AddWorkspaceDialog> & { canRestore: boolean }) {
   const [handoff, setHandoff] = useState<Handoff | null>();
+  const [formPath, setFormPath] = useState<string>();
   const pendingAdd = useRef<
     { path: string; persist: boolean; name?: string } | undefined
   >(undefined);
@@ -113,14 +114,10 @@ export function ManagedDirectoryImport({
     }
   }
 
-  async function createAnyway() {
-    const add = pendingAdd.current;
-    if (!add) return;
+  function backToForm() {
     restoring.current = false;
     lookup.current?.abort();
-    await onAdd(add.path, add.persist, add.name);
-    setHandoff(null);
-    props.onClose();
+    setHandoff(undefined);
   }
 
   if (handoff === null) return null;
@@ -144,7 +141,7 @@ export function ManagedDirectoryImport({
         lookupError={
           handoff.kind === 'lookup-error' ? handoff.message : undefined
         }
-        onCreateAnyway={createAnyway}
+        onBack={backToForm}
         onRetryLookup={
           handoff.kind === 'lookup-error' ? () => runLookup(false) : undefined
         }
@@ -155,12 +152,14 @@ export function ManagedDirectoryImport({
   return (
     <AddWorkspaceDialog
       {...props}
+      initialPath={formPath ?? props.initialPath}
       onClose={() => {
         lookup.current?.abort();
         if (!restoring.current) props.onClose();
       }}
       onAdd={(path, persist, name) => {
         pendingAdd.current = { path, persist, name };
+        setFormPath(path);
         return runLookup(true);
       }}
     />
@@ -174,13 +173,13 @@ export function ManagedWorkspaceRestore({
   onClose,
   match,
   lookupError,
-  onCreateAnyway,
+  onBack,
   onRetryLookup,
 }: RestoreProps & {
   onClose: () => void;
   match?: { localPath: string; data: Removed[] };
   lookupError?: string;
-  onCreateAnyway?: () => Promise<void>;
+  onBack?: () => void;
   onRetryLookup?: () => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -238,6 +237,8 @@ export function ManagedWorkspaceRestore({
   useEffect(
     () => () => {
       setTimeout(() => {
+        // Another dialog (such as the directory form after Back) already owns focus.
+        if (document.querySelector('[role="dialog"]')) return;
         if (previouslyFocused?.isConnected) previouslyFocused.focus();
         else focusFirstVisibleWorkspaceMenu();
       }, 0);
@@ -247,24 +248,11 @@ export function ManagedWorkspaceRestore({
 
   const displayError = actionError ?? loadError ?? lookupError;
   const canRetryLookup = Boolean(lookupError || (!match && loadError));
-  const createAnywayButton =
-    onCreateAnyway && (match || lookupError) ? (
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={pending}
-        onClick={() => {
-          setPending(true);
-          setActionError(undefined);
-          void onCreateAnyway().catch((err: unknown) => {
-            setActionError(formatError(err));
-            setPending(false);
-          });
-        }}
-      >
-        {t('managed.workspaceCreateAnyway')}
-      </Button>
-    ) : undefined;
+  const backButton = onBack ? (
+    <Button type="button" variant="outline" disabled={pending} onClick={onBack}>
+      {t('managed.workspaceBackToDirectory')}
+    </Button>
+  ) : undefined;
 
   return (
     <Dialog
@@ -351,7 +339,7 @@ export function ManagedWorkspaceRestore({
               {t('common.retry')}
             </Button>
           )}
-          {createAnywayButton}
+          {backButton}
           {selected && !lookupError && (
             <Button disabled={pending} onClick={() => void restore()}>
               {t(pending ? 'managed.loading' : 'managed.workspaceRestore')}
