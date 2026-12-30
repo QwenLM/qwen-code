@@ -138,6 +138,43 @@ describe('startHostedEventIngest with ephemeral text deltas', () => {
     expect(buffer.hasStreamedMessage('workspace-mount')).toBe(false);
   });
 
+  it('reserves both mount wait edges against later text appends', async () => {
+    const { buffer } = ephemeralFixture([]);
+    const call = { callId: 'a', name: 'edit' };
+    const edge = Buffer.byteLength(
+      JSON.stringify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: call.callId,
+        name: call.name,
+        status: 'pending',
+      }),
+    );
+    await buffer.append(
+      1,
+      MESSAGE_ID,
+      'x'.repeat(EPHEMERAL_DELTA_BUFFER_MAX_BYTES - 2 * edge),
+    );
+    const finish = buffer.workspaceWait(
+      call,
+      () => 1,
+      () => {},
+    );
+    expect(finish).toBeDefined();
+    let appended = false;
+    const overflow = buffer.append(1, 'overflow', 'y'.repeat(edge)).then(() => {
+      appended = true;
+    });
+    await Promise.resolve();
+    expect(appended).toBe(false);
+    finish!();
+    expect(buffer.bufferedBytes).toBe(EPHEMERAL_DELTA_BUFFER_MAX_BYTES);
+    buffer.ack(3, 1);
+    await overflow;
+    expect(appended).toBe(true);
+    expect(buffer.bufferedBytes).toBe(edge);
+    buffer.close();
+  });
+
   it('delivers mount wait edges as updates to the same call without its arguments', async () => {
     const { buffer, requests, start } = ephemeralFixture([]);
     const handle = start();

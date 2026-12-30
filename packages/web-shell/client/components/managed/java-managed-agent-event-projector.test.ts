@@ -363,6 +363,34 @@ describe('java managed agent event projector', () => {
     ).toBe('tool_requested');
   });
 
+  it('places a replayed wait at the latest item sequence and clears on pending', () => {
+    const item = (status: string, lastSequence: number) =>
+      projectJavaAgentItem({
+        itemId: 'i',
+        sessionId: 's',
+        turnId: 't',
+        type: 'tool_call',
+        role: 'assistant',
+        status: 'in_progress',
+        content: [],
+        attributes: { status, kind: 'tool_call_update' },
+        firstSequence: 5,
+        lastSequence,
+        createdAt: 1,
+        updatedAt: 1,
+      })[0]!;
+    expect(item('queued', 9)).toMatchObject({
+      id: 9,
+      type: 'workspace_wait',
+      data: { status: 'queued' },
+    });
+    expect(item('pending', 12)).toMatchObject({
+      id: 12,
+      type: 'workspace_wait_ended',
+      data: { status: 'pending' },
+    });
+  });
+
   it('distinguishes a mount wait update from ordinary queueing and release', () => {
     const tool = (kind: string, status: string) =>
       projectJavaAgentEvent({
@@ -386,10 +414,35 @@ describe('java managed agent event projector', () => {
     expect(managedEventsToMessages([wait, released])).toEqual([]);
   });
 
-  it.each(['in_progress', 'cancelled', 'failed', 'completed'])(
-    'only replays a busy hint on active tools: %s',
-    (status) => {
-      const [event] = projectJavaAgentItem({
+  it.each(['queued', 'pending'])(
+    'settles a wait-only item without creating a tool row: %s',
+    (rawStatus) => {
+      for (const status of ['cancelled', 'failed', 'completed'] as const) {
+        const events = projectJavaAgentItem({
+          itemId: 'i',
+          sessionId: 's',
+          turnId: 't',
+          type: 'tool_call',
+          role: 'assistant',
+          status,
+          content: [],
+          attributes: { status: rawStatus, kind: 'tool_call_update' },
+          firstSequence: 1,
+          lastSequence: 4,
+          createdAt: 1,
+          updatedAt: 1,
+        });
+        expect(events).toEqual([
+          expect.objectContaining({ id: 4, type: 'workspace_wait_ended' }),
+        ]);
+        expect(managedEventsToMessages(events)).toEqual([]);
+      }
+    },
+  );
+
+  it('keeps a real settled tool visible and replays only active waits', () => {
+    const item = (status: string, attributes: Record<string, unknown>) =>
+      projectJavaAgentItem({
         itemId: 'i',
         sessionId: 's',
         turnId: 't',
@@ -397,19 +450,19 @@ describe('java managed agent event projector', () => {
         role: 'assistant',
         status,
         content: [],
-        attributes: { status: 'queued', kind: 'tool_call_update' },
+        attributes,
         firstSequence: 1,
-        lastSequence: 1,
+        lastSequence: 4,
         createdAt: 1,
         updatedAt: 1,
-      });
-      expect(event).toMatchObject(
-        status === 'in_progress'
-          ? { type: 'workspace_wait' }
-          : { type: 'tool_completed', data: { status } },
-      );
-    },
-  );
+      })[0]!;
+    expect(
+      item('in_progress', { status: 'queued', kind: 'tool_call_update' }),
+    ).toMatchObject({ type: 'workspace_wait' });
+    expect(
+      item('completed', { status: 'completed', kind: 'tool_call_update' }),
+    ).toMatchObject({ type: 'tool_completed' });
+  });
 
   it('replays a store-canonicalized pending tool as requested, not started', () => {
     // The store canonicalizes any unknown status to in_progress but keeps

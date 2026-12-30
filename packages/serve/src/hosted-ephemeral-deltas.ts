@@ -77,11 +77,17 @@ export class HostedPromptDeltaBuffer {
         toolUpdate: { ...update, status },
         byteLength,
       });
-      this.queuedBytes += byteLength;
+      // Hold the pending edge's capacity until it is emitted.
+      this.queuedBytes += status === 'queued' ? 2 * byteLength : 0;
       wake();
     };
     emit('queued');
-    return () => emit('pending');
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      emit('pending');
+    };
   }
 
   async append(

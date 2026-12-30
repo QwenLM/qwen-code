@@ -84,20 +84,32 @@ export function projectJavaAgentItem(
     // authoritative — a tool still pending when its Turn ended must replay
     // as completed.
     const rawStatus = item.attributes?.['status'];
+    const kind = item.attributes?.['kind'];
+    const waitOnly =
+      kind === 'tool_call_update' &&
+      (rawStatus === 'queued' || rawStatus === 'pending');
     const status =
       item.status === 'in_progress' && typeof rawStatus === 'string'
         ? rawStatus
         : item.status;
-    const type = toolEventType(status, item.attributes?.['kind']);
+    const type =
+      waitOnly && item.status !== 'in_progress'
+        ? 'workspace_wait_ended'
+        : toolEventType(status, kind);
     return [
       projectedItemEvent(
         item,
-        item.firstSequence,
+        type === 'workspace_wait' || type === 'workspace_wait_ended'
+          ? item.lastSequence
+          : item.firstSequence,
         type,
         normalizeData(type, {
           ...item.attributes,
           itemId: item.itemId,
-          status: item.status,
+          status:
+            type === 'workspace_wait' || type === 'workspace_wait_ended'
+              ? rawStatus
+              : item.status,
         }),
       ),
     ];

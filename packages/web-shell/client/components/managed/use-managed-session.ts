@@ -120,6 +120,8 @@ function itemContent(event: ManagedAgentSessionEvent): boolean {
     'tool_started',
     'tool_completed',
     'tool_result_updated',
+    'workspace_wait',
+    'workspace_wait_ended',
   ].includes(event.type);
 }
 
