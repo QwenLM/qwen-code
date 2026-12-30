@@ -224,7 +224,6 @@ import { migrateTomlCommands } from '../services/command-migration-tool.js';
 import { sendNotification } from '../services/notificationService.js';
 import { type UpdateObject } from './utils/updateCheck.js';
 import { setUpdateHandler } from './handleAutoUpdate.js';
-import { useTurnReceipt } from './hooks/use-turn-receipt.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { exitCleanly } from '../utils/processUtils.js';
 import {
@@ -2753,17 +2752,6 @@ export const AppContainer = (props: AppContainerProps) => {
       updateHandlerRef.current?.flush();
     }
   }, [streamingState]);
-
-  useTurnReceipt(streamingState !== StreamingState.Idle, config, (receipt) => {
-    historyManager.addItem(
-      {
-        type: MessageType.INFO,
-        text: receipt,
-        presentation: 'turn-receipt',
-      },
-      Date.now(),
-    );
-  });
 
   // Auto-open the skill-review dialog when idle and there are pending skills.
   // Gated on the live auto-skill flag: after the dialog's turn-off option

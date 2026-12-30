@@ -183,9 +183,6 @@ function itemMarginTop(
   previousItem?: LiveHistoryItem,
 ): number {
   if (item.kind === 'info') {
-    if (item.presentation === 'turn-receipt') {
-      return 0;
-    }
     if (!previousItem) return 0;
     const group = getSystemNoticeGroup(item.text);
     if (previousItem.kind === 'info') {
@@ -1106,19 +1103,6 @@ function InfoRow({
   const [dismissHovered, setDismissHovered] = useState(false);
 
   if (dismissed) return null;
-
-  if (presentation === 'turn-receipt') {
-    return (
-      <box flexDirection="row">
-        <text fg={C.green} flexShrink={0}>
-          {'✓ '}
-        </text>
-        <text fg={C.dim} {...selectionProps()}>
-          {sanitizeTerminalText(text)}
-        </text>
-      </box>
-    );
-  }
 
   if (presentation === 'subscription-success') {
     return (

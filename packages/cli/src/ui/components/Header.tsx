@@ -5,15 +5,14 @@
  */
 
 import type React from 'react';
-import { useEffect, useState } from 'react';
-import { Box, Text, useIsScreenReaderEnabled } from 'ink';
+import { useState } from 'react';
+import { Box, Text } from 'ink';
 import Gradient from 'ink-gradient';
 import {
   shortenPath,
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
-import { themeManager } from '../themes/theme-manager.js';
 import { shortAsciiLogo } from './AsciiArt.js';
 import {
   getAsciiArtWidth,
@@ -21,20 +20,9 @@ import {
   truncateToWidth,
 } from '../utils/textUtils.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
-import { useOptionalKeypressContext } from '../contexts/KeypressContext.js';
-import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
 import { getRenderableGradientColors } from '../utils/gradientUtils.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
-import {
-  computeHairlineReveal,
-  computeSpecularLogoRowColors,
-  ENTRANCE_FRAME_MS,
-  ENTRANCE_STEPS,
-  isUserKeyInterrupt,
-  markLaunchEntrancePlayed,
-  shouldPlayLaunchEntrance,
-} from '../utils/launch-entrance.js';
 import { MouseTarget } from './shared/MouseTarget.js';
 import { t } from '../../i18n/index.js';
 import { formatVersionLabel } from '../../utils/version.js';
@@ -87,54 +75,13 @@ interface HeaderProps {
 
 const META_LABEL_WIDTH = 9;
 
-function GradientLogo({
-  logo,
-  entranceProgress = 1,
-}: {
-  logo: string;
-  entranceProgress?: number;
-}) {
+function GradientLogo({ logo }: { logo: string }) {
   const trimmed = logo.replace(/^\n/, '').replace(/\n$/, '');
-  const activeTheme = themeManager.getActiveTheme();
   const gradientColors = getRenderableGradientColors(theme.ui.gradient, [
     theme.text.secondary,
     theme.text.link,
     theme.text.accent,
   ]);
-  if (
-    entranceProgress < 1 &&
-    gradientColors &&
-    activeTheme.name !== 'NoColor'
-  ) {
-    const lines = trimmed.split('\n');
-    const isLight = activeTheme.type === 'light';
-    return (
-      <Box flexDirection="column" flexShrink={0}>
-        {lines.map((line, li) => {
-          const chars = [...line];
-          const colors = computeSpecularLogoRowColors(
-            gradientColors,
-            chars.length,
-            li,
-            entranceProgress,
-            isLight,
-          );
-          if (!colors) {
-            return <Text key={li}>{line}</Text>;
-          }
-          return (
-            <Text key={li}>
-              {chars.map((ch, ci) => (
-                <Text key={ci} color={colors[ci]}>
-                  {ch}
-                </Text>
-              ))}
-            </Text>
-          );
-        })}
-      </Box>
-    );
-  }
   return (
     <Box flexDirection="column" flexShrink={0}>
       {gradientColors ? (
@@ -161,48 +108,7 @@ export const Header: React.FC<HeaderProps> = ({
   onModelClick,
 }) => {
   const { columns: terminalWidth } = useTerminalSize();
-  const isScreenReaderEnabled = useIsScreenReaderEnabled();
-  const isVpMode = useVirtualViewport();
-  const keypressContext = useOptionalKeypressContext();
   const [contextExpanded, setContextExpanded] = useState(false);
-  const [entranceStep, setEntranceStep] = useState<number>(() => {
-    const activeTheme = themeManager.getActiveTheme();
-    return shouldPlayLaunchEntrance({
-      screenReader: isScreenReaderEnabled,
-      noColor: activeTheme.name === 'NoColor',
-      isStaticFallback: !isVpMode,
-    })
-      ? 0
-      : ENTRANCE_STEPS;
-  });
-  const isAnimatingEntrance = entranceStep < ENTRANCE_STEPS;
-  const entranceProgress = Math.min(1, entranceStep / ENTRANCE_STEPS);
-
-  useEffect(() => {
-    if (!isAnimatingEntrance) return;
-    const timer = setInterval(() => {
-      setEntranceStep((step) => {
-        if (step + 1 >= ENTRANCE_STEPS) {
-          clearInterval(timer);
-          markLaunchEntrancePlayed();
-          return ENTRANCE_STEPS;
-        }
-        return step + 1;
-      });
-    }, ENTRANCE_FRAME_MS);
-    return () => clearInterval(timer);
-  }, [isAnimatingEntrance]);
-
-  useEffect(() => {
-    if (!isAnimatingEntrance || !keypressContext) return;
-    const onKey = (key: Parameters<typeof isUserKeyInterrupt>[0]) => {
-      if (!isUserKeyInterrupt(key)) return;
-      markLaunchEntrancePlayed();
-      setEntranceStep(ENTRANCE_STEPS);
-    };
-    keypressContext.subscribe(onKey);
-    return () => keypressContext.unsubscribe(onKey);
-  }, [isAnimatingEntrance, keypressContext]);
 
   const formattedAuthType = formatAuthDisplayType(authDisplayType);
   const versionLabel = formatVersionLabel(version);
@@ -270,7 +176,6 @@ export const Header: React.FC<HeaderProps> = ({
   );
 
   const dividerWidth = Math.max(0, Math.min(infoContentWidth, 44));
-  const hairline = computeHairlineReveal(dividerWidth, entranceProgress);
 
   const infoPanel = (
     <Box flexDirection="column" flexGrow={1} minWidth={0}>
@@ -286,10 +191,7 @@ export const Header: React.FC<HeaderProps> = ({
         </Text>
       )}
       {dividerWidth > 0 && (
-        <Text color={theme.border.default}>
-          {'─'.repeat(hairline.drawn)}
-          {hairline.trail > 0 ? ' '.repeat(hairline.trail) : ''}
-        </Text>
+        <Text color={theme.border.default}>{'─'.repeat(dividerWidth)}</Text>
       )}
       <Box flexDirection="row">
         <Box width={META_LABEL_WIDTH} flexShrink={0}>
@@ -380,7 +282,7 @@ export const Header: React.FC<HeaderProps> = ({
         marginBottom={1}
         width={availableTerminalWidth}
       >
-        <GradientLogo logo={displayLogo} entranceProgress={entranceProgress} />
+        <GradientLogo logo={displayLogo} />
         <Box width={logoGap} flexShrink={0} />
         {infoPanel}
       </Box>
@@ -396,10 +298,7 @@ export const Header: React.FC<HeaderProps> = ({
     >
       {showStackedLogo && (
         <Box marginBottom={1}>
-          <GradientLogo
-            logo={displayLogo}
-            entranceProgress={entranceProgress}
-          />
+          <GradientLogo logo={displayLogo} />
         </Box>
       )}
       {infoPanel}
