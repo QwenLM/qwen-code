@@ -35,28 +35,38 @@ function fixture(
   cleanup = async () => {},
   slotUsageOrOptions,
   settings = config,
-  storageReport,
+  overridesOrStorageReport = {},
 ) {
+  const slotUsage =
+    typeof slotUsageOrOptions === 'function' ? slotUsageOrOptions : undefined;
   const options =
     slotUsageOrOptions && typeof slotUsageOrOptions === 'object'
       ? slotUsageOrOptions
-      : {};
-  const slotUsage =
-    typeof slotUsageOrOptions === 'function' ? slotUsageOrOptions : undefined;
+      : typeof overridesOrStorageReport === 'object'
+        ? overridesOrStorageReport
+        : {};
+  const storageReport =
+    typeof overridesOrStorageReport === 'function'
+      ? overridesOrStorageReport
+      : undefined;
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(settings, worker, shutdown.signal, {
-      ...options,
       statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
-      makeManager(localConfig, dependencies) {
+      ...options,
+      makeManager(localConfig, dependencies = {}) {
+        const { fleetNodeId } = dependencies;
         assert.equal(localConfig, settings);
-        assert.equal(dependencies.fleetNodeId, worker.nodeId);
+        assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve, reject } = Promise.withResolvers();
         let retired = false;
         let running = false;
+        const managerDone = () => resolve();
+        managerDone.resolve = resolve;
+        managerDone.reject = reject;
         return {
           slotUsage: () => slotUsage?.(dependencies),
           storageReport:
@@ -75,7 +85,7 @@ function fixture(
                 throw error;
               });
             if (retired) events.push('reused retired manager');
-            managers.push(Object.assign(() => resolve(), { resolve, reject }));
+            managers.push(managerDone);
             running = true;
             events.push('start');
             return promise;
@@ -89,13 +99,17 @@ function fixture(
         };
       },
       async request(url, options) {
-        requests.push({ url, ...options });
+        requests.push({
+          url,
+          ...options,
+          signalAtRequest: options.signal?.aborted,
+        });
         const reply = responses.shift();
         return typeof reply === 'function'
           ? reply(options)
           : Response.json({ enabled: reply });
       },
-      async wait(ms, _, { signal }) {
+      async wait(ms, _, { signal } = {}) {
         assert.ok(ms > 0 && ms <= 10_000);
         await wait(ms, signal);
         if (!responses.length) shutdown.abort();
@@ -103,6 +117,88 @@ function fixture(
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('a probe timeout has its own reason and does not issue a report', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  const f = fixture(undefined, undefined, config, {
+    probe: () => new Promise(() => {}),
+    probeTimeoutMs: 20,
+  });
+  await f.run([]);
+  assert.equal(f.requests.length, 0);
+  assert.ok(
+    errors.some((line) => line.includes('report failed (probe timeout)')),
+  );
+  assert.ok(!errors.some((line) => line.includes('report failed (timeout)')));
+});
+
+test('a malformed probe result reports a probe failure without a report', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  for (const result of [
+    [],
+    [null, ''],
+    [{ bavail: 100, bsize: 0, blocks: 10 }, ''],
+    [{ bavail: 100, bsize: 4096, blocks: 10 }, null],
+    [{ bavail: Number.MAX_SAFE_INTEGER, bsize: 4096, blocks: 10 }, ''],
+  ]) {
+    errors.length = 0;
+    const f = fixture(undefined, undefined, config, {
+      probe: async () => result,
+    });
+    await f.run([]);
+    assert.equal(f.requests.length, 0);
+    assert.ok(
+      errors.some((line) => line.includes('report failed (probe failed)')),
+      `expected probe failed for ${JSON.stringify(result)}`,
+    );
+  }
+});
+
+test('a slow local probe does not consume the transport timeout', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  let resolveProbe;
+  const f = fixture(undefined, undefined, config, {
+    probe: () =>
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      }),
+    probeTimeoutMs: 1000,
+    requestTimeoutMs: 10,
+  });
+  const run = f.run([true]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  resolveProbe([
+    { bavail: 100, bsize: 4096, blocks: 10 },
+    'MemAvailable: 1024 kB\n',
+  ]);
+  await run;
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].signalAtRequest, false);
+  assert.ok(!errors.some((line) => line.includes('report failed (timeout)')));
+});
+
+test('renews a nearly-expired busy sample no sooner than five seconds', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  const waits = [];
+  const f = fixture(undefined, () => ({
+    busy: 1,
+    unknown: 0,
+    busyRunners: [{ slot: 1, runnerId: 1, validMs: 800 }],
+  }));
+  await f.run([true, true], async (ms) => {
+    waits.push(ms);
+    now += ms;
+  });
+  assert.ok(
+    waits[1] >= 5000 && waits[1] < 10_000,
+    `expected a five-second renewal floor, got ${waits[1]}ms`,
+  );
+});
 
 test('staggered busy samples cover each ten-second UI poll without extending TTL', async (t) => {
   let now = 0;
@@ -744,6 +840,7 @@ test('reports only local capacity and selectors; no overlapping restart during d
   });
   assert.equal(body.resources.slots, 2);
   assert.equal(body.resources.diskBytes, 10 * 4096);
+  assert.ok(body.resources.diskBytes >= body.resources.freeDiskBytes);
   assert.equal(body.resources.cpuUsagePercent, undefined);
   if (body.resources.availableMemoryBytes !== undefined)
     assert.equal(
@@ -756,7 +853,10 @@ test('reports only local capacity and selectors; no overlapping restart during d
   assert.equal(samples[0].idle, 2);
   assert.equal(samples[2].unknown, 2);
   assert.equal(samples[4].draining, 2);
-  assert.ok(body.resources.cpuCount > 0 && body.resources.memoryBytes > 0);
+  assert.equal(body.resources.cpuCount, os.cpus().length);
+  assert.ok(
+    body.resources.memoryBytes > 0 && body.resources.freeDiskBytes >= 0,
+  );
   assert.equal(body.resources.freeDiskBytes, 3 * 4096);
   assert.doesNotMatch(first.body, /device_secret|local-only/);
   assert.deepEqual(
@@ -779,6 +879,12 @@ for (const [reason, reply] of [
   ['rejection', () => Response.json({ enabled: true }, { status: 403 })],
   ['malformed response', 'true'],
   [
+    'timeout',
+    () => {
+      throw new DOMException('timeout', 'TimeoutError');
+    },
+  ],
+  [
     'transport failure',
     () => {
       throw new Error('connection closed');
@@ -794,6 +900,87 @@ for (const [reason, reply] of [
     assert.deepEqual(f.events, ['start', 'stop']);
   });
 }
+
+test('a slow probe within its bound does not trip the report lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  let probes = 0;
+  let waits = 0;
+  let stoppedDuringReport;
+  const f = fixture(undefined, undefined, config, {
+    probe: async () => {
+      probes += 1;
+      if (probes === 2) {
+        now += 6000;
+        t.mock.timers.tick(6000);
+      }
+      return [
+        { bavail: 100, bsize: 4096, blocks: 10 },
+        'MemAvailable: 1024 kB\n',
+      ];
+    },
+  });
+  await f.run(
+    [
+      true,
+      () => {
+        t.mock.timers.tick(3000);
+        stoppedDuringReport = f.events.includes('stop');
+        return Response.json({ enabled: true });
+      },
+    ],
+    async (ms) => {
+      waits += 1;
+      if (waits === 1) {
+        now += ms;
+        t.mock.timers.tick(ms);
+      } else {
+        if (stoppedDuringReport) f.managers[0]?.();
+        f.shutdown.abort();
+      }
+    },
+  );
+  assert.equal(f.requests.length, 2);
+  assert.equal(probes, 2);
+  assert.equal(stoppedDuringReport, false);
+  assert.equal(JSON.parse(f.requests[1].body).runner.state, 'running');
+});
+
+test('a report longer than the interval still waits a positive delay', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  let waited;
+  const f = fixture(undefined, undefined, config, {
+    probe: async () => {
+      now += 7000;
+      t.mock.timers.tick(7000);
+      return [
+        { bavail: 100, bsize: 4096, blocks: 10 },
+        'MemAvailable: 1024 kB\n',
+      ];
+    },
+  });
+  await f.run(
+    [
+      () => {
+        now += 4000;
+        t.mock.timers.tick(4000);
+        return Response.json({ enabled: true });
+      },
+      false,
+    ],
+    async (ms) => {
+      waited = ms;
+      f.shutdown.abort();
+    },
+  );
+  assert.equal(f.requests.length, 1);
+  assert.equal(waited, 1);
+});
 
 test('structured rejection codes appear in the report failure log', async (t) => {
   const errors = [];
@@ -875,6 +1062,27 @@ for (const running of [false, true])
     }
     assert.deepEqual(f.events, running ? ['start', 'stop'] : []);
   });
+
+test('a non-default report timeout keeps its configured bounded lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(undefined, { reportTimeout: 20_000 });
+  let stoppedDuringReport;
+  await f.run(
+    [
+      true,
+      () => {
+        t.mock.timers.tick(16_000);
+        stoppedDuringReport = f.events.includes('stop');
+        return Response.json({ enabled: true });
+      },
+    ],
+    async () => {
+      if (f.requests.length === 2) f.shutdown.abort();
+    },
+  );
+  assert.equal(stoppedDuringReport, false);
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
 
 test('a slow host check and a timely POST fit inside the running lease', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1017,6 +1225,29 @@ test('a stalled report times out before the lease and cannot extend it', async (
   t.mock.timers.tick(1);
   assert.deepEqual(f.events, ['start', 'stop']);
   f.managers[0].resolve();
+  pending.resolve(Response.json({ enabled: true }));
+  await done;
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('a stalled report cannot extend the running manager lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const done = f.run([
+    true,
+    () => {
+      started.resolve();
+      return pending.promise;
+    },
+  ]);
+  await started.promise;
+  t.mock.timers.tick(14_999);
+  assert.deepEqual(f.events, ['start']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.events, ['start', 'stop']);
+  f.managers[0]();
   pending.resolve(Response.json({ enabled: true }));
   await done;
   assert.deepEqual(f.events, ['start', 'stop']);
@@ -1240,6 +1471,7 @@ test(
   { timeout: 5000 },
   async (t) => {
     const f = await managerFixture(t);
+    t.mock.method(Math, 'random', () => 0);
     const shutdown = new AbortController();
     let now = 1000000;
     t.mock.method(Date, 'now', () => now);
@@ -1329,6 +1561,18 @@ test(
     assert.deepEqual(f.runnerList(), []);
   },
 );
+
+test('an already aborted signal still runs startup cleanup', async () => {
+  let cleanups = 0;
+  const f = fixture(async () => {
+    cleanups += 1;
+  });
+  f.shutdown.abort();
+  await f.run([]);
+  assert.equal(cleanups, 1);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.events, []);
+});
 
 test('startup identifies malformed config without printing its contents', async (t) => {
   const f = await managerFixture(t);

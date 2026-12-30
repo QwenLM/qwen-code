@@ -172,7 +172,7 @@ public interface RuntimeBrokerOperations {
     }
 
     public default CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
-            String harnessSessionId, String writerId, long writerGeneration) {
+            String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
         return CompletableFuture.completedFuture(List.of());
     }
 
@@ -181,7 +181,8 @@ public interface RuntimeBrokerOperations {
             String writerId,
             long writerGeneration,
             String executionCallId,
-            long throughSeq) {
+            long throughSeq,
+            RuntimeLifecycleAuthority authority) {
         return CompletableFuture.completedFuture(null);
     }
 
