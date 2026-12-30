@@ -177,22 +177,56 @@ async function canCreateDirectory(dir: string): Promise<boolean> {
   }
 }
 
-async function canHostPr(file: string): Promise<boolean> {
+async function canHostLockPath(file: string): Promise<boolean> {
   try {
-    const dir = path.dirname(file);
+    await fs.promises.lstat(`${file}.lock`);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return true;
+    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function canHostPr(file: string): Promise<boolean> {
+  const dir = path.dirname(file);
+  try {
     await fs.promises.access(dir, fs.constants.W_OK);
-    return (await fs.promises.stat(dir)).isDirectory();
+    if (!(await fs.promises.stat(dir)).isDirectory()) return false;
+    return canHostLockPath(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
       return false;
     }
-    if (code === 'ENOENT') return canCreateDirectory(path.dirname(file));
+    if (code === 'ENOENT') {
+      return (await canCreateDirectory(dir)) && (await canHostLockPath(file));
+    }
     if (code !== 'EACCES' && code !== 'EROFS') throw error;
     // An empty, read-only directory cannot accept a writer. Never skip a live lock.
+    // Broken symlinks are not usable bindings or locks; only live entries count.
     for (const target of [file, `${file}.lock`]) {
       try {
-        await fs.promises.lstat(target);
+        const info = await fs.promises.lstat(target);
+        if (info.isSymbolicLink()) {
+          try {
+            await fs.promises.stat(target);
+          } catch (targetError) {
+            const reason = (targetError as NodeJS.ErrnoException).code;
+            if (
+              reason === 'ENOENT' ||
+              reason === 'ENOTDIR' ||
+              reason === 'ELOOP' ||
+              reason === 'ENAMETOOLONG'
+            ) {
+              continue;
+            }
+            throw targetError;
+          }
+        }
         return true;
       } catch (statError) {
         const reason = (statError as NodeJS.ErrnoException).code;

@@ -2067,20 +2067,46 @@ export function moveSessionPrSidecar(
   });
 }
 
-export function withSessionPrSidecarLockQueued(
+async function canonicalPrLockPath(filePath: string): Promise<string> {
+  const base = path.basename(filePath);
+  const missing: string[] = [];
+  let dir = path.dirname(filePath);
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(dir), ...missing.reverse(), base);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') return path.resolve(filePath);
+      const parent = path.dirname(dir);
+      if (parent === dir) return path.resolve(filePath);
+      missing.push(path.basename(dir));
+      dir = parent;
+    }
+  }
+}
+
+export async function withSessionPrSidecarLockQueued(
   filePath: string,
   run: () => Promise<void>,
 ): Promise<void> {
-  return enqueuePrMutation(filePath, run);
+  const lockPath = await canonicalPrLockPath(filePath);
+  return enqueuePrMutation(lockPath, run);
 }
 
-export function withSessionPrSidecarLocks(
+export async function withSessionPrSidecarLocks(
   a: string,
   b: string,
   run: () => Promise<void>,
 ): Promise<void> {
   // Archive, restore and deletion must acquire the pair in the same order.
-  const [first, second] = a <= b ? [a, b] : [b, a];
+  const [aPath, bPath] = await Promise.all([
+    canonicalPrLockPath(a),
+    canonicalPrLockPath(b),
+  ]);
+  if (aPath === bPath) {
+    return enqueuePrMutation(aPath, run);
+  }
+  const [first, second] = aPath <= bPath ? [aPath, bPath] : [bPath, aPath];
   return enqueuePrMutation(first, () => withSessionPrSidecarLock(second, run));
 }
 

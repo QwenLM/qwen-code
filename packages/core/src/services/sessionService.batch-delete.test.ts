@@ -15,6 +15,7 @@ import {
   updateSessionPrStates,
   upsertSessionPr,
   withSessionPrSidecarLock,
+  withSessionPrSidecarLocks,
   writeSessionPrs,
 } from './session-pr-service.js';
 import { Storage } from '../config/storage.js';
@@ -400,6 +401,54 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
       } finally {
         fsSync.chmodSync(active, 0o755);
         fsSync.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'deduplicates aliased PR lock paths',
+    async () => {
+      const root = fsSync.mkdtempSync(path.join(os.tmpdir(), 'qwen-a8-alias-'));
+      const activeDir = path.join(root, 'chats');
+      const aliasDir = path.join(activeDir, 'archive');
+      fsSync.mkdirSync(activeDir, { recursive: true });
+      fsSync.symlinkSync(activeDir, aliasDir);
+      const id = makeUuid(821);
+      const active = path.join(activeDir, `${id}.pr.json`);
+      const aliased = path.join(aliasDir, `${id}.pr.json`);
+      await upsertSessionPr(active, binding);
+      try {
+        await withSessionPrSidecarLocks(active, aliased, async () => {
+          expect(fsSync.existsSync(`${active}.lock`)).toBe(true);
+          fsSync.unlinkSync(active);
+        });
+        expect(fsSync.existsSync(active)).toBe(false);
+      } finally {
+        fsSync.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced() || process.platform === 'win32')(
+    'ignores a dangling binding symlink in a read-only PR directory',
+    async () => {
+      const id = makeUuid(822);
+      const active = service.getPrSessionPathForArchiveState(id, 'active');
+      const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+      const dir = path.dirname(archived);
+      const transcript = path.join(path.dirname(active), `${id}.jsonl`);
+      writeMinimalTranscript(transcript, id, workspaceCwd);
+      await upsertSessionPr(active, binding);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.symlink(path.join(dir, 'missing'), archived);
+      await fs.chmod(dir, 0o555);
+      try {
+        expect(await service.removeSession(id)).toBe(true);
+        expect(fsSync.existsSync(active)).toBe(false);
+        expect(fsSync.existsSync(transcript)).toBe(false);
+        expect((await fs.lstat(archived)).isSymbolicLink()).toBe(true);
+      } finally {
+        await fs.chmod(dir, 0o755);
       }
     },
   );
