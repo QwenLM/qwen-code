@@ -5,12 +5,17 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Request, Response } from 'express';
+import type { Application, Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { RateLimiterInstance } from './rate-limit.js';
-import type { ChannelWebhookConfigSource } from './types.js';
+import {
+  getRateLimiter,
+  setRateLimiter,
+  type RateLimiterInstance,
+} from './rate-limit.js';
+import { installRateLimiter } from './server/rate-limiter-setup.js';
+import type { ChannelWebhookConfigSource, ServeOptions } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
   loadChannelsConfig: typeof import('./support/commands/channel/runtime.js').loadChannelsConfig;
@@ -46,6 +51,37 @@ export function isChannelWebhookRequest(req: Request): boolean {
   return (
     req.method === 'POST' &&
     /^\/channels\/[^/]+\/webhooks\/[^/]+\/?$/u.test(req.path)
+  );
+}
+
+export function createDeferredServeWebhookAuth(options: {
+  bootstrapApp: Application;
+  opts: ServeOptions;
+  daemonLog: DaemonLogger;
+  resolveSource: (channelName: string) => ChannelWebhookConfigSource;
+  loadRuntime: () => Promise<ChannelWebhookConfigRuntime>;
+  inbox: { settings: unknown; env: Readonly<NodeJS.ProcessEnv> };
+}): DeferredChannelWebhookAuthenticator {
+  let rateLimiter = options.opts.rateLimit
+    ? getRateLimiter(options.bootstrapApp)
+    : undefined;
+  if (options.opts.rateLimit && !rateLimiter) {
+    rateLimiter = installRateLimiter(
+      options.bootstrapApp,
+      options.opts,
+      options.daemonLog,
+      { mount: false },
+    );
+    if (rateLimiter) setRateLimiter(options.bootstrapApp, rateLimiter);
+  }
+  return createDeferredChannelWebhookAuth(
+    options.resolveSource,
+    options.loadRuntime,
+    options.daemonLog,
+    {
+      ...options.inbox,
+      ...(rateLimiter ? { rateLimiter } : {}),
+    },
   );
 }
 

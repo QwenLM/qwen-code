@@ -227,7 +227,7 @@ import {
 } from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
-  createDeferredChannelWebhookAuth,
+  createDeferredServeWebhookAuth,
   isChannelWebhookRequest,
   loadChannelWebhookConfigRuntime,
   type DeferredChannelWebhookAuthenticator,
@@ -334,7 +334,6 @@ import type {
 import { getServeHost } from './host.js';
 import {
   disposeRateLimiters,
-  getRateLimiter,
   getRateLimitRejectedTotal,
   setRateLimiter,
 } from './rate-limit.js';
@@ -10099,36 +10098,15 @@ async function runQwenServeImpl(
   });
   const waitForDeferredRuntimeRoutes =
     deferRuntimeUntilFirstHealth || opts.standbyOnly === true;
-  let deferredWebhookRateLimiter = waitForDeferredRuntimeRoutes
-    ? getRateLimiter(bootstrapApp)
-    : undefined;
-  if (
-    waitForDeferredRuntimeRoutes &&
-    opts.rateLimit &&
-    !deferredWebhookRateLimiter
-  ) {
-    deferredWebhookRateLimiter = installRateLimiter(
-      bootstrapApp,
-      opts,
-      daemonLog,
-      { mount: false },
-    );
-    if (deferredWebhookRateLimiter)
-      setRateLimiter(bootstrapApp, deferredWebhookRateLimiter);
-  }
   const deferredChannelWebhookAuth = waitForDeferredRuntimeRoutes
-    ? createDeferredChannelWebhookAuth(
-        resolveChannelWebhookConfigSource,
-        loadChannelWebhookConfigRuntime,
+    ? createDeferredServeWebhookAuth({
+        bootstrapApp,
+        opts,
         daemonLog,
-        {
-          settings: inboxSettings,
-          env: daemonRuntimeBaseEnv,
-          ...(deferredWebhookRateLimiter
-            ? { rateLimiter: deferredWebhookRateLimiter }
-            : {}),
-        },
-      )
+        resolveSource: resolveChannelWebhookConfigSource,
+        loadRuntime: loadChannelWebhookConfigRuntime,
+        inbox: { settings: inboxSettings, env: daemonRuntimeBaseEnv },
+      })
     : undefined;
   const app =
     runtimeApp ??
