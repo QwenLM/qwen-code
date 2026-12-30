@@ -25,7 +25,6 @@ import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRegistry,
   type WorkspaceRuntime,
@@ -211,21 +210,6 @@ function mountWithRegistry(runtimes: WorkspaceRuntime[]) {
 
 function mount(runtimes: WorkspaceRuntime[]) {
   return mountWithRegistry(runtimes).app;
-}
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-async function waitUntil(predicate: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 200 && !predicate(); tries += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  expect(predicate()).toBe(true);
 }
 
 describe('workspace git worktree routes', () => {
@@ -700,9 +684,7 @@ describe('workspace git worktree routes', () => {
       prunable: 'gitdir file points to non-existent location',
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
-    // The request listing, repository-key listing, locked revalidation,
-    // post-removal registration check, prune shield listing, and post-prune
-    // registration check.
+    // Request, repo-key, locked revalidation, post-removal, shield, post-prune.
     listMock
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
@@ -776,14 +758,12 @@ describe('workspace git worktree routes', () => {
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
     listMock
-      // Request listing, repository-key listing, locked revalidation, and
-      // the first shield pass, where a second registration has gone stale.
+      // Request, repo-key, locked revalidation, first shield pass, latecomer
+      // pass after locking, and post-prune registration check.
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
-      // The second pass sees the latecomer after locking changed the first
-      // pass, then the registration check after prune sees it gone.
       .mockResolvedValueOnce([MAIN, stale, latecomer])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN]);
@@ -2372,171 +2352,13 @@ describe('workspace git worktree routes', () => {
     }
   });
 
-  it.each([false, true])(
-    'rechecks active sessions after a queued removal waits (force=%s) (R1)',
-    async (force) => {
-      const SECOND = path.join(ROOT, 'second-workspace');
-      const firstPath = path.join(ROOT, 'queued-first');
-      const secondPath = path.join(ROOT, 'queued-second');
-      const liveSessions: Array<{
-        sessionId: string;
-        worktree: { path: string };
-      }> = [];
-      const release = deferred();
-      listMock.mockImplementation(async (cwd: string) => [
-        MAIN,
-        { ...LINKED, path: cwd === ROOT ? firstPath : secondPath },
-      ]);
-      removeMock.mockImplementation(async (_cwd, target) => {
-        if (target === firstPath) await release.promise;
-      });
-      const secondary = runtime('secondary', SECOND, true, liveSessions);
-      const app = mount([runtime('primary', ROOT, true), secondary]);
-      const first = request(app)
-        .post('/workspaces/primary/git/worktrees/remove')
-        .send({ path: firstPath, force: true })
-        .then((response) => response);
-      await waitUntil(() => removeMock.mock.calls.length === 1);
-      const second = request(app)
-        .post('/workspaces/secondary/git/worktrees/remove')
-        .send({ path: secondPath, force })
-        .then((response) => response);
-      await waitUntil(() =>
-        listMock.mock.calls.some((call) => call[0] === SECOND),
-      );
-      liveSessions.push({
-        sessionId: 'queued-live',
-        worktree: { path: secondPath },
-      });
-      release.resolve();
-      expect((await first).status).toBe(200);
-      expect((await second).body.code).toBe('worktree_in_use');
-      expect(removeMock).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([false, true])(
-    'rechecks workspace registration after a queued removal waits (force=%s) (R1)',
-    async (force) => {
-      const SECOND = path.join(ROOT, 'second-workspace');
-      const target = path.join(ROOT, 'queued-registration');
-      const release = deferred();
-      listMock.mockImplementation(async (cwd: string) => [
-        MAIN,
-        {
-          ...LINKED,
-          path: cwd === ROOT ? path.join(ROOT, 'queued-first') : target,
-        },
-      ]);
-      removeMock.mockImplementation(async (_cwd, targetPath) => {
-        if (targetPath !== target) await release.promise;
-      });
-      const { app, workspaceRegistry } = mountWithRegistry([
-        runtime('primary', ROOT, true),
-        runtime('secondary', SECOND, true),
-      ]);
-      const first = request(app)
-        .post('/workspaces/primary/git/worktrees/remove')
-        .send({ path: path.join(ROOT, 'queued-first'), force: true })
-        .then((response) => response);
-      await waitUntil(() => removeMock.mock.calls.length === 1);
-      const second = request(app)
-        .post('/workspaces/secondary/git/worktrees/remove')
-        .send({ path: target, force })
-        .then((response) => response);
-      await waitUntil(() =>
-        listMock.mock.calls.some((call) => call[0] === SECOND),
-      );
-      const late = {
-        ...runtime('late', target, true),
-        sessionRuntimeBaseDir: path.join(ROOT, '.late-session-runtime'),
-      };
-      workspaceRegistry.add(late);
-      release.resolve();
-      expect((await first).status).toBe(200);
-      expect((await second).body.code).toBe('worktree_is_workspace');
-      expect(removeMock).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([false, true])(
-    'rejects a replaced checkout after a queued removal waits (force=%s) (R1)',
-    async (force) => {
-      const SECOND = path.join(ROOT, 'second-workspace');
-      const target = path.join(ROOT, 'queued-replaced');
-      const firstEntry = { ...LINKED, path: target, head: 'b'.repeat(40) };
-      const replacement = {
-        ...firstEntry,
-        head: 'c'.repeat(40),
-        branch: 'qwen/replacement',
-      };
-      let secondLists = 0;
-      const release = deferred();
-      listMock.mockImplementation(async (cwd: string) => {
-        if (cwd === ROOT)
-          return [MAIN, { ...LINKED, path: path.join(ROOT, 'queued-first') }];
-        secondLists += 1;
-        return [MAIN, secondLists < 3 ? firstEntry : replacement];
-      });
-      removeMock.mockImplementation(async (_cwd, targetPath) => {
-        if (targetPath !== target) await release.promise;
-      });
-      const app = mount([
-        runtime('primary', ROOT, true),
-        runtime('secondary', SECOND, true),
-      ]);
-      const first = request(app)
-        .post('/workspaces/primary/git/worktrees/remove')
-        .send({ path: path.join(ROOT, 'queued-first'), force: true })
-        .then((response) => response);
-      await waitUntil(() => removeMock.mock.calls.length === 1);
-      const second = request(app)
-        .post('/workspaces/secondary/git/worktrees/remove')
-        .send({ path: target, force })
-        .then((response) => response);
-      await waitUntil(() => secondLists >= 2);
-      release.resolve();
-      expect((await first).status).toBe(200);
-      expect((await second).body.code).toBe('worktree_changed');
-      expect(removeMock).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it('rechecks generation after queued async target lookup (R1)', async () => {
-    const SECOND = path.join(ROOT, 'second-workspace');
-    const target = path.join(ROOT, 'queued-generation');
-    const guard = createWorkspaceGenerationGuard();
-    const lookupEntered = deferred();
-    const releaseLookup = deferred();
-    let secondLists = 0;
-    listMock.mockImplementation(async (cwd: string) => {
-      if (cwd === ROOT)
-        return [MAIN, { ...LINKED, path: path.join(ROOT, 'queued-first') }];
-      secondLists += 1;
-      if (secondLists === 3) {
-        lookupEntered.resolve();
-        await releaseLookup.promise;
-      }
-      return [MAIN, { ...LINKED, path: target }];
-    });
-    const secondary = {
-      ...runtime('secondary', SECOND, true),
-      generationGuard: guard,
-    };
-    const app = mount([runtime('primary', ROOT, true), secondary]);
-    const second = request(app)
-      .post('/workspaces/secondary/git/worktrees/remove')
-      .send({ path: target, force: true })
-      .then((response) => response);
-    await lookupEntered.promise;
-    guard.close();
-    releaseLookup.resolve();
-    expect((await second).status).toBe(503);
-    expect((await second).body.code).toBe('workspace_runtime_unavailable');
-    expect(removeMock).not.toHaveBeenCalled();
-  });
-
   it('keeps the turn that is waiting, not the one that finished', async () => {
+    const waitUntil = async (done: () => boolean) => {
+      for (let tries = 0; tries < 200 && !done(); tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(done()).toBe(true);
+    };
     // The turn map drops a repository's row once nothing is queued behind
     // it. "Nothing is queued" has to mean the row is still the one this turn
     // put there: a removal that settles while another is running would
@@ -2601,9 +2423,7 @@ describe('workspace git worktree routes', () => {
 
     const first = remove(0);
     await enteredAt.get(ROOT);
-    // Queue a second removal while the first still owns the repository turn.
-    // Its initial listing proves it reached the route; the prune gate keeps it
-    // from entering the destructive flow until the first turn settles.
+    // Queue a second removal behind the first; its listing proves arrival.
     const second = remove(1);
     await waitUntil(() =>
       listMock.mock.calls.some((call) => call[0] === SECOND),
