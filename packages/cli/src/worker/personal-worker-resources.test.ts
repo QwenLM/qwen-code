@@ -248,9 +248,13 @@ it('starts a new statfs read after the previous one settles', async () => {
 
 it('shares one statfs read per hung path and stops after two concurrent reads', async () => {
   vi.useFakeTimers();
-  const statfs = vi
-    .spyOn(fs, 'statfs')
-    .mockImplementation(() => new Promise<never>(() => {}));
+  const settles: Array<(value: never) => void> = [];
+  const statfs = vi.spyOn(fs, 'statfs').mockImplementation(
+    () =>
+      new Promise<never>((resolve) => {
+        settles.push(resolve);
+      }),
+  );
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const pending = diskFreeBytes('/hung-mount');
     await vi.advanceTimersByTimeAsync(200);
@@ -263,4 +267,6 @@ it('shares one statfs read per hung path and stops after two concurrent reads', 
   expect(statfs).toHaveBeenCalledTimes(2);
   expect(await diskFreeBytes('/hung-third')).toBeUndefined();
   expect(statfs).toHaveBeenCalledTimes(2);
+  for (const settle of settles) settle({ bavail: 1, bsize: 1 } as never);
+  await vi.advanceTimersByTimeAsync(0);
 });
