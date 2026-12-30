@@ -532,28 +532,22 @@ export function extractEarlierUserIntent(
     return EMPTY_EARLIER_USER_INTENT;
   }
 
-  const allUserMessages: EarlierUserIntentEntry[] = [];
+  const candidates: EarlierUserIntentEntry[] = [];
+  let totalCount = 0;
   for (let i = startIndex; i < windowStart; i++) {
     const text = extractGenuineUserText(history[i]);
     if (text === undefined) continue;
-    allUserMessages.push({
-      ordinal: allUserMessages.length + 1,
-      text,
-    });
+    candidates.push({ ordinal: ++totalCount, text });
+    trimEarlierIntentCandidates(candidates);
   }
 
-  if (allUserMessages.length === 0) {
-    return EMPTY_EARLIER_USER_INTENT;
-  }
-
-  const candidates = selectCandidateEarlierEntries(allUserMessages);
   const budgeted = applyEarlierIntentBudgets(candidates);
   if (budgeted.length === 0) {
     return EMPTY_EARLIER_USER_INTENT;
   }
 
   return Object.freeze({
-    totalCount: allUserMessages.length,
+    totalCount,
     entries: Object.freeze(budgeted),
   });
 }
@@ -714,14 +708,10 @@ function sanitizeEarlierUserTextPart(rawText: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function selectCandidateEarlierEntries(
-  entries: readonly EarlierUserIntentEntry[],
-): EarlierUserIntentEntry[] {
-  if (entries.length <= MAX_EARLIER_USER_INTENT_MESSAGES) {
-    return [...entries];
-  }
-  const recentFollowUpCount = MAX_EARLIER_USER_INTENT_MESSAGES - 1;
-  return [entries[0], ...entries.slice(-recentFollowUpCount)];
+function trimEarlierIntentCandidates(entries: EarlierUserIntentEntry[]): void {
+  const excess = entries.length - MAX_EARLIER_USER_INTENT_MESSAGES;
+  // Preserve the original task and only the most recent follow-ups.
+  if (excess > 0) entries.splice(1, excess);
 }
 
 function boundEarlierIntentEntry(text: string, maxChars: number): string {
@@ -812,16 +802,16 @@ function formatEarlierUserIntentContent(
   const normalized = hasDuplicateOrdinal
     ? sanitized.map((entry, idx) => ({ ordinal: idx + 1, text: entry.text }))
     : sanitized;
-  const kept = applyEarlierIntentBudgets(
-    selectCandidateEarlierEntries(normalized),
-  );
+  const normalizedCount = normalized.length;
+  trimEarlierIntentCandidates(normalized);
+  const kept = applyEarlierIntentBudgets(normalized);
   if (kept.length === 0) {
     return undefined;
   }
 
   const maxOrdinal = kept[kept.length - 1].ordinal;
   const declaredTotal = hasDuplicateOrdinal
-    ? normalized.length
+    ? normalizedCount
     : Number.isInteger(snapshot.totalCount) && snapshot.totalCount >= 1
       ? snapshot.totalCount
       : maxOrdinal;

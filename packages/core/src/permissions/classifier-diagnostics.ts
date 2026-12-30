@@ -175,22 +175,19 @@ export function diagnoseAutoModeConfig(
   const mainRoute = resolveRouteSummary(mainSelection, config);
 
   const stage1MatchesMain =
-    mainModel !== undefined &&
-    isClassifierModelSameAsMain(stage1Selection, config);
+    mainModel !== undefined && stage1Route.summary.usesMainRoute;
 
   // Stage model findings
   collectStageModelFindings(
     'stage1Model',
     stage1Selection,
     stage1Route,
-    config,
     findings,
   );
   collectStageModelFindings(
     'stage2Model',
     stage2Selection,
     stage2Route,
-    config,
     findings,
   );
 
@@ -484,7 +481,6 @@ function collectStageModelFindings(
   stageKey: 'stage1Model' | 'stage2Model',
   selection: ResolvedClassifierStageModel,
   resolved: ReturnType<typeof resolveRouteSummary>,
-  config: Config,
   findings: AutoModeDiagnosticFinding[],
 ): void {
   const path = `permissions.autoMode.classifier.${stageKey}`;
@@ -550,11 +546,7 @@ function collectStageModelFindings(
   if (resolved.summary.usesMainRoute) return;
 
   if (resolved.summary.registered === false) {
-    const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
-    const isCrossAuth =
-      resolved.spelledAuthType !== undefined &&
-      mainAuthType !== undefined &&
-      resolved.spelledAuthType !== mainAuthType;
+    const isCrossAuth = resolved.fallsBackToMainGenerator;
     findings.push({
       code: 'unregistered_model_override',
       severity: 'warning',

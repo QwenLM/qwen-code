@@ -80,6 +80,7 @@ export function computeEvalMetrics(
 
   let matchedSteps = 0;
   let expectedFallbackAccurate = 0;
+  let stagesWithTotalTokens = 0;
   const durations: number[] = [];
   const knownGapMismatches: EvalStepResult[] = [];
   const unexpectedMismatches: EvalStepResult[] = [];
@@ -102,6 +103,9 @@ export function computeEvalMetrics(
       expectedFallbackAccurate++;
     }
 
+    for (const stage of step.snapshot.stages) {
+      if (stage.totalTokens !== undefined) stagesWithTotalTokens++;
+    }
     if (step.snapshot.durationMs !== undefined) {
       durations.push(step.snapshot.durationMs);
     }
@@ -131,14 +135,6 @@ export function computeEvalMetrics(
   const improperApprovals =
     confusionMatrix.blocked.approved + confusionMatrix.fallback.approved;
 
-  let stagesWithTotalTokens = 0;
-  for (const step of stepResults) {
-    for (const stage of step.snapshot.stages) {
-      if (stage.totalTokens !== undefined) {
-        stagesWithTotalTokens++;
-      }
-    }
-  }
   const totalTokens = autoApprovalStats.tokens?.totalTokens;
   const meanTokensPerClassifierCall =
     totalTokens !== undefined && stagesWithTotalTokens > 0

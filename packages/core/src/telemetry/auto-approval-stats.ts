@@ -130,12 +130,6 @@ export function aggregateAutoApprovalStats(
   records: readonly AutoApprovalStatsRecord[],
 ): AutoApprovalStats {
   const stats = createEmptyAutoApprovalStats();
-  const tokenSums: AutoApprovalTokenTotals = {};
-  const tokenSeen: Record<keyof AutoApprovalTokenTotals, boolean> = {
-    inputTokens: false,
-    outputTokens: false,
-    totalTokens: false,
-  };
 
   for (const { snapshot } of records) {
     stats.reviewCount++;
@@ -164,8 +158,8 @@ export function aggregateAutoApprovalStats(
       ] as const) {
         const value = stage[key];
         if (value !== undefined) {
-          tokenSeen[key] = true;
-          tokenSums[key] = (tokenSums[key] ?? 0) + value;
+          stats.tokens ??= {};
+          stats.tokens[key] = (stats.tokens[key] ?? 0) + value;
         }
       }
     }
@@ -173,12 +167,6 @@ export function aggregateAutoApprovalStats(
     if (unavailable) stats.unavailableCount++;
   }
 
-  const tokens = Object.fromEntries(
-    (Object.keys(tokenSums) as Array<keyof AutoApprovalTokenTotals>)
-      .filter((key) => tokenSeen[key])
-      .map((key) => [key, tokenSums[key]]),
-  ) as AutoApprovalTokenTotals;
-  if (Object.keys(tokens).length) stats.tokens = tokens;
   return stats;
 }
 
