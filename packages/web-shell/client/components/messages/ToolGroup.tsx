@@ -998,13 +998,19 @@ function DefaultToolHeaderExtra({
   );
 }
 
-function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
+function ToolHeaderExtra({
+  info,
+  description = info.description,
+}: {
+  info: ToolHeaderExtraRenderInfo;
+  description?: string;
+}) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const customExtra = renderToolHeaderExtra?.(info);
   if (customExtra) return <>{customExtra}</>;
   return (
     <DefaultToolHeaderExtra
-      description={info.description}
+      description={description}
       machine={isMachineToolDescription(
         info.tool,
         info.description,
@@ -1191,6 +1197,7 @@ function SingleToolSummary({
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   let result = '';
+  let displayDescription: string | undefined;
   if (import.meta.env.MODE !== 'transcript' && resultMode !== 'off') {
     const description =
       baseInfo.kind === 'read'
@@ -1198,7 +1205,7 @@ function SingleToolSummary({
         : baseInfo.description;
     if (resultMode === 'collapsed' || description !== baseInfo.description) {
       result = getCollapsedToolResult(tool, description, t);
-      if (result) baseInfo.description = description;
+      if (result) displayDescription = description;
     }
   }
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
@@ -1219,7 +1226,7 @@ function SingleToolSummary({
         {!info.hideDisplayName && (
           <span className={styles.lineName}>{info.displayName}</span>
         )}
-        <ToolHeaderExtra info={info} />
+        <ToolHeaderExtra info={info} description={displayDescription} />
         {result && <bdi className="shrink-0 tabular-nums">· {result}</bdi>}
       </span>
     </>

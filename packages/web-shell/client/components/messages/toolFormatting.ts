@@ -845,8 +845,7 @@ export function getCollapsedToolResult(
       return '';
     const count = raw === 'No matches found' ? 0 : Number(raw.split(' ')[1]);
     return Number.isSafeInteger(count)
-      ? t('toolSummary.matches', { count }) +
-          (raw.endsWith('(truncated)') ? '…' : '')
+      ? t('toolSummary.matches', { count }) + (raw.endsWith(')') ? '…' : '')
       : '';
   }
   if (name === 'read_file' || name === 'read' || name === 'readfile') {
@@ -872,7 +871,7 @@ export function getCollapsedToolResult(
     return `L${from + 1}–${from + limit}`;
   }
   if (
-    ['edit', 'editfile', 'write', 'write_file'].includes(name) &&
+    ['edit', 'editfile', 'write', 'write_file', 'writefile'].includes(name) &&
     raw &&
     typeof raw === 'object' &&
     'diffStat' in raw

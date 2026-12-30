@@ -89,6 +89,13 @@ describe('collapsed single-tool evidence', () => {
     expect(summary('grep', { rawOutput: 'Found 2 matches (truncated)' })).toBe(
       '2 matches…',
     );
+    for (const rawOutput of [
+      'Found 2 matches (incomplete)',
+      'Found 2 matches (truncated, incomplete)',
+    ]) {
+      expect(summary('grep', { rawOutput })).toBe('2 matches…');
+    }
+    expect(summary('grep', { rawOutput: 'Search incomplete' })).toBe('');
     expect(summary('search', { rawOutput: 'No matches found' })).toBe(
       '0 matches',
     );
@@ -103,6 +110,7 @@ describe('collapsed single-tool evidence', () => {
   });
   it('rejects incomplete, invalid or user-revised model stats', () => {
     expect(summary('edit', { rawOutput: { diffStat } })).toBe('+3 −0');
+    expect(summary('writefile', { rawOutput: { diffStat } })).toBe('+3 −0');
     for (const override of [
       { model_added_lines: -1 },
       { model_removed_lines: undefined },
@@ -154,6 +162,12 @@ describe('collapsed single-tool evidence', () => {
       expect(summary('shell', { rawOutput })).toBe('');
     expect(
       summary('shell', { rawOutput: shell, args: { is_background: true } }),
+    ).toBe('');
+    expect(
+      summary('shell', { rawOutput: shell, executionMode: 'background' }),
+    ).toBe('');
+    expect(
+      summary('shell', { rawOutput: shell, backgroundResultPending: true }),
     ).toBe('');
     expect(summary('unknown', { rawOutput: shell })).toBe('');
   });
