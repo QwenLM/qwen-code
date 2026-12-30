@@ -1012,13 +1012,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins.
-// Merging main 215e8d1e33d onto the inline session rename PR (pane title
-// rename and standalone recents refresh; the header title keeps #21675's
-// SessionHeaderTitle onRename flow) measures 2,194,599 JS bytes (+269) and
-// 2,075,293 component CSS bytes (+1,166) over the 2,194,330 merged-main row,
-// third-party top inputs unchanged and the forbidden-input guard passing.
-// Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_599;
+// Keeping the main prompt answer visible when later background updates land
+// (#23155) adds transcript-reachable background-marker ownership helpers in
+// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
+// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
+// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
+// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// Merging main f36ce0fa756 (wave 31.12 re-ride; main alone measures 2,198,020 JS bytes / 2,076,812 CSS bytes on this host's macOS arm64 Node 26.13.0) with the draft resolution measures 2,198,085 JS bytes (+65) and 2,076,812 component CSS bytes (+0), third-party top inputs unchanged and the forbidden-input guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_085;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

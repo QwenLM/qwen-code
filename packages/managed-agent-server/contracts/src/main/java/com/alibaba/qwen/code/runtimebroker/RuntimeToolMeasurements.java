@@ -62,19 +62,35 @@ public final class RuntimeToolMeasurements {
         return BrokerValues.immutableMap(base);
     }
 
+    /** The measured form of a result that no Worker measured, because none started the call. */
+    public static Map<String, Object> unmeasured(int protocol, Map<String, Object> result) {
+        return attach(protocol, result, null, DigestUtils.sha256Hex(canonical(measured(protocol, result, null))));
+    }
+
+    /** A broker-synthesized terminal result that no Worker measured. */
+    public static boolean locallySettledWithoutDiagnostics(
+            Map<String, Object> reference, Map<String, Object> result) {
+        return selected(reference)
+                && result != null
+                && !result.containsKey(FIELD)
+                && Set.of("not_started", "cancelled").contains(result.get("executionStatus"));
+    }
+
+    private static JsonNode measured(int protocol, Map<String, Object> result, Object measurements) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("executionProtocol", protocol);
+        body.put("result", result);
+        body.put("measurements", measurements);
+        return ManagedExtensionRecordStore.parse(new String(JsonCodec.encode(body), StandardCharsets.UTF_8));
+    }
+
     public static Map<String, Object> attach(
             int protocol, Map<String, Object> result, Object measurements, Object digest) {
         if (!(digest instanceof String value) || !value.matches("[0-9a-f]{64}")) {
             throw new RuntimeBrokerException(
                     502, "runtime_tool_v4_invalid", "Measured result digest is invalid.", false);
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("executionProtocol", protocol);
-        body.put("result", result);
-        body.put("measurements", measurements);
-        JsonNode node =
-                ManagedExtensionRecordStore.parse(
-                        new String(JsonCodec.encode(body), StandardCharsets.UTF_8));
+        JsonNode node = measured(protocol, result, measurements);
         if (node == null
                 || !value.equals(DigestUtils.sha256Hex(canonical(node)))) {
             throw new RuntimeBrokerException(

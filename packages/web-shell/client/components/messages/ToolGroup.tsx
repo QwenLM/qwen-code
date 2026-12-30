@@ -36,6 +36,7 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { Clock } from 'lucide-react';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
@@ -151,6 +152,10 @@ import {
   TeamOpenActionRow,
   TeamOpenInlineButton,
 } from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -582,6 +587,42 @@ function toolResultText(tool: ACPToolCall, includeExtractText = true): string {
   return includeExtractText ? (extractText(tool) ?? '') : '';
 }
 
+function planSubSessionResult(
+  tool: ACPToolCall,
+  t: ReturnType<typeof useI18n>['t'],
+  summary = false,
+): string | undefined {
+  if (
+    tool.toolName !== 'exit_plan_mode' ||
+    tool.status !== 'completed' ||
+    tool.wasCancelled
+  ) {
+    return;
+  }
+  const raw = tool.rawOutput as Record<string, unknown> | undefined;
+  // Replayed calls can carry just the text, without the plan_summary object.
+  const text =
+    toolResultText(tool) ||
+    (raw?.type === 'plan_summary' && typeof raw.message === 'string'
+      ? raw.message
+      : '');
+  const started =
+    /^Implementation started in \[sub-session ([\w-]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)\. This session remains in plan mode\.$/.exec(
+      text,
+    );
+  if (started) {
+    return t('plan.result.started', { id: started[1], href: started[2] });
+  }
+  const unconfirmed =
+    /^Could not confirm the sub-session launch: (.*) Remaining in plan mode\. Check for a running sub-session before requesting approval again\.$/s.exec(
+      text,
+    );
+  if (unconfirmed) {
+    const message = t('plan.result.unconfirmed', { reason: unconfirmed[1] });
+    return summary ? truncateText(message.split('\n')[0], 80) : message;
+  }
+}
+
 function cancelledOutputText(rawOutput: unknown): string {
   if (typeof rawOutput === 'string') return rawOutput;
   if (
@@ -624,12 +665,13 @@ function GenericToolDetails({
   );
   const resultText = useMemo(
     () =>
+      planSubSessionResult(tool, t) ||
       toolResultText(tool, !tool.wasCancelled) ||
       (tool.wasCancelled
         ? cancelledOutputText(tool.rawOutput)
         : stringifyValue(tool.rawOutput)) ||
       '',
-    [tool],
+    [tool, t],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
@@ -1907,6 +1949,7 @@ export const ToolLine = memo(function ToolLine({
       : undefined;
   const baseResult =
     quotaDisplay ??
+    planSubSessionResult(tool, t, !expanded) ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
@@ -2134,6 +2177,13 @@ export const ToolLine = memo(function ToolLine({
             workspaceCwd={workspaceCwd}
             onTurnOutputOpen={onTurnOutputOpen}
           />
+          {import.meta.env.MODE !== 'transcript' && (
+            <SwarmOpenInlineButton
+              tool={tool}
+              workspaceCwd={workspaceCwd}
+              onTurnOutputOpen={onTurnOutputOpen}
+            />
+          )}
           {interactive && (
             <span
               className={
@@ -2736,6 +2786,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
+              <Clock size={14} />
             ) : commands ? (
               <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
@@ -2764,7 +2816,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary tools={commands} />
+              <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
@@ -2801,6 +2853,13 @@ export const ToolGroup = memo(function ToolGroup({
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}
         />
+        {import.meta.env.MODE !== 'transcript' && (
+          <SwarmOpenActionRow
+            tools={tools}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        )}
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

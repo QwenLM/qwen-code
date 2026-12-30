@@ -17,6 +17,7 @@ import {
   getStartupContextLength,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { resolveSlimmingConfig } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
 import { estimateContentTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
@@ -620,13 +621,21 @@ export class HostedContextCompression {
           failureCode: null,
         };
         await this.commit(current);
+        const { authType, baseUrl } = config.getContentGeneratorConfig();
         const result = await new ChatCompressionService().compress(chat, {
           promptId: current.operationId,
           force: true,
           trigger: 'manual',
           config,
           consecutiveFailures: 0,
-          originalTokenCount: estimateContentTokens(request.history),
+          originalTokenCount: estimateContentTokens(
+            request.history,
+            resolveSlimmingConfig(config.getChatCompression())
+              .imageTokenEstimate,
+            undefined,
+            authType,
+            baseUrl,
+          ),
           signal,
           restoreRecentFiles: false,
           onPreparedCompaction: async (prepared) => {

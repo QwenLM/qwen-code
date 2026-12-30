@@ -791,6 +791,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return feature(HarnessFeature.CROSS_WORKSPACE_DELEGATION);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return feature(HarnessFeature.AUTO_APPROVAL);
     }
@@ -808,6 +813,16 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsModelSelection() {
         return feature(HarnessFeature.MODEL_SELECTION);
+    }
+
+    @Override
+    public boolean supportsShellEnvironment() {
+        return feature(HarnessFeature.SHELL_ENVIRONMENT);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return feature(HarnessFeature.HOST_INSTRUCTIONS);
     }
 
     @Override

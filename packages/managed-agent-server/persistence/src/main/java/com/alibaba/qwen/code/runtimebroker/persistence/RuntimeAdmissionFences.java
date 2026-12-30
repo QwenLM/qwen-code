@@ -131,10 +131,12 @@ public final class RuntimeAdmissionFences {
     }
 
     static void requireWorkspaceOwner(Connection connection, String tenant, String workspace) throws SQLException {
-        requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_workspace w"
-                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
-                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE w.tenant_id = ? AND w.workspace_id = ?",
-                tenant, workspace);
+        // Keep the workspace lookup outside the locking join: H2 would otherwise hold
+        // the workspace while waiting for storage. Unlike binding admission, check every kind.
+        requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_storage s"
+                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+                + " WHERE s.tenant_id = ? AND s.storage_id = (SELECT w.storage_id FROM ma_workspace w"
+                + " WHERE w.tenant_id = ? AND w.workspace_id = ?)", tenant, tenant, workspace);
     }
 
     static byte[] requireBindingStorage(Connection connection, String bindingId) throws SQLException {

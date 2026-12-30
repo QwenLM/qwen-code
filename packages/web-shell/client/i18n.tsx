@@ -66,6 +66,7 @@ import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_EN } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -884,7 +885,6 @@ const EN: Messages = {
   'gitWorktrees.unavailable': 'Git is not available for this workspace',
   'gitWorktrees.empty': 'No worktrees',
   'gitWorktrees.noMatches': 'No worktrees match',
-  'gitWorktrees.filter': 'Filter by path or branch',
   'gitWorktrees.newSession': 'New worktree session…',
   'gitWorktrees.main': 'main',
   'gitWorktrees.current': 'this workspace',
@@ -1402,6 +1402,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
@@ -1750,7 +1752,7 @@ const EN: Messages = {
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
-Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
+Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html). Files under .qwen/tmp/ are not registered as session artifacts automatically, so after saving, call the record_artifact tool with a short title, kind html, and workspacePath set to the saved file; the page then appears as a turn-output card with a Preview action. Finally reply with the file path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
   'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
@@ -2440,8 +2442,26 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workflowRuns.run': 'Run',
   'workflowRuns.starting': 'Starting…',
   'workflowRuns.runNamed': (v) => `Run ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed':
-    'The saved workflow could not be started. Refresh and try again.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          'No start was confirmed. Refresh the saved list, check workspace trust and look for an existing run.',
+        'workflowRuns.startInvalid':
+          'The workflow failed validation. Check its definition and inputs.',
+        'workflowRuns.startBusy':
+          'The session or service is busy. Wait for the current work to finish, then refresh.',
+        'workflowRuns.startAccess':
+          'Access denied. Check your sign-in and workspace permissions.',
+        'workflowRuns.startSession':
+          'The session is unavailable. Reconnect or open a session in this project.',
+        'workflowRuns.startTimeout':
+          'The start request timed out. The workflow may have started. Refresh and check Running and History before starting again.',
+        'workflowRuns.startUnknown':
+          'We could not confirm the start. Check your connection, then refresh and check Running and History before starting again.',
+        'workflowRuns.startUnsupported':
+          'This session does not support workflow arguments. Reconnect and try again.',
+      }),
   'scheduledTasks.reference.extension': 'Extensions',
   'scheduledTasks.reference.skill': 'Skills',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -3945,11 +3965,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
   'prCommand.usage':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -4687,6 +4707,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
   'toolName.exit_plan_mode': 'Confirm plan execution',
+  'plan.result.started': (v) =>
+    `Implementation started in [sub-session ${v?.id}](${v?.href}). This session remains in plan mode.`,
+  'plan.result.unconfirmed': (v) =>
+    `Could not confirm the sub-session launch: ${v?.reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`,
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -5520,7 +5544,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
-  'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
+  'workflow.graph.notRecorded': 'No agent dispatch details available.',
   'workflow.inline.loading': 'Loading live workflow execution…',
   'workflow.inline.unavailable':
     'This workflow run is no longer available in the current session.',
@@ -6034,6 +6058,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.section.access': 'Access control',
   'channels.editor.section.access.description':
     'Configure direct-message and group access separately.',
+  'channels.editor.draftPreview': 'Draft preview',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'conflicts with Named tasks',
   'channels.editor.section.advanced': 'Advanced settings',
   'channels.editor.section.advanced.description':
     'Rarely changed tuning for connection, routing, and session behavior.',
@@ -6505,6 +6532,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `This channel stores a group entry that is not an object: ${v?.repositories ?? ''}. The daemon refuses every save while it is there, and the form has no row for it. Fix or remove that entry in settings.json, then reload the channel.`,
   'channels.editor.validation.invalidOption':
     "Remove values that aren't in the allowed list.",
+  'channels.editor.validation.requiresUserScope':
+    'Choose "By user" for conversation isolation or turn off "Named tasks".',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" or remove the action templates.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
   'channels.editor.validation.repoFilterRequired':
@@ -6630,6 +6661,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...PORTABLE_SESSION_MESSAGES_EN,
   ...GOAL_STAGES_MESSAGES_EN,
   ...TEAM_PANEL_MESSAGES_EN,
+  ...SWARM_PANEL_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,

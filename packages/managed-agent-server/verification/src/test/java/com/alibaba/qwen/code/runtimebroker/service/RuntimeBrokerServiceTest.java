@@ -7119,6 +7119,125 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void confirmFreshnessSkipsRedundantConfirmsUntilExpiryUsabilityLossOrClockRewind() {
+        MutableClock clock = new MutableClock(START);
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, clock, Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            fixture.provisioner.retryFailedConfirm = true;
+            fixture.service.configureConfirmFreshness(Duration.ofSeconds(30));
+
+            RuntimeBindingRecord ready = join(fixture.service.warm("harness"));
+            assertEquals(0, fixture.provisioner.confirmCalls.get());
+            // Non-durable provision does not record attestation freshness until confirm succeeds.
+            assertFalse(fixture.service.isWarm("harness"));
+
+            join(fixture.service.warm("harness"));
+            assertEquals(1, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+
+            clock.advance(Duration.ofSeconds(29));
+            assertTrue(fixture.service.isWarm("harness"));
+            join(fixture.service.warm("harness"));
+            join(fixture.service.acquire("harness", "runtime", "bootstrap"));
+            assertEquals(1, fixture.provisioner.confirmCalls.get());
+
+            clock.advance(Duration.ofSeconds(1));
+            assertFalse(fixture.service.isWarm("harness"));
+            fixture.provisioner.confirmResult = CompletableFuture.failedFuture(
+                    new RuntimeBrokerException(503, "runtime_provision_failed", "Temporary outage", true));
+            assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
+            assertEquals(2, fixture.provisioner.confirmCalls.get());
+            assertFalse(fixture.service.isWarm("harness"));
+
+            fixture.provisioner.confirmResult = CompletableFuture.completedFuture(null);
+            join(fixture.service.warm("harness"));
+            assertEquals(3, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+
+            clock.advance(Duration.ofSeconds(-1));
+            assertFalse(fixture.service.isWarm("harness"));
+            join(fixture.service.warm("harness"));
+            assertEquals(4, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+
+            fixture.provisioner.usable = false;
+            assertFalse(fixture.service.isWarm("harness"));
+            fixture.provisioner.confirmResult = CompletableFuture.failedFuture(
+                    new RuntimeBrokerException(503, "runtime_provision_failed", "Process gone", true));
+            assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
+            assertEquals(5, fixture.provisioner.confirmCalls.get());
+            assertEquals(RuntimeBindingRecord.State.LOST,
+                    fixture.bindingRepository.findById(ready.getBindingId()).getState());
+            assertFalse(fixture.service.isWarm("harness"));
+        }
+    }
+
+    @Test
+    void confirmFreshnessMarksDurableBindingsWarmAfterAttestationAndRespectsDrain() {
+        MutableClock clock = new MutableClock(START);
+        AtomicInteger confirms = new AtomicInteger();
+        var source = newDataSource("durable-confirm-fresh");
+        var bindingRepo = new JdbcRuntimeBindingRepository(source,
+                new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(source);
+        var executions = new JdbcToolExecutionRepository(source);
+        RuntimeProvisioner durable = new RuntimeProvisioner() {
+            @Override
+            public String kind() {
+                return "test-supervisor";
+            }
+
+            @Override
+            public CompletionStage<RuntimeResourceHandle> ensureResource(
+                    RuntimeProvisionRequest request, RuntimeProvisionSeed seed, RuntimeResourceHandle known) {
+                return CompletableFuture.completedFuture(
+                        new RuntimeResourceHandle("test-supervisor", 1, Map.of("id", "res-1")));
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                throw new AssertionError("Seeded provision required");
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
+                        URI.create("http://127.0.0.1:21001"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+            }
+
+            @Override
+            public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
+                confirms.incrementAndGet();
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        try (var service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(WORKSPACE_SCOPE),
+                durable, new FakeTransport(), bindingRepo, sessions, executions, "broker",
+                Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> "exec-durable-fresh")) {
+            service.configureConfirmFreshness(Duration.ofSeconds(30));
+
+            RuntimeBindingRecord ready = join(service.warm("harness"));
+            assertEquals(0, confirms.get());
+            assertTrue(service.isWarm("harness"));
+
+            join(service.warm("harness"));
+            assertEquals(0, confirms.get());
+
+            clock.advance(Duration.ofSeconds(31));
+            assertFalse(service.isWarm("harness"));
+            join(service.warm("harness"));
+            assertEquals(1, confirms.get());
+            assertTrue(service.isWarm("harness"));
+
+            RuntimeBindingRecord claimed = bindingRepo.claimOperation(
+                    ready.getBindingId(), "drain-test", Duration.ofMinutes(1));
+            assertNotNull(claimed);
+            assertNotNull(bindingRepo.compareAndSet(claimed, claimed.withDrainRequested(true, clock.instant())));
+            assertFalse(service.isWarm("harness"));
+        }
+    }
+
+    @Test
     void deadLeaseDoesNotReleaseWithoutStopProof() {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
             join(fixture.service.acquire("harness", "runtime", "bootstrap"));

@@ -6,6 +6,7 @@
 
 import type {
   ACTIVE_WORK_NOTIFICATION_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../methods.js';
@@ -21,6 +22,15 @@ export interface LifecycleRequests {
   [SERVE_STATUS_EXT_METHODS.workspaceResource]: {
     params: { cwd: string };
     result: WorkspaceResourceResult;
+  };
+  /**
+   * The daemon ends the child after the answer. The child stops its background
+   * shells and takes no new session. Only sent when the child's answer to the
+   * handshake has a 1 under this name in `_meta`.
+   */
+  [PREPARE_SHUTDOWN_EXT_METHOD]: {
+    params: Record<string, never>;
+    result: Record<string, never>;
   };
   [SERVE_CONTROL_EXT_METHODS.sessionClose]: {
     params: SessionCloseParams;
@@ -81,7 +91,16 @@ export type ChannelPing = {
   nonce: number;
 };
 
+export interface ShellRootSample {
+  pid: number;
+  sessionId: string;
+  agentId: string | null;
+  callId?: string;
+  rssBytes?: number;
+}
+
 export interface WorkspaceResourceResult {
+  shellRoots?: ShellRootSample[];
   /** Resident set of the child process; 0 when it cannot be read. */
   rssBytes: number;
   /** CPU use since the previous request, 0–100 over all cores. */

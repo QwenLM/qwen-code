@@ -18,6 +18,7 @@ import {
   verifyContainedDirectory,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { WorkerResourceSampler } from './personal-worker-resources.js';
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const WELCOME_TIMEOUT_MS = 10_000;
@@ -60,6 +61,7 @@ interface PendingTerminalOpen {
 
 export interface StreamSessionOptions {
   config: PersonalWorkerConfig;
+  resources?: WorkerResourceSampler;
   connectionId: string;
   agentBootId: string;
   clientVersion: string;
@@ -108,6 +110,8 @@ export async function runPersonalWorkerStreamSession(
   options: StreamSessionOptions,
 ): Promise<StreamSessionOutcome> {
   const wsUrl = buildWorkerStreamUrl(options.config.serverUrl);
+  const sampler = options.resources ?? new WorkerResourceSampler();
+  const initialResources = await sampler.sample(options.config.allowedRoots);
   return new Promise<StreamSessionOutcome>((resolve, reject) => {
     if (options.signal?.aborted) {
       resolve({ outcome: 'closed', reason: 'aborted', welcomed: false });
@@ -410,8 +414,12 @@ export async function runPersonalWorkerStreamSession(
       }
     };
 
-    const buildPresencePayload = (type: 'hello' | 'heartbeat') => ({
+    const buildPresencePayload = (
+      type: 'hello' | 'heartbeat',
+      resources: typeof initialResources,
+    ) => ({
       type,
+      resources,
       connectionId: options.connectionId,
       agentBootId: options.agentBootId,
       hostBootId: `${os.hostname()}:${os.platform()}`,
@@ -468,7 +476,7 @@ export async function runPersonalWorkerStreamSession(
     });
 
     ws.on('open', () => {
-      sendFrame(buildPresencePayload('hello'));
+      sendFrame(buildPresencePayload('hello', initialResources));
       const welcomeMs = options.welcomeTimeoutMs ?? WELCOME_TIMEOUT_MS;
       welcomeTimer = setTimeout(() => {
         if (!welcomed && !settled) {
@@ -487,7 +495,7 @@ export async function runPersonalWorkerStreamSession(
       welcomeTimer.unref?.();
 
       const heartbeatMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
-      heartbeatTimer = setInterval(() => {
+      heartbeatTimer = setInterval(async () => {
         if (awaitingHeartbeat) {
           try {
             ws.terminate();
@@ -501,7 +509,11 @@ export async function runPersonalWorkerStreamSession(
           });
           return;
         }
-        pendingGatewayAck = sendFrame(buildPresencePayload('heartbeat'));
+        const resources = await sampler.sample(options.config.allowedRoots);
+        if (settled || awaitingHeartbeat) return;
+        pendingGatewayAck = sendFrame(
+          buildPresencePayload('heartbeat', resources),
+        );
         if (ws.readyState === WebSocket.OPEN) {
           awaitingHeartbeat = true;
           try {

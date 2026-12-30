@@ -1156,7 +1156,7 @@ describe('ManagedSessionsPage', () => {
       ).not.toBeNull();
       await click('Close tasks');
       expect(document.activeElement).toBe(
-        container.querySelector('[data-web-shell-focus-region]'),
+        container.querySelector('[data-web-shell-environment-toggle]'),
       );
     } finally {
       width.mockRestore();

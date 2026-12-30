@@ -26,6 +26,98 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('checks both identities on a dependency without rejecting foreign same-number PRs', () => {
+    const delivery = { ...valid, source: 'create' };
+    const ref = { ...valid, url: 'https://github.com/a/b/pull/9517' };
+    expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs: [ref] })).toBe(
+      true,
+    );
+    for (const dependsOnPrs of [
+      [valid],
+      [{ ...ref, number: 2 }],
+      [{ ...ref, url: ref.url + '?x' }],
+      [{ ...ref, url: 'https://github.com./a/b/pull/9517' }],
+      [{ ...ref, url: 'https://github..com/a/b/pull/9517' }],
+      [{ ...ref, extra: true }],
+      [null],
+      'bad',
+    ]) {
+      expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs })).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        number: 42,
+        dependsOnPrs: [ref],
+      }),
+    ).toBe(false);
+    for (const invalid of [
+      { ...delivery, source: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'verify', dependsOnPrs: [ref] },
+      {
+        ...delivery,
+        role: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      {
+        ...delivery,
+        source: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      { ...delivery, dependsOnPrsUpdatedAt: 'not-a-date' },
+      { ...delivery, dependsOnPrsUpdatedAt: 123 },
+    ]) {
+      expect(isDaemonSessionPrInfo(invalid)).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      }),
+    ).toBe(true);
+  });
+
+  it('accepts only bounded, unique inbox reasons for the activity head', () => {
+    const headSha = 'abcdef1';
+    const observedAt = '2026-12-10T00:00:00Z';
+    const reason = {
+      kind: 'ci',
+      key: 'ci:1',
+      state: 'action',
+      evidence: 'checks_failed',
+    };
+    const summary = {
+      headSha,
+      observedAt,
+      validUntil: '2026-12-10T00:02:00Z',
+      complete: true,
+      reasons: [reason],
+    };
+    const accepts = (inboxAttention: unknown) =>
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { headSha, observedAt, inboxAttention },
+      });
+    expect(accepts(summary)).toBe(true);
+    expect(accepts(undefined)).toBe(true);
+    expect(accepts({ ...summary, headSha: 'abcdef2' })).toBe(false);
+    expect(accepts({ ...summary, validUntil: 'bad' })).toBe(false);
+    expect(accepts({ ...summary, reasons: [reason, reason] })).toBe(false);
+    for (const invalid of [
+      { kind: 'other' },
+      { key: ' ' },
+      { key: 'x'.repeat(257) },
+      { state: 'done' },
+      { evidence: 1 },
+      { evidence: 'unknown_key' },
+    ]) {
+      expect(
+        accepts({ ...summary, reasons: [{ ...reason, ...invalid }] }),
+      ).toBe(false);
+    }
+  });
+
   it('rejects a state outside the enum', () => {
     // A dropped or inverted state clause would change what
     // DaemonClient's `body.prs.filter(isDaemonSessionPrInfo)` and the
