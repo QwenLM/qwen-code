@@ -18,6 +18,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
+const FLEET_POOL_PATTERN = 'fleet-[0-9a-f]{32}';
+const INSTANCE_ID_PATTERN = '[0-9a-f-]{36}';
+const FLEET_POOL_ID = new RegExp(`^${FLEET_POOL_PATTERN}$`);
+const INSTANCE_ID = new RegExp(`^${INSTANCE_ID_PATTERN}$`);
+const FLEET_LOG = new RegExp(
+  `^qwen-(${FLEET_POOL_PATTERN})-\\d+-(?:orphan|${INSTANCE_ID_PATTERN})-`,
+);
 const MAX_SLOTS = 64;
 
 const sleep = (ms) =>
@@ -1025,7 +1032,7 @@ export function createManager(config, dependencies = {}) {
       // host loads (and then cleans up) its existing slots. The next start()
       // writes the suffixed name.
       //
-      // This naming scheme is spelled out in three places: here, the
+      // The registration name is checked in three places: here, the
       // identity-less sweep's `owned` filter, and the label-recovery matcher
       // below. They must agree — a registration one of them accepts and
       // another rejects is either leaked or deleted by guesswork — so change
@@ -1072,7 +1079,7 @@ export function createManager(config, dependencies = {}) {
             typeof state.runnerName !== 'string')) ||
         !validDeferred ||
         !name.startsWith(prefix) ||
-        !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
+        !INSTANCE_ID.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           (typeof state.runnerName !== 'string' ||
             !validRunnerName(state.runnerName))) ||
@@ -1179,8 +1186,7 @@ export function createManager(config, dependencies = {}) {
     const identified = [...new Set(names)].filter((name) => {
       const bare = name.replace(/^ecs-/, '');
       return (
-        bare.startsWith(prefix) &&
-        /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
+        bare.startsWith(prefix) && INSTANCE_ID.test(bare.slice(prefix.length))
       );
     });
     if (identified.length !== 1 || names.some((name) => name !== identified[0]))
@@ -1258,26 +1264,33 @@ export function createManager(config, dependencies = {}) {
     return listing;
   }
 
+  let retiredPools = new Set();
   async function pruneLogs() {
     const files = [];
     for (const entry of await readdir(logDir, { withFileTypes: true })) {
+      const name = entry.name.replace(/^ecs-/, '');
+      const pool = FLEET_LOG.exec(name)?.[1];
       if (
         !entry.isFile() ||
-        !entry.name.replace(/^ecs-/, '').startsWith(`qwen-${config.poolId}-`) ||
+        (!name.startsWith(`qwen-${config.poolId}-`) &&
+          !retiredPools.has(pool)) ||
         !/\.(log|tar)$/.test(entry.name)
       )
         continue;
       const path = join(logDir, entry.name);
       const info = await lstat(path);
-      files.push({ path, size: info.size, time: info.mtimeMs });
+      files.push({ path, size: info.size, time: info.mtimeMs, pool });
     }
     files.sort((a, b) => b.time - a.time);
+    const retained = new Set();
     let size = 0;
     for (const file of files) {
       size += file.size;
       if (file.time < Date.now() - 7 * 86400000 || size > 100 * 1024 * 1024)
         await rm(file.path, { force: true });
+      else if (retiredPools.has(file.pool)) retained.add(file.pool);
     }
+    return retained;
   }
 
   async function cleanup(slot, state) {
@@ -2378,31 +2391,56 @@ export function createManager(config, dependencies = {}) {
       } catch {
         throw new Error('Invalid fleet pool state');
       }
+      const isFleetPool = (id) =>
+        typeof id === 'string' && FLEET_POOL_ID.test(id);
       if (
         typeof previous?.repo !== 'string' ||
-        typeof previous.poolId !== 'string' ||
-        !/^fleet-[0-9a-f]{32}$/.test(previous.poolId)
+        !isFleetPool(previous.poolId) ||
+        (previous.retiredPools !== undefined &&
+          (!Array.isArray(previous.retiredPools) ||
+            !previous.retiredPools.every(isFleetPool)))
       )
         throw new Error('Invalid fleet pool state');
       const { repo, poolId } = previous;
+      retiredPools = new Set(previous.retiredPools);
+      const changed =
+        poolId !== config.poolId ||
+        repo.toLowerCase() !== config.repo.toLowerCase();
+      if (changed) {
+        // Only this locked state directory can identify a predecessor. Keep
+        // that identity on disk until all its slots have been retired.
+        const current = config;
+        try {
+          config = { ...current, repo, poolId };
+          validate(config);
+          await runSlots(true);
+        } finally {
+          config = current;
+        }
+        retiredPools.add(poolId);
+        retiredPools.delete(config.poolId);
+      }
+      // A shared log directory may also hold diagnostics from unrelated pools.
+      if (retiredPools.size) {
+        await assertStillOwner();
+        try {
+          retiredPools = await pruneLogs();
+        } catch (error) {
+          log(`could not prune retired runner diagnostics: ${error.message}`);
+        }
+      }
       if (
-        poolId === config.poolId &&
-        repo.toLowerCase() === config.repo.toLowerCase()
+        !changed &&
+        retiredPools.size === (previous.retiredPools?.length ?? 0)
       )
         return;
-      // Only this locked state directory can identify a predecessor. Keep
-      // that identity on disk until all its slots have been retired.
-      const current = config;
-      try {
-        config = { ...current, repo, poolId };
-        validate(config);
-        await runSlots(true);
-      } finally {
-        config = current;
-      }
     }
     await assertStillOwner();
-    await writeState(path, { repo: config.repo, poolId: config.poolId });
+    await writeState(path, {
+      repo: config.repo,
+      poolId: config.poolId,
+      retiredPools: [...retiredPools],
+    });
   }
 
   async function start(options = {}) {
