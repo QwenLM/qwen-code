@@ -359,6 +359,10 @@ export function InboxScheduler({
     value: DaemonInboxAgentPreview;
   }>();
   const [notice, setNotice] = useState('');
+  const saveError =
+    notice === 'saveInvalid' ||
+    notice === 'saveUnavailable' ||
+    notice === 'saveUnconfirmed';
   const [listError, setListError] = useState<ListError | null>(null);
   const preferenceSettings = useMemo(() => {
     const viewSettings = view?.settings;
@@ -935,7 +939,18 @@ export function InboxScheduler({
           );
         } catch (error) {
           if (signal.aborted) return;
-          if (tab !== 'settings' || errorStatus(error) !== 409) throw error;
+          if (tab !== 'settings') throw error;
+          const code = errorStatus(error);
+          if (code !== 409) {
+            setNotice(
+              code === 400
+                ? 'saveInvalid'
+                : code === 503
+                  ? 'saveUnavailable'
+                  : 'saveUnconfirmed',
+            );
+            return;
+          }
           if (window.confirm(label('confirmConflict'))) {
             await reloadSettings(signal);
           }
@@ -1552,7 +1567,7 @@ export function InboxScheduler({
               {status.lastError}
             </p>
           )}
-          {notice && (
+          {notice && (!saveError || (tab === 'settings' && dirty)) && (
             <p className="shrink-0" role="status">
               {label(notice)}
             </p>
@@ -1602,9 +1617,7 @@ export function InboxScheduler({
                   }
                   onEdit={() => {
                     setPreview(undefined);
-                    setNotice((current) =>
-                      current === 'saved' ? '' : current,
-                    );
+                    if (notice === 'saved' || saveError) setNotice('');
                   }}
                   onPreview={(settings, eventRefs) => {
                     const key = refKey;
