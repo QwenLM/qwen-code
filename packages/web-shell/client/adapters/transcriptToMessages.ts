@@ -593,7 +593,12 @@ export function transcriptBlocksToDaemonMessages(
 ): DaemonMessage[] {
   const blocks =
     typeof __QWEN_HTML_EXPORT__ === 'undefined'
-      ? distinguishToolCalls(originalBlocks)
+      ? distinguishToolCalls(
+          originalBlocks,
+          (resolution) =>
+            !isApprovedPermissionResolution(resolution) &&
+            !isNeutralPermissionResolution(resolution),
+        )
       : originalBlocks;
   const messages: DaemonMessage[] = [];
   const retainSourceIdentity = options.includeSourceIdentity === true;

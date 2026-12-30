@@ -120,6 +120,28 @@ describe('per-tool records identity', () => {
     expect(input[1]).toMatchObject({ toolCallId: 'X' });
   });
 
+  it('does not absorb a later recorded call into a rejected permission', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      block({
+        kind: 'permission',
+        id: 'denied',
+        resolved: 'rejected',
+        toolCallId: 'X',
+        toolCall: { id: 'X', name: 'read_file', args: { file_path: 'old' } },
+      }),
+      block({ kind: 'user', id: 'user', text: 'new turn' }),
+      block({
+        ...tool('second', 'X', 'second'),
+        rawInput: { file_path: 'new' },
+      }),
+    ]);
+    expect(messages).toMatchObject([
+      { tools: [{ status: 'failed', args: { file_path: 'old' } }] },
+      { role: 'user' },
+      { tools: [{ status: 'completed', args: { file_path: 'new' } }] },
+    ]);
+  });
+
   it('keeps an unrecorded approval in the new turn', () => {
     const first = block({
       ...tool('first', 'X', 'first'),

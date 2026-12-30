@@ -67,7 +67,7 @@ import {
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import { getSessionUpdatePayload } from '@qwen-code/sdk-protocol';
-import { stampReplayToolStart } from '../../adapters/tool-occurrences.js';
+import { stampReplayTool } from '../../adapters/tool-occurrences.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -1922,6 +1922,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       });
       const replayOpts = {
         ...eventOptionsRef.current,
+        replayTools: new Set<string>(),
         suppressOwnUserEcho: false,
       };
       const uiEvents: DaemonUiEvent[] = [];
@@ -1947,7 +1948,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSession.clientId,
               replayOpts,
               setConnection,
-              { updateConnection: false, suppressLog: true, replay: true },
+              { updateConnection: false, suppressLog: true },
             ),
             addNotice,
             dismissNotice,
@@ -3479,6 +3480,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (replayInjected) {
             const replayOpts = {
               ...eventOptionsRef.current,
+              replayTools: new Set<string>(),
               suppressOwnUserEcho: false,
             };
             const sourceEvents =
@@ -3516,7 +3518,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   replayOpts,
                   setConnection,
                   {
-                    replay: true,
                     updateConnection:
                       repairingEpisode !== undefined && isNewRepairEvent,
                     suppressLog:
@@ -6543,6 +6544,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
 
         const replayOpts = {
           ...eventOptionsRef.current,
+          replayTools: new Set<string>(),
           suppressOwnUserEcho: false,
         };
         const nextBeforeRecordId = page.events
@@ -6558,7 +6560,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession.clientId,
                 replayOpts,
                 setConnection,
-                { updateConnection: false, replay: true },
+                { updateConnection: false },
               ),
               addNotice,
               dismissNotice,
@@ -7282,13 +7284,13 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayTools?: Set<string>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
-  behavior: {
-    updateConnection?: boolean;
-    suppressLog?: boolean;
-    replay?: boolean;
-  } = {},
+  behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
   if (!behavior.suppressLog) {
     logSettingsReloadEvent(event);
@@ -7301,12 +7303,12 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
-  if (
-    behavior.replay &&
-    event.type === 'session_update' &&
-    getSessionUpdatePayload(event.data)?.['sessionUpdate'] === 'tool_call'
-  )
-    normalized.forEach(stampReplayToolStart);
+  if (opts.replayTools && event.type === 'session_update') {
+    const create =
+      getSessionUpdatePayload(event.data)?.['sessionUpdate'] === 'tool_call';
+    for (const item of normalized)
+      stampReplayTool(item, opts.replayTools, create);
+  }
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(

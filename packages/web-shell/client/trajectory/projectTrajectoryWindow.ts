@@ -23,7 +23,7 @@ import {
   hasManagedToolPhaseMeta,
 } from './managed-phase-meta';
 import type { TrajectoryEntry } from './types';
-import { stampReplayToolStart } from '../adapters/tool-occurrences.js';
+import { stampReplayTool } from '../adapters/tool-occurrences.js';
 
 /**
  * The trajectory window holds whole transcript pages and is trimmed by dropping
@@ -86,6 +86,7 @@ export function projectTrajectoryWindow(
   // Buffered so the reducer runs once per metering frame instead of once per
   // event: it copies the block list on every call, and a window is thousands
   // of events but only a handful of frames.
+  const seenTools = new Set<string>();
   let pending: DaemonUiEvent[] = [];
   const meters: Array<{
     entry: Extract<
@@ -164,8 +165,11 @@ export function projectTrajectoryWindow(
     try {
       for (const uiEvent of normalizeDaemonEvent(event)) {
         if (!keepForTranscript(event, uiEvent)) continue;
-        if (update?.['sessionUpdate'] === 'tool_call')
-          stampReplayToolStart(uiEvent);
+        stampReplayTool(
+          uiEvent,
+          seenTools,
+          update?.['sessionUpdate'] === 'tool_call',
+        );
         if (
           uiEvent.type === 'assistant.usage' &&
           uiEvent.parentToolCallId === undefined

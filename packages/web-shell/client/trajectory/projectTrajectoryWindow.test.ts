@@ -415,57 +415,64 @@ describe('projectTrajectoryWindow', () => {
       expect(wholeKeys.slice(-tailKeys.length)).toEqual(tailKeys);
     });
 
-    it('keeps daemon X/Y and X/Z linked when start and result have different records', () => {
-      const frames = ['X', 'Y', 'X', 'Z'].flatMap((toolCallId, i) => {
-        const frame = (kind: string, status: string, record: string) =>
-          sessionUpdate({
-            sessionUpdate: kind,
-            toolCallId,
-            title: 'Read',
-            toolName: 'read_file',
-            status,
-            _meta: { qwenTranscript: { sourceRecordIds: [record] } },
-          });
-        return [
-          ...(i % 2 === 0
-            ? [text('user_message_chunk', `turn ${i}`, `user-${i}`)]
-            : []),
-          frame('tool_call', 'in_progress', `start-${i}`),
-          frame(
-            'tool_call_update',
-            i === 2 ? 'failed' : 'completed',
-            `end-${i}`,
-          ),
-        ];
-      });
-      const entries = projectTrajectoryWindow(frames);
-      const { rows } = buildTrajectory(entries);
-      const messages = transcriptBlocksToDaemonMessages(
-        entries.flatMap((entry) =>
-          entry.kind === 'block' ? [entry.block] : [],
-        ),
-      );
-      const groups = messages.filter((m) => m.role === 'tool_group');
-      expect(groups.map((g) => g.tools.map((t) => t.status))).toEqual([
-        ['completed', 'completed'],
-        ['failed', 'completed'],
-      ]);
-      const tools = rows.filter((r) => r.kind === 'tool');
-      expect(tools).toHaveLength(4);
-      groups
-        .flatMap((g) => g.tools)
-        .forEach((call, i) => {
-          expect(call.sourceRecordIds).toEqual([`start-${i}`, `end-${i}`]);
-          expect(
-            trajectoryTarget(rows, {
-              callId: call.toolCallId ?? call.callId,
-              records: call.sourceRecordIds,
-              requireRecords: true,
-            }),
-          ).toBe(tools[i].key);
-          expect(chatTarget(messages, tools[i])?.callId).toBe(call.callId);
+    it.each([true, false])(
+      'keeps daemon X/Y and X/Z linked (window includes first create: %s)',
+      (includeStart) => {
+        const frames = ['X', 'Y', 'X', 'Z'].flatMap((toolCallId, i) => {
+          const frame = (kind: string, status: string, record: string) =>
+            sessionUpdate({
+              sessionUpdate: kind,
+              toolCallId,
+              title: 'Read',
+              toolName: 'read_file',
+              status,
+              _meta: { qwenTranscript: { sourceRecordIds: [record] } },
+            });
+          return [
+            ...(i % 2 === 0
+              ? [text('user_message_chunk', `turn ${i}`, `user-${i}`)]
+              : []),
+            ...(includeStart || i
+              ? [frame('tool_call', 'in_progress', `start-${i}`)]
+              : []),
+            frame(
+              'tool_call_update',
+              i === 2 ? 'failed' : 'completed',
+              `end-${i}`,
+            ),
+          ];
         });
-    });
+        const entries = projectTrajectoryWindow(frames);
+        const { rows } = buildTrajectory(entries);
+        const messages = transcriptBlocksToDaemonMessages(
+          entries.flatMap((entry) =>
+            entry.kind === 'block' ? [entry.block] : [],
+          ),
+        );
+        const groups = messages.filter((m) => m.role === 'tool_group');
+        expect(groups.map((g) => g.tools.map((t) => t.status))).toEqual([
+          ['completed', 'completed'],
+          ['failed', 'completed'],
+        ]);
+        const tools = rows.filter((r) => r.kind === 'tool');
+        expect(tools).toHaveLength(4);
+        groups
+          .flatMap((g) => g.tools)
+          .forEach((call, i) => {
+            expect(call.sourceRecordIds).toEqual(
+              includeStart || i ? [`start-${i}`, `end-${i}`] : ['end-0'],
+            );
+            expect(
+              trajectoryTarget(rows, {
+                callId: call.toolCallId ?? call.callId,
+                records: call.sourceRecordIds,
+                requireRecords: true,
+              }),
+            ).toBe(tools[i].key);
+            expect(chatTarget(messages, tools[i])?.callId).toBe(call.callId);
+          });
+      },
+    );
 
     it('keeps repeated tool call ids in distinct rows linked per occurrence', () => {
       const frames: DaemonEvent[] = [

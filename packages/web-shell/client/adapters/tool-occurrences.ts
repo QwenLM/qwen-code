@@ -9,12 +9,18 @@ import type {
   DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
 
-// Only a persisted create identifies a fresh occurrence. Result records have
-// their own UUID and must update the reducer's current block instead.
-export function stampReplayToolStart(event: DaemonUiEvent) {
-  if (event.type !== 'tool.update' || event.segmentId || event.nameOnly) return;
+// The reducer needs a segment on both sides of a collision. A replay window
+// may start with a result; later updates must still join the current call.
+export function stampReplayTool(
+  event: DaemonUiEvent,
+  seen: Set<string>,
+  create: boolean,
+) {
+  if (event.type !== 'tool.update' || event.nameOnly) return;
+  if (!create && seen.has(event.toolCallId)) return;
+  seen.add(event.toolCallId);
   const record = event.sourceRecordIds?.find((id) => id.trim());
-  if (record) event.segmentId = `replay-tool:${record}`;
+  if (record && !event.segmentId) event.segmentId = `replay-tool:${record}`;
 }
 
 interface Occurrence {
@@ -27,7 +33,10 @@ interface Occurrence {
 
 // Local keys isolate permission, timing and result frames before projection.
 // The original blocks remain the source of producer IDs for trajectory links.
-export function distinguishToolCalls(blocks: readonly DaemonTranscriptBlock[]) {
+export function distinguishToolCalls(
+  blocks: readonly DaemonTranscriptBlock[],
+  permissionEnded: (resolution: string) => boolean,
+) {
   const latest = new Map<string, Occurrence>();
   const segments = new Map<string, Occurrence>();
   const records = new Map<string, Occurrence>();
@@ -66,6 +75,7 @@ export function distinguishToolCalls(blocks: readonly DaemonTranscriptBlock[]) {
           : previous.turn !== turn &&
             previous.terminal &&
             (block.kind === 'permission' ||
+              segment ||
               (previous.recorded && keys.length > 0)) &&
             !keys.some((key) => records.get(key) === previous));
       if (!previous || separate) {
@@ -96,6 +106,12 @@ export function distinguishToolCalls(blocks: readonly DaemonTranscriptBlock[]) {
       call.terminal = ['completed', 'failed', 'cancelled', 'canceled'].includes(
         block.status,
       );
+    if (
+      block.kind === 'permission' &&
+      block.resolved &&
+      permissionEnded(block.resolved)
+    )
+      call.terminal = true;
     if (call.key === id) continue;
     result ??= blocks.slice();
     const current = result[index];
