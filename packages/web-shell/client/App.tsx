@@ -340,6 +340,10 @@ import {
   TerminalTargets,
   useTerminalAi,
 } from './components/terminal/TerminalAi';
+import {
+  terminalLinks,
+  type FilePreviewLocation,
+} from './components/terminal/TerminalLinks';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -6432,21 +6436,24 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
-  const openWebPreviewTab = useCallback(() => {
-    const id = `web-preview:${randomUUID()}`;
-    setArtifactPanelTabs((tabs) => [
-      ...tabs,
-      {
-        id,
-        kind: 'web_preview',
-        title: t('webPreview.title'),
-        url: '',
-        viewport: 'desktop',
-      },
-    ]);
-    setActiveArtifactPanelTabId(id);
-    setArtifactPanelOpen(true);
-  }, [t]);
+  const openWebPreviewTab = useCallback(
+    (url = '') => {
+      const id = `web-preview:${randomUUID()}`;
+      setArtifactPanelTabs((tabs) => [
+        ...tabs,
+        {
+          id,
+          kind: 'web_preview',
+          title: t('webPreview.title'),
+          url,
+          viewport: 'desktop',
+        },
+      ]);
+      setActiveArtifactPanelTabId(id);
+      setArtifactPanelOpen(true);
+    },
+    [t],
+  );
   const updateWebPreviewTab = useCallback(
     (tabId: string, state: WebPreviewState) => {
       setArtifactPanelTabs((tabs) =>
@@ -9488,6 +9495,7 @@ export function App({
       previewWorkspaceCwd?: string,
       previewWorkspaceId?: string,
       filesTabId?: string,
+      location?: FilePreviewLocation,
     ) => {
       const path = typeof change === 'string' ? change : change.path;
       const previewContent =
@@ -9500,6 +9508,7 @@ export function App({
           : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
         title: displayPath(path, previewWorkspaceCwd),
+        location,
         workspacePath: path,
         ...(previewWorkspaceCwd ? { workspaceCwd: previewWorkspaceCwd } : {}),
         ...(previewWorkspaceId ? { workspaceId: previewWorkspaceId } : {}),
@@ -28425,6 +28434,19 @@ export function App({
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
     terminalBridge: terminalAi.panel,
+    terminalLinks:
+      webTerminalAvailable &&
+      !dialogOpen &&
+      !artifactPanelRestoring &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? terminalLinks(
+            workspace,
+            panelWorkspaceCwd,
+            filesAvailable ? fileScope : null,
+            openFilePreview,
+            webPreviewAvailable ? openWebPreviewTab : undefined,
+          )
+        : undefined,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&
@@ -28487,7 +28509,9 @@ export function App({
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,
-    onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
+    onOpenWebPreview: workspaceContextActive
+      ? () => openWebPreviewTab()
+      : undefined,
     onWebPreviewChange: updateWebPreviewTab,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'

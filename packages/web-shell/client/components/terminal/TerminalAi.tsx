@@ -8,6 +8,7 @@ import { createContext, useContext, useLayoutEffect, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { useI18n } from '../../i18n';
 import { terminalAi } from '../../i18n/terminal-ai';
+import { TerminalLinks, type TerminalLinkActions } from './TerminalLinks';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -180,9 +181,11 @@ export function TerminalPreview({
 export function TerminalSelection({
   term,
   composer,
+  links,
 }: {
   term: Terminal;
-  composer: TableComposer;
+  composer?: TableComposer;
+  links?: TerminalLinkActions;
 }) {
   const { language, t } = useI18n();
   const m = terminalAi[language];
@@ -201,6 +204,7 @@ export function TerminalSelection({
   if (!selection) return null;
   const excerpt = selection.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, '');
   function add(ask: boolean) {
+    if (!composer) return;
     const editor = composer.editor.current;
     if (
       !composer.enabled ||
@@ -253,17 +257,24 @@ export function TerminalSelection({
         >
           {t(copied ? 'code.copied' : 'code.copy')}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => add(false)}
-        >
-          {m['terminal.ai.add']}
-        </Button>
-        <Button type="button" size="sm" onClick={() => add(true)}>
-          {m['terminal.ai.ask']}
-        </Button>
+        {composer && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => add(false)}
+            >
+              {m['terminal.ai.add']}
+            </Button>
+            <Button type="button" size="sm" onClick={() => add(true)}>
+              {m['terminal.ai.ask']}
+            </Button>
+          </>
+        )}
+        {links && (
+          <TerminalLinks selection={selection} term={term} links={links} />
+        )}
       </div>
       {blocked && <p role="alert">{m['terminal.ai.blocked']}</p>}
     </section>

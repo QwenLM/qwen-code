@@ -1,0 +1,203 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+
+import type { Terminal } from '@xterm/xterm';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { isLocalDaemon } from '../../config/daemon';
+import { I18nProvider } from '../../i18n';
+import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import {
+  TerminalLinks,
+  terminalLinks,
+  type TerminalLinkActions,
+} from './TerminalLinks';
+
+vi.mock('../../config/daemon', async (original) => ({
+  ...(await original<typeof import('../../config/daemon')>()),
+  isLocalDaemon: vi.fn(),
+}));
+
+const openWeb = vi.fn();
+const openFile = vi.fn();
+const getSelection = vi.fn();
+const term = { getSelection } as unknown as Terminal;
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.mocked(isLocalDaemon).mockReturnValue(true);
+  host = document.createElement('div');
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function render(
+  selection: string,
+  overrides: Partial<TerminalLinkActions> = {},
+) {
+  getSelection.mockReturnValue(selection);
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <TerminalLinks
+          selection={selection}
+          term={term}
+          links={{
+            baseUrl: 'http://localhost:4171',
+            cwd: '/work',
+            remote: false,
+            openWeb,
+            openFile,
+            ...overrides,
+          }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(openFile).not.toHaveBeenCalled();
+  expect(openWeb).not.toHaveBeenCalled();
+  return host.querySelector('button');
+}
+
+it('shows the workspace interpretation and opens the current selection only', () => {
+  const button = render('./src/文件.ts:20:7')!;
+  expect(button.textContent).toContain('/work/src/文件.ts:20:7');
+  getSelection.mockReturnValue('other');
+  button.click();
+  expect(openFile).not.toHaveBeenCalled();
+  getSelection.mockReturnValue('./src/文件.ts:20:7');
+  button.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('src/文件.ts', {
+    line: 20,
+    column: 7,
+  });
+});
+
+it.each([
+  ['/work/src/a.ts:9', '/work', 'src/a.ts', { line: 9 }],
+  ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
+  ['README.md', '/work', 'README.md', undefined],
+  ['src/Makefile', '/work', 'src/Makefile', undefined],
+] as const)(
+  'resolves %s without passing positions in paths',
+  (text, cwd, path, location) => {
+    render(text, { cwd })!.click();
+    expect(openFile).toHaveBeenCalledWith(path, location);
+  },
+);
+
+it('requires the same trusted owner and file root and forwards scoped preview identity', () => {
+  const owner = { cwd: '/work', id: 'w', trusted: true, primary: false };
+  const capabilities: DaemonCapabilities = {
+    v: 1,
+    mode: 'http-bridge',
+    modelServices: [],
+    features: [],
+    workspaceCwd: '/main',
+    workspaces: [owner],
+  };
+  const workspace = { baseUrl: window.location.origin, capabilities };
+  const scope = {
+    cwd: '/work',
+    workspaceCwd: '/work',
+    workspaceId: 'w',
+    id: 'files:w',
+    writable: false,
+  };
+  expect(
+    terminalLinks(workspace, undefined, scope, openFile, openWeb),
+  ).toBeUndefined();
+  expect(
+    terminalLinks(workspace, '/work', { ...scope, cwd: '/other' }, openFile),
+  ).toBeUndefined();
+  expect(
+    terminalLinks(
+      workspace,
+      '/work',
+      { ...scope, workspaceId: 'other' },
+      openFile,
+      openWeb,
+    )?.openFile,
+  ).toBeUndefined();
+  const links = terminalLinks(workspace, '/work', scope, openFile)!;
+  links.openFile!('a.ts', { line: 7 });
+  expect(openFile).toHaveBeenCalledExactlyOnceWith(
+    'a.ts',
+    '/work',
+    'w',
+    'files:w',
+    { line: 7 },
+  );
+  capabilities.workspaces = [{ ...owner, ssh: true }];
+  expect(
+    terminalLinks(workspace, '/work', null, openFile, openWeb)?.remote,
+  ).toBe(true);
+  capabilities.workspaces = [owner, owner];
+  expect(
+    terminalLinks(workspace, '/work', scope, openFile, openWeb),
+  ).toBeUndefined();
+});
+
+it('does not infer missing roots or capabilities', () => {
+  expect(render('a.ts', { cwd: '' })).toBeNull();
+  expect(render('a.ts', { cwd: 'display' })).toBeNull();
+  expect(render('a.ts', { openFile: undefined })).toBeNull();
+  expect(render('https://example.org', { openWeb: undefined })).toBeNull();
+});
+
+it.each([
+  '../a.ts',
+  '/worker/a.ts',
+  '~/a.ts',
+  'a.ts:0',
+  'a.ts:1:0',
+  'a.ts\nb.ts',
+  'a.ts b.ts',
+  'text',
+  'javascript:alert(1)',
+  'file:///work/a.ts',
+  'https://user:pass@example.org',
+  window.location.href,
+  'http://127.0.0.1:4171',
+  '//example.org/a.ts',
+  'http://bad:99999',
+  'src/\u202efile.ts',
+])('ignores %s', (text) => {
+  expect(render(text)).toBeNull();
+});
+
+it('keeps public HTTPS query and fragment for a remote workspace', () => {
+  const url = 'https://example.org/a?q=1#frag';
+  render(url, { remote: true })!.click();
+  expect(openWeb).toHaveBeenCalledExactlyOnceWith(url);
+});
+
+it.each([
+  'localhost',
+  '127.1',
+  '127.0.0.2',
+  'app.localhost',
+  '0.0.0.0',
+  'host.docker.internal',
+])('does not map remote %s onto this browser', (host) => {
+  const url = `http://${host}:31857`;
+  expect(render(url, { remote: true })).toBeNull();
+  expect(render(url, { baseUrl: 'https://remote.example.org' })).toBeNull();
+  vi.mocked(isLocalDaemon).mockReturnValue(false);
+  expect(render(url)).toBeNull();
+});
+
+it('uses the preview callback for a local development server', () => {
+  render('http://localhost:31857')!.click();
+  expect(openWeb).toHaveBeenCalledExactlyOnceWith('http://localhost:31857/');
+});
