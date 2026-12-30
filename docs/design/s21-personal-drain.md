@@ -10,6 +10,8 @@ Local Managed kills its Personal Worker before stopping the gateway. A completed
 
 Before terminating the owned child, request its current storage, lease and runtime IDs over private IPC. The parent alone authenticates to the internal managed-local resource controller. These IDs select candidates, not evidence. The broker checks tenant and lease, then the idle CAS checks the exact external holder, registration, released members and absence of work. Use the existing ACK, attested stop, durable receipt and exact holder release path. Do not close the public session. Timeouts, active work and missing proof cannot authorize release. No change to shared, shell or remote worker lifecycle.
 
+The parent checks the authenticated `/internal/managed-ops/v1/status` response once before draining. Only `X-Qwen-Personal-Files-Drain: 1` enables the POST. A successful response without that declaration preserves legacy shutdown without claiming a stop. A failed status request or a 404 after opt-in remains an error. Neither the declaration nor the HTTP status is a stop receipt.
+
 ## Acceptance
 
 Compare direct close with restart after read_file. Require a committed receipt, released binding and successful close after restart. Reject mismatched, active and non-holder candidates. Check the original waiter regression independently.

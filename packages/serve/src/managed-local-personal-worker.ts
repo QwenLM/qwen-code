@@ -372,6 +372,22 @@ export class ManagedLocalPersonalWorker {
         if (error) finish([]);
       });
     });
+    if (!leases.length || !child.connected || !broker.isAlive()) return;
+    const ops = `${broker.internalUrl}/internal/managed-ops/v1`;
+    const authorization = `Bearer ${broker.harnessToken}`;
+    const status = await fetch(`${ops}/status`, {
+      headers: { Authorization: authorization },
+      redirect: 'error',
+      cache: 'no-store',
+      signal,
+    });
+    await status.body?.cancel();
+    if (!status.ok) {
+      throw new Error(
+        `Personal worker capability check failed (HTTP ${status.status}).`,
+      );
+    }
+    if (status.headers.get('X-Qwen-Personal-Files-Drain') !== '1') return;
     let failure: Error | undefined;
     for (const lease of leases) {
       if (signal.aborted || !child.connected || !broker.isAlive()) break;
@@ -386,19 +402,16 @@ export class ManagedLocalPersonalWorker {
         )
       )
         continue;
-      const response = await fetch(
-        `${broker.internalUrl}/internal/managed-ops/v1/resources/drain-personal-files`,
-        {
-          method: 'POST',
-          redirect: 'error',
-          signal,
-          headers: {
-            Authorization: `Bearer ${broker.harnessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+      const response = await fetch(`${ops}/resources/drain-personal-files`, {
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
         },
-      );
+        body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+      });
       await response.body?.cancel();
       if (!response.ok)
         failure ??= new Error(

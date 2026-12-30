@@ -107,37 +107,67 @@ describe('ManagedLocalPersonalWorker', () => {
     );
   });
 
-  it('requests only lease identities while the worker is live and reports a failed drain', async () => {
-    worker = new ManagedLocalPersonalWorker(directory, entry, process.env, {
-      internalUrl: 'http://127.0.0.1:20001',
-      harnessToken: 'internal',
-      isAlive: () => true,
-    });
-    await worker.pair(input);
-    await worker.start();
-    const child = worker['child']!;
-    child.send('ack');
-    await vi.waitFor(async () =>
-      expect((await worker.status()).gatewayState).toBe('online'),
-    );
-    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      expect(child.connected).toBe(true);
-      return new Response(null, { status: 404 });
-    });
-    try {
-      await expect(worker.close()).rejects.toThrow('HTTP 404');
-      expect(post).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(String(post.mock.calls[0][1]?.body))).toEqual({
-        storageId: 'workspace',
-        leaseId: 'lease',
-        runtimeInstanceId: 'runtime',
+  it.each([
+    { capability: null, probe: 200, drain: 404, calls: 1, error: false },
+    { capability: '2', probe: 200, drain: 404, calls: 1, error: false },
+    { capability: null, probe: 404, drain: 200, calls: 1, error: true },
+    { capability: '1', probe: 200, drain: 404, calls: 3, error: true },
+    { capability: '1', probe: 200, drain: 200, calls: 3, error: false },
+  ])(
+    'negotiates personal drain: $capability, probe $probe, drain $drain',
+    async ({ capability, probe, drain, calls, error }) => {
+      worker = new ManagedLocalPersonalWorker(directory, entry, process.env, {
+        internalUrl: 'http://127.0.0.1:20001',
+        harnessToken: 'internal',
+        isAlive: () => true,
       });
-      expect(child.connected).toBe(false);
-    } finally {
-      post.mockRestore();
-      worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
-    }
-  });
+      await worker.pair(input);
+      await worker.start();
+      const child = worker['child']!;
+      child.send('ack');
+      await vi.waitFor(async () =>
+        expect((await worker.status()).gatewayState).toBe('online'),
+      );
+      const ops = 'http://127.0.0.1:20001/internal/managed-ops/v1';
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (url, init) => {
+          expect(child.connected).toBe(true);
+          expect(init?.redirect).toBe('error');
+          expect(new Headers(init?.headers).get('Authorization')).toBe(
+            'Bearer internal',
+          );
+          if (url === `${ops}/status`) {
+            expect(init?.body).toBeUndefined();
+            return new Response(null, {
+              status: probe,
+              headers: capability
+                ? { 'X-Qwen-Personal-Files-Drain': capability }
+                : {},
+            });
+          }
+          expect(url).toBe(`${ops}/resources/drain-personal-files`);
+          expect(init?.method).toBe('POST');
+          return new Response(null, { status: drain });
+        });
+      try {
+        if (error) await expect(worker.close()).rejects.toThrow('HTTP 404');
+        else await worker.close();
+        expect(request).toHaveBeenCalledTimes(calls);
+        expect(request.mock.calls[0][0]).toBe(`${ops}/status`);
+        if (calls > 1)
+          expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+            storageId: 'workspace',
+            leaseId: 'lease',
+            runtimeInstanceId: 'runtime',
+          });
+        expect(child.connected).toBe(false);
+      } finally {
+        request.mockRestore();
+        worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+      }
+    },
+  );
 
   it('starts once, preserves opt-in across shutdown and disables on stop', async () => {
     await worker.pair(input);

@@ -58,6 +58,10 @@ public class ManagedLocalResourcesController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("items", items));
     }
 
+    boolean supportsPersonalFilesDrain() {
+        return broker != null && !tenantId.isBlank();
+    }
+
     @PostMapping("/drain-personal-files")
     public ResponseEntity<Map<String, Boolean>> drainPersonalFiles(
             @RequestHeader(value = "Authorization", required = false) String authorization,
