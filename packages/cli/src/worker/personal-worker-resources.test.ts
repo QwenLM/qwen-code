@@ -92,7 +92,13 @@ it('keeps total memory when the runtime cannot report available memory', async (
 
 it('omits unavailable observations without delaying presence indefinitely', async () => {
   vi.useFakeTimers();
-  vi.spyOn(fs, 'statfs').mockImplementation(() => new Promise<never>(() => {}));
+  let settle: (value: never) => void = () => {};
+  vi.spyOn(fs, 'statfs').mockImplementation(
+    () =>
+      new Promise<never>((resolve) => {
+        settle = resolve;
+      }),
+  );
   vi.spyOn(os, 'cpus').mockReturnValue([]);
   vi.spyOn(os, 'totalmem').mockImplementation(() => {
     throw new Error('unavailable');
@@ -100,6 +106,8 @@ it('omits unavailable observations without delaying presence indefinitely', asyn
   const result = new WorkerResourceSampler().sample(['/slow']);
   await vi.advanceTimersByTimeAsync(200);
   expect(await result).toEqual({ arch: process.arch });
+  settle({ bavail: 1, bsize: 1 } as never);
+  await vi.advanceTimersByTimeAsync(0);
 });
 
 it('does not reuse single-root space when the roots change', async () => {
@@ -140,7 +148,7 @@ it('drops the CPU baseline after a long gap instead of averaging the disconnect'
 it('drops the baseline when the visible CPU count changes', async () => {
   const sampler = new WorkerResourceSampler();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
-  let cores = 8;
+  let cores = 4;
   vi.spyOn(os, 'cpus').mockImplementation(() =>
     Array.from({ length: cores }, () => ({
       model: 'cpu',
@@ -150,8 +158,71 @@ it('drops the baseline when the visible CPU count changes', async () => {
   );
   await sampler.sample([]);
   clock.mockReturnValue(15_000);
-  cores = 4;
+  cores = 8;
   expect((await sampler.sample([])).cpuPercent).toBeUndefined();
+});
+
+it('keeps the baseline at the gap boundary and drops it just past', async () => {
+  const sampler = new WorkerResourceSampler();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  let user = 100;
+  let idle = 10;
+  vi.spyOn(os, 'cpus').mockImplementation(() => [
+    {
+      model: 'cpu',
+      speed: 1,
+      times: { user, idle, irq: 0, sys: 0, nice: 0 },
+    },
+  ]);
+  await sampler.sample([]);
+  user += 5;
+  idle += 15;
+  clock.mockReturnValue(30_000);
+  expect((await sampler.sample([])).cpuPercent).toBe(25);
+  user += 5;
+  idle += 15;
+  clock.mockReturnValue(60_001);
+  expect((await sampler.sample([])).cpuPercent).toBeUndefined();
+});
+
+it('compares the gap against the sample time, not a cache hit', async () => {
+  const sampler = new WorkerResourceSampler();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  let user = 100;
+  let idle = 10;
+  vi.spyOn(os, 'cpus').mockImplementation(() => [
+    {
+      model: 'cpu',
+      speed: 1,
+      times: { user, idle, irq: 0, sys: 0, nice: 0 },
+    },
+  ]);
+  await sampler.sample([]);
+  clock.mockReturnValue(5_000);
+  await sampler.sample([]);
+  user += 5;
+  idle += 15;
+  clock.mockReturnValue(40_000);
+  expect((await sampler.sample([])).cpuPercent).toBeUndefined();
+});
+
+it('resamples after a backward wall-clock jump instead of freezing the cache', async () => {
+  const sampler = new WorkerResourceSampler();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const cpus = vi.spyOn(os, 'cpus').mockImplementation(() => [
+    {
+      model: 'cpu',
+      speed: 1,
+      times: { user: 100, idle: 10, irq: 0, sys: 0, nice: 0 },
+    },
+  ]);
+  await sampler.sample([]);
+  clock.mockReturnValue(1_015_000);
+  await sampler.sample([]);
+  expect(cpus).toHaveBeenCalledTimes(2);
+  clock.mockReturnValue(900_010);
+  expect((await sampler.sample([])).cpuPercent).toBeUndefined();
+  expect(cpus).toHaveBeenCalledTimes(3);
 });
 
 it('reports host core count because the percentage is host-wide', async () => {
@@ -166,7 +237,16 @@ it('reports host core count because the percentage is host-wide', async () => {
   expect((await new WorkerResourceSampler().sample([])).cpuCount).toBe(8);
 });
 
-it('shares one statfs read for a hung mount instead of stacking threads', async () => {
+it('starts a new statfs read after the previous one settles', async () => {
+  const statfs = vi
+    .spyOn(fs, 'statfs')
+    .mockResolvedValue({ bavail: 1, bsize: 4096 } as never);
+  expect(await diskFreeBytes('/settled')).toBe(4096);
+  expect(await diskFreeBytes('/settled')).toBe(4096);
+  expect(statfs).toHaveBeenCalledTimes(2);
+});
+
+it('shares one statfs read per hung path and stops after two concurrent reads', async () => {
   vi.useFakeTimers();
   const statfs = vi
     .spyOn(fs, 'statfs')
@@ -177,4 +257,10 @@ it('shares one statfs read for a hung mount instead of stacking threads', async 
     expect(await pending).toBeUndefined();
   }
   expect(statfs).toHaveBeenCalledTimes(1);
+  const sibling = diskFreeBytes('/hung-sibling');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(await sibling).toBeUndefined();
+  expect(statfs).toHaveBeenCalledTimes(2);
+  expect(await diskFreeBytes('/hung-third')).toBeUndefined();
+  expect(statfs).toHaveBeenCalledTimes(2);
 });

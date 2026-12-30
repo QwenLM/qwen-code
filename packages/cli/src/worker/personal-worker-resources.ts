@@ -22,6 +22,10 @@ interface WorkerResources {
 }
 
 const inFlightDiskReads = new Map<string, Promise<number | undefined>>();
+// Deduplication is per path, so sibling directories of one hung mount would
+// still pin one thread each; cap the outstanding reads and report unknown
+// beyond it.
+const MAX_CONCURRENT_DISK_READS = 2;
 
 // A slow mount must not hold up presence or directory replies.
 async function bestEffort<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -55,6 +59,9 @@ export function diskFreeBytes(directory: string) {
   // from stacking one pooled thread per sample attempt.
   let pending = inFlightDiskReads.get(directory);
   if (!pending) {
+    if (inFlightDiskReads.size >= MAX_CONCURRENT_DISK_READS) {
+      return Promise.resolve(undefined);
+    }
     pending = readDiskFreeBytes(directory).finally(() =>
       inFlightDiskReads.delete(directory),
     );
@@ -88,7 +95,7 @@ async function memory() {
 export class WorkerResourceSampler {
   #previous?: { count: number; total: number; idle: number };
   #nextSample = 0;
-  #lastSampleAt?: number;
+  #sampledAt?: number;
   #root?: string;
   #cached?: Promise<WorkerResources>;
 
@@ -96,23 +103,31 @@ export class WorkerResourceSampler {
     // Wall clock, not performance.now(): the latter stops during suspend, so a
     // post-resume heartbeat would resend the pre-suspend snapshot.
     const now = Date.now();
-    if (
-      this.#lastSampleAt !== undefined &&
-      now - this.#lastSampleAt > CPU_BASELINE_MAX_GAP_MS
+    if (this.#sampledAt !== undefined && now < this.#sampledAt) {
+      // A backward jump freezes a wall-clock cache while the gateway keeps
+      // restamping receipts, so the snapshot would look live forever.
+      this.#previous = undefined;
+      this.#cached = undefined;
+      this.#nextSample = 0;
+    } else if (
+      this.#sampledAt !== undefined &&
+      now - this.#sampledAt > CPU_BASELINE_MAX_GAP_MS
     ) {
       this.#previous = undefined;
     }
-    this.#lastSampleAt = now;
     const root = roots.length === 1 ? roots[0] : undefined;
     if (!this.#cached || now >= this.#nextSample || root !== this.#root) {
       this.#nextSample = now + SAMPLE_INTERVAL_MS;
       this.#root = root;
-      this.#cached = this.#collect(root);
+      this.#cached = this.#collect(root, now);
     }
     return this.#cached;
   }
 
-  async #collect(root?: string): Promise<WorkerResources> {
+  async #collect(root: string | undefined, sampledAt: number) {
+    // Compare against the real sample time: a cache hit must not push the gap
+    // window forward.
+    this.#sampledAt = sampledAt;
     const result: WorkerResources = { arch: process.arch };
     const previous = this.#previous;
     this.#previous = undefined;

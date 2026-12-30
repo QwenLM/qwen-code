@@ -141,6 +141,51 @@ it('re-arms expiry after the wall clock jumps backwards', () => {
   expect(container.textContent).not.toContain('CPU 20%');
 });
 
+it('hides a snapshot stamped beyond the clock-skew tolerance', () => {
+  const node = makeWorkerNode({
+    resources: {
+      cpuPercent: 20,
+      sampledAt: new Date(Date.now() + 61_000).toISOString(),
+    },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).not.toContain('CPU 20%');
+});
+
+it('re-arms expiry across two consecutive backward jumps', () => {
+  const node = makeWorkerNode({
+    resources: { cpuPercent: 20, sampledAt: new Date().toISOString() },
+  });
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkerResourceSummary node={node} showRoot={false} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('CPU 20%');
+  act(() => {
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(90_000);
+  });
+  expect(container.textContent).toContain('CPU 20%');
+  act(() => {
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(90_000);
+  });
+  expect(container.textContent).toContain('CPU 20%');
+  act(() => {
+    vi.advanceTimersByTime(61_000);
+  });
+  expect(container.textContent).not.toContain('CPU 20%');
+});
+
 it('keeps dynamic values for a draining node that is still connected', () => {
   const node = makeWorkerNode({
     draining: true,
