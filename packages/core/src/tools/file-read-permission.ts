@@ -67,17 +67,15 @@ function isWithinNetworkWorkspace(config: Config, target: string): boolean {
   if (!ws) return false;
   const dirs = ws.getDirectories?.();
   if (!dirs) return ws.isPathWithinWorkspace?.(target) ?? false;
-  const normalized = path.posix
-    .normalize(target.replaceAll('\\', '/'))
-    .toLowerCase();
-  return dirs.some((dir) => {
-    if (!isNetworkPathSpelling(dir)) return false;
-    const normDir = path.posix
-      .normalize(dir.replaceAll('\\', '/'))
-      .replace(/\/+$/, '')
-      .toLowerCase();
-    return normalized === normDir || normalized.startsWith(`${normDir}/`);
-  });
+  const roots = dirs.filter(isNetworkPathSpelling);
+  const withinRoot = (candidate: string) =>
+    roots.some((root) => isPathWithinRoot(candidate, root));
+  if (!withinRoot(target)) return false;
+  try {
+    return withinRoot(fs.realpathSync.native(target));
+  } catch {
+    return false;
+  }
 }
 
 export function isNetworkReadOutsideWorkspace(

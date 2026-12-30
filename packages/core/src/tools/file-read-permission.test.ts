@@ -182,6 +182,8 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     for (const params of [
       { path: layout.secretsDir },
       { pattern: '../secrets/*' },
+      { pattern: '*/../*' },
+      { pattern: '[.][.]/*' },
     ]) {
       expect((await check(ToolNames.GLOB, params)).finalPermission).toBe(
         'deny',
@@ -192,6 +194,35 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
         'allow',
       );
     }
+  });
+
+  it('allows in-workspace brace globs by default and in block mode', async () => {
+    const tool = new GlobTool(makeConfig());
+    for (const pattern of ['*.{ts,tsx}', '{src,test}/**/*.ts']) {
+      expect(await tool.build({ pattern }).getDefaultPermission()).toBe(
+        'allow',
+      );
+      expect((await check(ToolNames.GLOB, { pattern })).finalPermission).toBe(
+        'allow',
+      );
+    }
+  });
+
+  it.skipIf(skipOnWindows)('checks network workspace case and symlinks', () => {
+    const root = '/net/team/project';
+    const config = makeConfig();
+    vi.spyOn(config.getWorkspaceContext(), 'getDirectories').mockReturnValue([
+      root,
+    ]);
+    const realpath = vi
+      .spyOn(fs.realpathSync, 'native')
+      .mockReturnValueOnce(root + '/src')
+      .mockReturnValue(layout.secretFile);
+    const read = (file: string) => getFileReadDefaultPermission(config, file);
+    expect(read(root + '/src')).toBe('allow');
+    expect(read(root + '/link')).toBe('ask');
+    expect(read('/net/team/PROJECT/file')).toBe('ask');
+    expect(realpath).toHaveBeenCalledTimes(2);
   });
 
   it.skipIf(skipOnWindows)(

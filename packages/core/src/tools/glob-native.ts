@@ -200,29 +200,26 @@ export function globPatternHasDynamicParentTraversal(pattern: string): boolean {
   } catch {
     return true;
   }
-  for (let i = 0; i < matcher.globSet.length; i++) {
-    const branch = matcher.globSet[i]!;
-    if (
-      !path.isAbsolute(branch) &&
-      process.platform === 'win32' &&
-      WINDOWS_DRIVE_PREFIX_RE.test(branch)
-    ) {
-      return true;
-    }
+  if (
+    process.platform === 'win32' &&
+    matcher.globSet.some(
+      (branch) =>
+        WINDOWS_DRIVE_PREFIX_RE.test(branch) && !path.isAbsolute(branch),
+    )
+  ) {
+    return true;
+  }
+  // Minimatch merges brace alternatives in globParts and set, but not globSet.
+  for (const [i, rawSegments] of matcher.globParts.entries()) {
     const row = matcher.set[i];
     if (!row) return true;
-    const rawSegments = branch.split(/[\\/]/);
-    const aligned = rawSegments.length === row.length;
     let seenMagic = false;
     for (let j = 0; j < row.length; j++) {
-      const raw = aligned ? rawSegments[j]! : undefined;
-      const matchesParent = segmentCanMatch(row[j]!, '..');
-      if (matchesParent && (seenMagic || raw !== '..')) {
+      const raw = rawSegments[j]!;
+      if (segmentCanMatch(row[j]!, '..') && (seenMagic || raw !== '..')) {
         return true;
       }
-      if (raw === undefined || CONCRETE_GLOB_MAGIC_RE.test(raw)) {
-        seenMagic = true;
-      }
+      if (CONCRETE_GLOB_MAGIC_RE.test(raw)) seenMagic = true;
     }
   }
   return false;
