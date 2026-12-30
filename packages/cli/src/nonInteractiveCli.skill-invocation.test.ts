@@ -26,6 +26,7 @@ describe('headless skill invocation', () => {
 
   beforeEach(async () => {
     fixture = await createNonInteractiveCliTestFixture();
+    vi.mocked(handleSlashCommand).mockReset();
   });
 
   afterEach(() => {
@@ -90,5 +91,35 @@ describe('headless skill invocation', () => {
       },
     });
     expect(second.skillInvocation).toBeUndefined();
+  });
+
+  it('omits skillInvocation for a submit_prompt without activation', async () => {
+    const { mockConfig, mockSettings, mockLlmClient } = fixture;
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    vi.mocked(handleSlashCommand).mockResolvedValueOnce({
+      type: 'submit_prompt',
+      content: [{ text: 'expanded' }],
+    });
+    mockLlmClient.sendMessageStream.mockReturnValueOnce(
+      createStreamFromEvents([
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+        },
+      ]),
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/probe sample',
+      'skill-probe',
+    );
+
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+    expect(
+      mockLlmClient.sendMessageStream.mock.calls[0]![3],
+    ).not.toHaveProperty('skillInvocation');
   });
 });

@@ -37,6 +37,25 @@ it('projects only recorded manual fields without tagging identical old input', (
   ).not.toHaveProperty('skillActivation');
 });
 
+it('prefers the daemon prompt ID when both prompt IDs are recorded', () => {
+  const [emission] = createTranscriptReplayMachine().project({
+    uuid: 'user-1',
+    parentUuid: null,
+    sessionId: 's',
+    type: 'user',
+    promptId: 'native-prompt',
+    daemonPromptId: 'daemon-prompt',
+    message: { role: 'user', parts: [{ text: '/probe sample' }] },
+    systemPayload: {
+      skillActivation: { trigger: 'manual', source: 'user' },
+    },
+  });
+  expect(emission.update._meta).toMatchObject({
+    promptId: 'daemon-prompt',
+    skillActivation: { trigger: 'manual', source: 'user' },
+  });
+});
+
 it('matches live and replay call identity without labelling skill discovery', () => {
   const args = { skill: 'probe', args: 'sample' };
   const live = createTranscriptToolCallStartUpdate({

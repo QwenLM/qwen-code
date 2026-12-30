@@ -81,4 +81,43 @@ describe('ACP skill invocation', () => {
       }),
     );
   });
+
+  it('records a non-skill slash turn once across the pre-action hook', async () => {
+    const record = mockChatRecordingService.recordUserMessage;
+    record.mockClear();
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        expect(hooks?.beforeNonSkillAction).toEqual(expect.any(Function));
+        hooks?.beforeNonSkillAction?.();
+        return { type: 'message', messageType: 'info', content: 'ok' };
+      },
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: '/clear' }],
+    });
+
+    expect(record).toHaveBeenCalledOnce();
+  });
+
+  it('does not register pre-action recording for a private builtin', async () => {
+    const record = mockChatRecordingService.recordUserMessage;
+    record.mockClear();
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        expect(hooks?.beforeNonSkillAction).toBeUndefined();
+        throw new Error('stopped');
+      },
+    );
+
+    await expect(
+      session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: '/advisor private' }],
+      }),
+    ).rejects.toThrow('stopped');
+
+    expect(record).not.toHaveBeenCalled();
+  });
 });

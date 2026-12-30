@@ -49,6 +49,7 @@ import {
 import {
   CommandKind,
   skillInvocation,
+  slashInvocationSentToModel,
   type CommandContext,
   type SlashCommand,
 } from '../commands/types.js';
@@ -1329,7 +1330,11 @@ export class OpenTuiSlashDispatcher {
             {
               phase: 'invocation',
               rawCommand: trimmed,
-              sentToModel: invocationSentToModel && !invocation,
+              sentToModel: slashInvocationSentToModel(
+                invocationSentToModel,
+                invocation,
+                invocationPromptId,
+              ),
               hiddenInvocation: hideInvocation,
             },
             ...(invocation && invocationPromptId ? [invocationPromptId] : []),
