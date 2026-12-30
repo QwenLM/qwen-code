@@ -31,11 +31,6 @@ import {
   noteConPtyHostReleased,
   releaseConPtyHost,
 } from './conpty-host.js';
-import {
-  applyShellPrivilegeDrop,
-  withProcessPrivilegeDropEnv,
-  type ShellPrivilegeDropResult,
-} from './shell-privilege-drop.js';
 
 /**
  * Minimal PTY surface used by the web terminal registry. Backed by node-pty.
@@ -332,35 +327,12 @@ export class WebTerminalRegistry {
     }
     const ptyImpl = ptyLoad.impl;
 
-    const env: NodeJS.ProcessEnv = options.env
-      ? withProcessPrivilegeDropEnv({ ...options.env })
-      : { ...process.env };
+    const env = { ...(options.env ?? process.env) };
     const { file, args } =
       options.command ?? resolveWebTerminalShell(process.platform, env);
     delete env['NO_COLOR'];
     delete env['FORCE_COLOR'];
     delete env['npm_config_prefix'];
-    const spawnEnv: NodeJS.ProcessEnv = {
-      ...env,
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-      CLICOLOR: '1',
-      PROMPT_EOL_MARK: '',
-    };
-    let dropped: ShellPrivilegeDropResult;
-    try {
-      dropped = applyShellPrivilegeDrop({
-        executable: file,
-        args,
-        env: spawnEnv,
-        cwd: options.workspaceCwd,
-      });
-    } catch (error) {
-      this.finishCreating(terminalId);
-      const message = getErrorMessage(error);
-      debugLogger.warn(`web terminal privilege drop failed: ${message}`);
-      return { error: message };
-    }
     const useBundledConpty = os.platform() === 'win32';
     // PowerShell can probe primary DA before a browser attaches. The bundled
     // backend needs a server answer; renderer-dependent queries stay client-owned.
@@ -498,12 +470,18 @@ export class WebTerminalRegistry {
     let warnedInputQueueOnStderr = false;
     let errorDisposable: { dispose(): void } | undefined;
     const spawnPty = (useBundled: boolean) =>
-      ptyImpl.module.spawn(dropped.executable, dropped.args, {
+      ptyImpl.module.spawn(file, args, {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
         cwd: options.workspaceCwd,
-        env: dropped.env,
+        env: {
+          ...env,
+          TERM: 'xterm-256color',
+          COLORTERM: 'truecolor',
+          CLICOLOR: '1',
+          PROMPT_EOL_MARK: '',
+        },
         // Windows: with the inbox ConPTY backend a natural shell exit orphans
         // the `conhost.exe --headless` it spawned (microsoft/node-pty#965);
         // the bundled backend releases its host reference right after spawn.

@@ -25,7 +25,6 @@ const {
   warn,
   logFileEnabled,
   logSessionEnabled,
-  privilegeDropOverride,
 } = vi.hoisted(() => ({
   spawn: vi.fn(),
   loadPty: vi.fn(),
@@ -35,32 +34,8 @@ const {
   warn: vi.fn(),
   logFileEnabled: vi.fn(),
   logSessionEnabled: vi.fn(),
-  privilegeDropOverride: {
-    actual: undefined as
-      | typeof import('./shell-privilege-drop.js').applyShellPrivilegeDrop
-      | undefined,
-    current: undefined as
-      | typeof import('./shell-privilege-drop.js').applyShellPrivilegeDrop
-      | undefined,
-  },
 }));
 
-vi.mock('./shell-privilege-drop.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('./shell-privilege-drop.js')>();
-  privilegeDropOverride.actual = actual.applyShellPrivilegeDrop;
-  return {
-    ...actual,
-    applyShellPrivilegeDrop: (
-      launch: import('./shell-privilege-drop.js').ShellPrivilegeDropLaunch,
-      deps?: import('./shell-privilege-drop.js').ShellPrivilegeDropDeps,
-    ) =>
-      (privilegeDropOverride.current ?? actual.applyShellPrivilegeDrop)(
-        launch,
-        deps,
-      ),
-  };
-});
 vi.mock('node:child_process', () => ({ spawnSync }));
 vi.mock('../utils/getPty.js', () => ({ loadPty }));
 vi.mock('../utils/load-xterm-headless.js', () => ({ loadXtermHeadless }));
@@ -83,11 +58,6 @@ import {
   processPtyBudget,
 } from '../utils/bun-pty.js';
 import * as bunPty from '../utils/bun-pty.js';
-import {
-  SHELL_GID_ENV,
-  SHELL_UID_ENV,
-  type ShellPrivilegeDropLaunch,
-} from './shell-privilege-drop.js';
 import {
   MAX_CONCURRENT_WEB_TERMINALS,
   resolveWebTerminalShell,
@@ -2106,134 +2076,5 @@ describe('WebTerminalRegistry', () => {
 
     expect(kill).not.toHaveBeenCalled();
     expect(registry.readSnapshot('terminal:reused')).toBeDefined();
-  });
-
-  describe('shell privilege drop', () => {
-    afterEach(() => {
-      vi.unstubAllEnvs();
-      privilegeDropOverride.current = undefined;
-    });
-
-    it('wraps interactive web terminal shell spawn with setpriv and scrubs operator env', async () => {
-      osPlatform.mockReturnValue('linux');
-      vi.stubEnv('SHELL', '/bin/bash');
-      vi.stubEnv(SHELL_UID_ENV, '1000');
-      vi.stubEnv(SHELL_GID_ENV, '1000');
-      vi.stubEnv('QWEN_CODE_REDACT_EXTENSION_PATHS', '1');
-      vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
-      privilegeDropOverride.current = (launch: ShellPrivilegeDropLaunch) =>
-        privilegeDropOverride.actual!(launch, {
-          platform: 'linux',
-          getuid: () => 0,
-          geteuid: () => 0,
-          getgid: () => 0,
-          getegid: () => 0,
-          getgroups: () => [0],
-          setprivPath: '/usr/bin/setpriv',
-          passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
-        });
-
-      const registry = new WebTerminalRegistry();
-      const result = await registry.create({
-        terminalId: 'terminal:privdrop',
-        workspaceCwd: '/workspace',
-      });
-
-      expect(result).toEqual({ terminalId: 'terminal:privdrop' });
-      expect(spawn).toHaveBeenCalledOnce();
-      const [file, args, spawnOptions] = spawn.mock.calls[0];
-      expect(file).toBe('/usr/bin/setpriv');
-      expect(args).toEqual([
-        '--reuid',
-        '1000',
-        '--regid',
-        '1000',
-        '--clear-groups',
-        '--no-new-privs',
-        '--',
-        expect.any(String),
-      ]);
-      expect(spawnOptions.env['HOME']).toBe('/home/worker');
-      expect(spawnOptions.env['USER']).toBe('worker');
-      expect(spawnOptions.env['LOGNAME']).toBe('worker');
-      expect(spawnOptions.env[SHELL_UID_ENV]).toBeUndefined();
-      expect(spawnOptions.env[SHELL_GID_ENV]).toBeUndefined();
-      expect(
-        spawnOptions.env['QWEN_CODE_REDACT_EXTENSION_PATHS'],
-      ).toBeUndefined();
-      expect(
-        spawnOptions.env['QWEN_CODE_PROTECT_EXTENSION_CONTEXT'],
-      ).toBeUndefined();
-    });
-
-    it('enforces operator process.env privilege drop even when options.env omits those vars', async () => {
-      osPlatform.mockReturnValue('linux');
-      vi.stubEnv(SHELL_UID_ENV, '1000');
-      vi.stubEnv(SHELL_GID_ENV, '1000');
-      privilegeDropOverride.current = (launch: ShellPrivilegeDropLaunch) =>
-        privilegeDropOverride.actual!(launch, {
-          platform: 'linux',
-          getuid: () => 0,
-          geteuid: () => 0,
-          getgid: () => 0,
-          getegid: () => 0,
-          getgroups: () => [0],
-          setprivPath: '/usr/bin/setpriv',
-          passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
-        });
-
-      const registry = new WebTerminalRegistry();
-      const result = await registry.create({
-        terminalId: 'terminal:cmd',
-        workspaceCwd: '/workspace',
-        env: { PATH: '/usr/bin:/bin', CUSTOM_VAR: 'kept' },
-        command: { file: '/bin/bash', args: ['-c', 'id -u'] },
-      });
-
-      expect(result).toEqual({ terminalId: 'terminal:cmd' });
-      expect(spawn).toHaveBeenCalledWith(
-        '/usr/bin/setpriv',
-        [
-          '--reuid',
-          '1000',
-          '--regid',
-          '1000',
-          '--clear-groups',
-          '--no-new-privs',
-          '--',
-          '/bin/bash',
-          '-c',
-          'id -u',
-        ],
-        expect.objectContaining({
-          cwd: '/workspace',
-          env: expect.objectContaining({
-            CUSTOM_VAR: 'kept',
-            HOME: '/home/worker',
-            USER: 'worker',
-            LOGNAME: 'worker',
-          }),
-        }),
-      );
-      const spawnedEnv = spawn.mock.calls[0][2].env as NodeJS.ProcessEnv;
-      expect(spawnedEnv[SHELL_UID_ENV]).toBeUndefined();
-      expect(spawnedEnv[SHELL_GID_ENV]).toBeUndefined();
-    });
-
-    it('fails closed without spawning when privilege drop config is invalid', async () => {
-      osPlatform.mockReturnValue('linux');
-      vi.stubEnv(SHELL_UID_ENV, '0');
-      vi.stubEnv(SHELL_GID_ENV, '1000');
-
-      const registry = new WebTerminalRegistry();
-      const result = await registry.create({
-        terminalId: 'terminal:invalid-privdrop',
-        workspaceCwd: '/workspace',
-      });
-
-      expect('error' in result && result.error).toContain(SHELL_UID_ENV);
-      expect(spawn).not.toHaveBeenCalled();
-      expect(registry.isFailedCreation('terminal:invalid-privdrop')).toBe(true);
-    });
   });
 });

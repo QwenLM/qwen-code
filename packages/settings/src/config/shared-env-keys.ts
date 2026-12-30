@@ -259,11 +259,8 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // `verifyPr.*` settings may supply them. Derived from the coordinate map so
   // a coordinate added there is gated here without a second edit.
   ...Object.values(VERIFY_PR_COORDINATE_ENV),
-  // Managed extension isolation and Linux shell privilege drop are operator
-  // posture controls. A project `.env` or settings.env must never be able to
-  // alter extension path redaction / context protection or choose the UID/GID
-  // under which agent shell commands execute.
-  'QWEN_CODE_REDACT_EXTENSION_PATHS',
+  // Opt-in host runtime controls for extension permissions and Linux child
+  // process identity. Project .env / settings.env must not override them.
   'QWEN_CODE_PROTECT_EXTENSION_CONTEXT',
   'QWEN_CODE_SHELL_UID',
   'QWEN_CODE_SHELL_GID',

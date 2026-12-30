@@ -29,7 +29,6 @@ export interface GlobDirectorySearch {
   projectRoot: string;
   fileFilteringOptions: FileFilteringOptions;
   containmentRoot?: string;
-  shouldExcludePath?: (fullPath: string) => boolean;
 }
 
 export interface GlobDirectoryReply {
@@ -49,7 +48,6 @@ export async function searchGlobDirectory(
     projectRoot: requestedProjectRoot,
     fileFilteringOptions,
     containmentRoot,
-    shouldExcludePath,
   } = options;
   const realpaths = new Map<string, string | null>();
   const realpathOf = (target: string): string | null => {
@@ -153,41 +151,6 @@ export async function searchGlobDirectory(
     return real === null || !isPathWithinRoot(real, root);
   };
 
-  const toOutputPath = (entryFullPath: string): string => {
-    if (searchDir === requestedSearchDir) {
-      return entryFullPath;
-    }
-    let outputBase = requestedSearchDir;
-    let canonicalBase = searchDir;
-    // A climbing hit must be anchored at the Session root: a link's lexical
-    // depth need not match the depth of the directory it points to.
-    if (
-      root !== undefined &&
-      containmentRoot !== undefined &&
-      !isPathWithinRoot(entryFullPath, searchDir)
-    ) {
-      outputBase = containmentRoot;
-      canonicalBase = root;
-    }
-    return path.join(outputBase, path.relative(canonicalBase, entryFullPath));
-  };
-
-  const isPathExcludedDuringTraversal = (entry: {
-    fullpath(): string;
-    isDirectory(): boolean;
-  }): boolean => {
-    if (!shouldExcludePath || entry.isDirectory()) {
-      return false;
-    }
-    try {
-      return shouldExcludePath(toOutputPath(entry.fullpath()));
-    } catch {
-      // Defer error propagation to the async loop below rather than throwing
-      // inside glob's synchronous readdir callbacks.
-      return false;
-    }
-  };
-
   const isAllowedByFileFilters = (entry: GlobPath): boolean => {
     const relativePath = path.relative(projectRoot, entry.fullpath());
     return (
@@ -206,9 +169,7 @@ export async function searchGlobDirectory(
     signal,
     ignore: {
       ignored: (entry) =>
-        escapesRoot(entry.fullpath(), false) ||
-        isTraversalIgnored(entry) ||
-        isPathExcludedDuringTraversal(entry),
+        escapesRoot(entry.fullpath(), false) || isTraversalIgnored(entry),
       childrenIgnored: (entry) =>
         escapesRoot(entry.fullpath(), true) || isTraversalIgnored(entry),
     },
@@ -216,41 +177,47 @@ export async function searchGlobDirectory(
 
   const entries: GlobPath[] = [];
   let hitLimit = false;
-  let completedNormally = false;
-  try {
-    for await (const entry of stream) {
-      if (!isAllowedByFileFilters(entry)) {
-        continue;
-      }
-      const entryFullPath = entry.fullpath();
-      const outputPath = toOutputPath(entryFullPath);
-      if (shouldExcludePath?.(outputPath)) {
-        continue;
-      }
-      if (entries.length >= entryLimit) {
-        hitLimit = true;
-        break;
-      }
-      entries.push(
-        outputPath === entryFullPath
-          ? entry
-          : {
-              fullpath: () => outputPath,
-              mtimeMs: entry.mtimeMs,
-            },
-      );
+  for await (const entry of stream) {
+    if (!isAllowedByFileFilters(entry)) {
+      continue;
     }
-    completedNormally = true;
-  } finally {
-    if (hitLimit || !completedNormally) {
-      // Minipass can emit an async ERR_STREAM_DESTROYED write error after early
-      // destroy while in-flight walker callbacks settle.
-      (stream as { on?: (event: string, listener: () => void) => void }).on?.(
-        'error',
-        () => {},
-      );
-      stream.destroy?.();
+    if (entries.length >= entryLimit) {
+      hitLimit = true;
+      break;
     }
+    let outputBase = requestedSearchDir;
+    let canonicalBase = searchDir;
+    // A climbing hit must be anchored at the Session root: a link's lexical
+    // depth need not match the depth of the directory it points to.
+    if (
+      root !== undefined &&
+      containmentRoot !== undefined &&
+      !isPathWithinRoot(entry.fullpath(), searchDir)
+    ) {
+      outputBase = containmentRoot;
+      canonicalBase = root;
+    }
+    entries.push(
+      searchDir === requestedSearchDir
+        ? entry
+        : {
+            fullpath: () =>
+              path.join(
+                outputBase,
+                path.relative(canonicalBase, entry.fullpath()),
+              ),
+            mtimeMs: entry.mtimeMs,
+          },
+    );
+  }
+  if (hitLimit) {
+    // Minipass can emit an async ERR_STREAM_DESTROYED write error after early
+    // destroy while in-flight walker callbacks settle.
+    (stream as { on?: (event: string, listener: () => void) => void }).on?.(
+      'error',
+      () => {},
+    );
+    stream.destroy?.();
   }
 
   return { entries, hitLimit };

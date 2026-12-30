@@ -529,7 +529,6 @@ async function runRipgrepFileWalk(
   entryLimit: number,
   fileService: FileDiscoveryService,
   signal: AbortSignal,
-  shouldExcludePath?: (fullPath: string) => boolean,
 ): Promise<RipgrepWalkOutcome> {
   signal.throwIfAborted();
 
@@ -622,28 +621,13 @@ async function runRipgrepFileWalk(
       ) {
         return;
       }
-      const fullPath = path.join(plan.requestedSearchDir, relFromSearchDir);
-      if (shouldExcludePath) {
-        let excluded: boolean;
-        try {
-          excluded = shouldExcludePath(fullPath);
-        } catch (error) {
-          stopped = true;
-          terminateChild();
-          settleReject(error);
-          return;
-        }
-        if (excluded) {
-          return;
-        }
-      }
       if (matchedPaths.length >= entryLimit) {
         hitLimit = true;
         stopped = true;
         terminateChild();
         return;
       }
-      matchedPaths.push(fullPath);
+      matchedPaths.push(path.join(plan.requestedSearchDir, relFromSearchDir));
     };
 
     signal.addEventListener('abort', onAbort, { once: true });
@@ -848,7 +832,6 @@ export async function searchGlobDirectoryNative(
     options.entryLimit,
     fileService,
     signal,
-    options.shouldExcludePath,
   );
 
   if (!outcome.ok && outcome.retrySingleThread && !signal.aborted) {
@@ -861,7 +844,6 @@ export async function searchGlobDirectoryNative(
         options.entryLimit,
         fileService,
         signal,
-        options.shouldExcludePath,
       );
     }
   }

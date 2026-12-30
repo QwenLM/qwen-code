@@ -4,15 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { PrivilegeDropFileAccessDeps } from '../services/privilege-drop-file-access.js';
-import {
-  SHELL_GID_ENV,
-  SHELL_UID_ENV,
-} from '../services/shell-privilege-drop.js';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import {
@@ -77,40 +72,6 @@ const debugLoggerMock = vi.hoisted(() => ({
 const shellTypeMock = vi.hoisted(() => ({
   value: 'bash' as 'bash' | 'cmd' | 'powershell',
 }));
-
-const privilegeDropDepsMock = vi.hoisted(() => ({
-  deps: undefined as PrivilegeDropFileAccessDeps | undefined,
-}));
-
-vi.mock('../services/privilege-drop-file-access.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../services/privilege-drop-file-access.js')
-    >();
-  return {
-    ...actual,
-    isPrivilegeDropFileEnforcementActive: (
-      env?: NodeJS.ProcessEnv,
-      deps?: PrivilegeDropFileAccessDeps,
-    ) =>
-      actual.isPrivilegeDropFileEnforcementActive(
-        env,
-        deps ?? privilegeDropDepsMock.deps,
-      ),
-    isFileAccessDeniedByPrivilegeDrop: (
-      filePath: string,
-      mode: 'read' | 'write',
-      env?: NodeJS.ProcessEnv,
-      deps?: PrivilegeDropFileAccessDeps,
-    ) =>
-      actual.isFileAccessDeniedByPrivilegeDrop(
-        filePath,
-        mode,
-        env,
-        deps ?? privilegeDropDepsMock.deps,
-      ),
-  };
-});
 
 vi.mock('../utils/debugLogger.js', () => ({
   createDebugLogger: () => debugLoggerMock,
@@ -4981,321 +4942,39 @@ describe('matchesRule — param matcher type guards', () => {
   });
 });
 
-// ─── hasReadDenyRules & isFileReadDenied ─────────────────────────────────────
-
 describe('PermissionManager — hasReadDenyRules and isFileReadDenied', () => {
-  const readDenyRule = (absPath: string) =>
-    `Read(//${absPath.replace(/\\/g, '/').replace(/^\/+/, '')})`;
+  it('caches Read deny rules, invalidates on mutations, and matches canonical symlinks', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-read-deny-'));
+    try {
+      const realTmp = fs.realpathSync(tmpDir);
+      const secret = path.join(realTmp, 'QWEN.md');
+      const sibling = path.join(realTmp, 'ok.txt');
+      const link = path.join(realTmp, 'alias.md');
+      fs.writeFileSync(secret, 'secret');
+      fs.writeFileSync(sibling, 'ok');
+      fs.symlinkSync(secret, link);
 
-  it('short-circuits to false when no Read deny rules exist', () => {
-    const pm = makePm({
-      permissionsAllow: ['Read(//tmp/**)'],
-      permissionsAsk: ['Read(//tmp/ask.md)'],
-      permissionsDeny: ['Bash(rm *)', 'Edit(//tmp/edit.md)'],
-    });
-
-    expect(pm.hasReadDenyRules()).toBe(false);
-    expect(pm.isFileReadDenied('/tmp/QWEN.md')).toBe(false);
-  });
-
-  it('updates cached Read deny state across mutations', () => {
-    const pm = makePm();
-    expect(pm.hasReadDenyRules()).toBe(false);
-
-    pm.addPersistentRule('Read(//secret/a.md)', 'deny');
-    expect(pm.hasReadDenyRules()).toBe(true);
-    expect(pm.isFileReadDenied('/secret/a.md')).toBe(true);
-
-    expect(pm.removePersistentRule('Read(//secret/a.md)', 'deny')).toBe(true);
-    expect(pm.hasReadDenyRules()).toBe(false);
-    expect(pm.isFileReadDenied('/secret/a.md')).toBe(false);
-
-    pm.addSessionDenyRule('Read(//secret/b.md)');
-    expect(pm.hasReadDenyRules()).toBe(true);
-    expect(pm.isFileReadDenied('/secret/b.md')).toBe(true);
-
-    pm.updatePersistentRules({ deny: parseRules(['Read(//secret/c.md)']) });
-    expect(pm.isFileReadDenied('/secret/c.md')).toBe(true);
-  });
-
-  it('matches evaluate(read_file) for files, dirs, and symlinks', () =>
-    withTempRoot(async (root) => {
-      const extDir = path.join(root, 'extension-versions', 'v1');
-      const secretDir = path.join(root, 'secret-dir');
-      fs.mkdirSync(extDir, { recursive: true });
-      fs.mkdirSync(secretDir, { recursive: true });
-
-      const deniedFile = path.join(extDir, 'QWEN.md');
-      const siblingFile = path.join(extDir, 'notes.md');
-      const linkToDenied = path.join(root, 'alias.md');
-      fs.writeFileSync(deniedFile, 'secret instructions');
-      fs.writeFileSync(siblingFile, 'public notes');
-      fs.symlinkSync(deniedFile, linkToDenied, 'file');
-
-      const pm = makePm({
-        projectRoot: root,
-        cwd: root,
-        permissionsDeny: [
-          readDenyRule(path.join(root, 'extension-versions', '**', 'QWEN.md')),
-          readDenyRule(path.join(secretDir, '**')),
+      const pm = new PermissionManager({
+        getProjectRoot: () => realTmp,
+        getCwd: () => realTmp,
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [
+          `Read(//${realTmp.replace(/^\//, '')}/QWEN.md)`,
         ],
-      });
+      } as unknown as PermissionManagerConfig);
+      await pm.initialize();
 
       expect(pm.hasReadDenyRules()).toBe(true);
+      expect(pm.isFileReadDenied(secret)).toBe(true);
+      expect(pm.isFileReadDenied(link)).toBe(true);
+      expect(pm.isFileReadDenied(sibling)).toBe(false);
 
-      for (const candidate of [
-        deniedFile,
-        siblingFile,
-        linkToDenied,
-        secretDir,
-        extDir,
-      ]) {
-        const expected =
-          (await pm.evaluate({
-            toolName: ToolNames.READ_FILE,
-            filePath: candidate,
-          })) === 'deny';
-        expect(pm.isFileReadDenied(candidate)).toBe(expected);
-      }
-
-      expect(pm.isFileReadDenied(deniedFile)).toBe(true);
-      expect(pm.isFileReadDenied(linkToDenied)).toBe(true);
-      expect(pm.isFileReadDenied(secretDir)).toBe(true);
-      expect(pm.isFileReadDenied(siblingFile)).toBe(false);
-      expect(pm.isFileReadDenied(extDir)).toBe(false);
-    }));
-});
-
-// ─── Privilege-drop file access enforcement ──────────────────────────────────
-
-describe('PermissionManager — privilege-drop file enforcement', () => {
-  type FakeNode =
-    | { kind: 'dir' | 'file'; uid: number; gid: number; mode: number }
-    | { kind: 'symlink'; target: string };
-
-  function makeFakeLinuxRootDeps(
-    nodes: Readonly<Record<string, FakeNode>>,
-  ): PrivilegeDropFileAccessDeps {
-    const map = new Map<string, FakeNode>(Object.entries(nodes));
-    const enoent = (target: string): NodeJS.ErrnoException => {
-      const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
-      err.code = 'ENOENT';
-      return err;
-    };
-    const normalizeKey = (p: string): string => {
-      const n = path.posix.normalize(p);
-      return n.length > 1 && n.endsWith('/') ? n.slice(0, -1) : n;
-    };
-    return {
-      platform: 'linux',
-      getuid: () => 0,
-      geteuid: () => 0,
-      getgid: () => 0,
-      getegid: () => 0,
-      getgroups: () => [0],
-      pid: 4242,
-      ppid: 1001,
-      cwd: () => '/mnt/workspace/w',
-      lstatSync: (filePath: string) => {
-        const key = normalizeKey(filePath);
-        const node = map.get(key);
-        if (!node) throw enoent(key);
-        if (node.kind === 'symlink') {
-          return {
-            uid: 0,
-            gid: 0,
-            mode: 0o777,
-            isDirectory: () => false,
-            isSymbolicLink: () => true,
-          };
-        }
-        return {
-          uid: node.uid,
-          gid: node.gid,
-          mode: node.mode,
-          isDirectory: () => node.kind === 'dir',
-          isSymbolicLink: () => false,
-        };
-      },
-      readlinkSync: (filePath: string) => {
-        const key = normalizeKey(filePath);
-        const node = map.get(key);
-        if (!node || node.kind !== 'symlink') throw enoent(key);
-        return node.target;
-      },
-    };
-  }
-
-  afterEach(() => {
-    privilegeDropDepsMock.deps = undefined;
-    vi.unstubAllEnvs();
-  });
-
-  it('denies Edit and Read tools before allow rules and exposes hasReadDenyRules/isFileReadDenied', async () => {
-    vi.stubEnv(SHELL_UID_ENV, '1000');
-    vi.stubEnv(SHELL_GID_ENV, '1000');
-    privilegeDropDepsMock.deps = makeFakeLinuxRootDeps({
-      '/': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/etc': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/etc/passwd': { kind: 'file', uid: 0, gid: 0, mode: 0o644 },
-      '/etc/shadow': { kind: 'file', uid: 0, gid: 42, mode: 0o640 },
-      '/etc/cron.d': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/proc': { kind: 'dir', uid: 0, gid: 0, mode: 0o555 },
-      '/mnt': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/mnt/workspace': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/mnt/workspace/w': { kind: 'dir', uid: 0, gid: 1000, mode: 0o2775 },
-      '/mnt/workspace/w/a.txt': {
-        kind: 'file',
-        uid: 0,
-        gid: 1000,
-        mode: 0o664,
-      },
-      '/mnt/workspace/w/chart.png': {
-        kind: 'file',
-        uid: 0,
-        gid: 0,
-        mode: 0o600,
-      },
-      '/mnt/workspace/w/ok.png': {
-        kind: 'file',
-        uid: 1000,
-        gid: 1000,
-        mode: 0o644,
-      },
-    });
-
-    // Even with broad persistent + session allow rules and YOLO mode,
-    // privilege-drop denials cannot be overridden.
-    const pm = makePm({
-      cwd: '/mnt/workspace/w',
-      projectRoot: '/mnt/workspace/w',
-      approvalMode: 'yolo',
-      permissionsAllow: ['Read', 'Edit', 'DisplayImage'],
-    });
-    pm.addSessionAllowRule('Read');
-    pm.addSessionAllowRule('Edit');
-    pm.addSessionAllowRule('DisplayImage');
-
-    // Edit-family tools denied on root-owned files/dirs
-    for (const toolName of [
-      ToolNames.EDIT,
-      ToolNames.WRITE_FILE,
-      ToolNames.NOTEBOOK_EDIT,
-    ]) {
-      expect(await pm.evaluate({ toolName, filePath: '/etc/passwd' })).toBe(
-        'deny',
-      );
-      expect(await pm.evaluate({ toolName, filePath: '/etc/cron.d/pwn' })).toBe(
-        'deny',
-      );
-      expect(
-        pm.findMatchingDenyRule({ toolName, filePath: '/etc/passwd' }),
-      ).toBe('Edit(privilege-drop)');
-      expect(
-        await pm.hasMatchingAllowRule({ toolName, filePath: '/etc/passwd' }),
-      ).toBe(false);
-      // Writable workspace file stays allowed
-      expect(
-        await pm.evaluate({ toolName, filePath: '/mnt/workspace/w/a.txt' }),
-      ).toBe('allow');
+      pm.updatePersistentRules({ deny: [] });
+      expect(pm.hasReadDenyRules()).toBe(false);
+      expect(pm.isFileReadDenied(secret)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-
-    // Read-family tools + display_image denied on /proc/self & 0640/0600 files
-    for (const toolName of [
-      ToolNames.READ_FILE,
-      ToolNames.ZOOM_IMAGE,
-      ToolNames.DISPLAY_IMAGE,
-      ToolNames.GREP,
-      ToolNames.GLOB,
-      ToolNames.LS,
-    ]) {
-      expect(
-        await pm.evaluate({ toolName, filePath: '/proc/self/environ' }),
-      ).toBe('deny');
-      expect(await pm.evaluate({ toolName, filePath: '/etc/shadow' })).toBe(
-        'deny',
-      );
-      expect(
-        pm.findMatchingDenyRule({ toolName, filePath: '/proc/self/environ' }),
-      ).toBe('Read(privilege-drop)');
-    }
-
-    expect(
-      await pm.evaluate({
-        toolName: ToolNames.DISPLAY_IMAGE,
-        filePath: '/mnt/workspace/w/chart.png',
-      }),
-    ).toBe('deny');
-    expect(
-      await pm.evaluate({
-        toolName: ToolNames.DISPLAY_IMAGE,
-        filePath: '/mnt/workspace/w/ok.png',
-      }),
-    ).toBe('allow');
-
-    // hasReadDenyRules / isFileReadDenied integration (for glob/ls/grep/ripGrep)
-    expect(pm.hasReadDenyRules()).toBe(true);
-    expect(pm.isFileReadDenied('/proc/self/environ')).toBe(true);
-    expect(pm.isFileReadDenied('/etc/shadow')).toBe(true);
-    expect(pm.isFileReadDenied('chart.png')).toBe(true);
-    expect(pm.isFileReadDenied('/mnt/workspace/w/a.txt')).toBe(false);
-    expect(pm.isFileReadDenied('ok.png')).toBe(false);
-
-    // Tool-level registration checks without filePath stay enabled
-    expect(await pm.isToolEnabled(ToolNames.READ_FILE)).toBe(true);
-    expect(await pm.isToolEnabled(ToolNames.WRITE_FILE)).toBe(true);
-  });
-
-  it('activates via hasRelevantRules and evaluatePermissionRules even with zero settings rules', async () => {
-    vi.stubEnv(SHELL_UID_ENV, '1000');
-    vi.stubEnv(SHELL_GID_ENV, '1000');
-    privilegeDropDepsMock.deps = makeFakeLinuxRootDeps({
-      '/': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/etc': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/etc/cron.d': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/mnt': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/mnt/workspace': { kind: 'dir', uid: 0, gid: 0, mode: 0o755 },
-      '/mnt/workspace/w': { kind: 'dir', uid: 0, gid: 1000, mode: 0o2775 },
-      '/mnt/workspace/w/a.txt': {
-        kind: 'file',
-        uid: 0,
-        gid: 1000,
-        mode: 0o664,
-      },
-    });
-
-    const pm = makePm({
-      cwd: '/mnt/workspace/w',
-      projectRoot: '/mnt/workspace/w',
-    });
-
-    const writeCronCtx: PermissionCheckContext = {
-      toolName: ToolNames.WRITE_FILE,
-      filePath: '/etc/cron.d/pwn',
-    };
-    expect(pm.hasRelevantRules(writeCronCtx)).toBe(true);
-    expect(
-      (await evaluatePermissionRules(pm, 'allow', writeCronCtx))
-        .finalPermission,
-    ).toBe('deny');
-
-    const readProcCtx: PermissionCheckContext = {
-      toolName: ToolNames.READ_FILE,
-      filePath: '/proc/self/environ',
-    };
-    expect(pm.hasRelevantRules(readProcCtx)).toBe(true);
-    expect(
-      (await evaluatePermissionRules(pm, 'allow', readProcCtx)).finalPermission,
-    ).toBe('deny');
-
-    // Allowed workspace path stays unaffected
-    const allowedCtx: PermissionCheckContext = {
-      toolName: ToolNames.READ_FILE,
-      filePath: '/mnt/workspace/w/a.txt',
-    };
-    expect(pm.hasRelevantRules(allowedCtx)).toBe(false);
-    expect(
-      (await evaluatePermissionRules(pm, 'allow', allowedCtx)).finalPermission,
-    ).toBe('allow');
   });
 });

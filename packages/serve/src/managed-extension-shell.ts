@@ -6,10 +6,6 @@
 
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
-import {
-  applyShellPrivilegeDrop,
-  withProcessPrivilegeDropEnv,
-} from '@qwen-code/qwen-code-core/services/shell-privilege-drop.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type {
   ShellRawCaptureSink,
@@ -33,19 +29,13 @@ export async function runManagedExtensionShell(
 ): Promise<ToolResult> {
   input.signal.throwIfAborted();
   const shell = getShellConfiguration();
-  const dropped = applyShellPrivilegeDrop({
-    executable: shell.executable,
-    args: [...shell.argsPrefix, input.command],
-    env: withProcessPrivilegeDropEnv(input.environment),
-    cwd: input.cwd,
-  });
   const { child, ownerId, preread, detachPreread } = await owners.start({
     sessionId: input.sessionId,
     configRevision: input.configRevision,
-    executable: dropped.executable,
-    args: dropped.args,
+    executable: shell.executable,
+    args: [...shell.argsPrefix, input.command],
     cwd: input.cwd,
-    env: dropped.env,
+    env: input.environment,
     prereadOutput: true,
   });
   const streamsClosed = new Promise<void>((resolve) => {

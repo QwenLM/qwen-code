@@ -11,7 +11,6 @@ import type { Part, PartListUnion } from '@google/genai';
 import type { Config } from '../config/config.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
-import { isFileAccessDeniedByPrivilegeDrop } from '../services/privilege-drop-file-access.js';
 import { ToolNames } from './tool-names.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import type {
@@ -472,9 +471,6 @@ async function isReadManyPathDenied(
   fullPath: string,
   isDirectory: boolean,
 ): Promise<boolean> {
-  if (isFileAccessDeniedByPrivilegeDrop(fullPath, 'read')) {
-    return true;
-  }
   if (!permissionManager) {
     return false;
   }

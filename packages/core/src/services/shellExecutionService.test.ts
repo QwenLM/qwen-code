@@ -2264,7 +2264,6 @@ describe('ShellExecutionService', () => {
         getuid: () => 0,
         getgid: () => 0,
         setprivPath: '/usr/bin/setpriv',
-        passwdReader: () => 'worker:x:1000:1000::/home/worker:/bin/bash\n',
       });
 
     afterEach(() => {
@@ -2312,7 +2311,6 @@ describe('ShellExecutionService', () => {
       async (usePty) => {
         vi.stubEnv(SHELL_UID_ENV, '1000');
         vi.stubEnv(SHELL_GID_ENV, '1000');
-        vi.stubEnv('QWEN_CODE_REDACT_EXTENSION_PATHS', '1');
         vi.stubEnv('QWEN_CODE_PROTECT_EXTENSION_CONTEXT', '1');
         privilegeDropMocks.apply.mockImplementationOnce(dropAsLinuxRoot);
 
@@ -2337,16 +2335,15 @@ describe('ShellExecutionService', () => {
           expect.objectContaining({
             cwd: '/test/dir',
             env: expect.objectContaining({
-              HOME: '/home/worker',
-              USER: 'worker',
-              LOGNAME: 'worker',
+              HOME: '/test/dir',
+              USER: '1000',
+              LOGNAME: '1000',
             }),
           }),
         );
         const spawnedEnv = spawnMock.mock.calls[0][2].env as NodeJS.ProcessEnv;
         expect(spawnedEnv[SHELL_UID_ENV]).toBeUndefined();
         expect(spawnedEnv[SHELL_GID_ENV]).toBeUndefined();
-        expect(spawnedEnv['QWEN_CODE_REDACT_EXTENSION_PATHS']).toBeUndefined();
         expect(
           spawnedEnv['QWEN_CODE_PROTECT_EXTENSION_CONTEXT'],
         ).toBeUndefined();

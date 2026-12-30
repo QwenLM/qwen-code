@@ -2592,8 +2592,6 @@ export const AppContainer = (props: AppContainerProps) => {
       Date.now(),
     );
     try {
-      const redactedDisplayPaths = config.getRedactedExtensionDisplayPaths?.();
-      const redactedExtensionRoots = config.getRedactedExtensionRoots?.();
       const {
         memoryContent,
         fileCount,
@@ -2613,8 +2611,6 @@ export const AppContainer = (props: AppContainerProps) => {
         {
           loadReason: 'refresh',
           extensionRuleSources: config.getExtensionRuleSources(),
-          ...(redactedDisplayPaths ? { redactedDisplayPaths } : {}),
-          ...(redactedExtensionRoots ? { redactedExtensionRoots } : {}),
           onInstructionsLoaded: createInstructionsLoadedCallback(() =>
             config.getHookSystem(),
           ),

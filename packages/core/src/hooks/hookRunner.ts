@@ -68,12 +68,6 @@ import { PromptHookRunner } from './promptHookRunner.js';
 import { AsyncHookRegistry, generateHookId } from './asyncHookRegistry.js';
 import type { Config } from '../config/config.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
-import {
-  applyShellPrivilegeDrop,
-  SHELL_GID_ENV,
-  SHELL_UID_ENV,
-  withProcessPrivilegeDropEnv,
-} from '../services/shell-privilege-drop.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import {
@@ -2105,24 +2099,15 @@ export class HookRunner {
     input: HookInput,
     environment?: NodeJS.ProcessEnv,
   ) {
-    const safeHookEnv = hookConfig.env
-      ? Object.fromEntries(
-          Object.entries(hookConfig.env).filter(([key]) => {
-            const upper = key.toUpperCase();
-            return upper !== SHELL_UID_ENV && upper !== SHELL_GID_ENV;
-          }),
-        )
-      : undefined;
-    const baseEnv: NodeJS.ProcessEnv = {
+    const env: NodeJS.ProcessEnv = {
       // Hook commands must not inherit Qwen-internal daemon secrets.
       ...sanitizeChildEnv(environment ?? process.env),
       GEMINI_PROJECT_DIR: input.cwd,
       CLAUDE_PROJECT_DIR: input.cwd,
       QWEN_PROJECT_DIR: input.cwd,
       ...getShellContextEnvVars(),
-      ...safeHookEnv,
+      ...hookConfig.env,
     };
-    const env = environment ? withProcessPrivilegeDropEnv(baseEnv) : baseEnv;
     let executable: string;
     let args: string[];
     const portable = isPortableHook(hookConfig)
@@ -2153,18 +2138,7 @@ export class HookRunner {
         this.expandCommand(hookConfig.command, input, shellConfig.shell),
       ];
     }
-    const dropped = applyShellPrivilegeDrop({
-      executable,
-      args,
-      env,
-      cwd: portable?.cwd ?? input.cwd,
-    });
-    return {
-      executable: dropped.executable,
-      args: dropped.args,
-      env: dropped.env,
-      ...(portable && { cwd: portable.cwd }),
-    };
+    return { executable, args, env, ...(portable && { cwd: portable.cwd }) };
   }
 
   commandResult(

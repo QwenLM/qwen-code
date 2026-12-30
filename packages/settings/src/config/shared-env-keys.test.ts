@@ -209,6 +209,17 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     }
   });
 
+  it('excludes opt-in host runtime control env vars from project .env files', () => {
+    for (const key of [
+      'QWEN_CODE_PROTECT_EXTENSION_CONTEXT',
+      'QWEN_CODE_SHELL_UID',
+      'QWEN_CODE_SHELL_GID',
+    ]) {
+      expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
+      expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
+    }
+  });
+
   // npm treats underscore/hyphen spellings of a config key as the same key,
   // so the hyphen twin of npm_config_strict_ssl must be excluded too.
   it('excludes both spellings of the npm strict-ssl knob', () => {
@@ -333,19 +344,6 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
       'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
     ]) {
       expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
-      expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
-    }
-  });
-
-  it('excludes managed extension isolation and shell privilege drop keys', () => {
-    for (const key of [
-      'QWEN_CODE_REDACT_EXTENSION_PATHS',
-      'QWEN_CODE_PROTECT_EXTENSION_CONTEXT',
-      'QWEN_CODE_SHELL_UID',
-      'QWEN_CODE_SHELL_GID',
-    ]) {
-      expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
-      expect(isHardcodedProjectEnvExclusion(key)).toBe(true);
       expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
     }
   });

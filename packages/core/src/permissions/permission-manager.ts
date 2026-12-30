@@ -5,11 +5,6 @@
  */
 
 import os from 'node:os';
-import path from 'node:path';
-import {
-  isFileAccessDeniedByPrivilegeDrop,
-  isPrivilegeDropFileEnforcementActive,
-} from '../services/privilege-drop-file-access.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -427,9 +422,6 @@ export class PermissionManager {
    */
   async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
     ctx = this.normalizePermissionContext(ctx);
-    if (this.isDeniedByPrivilegeDrop(ctx)) {
-      return 'deny';
-    }
     const { command, toolName } = ctx;
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -1637,61 +1629,7 @@ export class PermissionManager {
         return rule.raw;
       }
     }
-    if (this.isDeniedByPrivilegeDrop(ctx)) {
-      const mode = this.getPrivilegeDropFileMode(toolName);
-      return mode === 'write' ? 'Edit(privilege-drop)' : 'Read(privilege-drop)';
-    }
     return undefined;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Privilege-drop file access guard
-  // ---------------------------------------------------------------------------
-
-  private resolveFilePathForPrivilegeDrop(
-    filePath: string,
-    cwd?: string,
-  ): string {
-    if (!filePath || filePath.includes('\0') || path.isAbsolute(filePath)) {
-      return filePath;
-    }
-    const baseCwd = cwd ?? this.config.getCwd?.() ?? process.cwd();
-    if (!baseCwd || baseCwd.includes('\0')) {
-      return filePath;
-    }
-    if (path.posix.isAbsolute(baseCwd)) {
-      return baseCwd === '/' ? `/${filePath}` : `${baseCwd}/${filePath}`;
-    }
-    return path.resolve(baseCwd, filePath);
-  }
-
-  private getPrivilegeDropFileMode(toolName: string): 'read' | 'write' | null {
-    const canonical = resolveToolName(toolName);
-    if (toolMatchesRuleToolName(ToolNames.EDIT, canonical)) {
-      return 'write';
-    }
-    if (
-      toolMatchesRuleToolName(ToolNames.READ_FILE, canonical) ||
-      canonical === ToolNames.DISPLAY_IMAGE
-    ) {
-      return 'read';
-    }
-    return null;
-  }
-
-  private isDeniedByPrivilegeDrop(ctx: PermissionCheckContext): boolean {
-    if (ctx.filePath === undefined || !isPrivilegeDropFileEnforcementActive()) {
-      return false;
-    }
-    const mode = this.getPrivilegeDropFileMode(ctx.toolName);
-    if (!mode) {
-      return false;
-    }
-    const resolved = this.resolveFilePathForPrivilegeDrop(
-      ctx.filePath,
-      ctx.cwd,
-    );
-    return isFileAccessDeniedByPrivilegeDrop(resolved, mode);
   }
 
   // ---------------------------------------------------------------------------
@@ -1716,29 +1654,11 @@ export class PermissionManager {
     return this.readDenyRulesCache;
   }
 
-  /**
-   * Returns true if any active (session or persistent) deny rule covers
-   * `read_file`. Short-circuits in O(1) via a cached rule subset.
-   */
   hasReadDenyRules(): boolean {
-    return (
-      this.getReadDenyRules().length > 0 ||
-      isPrivilegeDropFileEnforcementActive()
-    );
+    return this.getReadDenyRules().length > 0;
   }
 
-  /**
-   * Synchronously checks whether any active `read_file` deny rule denies
-   * reading `filePath`, using the same canonical (symlink-aware) path
-   * matching semantics as `evaluate({ toolName: ToolNames.READ_FILE, filePath })`.
-   */
   isFileReadDenied(filePath: string): boolean {
-    if (isPrivilegeDropFileEnforcementActive()) {
-      const resolved = this.resolveFilePathForPrivilegeDrop(filePath);
-      if (isFileAccessDeniedByPrivilegeDrop(resolved, 'read')) {
-        return true;
-      }
-    }
     const readDenyRules = this.getReadDenyRules();
     if (readDenyRules.length === 0) {
       return false;
@@ -1870,9 +1790,6 @@ export class PermissionManager {
    */
   hasRelevantRules(ctx: PermissionCheckContext): boolean {
     ctx = this.normalizePermissionContext(ctx);
-    if (this.isDeniedByPrivilegeDrop(ctx)) {
-      return true;
-    }
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -2133,9 +2050,6 @@ export class PermissionManager {
    */
   async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
     ctx = this.normalizePermissionContext(ctx);
-    if (this.isDeniedByPrivilegeDrop(ctx)) {
-      return false;
-    }
     const { toolName, command, cwd } = ctx;
     const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
 

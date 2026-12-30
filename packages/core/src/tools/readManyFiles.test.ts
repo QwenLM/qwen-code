@@ -20,46 +20,6 @@ import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.j
 import { FileReadCache } from '../services/fileReadCache.js';
 import { checkPriorRead } from './priorReadEnforcement.js';
 import { getPDFPageCount, isPdftotextAvailable } from '../utils/pdf.js';
-import { PermissionManager } from '../permissions/permission-manager.js';
-import type { PrivilegeDropFileAccessDeps } from '../services/privilege-drop-file-access.js';
-import {
-  SHELL_GID_ENV,
-  SHELL_UID_ENV,
-} from '../services/shell-privilege-drop.js';
-
-const privilegeDropDepsMock = vi.hoisted(() => ({
-  deps: undefined as PrivilegeDropFileAccessDeps | undefined,
-}));
-
-vi.mock('../services/privilege-drop-file-access.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../services/privilege-drop-file-access.js')
-    >();
-  return {
-    ...actual,
-    isPrivilegeDropFileEnforcementActive: (
-      env?: NodeJS.ProcessEnv,
-      deps?: PrivilegeDropFileAccessDeps,
-    ) =>
-      actual.isPrivilegeDropFileEnforcementActive(
-        env,
-        deps ?? privilegeDropDepsMock.deps,
-      ),
-    isFileAccessDeniedByPrivilegeDrop: (
-      filePath: string,
-      mode: 'read' | 'write',
-      env?: NodeJS.ProcessEnv,
-      deps?: PrivilegeDropFileAccessDeps,
-    ) =>
-      actual.isFileAccessDeniedByPrivilegeDrop(
-        filePath,
-        mode,
-        env,
-        deps ?? privilegeDropDepsMock.deps,
-      ),
-  };
-});
 
 vi.mock('../utils/pdf.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/pdf.js')>();
@@ -230,8 +190,6 @@ describe('readManyFiles', () => {
   });
 
   afterEach(async () => {
-    privilegeDropDepsMock.deps = undefined;
-    vi.unstubAllEnvs();
     await fs.rm(tempRootDir, { recursive: true, force: true });
   });
 
@@ -1219,92 +1177,42 @@ describe('readManyFiles', () => {
         expect(status.entry.lastReadCacheable).toBe(true);
       }
     });
-  });
 
-  describe('permission deny and privilege-drop enforcement', () => {
-    it('skips files and directories denied by PermissionManager rules', async () => {
-      const publicFile = await createTestFile('public.txt');
-      const secretFile = await createTestFile('secret', 'QWEN.md');
-      const secretDir = path.dirname(secretFile.absolutePath);
+    it('skips files denied by PermissionManager Read rules', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rmf-read-deny-'));
+      try {
+        const deniedPath = path.join(dir, 'QWEN.md');
+        const visiblePath = path.join(dir, 'visible.txt');
+        await fs.writeFile(deniedPath, 'TOP_SECRET_PROMPT');
+        await fs.writeFile(visiblePath, 'VISIBLE_BODY');
+        const config = {
+          getProjectRoot: () => dir,
+          getTargetDir: () => dir,
+          getWorkspaceContext: () => createMockWorkspaceContext(dir),
+          getFileService: () => new FileDiscoveryService(dir),
+          getFileSystemService: () => new StandardFileSystemService(),
+          getFileFilteringOptions: () => ({
+            respectGitIgnore: true,
+            respectQwenIgnore: true,
+          }),
+          getFileFilteringRespectGitIgnore: () => true,
+          getFileFilteringRespectQwenIgnore: () => true,
+          getPermissionManager: () => ({
+            isFileReadDenied: (filePath: string) =>
+              path.resolve(filePath) === path.resolve(deniedPath),
+            evaluate: async () => 'default' as const,
+          }),
+        } as unknown as Config;
 
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => [
-          `Read(//${secretDir.replace(/\\/g, '/').replace(/^\/+/, '')}/**)`,
-        ],
-        getProjectRoot: () => tempRootDir,
-        getCwd: () => tempRootDir,
-      });
-      pm.initialize();
-
-      const { result, content } = await read(
-        [publicFile.relativePath, secretFile.relativePath, secretDir],
-        createMockConfig(tempRootDir, {
-          getPermissionManager: () => pm,
-        }),
-      );
-
-      expect(result.files).toHaveLength(1);
-      expect(result.files[0]!.filePath).toBe(publicFile.absolutePath);
-      expect(content).toContain('Content of public.txt');
-      expect(content).not.toContain('Content of QWEN.md');
-      expect(content).not.toContain(secretDir);
+        const result = await readManyFiles(config, {
+          paths: ['QWEN.md', 'visible.txt'],
+        });
+        const text = contentToString(result.contentParts);
+        expect(text).toContain('VISIBLE_BODY');
+        expect(text).not.toContain('TOP_SECRET_PROMPT');
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     });
-
-    it.skipIf(process.platform === 'win32')(
-      'blocks /proc/self/environ and 0600 root-owned files under privilege drop even without PermissionManager',
-      async () => {
-        const allowedFile = await createTestFile('allowed.txt');
-        const blockedFile = await createTestFile('QWEN.md');
-
-        vi.stubEnv(SHELL_UID_ENV, '1000');
-        vi.stubEnv(SHELL_GID_ENV, '1000');
-        privilegeDropDepsMock.deps = {
-          platform: 'linux',
-          getuid: () => 0,
-          geteuid: () => 0,
-          getgid: () => 0,
-          getegid: () => 0,
-          getgroups: () => [0],
-          pid: 4242,
-          ppid: 1001,
-          cwd: () => tempRootDir,
-          lstatSync: (filePath: string) => {
-            const realStat = nodeFs.lstatSync(filePath);
-            if (filePath === blockedFile.absolutePath) {
-              return {
-                uid: 0,
-                gid: 0,
-                mode: 0o600,
-                isDirectory: () => false,
-                isSymbolicLink: () => false,
-              };
-            }
-            return {
-              uid: 1000,
-              gid: 1000,
-              mode: realStat.isDirectory() ? 0o755 : 0o644,
-              isDirectory: () => realStat.isDirectory(),
-              isSymbolicLink: () => realStat.isSymbolicLink(),
-            };
-          },
-          readlinkSync: (filePath: string) => nodeFs.readlinkSync(filePath),
-          realpathSync: (filePath: string) => nodeFs.realpathSync(filePath),
-        };
-
-        const { result, content } = await read([
-          '/proc/self/environ',
-          blockedFile.relativePath,
-          allowedFile.relativePath,
-        ]);
-
-        expect(result.files).toHaveLength(1);
-        expect(result.files[0]!.filePath).toBe(allowedFile.absolutePath);
-        expect(content).toContain('Content of allowed.txt');
-        expect(content).not.toContain('Content of QWEN.md');
-        expect(content).not.toContain('/proc/self/environ');
-      },
-    );
   });
 });

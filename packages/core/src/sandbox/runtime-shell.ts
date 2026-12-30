@@ -13,7 +13,6 @@ import type {
   ShellOutputEvent,
 } from '../services/shellExecutionService.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
-import { applyShellPrivilegeDrop } from '../services/shell-privilege-drop.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
@@ -45,7 +44,7 @@ export function executeRuntimeShell(
   try {
     assertShellSandboxCwd(policy, runtime.getTargetDir());
     assertShellSandboxCwd(policy, cwd);
-    const baseEnv = Object.fromEntries(
+    const env = Object.fromEntries(
       Object.entries({
         ...sanitizeChildEnv(process.env),
         QWEN_CODE: '1',
@@ -61,20 +60,9 @@ export function executeRuntimeShell(
         (entry): entry is [string, string] => typeof entry[1] === 'string',
       ),
     );
-    const dropped = applyShellPrivilegeDrop({
-      executable: '/bin/bash',
-      args: ['-c', command],
-      cwd,
-      env: baseEnv,
-    });
-    const env = Object.fromEntries(
-      Object.entries(dropped.env).filter(
-        (entry): entry is [string, string] => typeof entry[1] === 'string',
-      ),
-    );
     return executeSandbox(
       policy,
-      { executable: dropped.executable, args: dropped.args, cwd, env },
+      { executable: '/bin/bash', args: ['-c', command], cwd, env },
       onOutput,
       signal,
       usePty,

@@ -10,16 +10,35 @@ import os from 'node:os';
 export const SHELL_UID_ENV = 'QWEN_CODE_SHELL_UID';
 export const SHELL_GID_ENV = 'QWEN_CODE_SHELL_GID';
 
-const OPERATOR_ENV_KEYS_TO_STRIP = new Set([
+const MAX_POSITIVE_ID = 2_147_483_647;
+const POSITIVE_INT_RE = /^[1-9][0-9]*$/;
+const SETPRIV_CANDIDATES = ['/usr/bin/setpriv', '/bin/setpriv'] as const;
+const OPERATOR_ENV_KEYS = new Set([
   SHELL_UID_ENV,
   SHELL_GID_ENV,
-  'QWEN_CODE_REDACT_EXTENSION_PATHS',
   'QWEN_CODE_PROTECT_EXTENSION_CONTEXT',
 ]);
 
-const STRICT_POSITIVE_INT_RE = /^[1-9][0-9]*$/;
-const MAX_INT32 = 2_147_483_647;
-const SETPRIV_CANDIDATES = ['/usr/bin/setpriv', '/bin/setpriv'] as const;
+export interface ShellPrivilegeDropConfig {
+  readonly uid: number;
+  readonly gid: number;
+}
+
+export interface ShellPrivilegeDropLaunch {
+  readonly executable: string;
+  readonly args: string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly cwd: string;
+}
+
+export interface ShellPrivilegeDropDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly getuid?: () => number;
+  readonly getgid?: () => number;
+  readonly geteuid?: () => number;
+  readonly getegid?: () => number;
+  readonly setprivPath?: string | null;
+}
 
 export class ShellPrivilegeDropError extends Error {
   constructor(message: string) {
@@ -28,313 +47,150 @@ export class ShellPrivilegeDropError extends Error {
   }
 }
 
-export interface ShellPrivilegeDropConfig {
-  readonly uid: number;
-  readonly gid: number;
-}
-
-export interface ShellPrivilegeDropLaunch {
-  executable: string;
-  args: string[];
-  env: NodeJS.ProcessEnv;
-  cwd: string;
-}
-
-export interface ShellPrivilegeDropResult {
-  executable: string;
-  args: string[];
-  env: NodeJS.ProcessEnv;
-}
-
-export interface ShellPrivilegeDropDeps {
-  platform?: NodeJS.Platform;
-  getuid?: () => number;
-  geteuid?: () => number;
-  getgid?: () => number;
-  getegid?: () => number;
-  getgroups?: () => readonly number[];
-  setprivPath?: string | null;
-  passwdReader?: () => string | null;
-}
-
-function parsePositiveInt32(raw: string, envName: string): number {
-  if (!STRICT_POSITIVE_INT_RE.test(raw)) {
-    throw new ShellPrivilegeDropError(
-      `Invalid ${envName} value "${raw}": must be a positive base-10 integer (1..${MAX_INT32}); 0 (root) is not allowed.`,
-    );
-  }
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed > MAX_INT32) {
-    throw new ShellPrivilegeDropError(
-      `Invalid ${envName} value "${raw}": exceeds maximum signed 32-bit integer (${MAX_INT32}).`,
-    );
-  }
-  return parsed;
-}
-
-function readEnvCaseInsensitive(
-  env: NodeJS.ProcessEnv,
-  upperName: string,
-): string | undefined {
+function readEnvCI(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const upper = name.toUpperCase();
   let found: string | undefined;
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() !== upperName) {
-      continue;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() !== upper || value === undefined) continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    if (found !== undefined && found !== trimmed) {
+      throw new ShellPrivilegeDropError(`Conflicting values for ${name}.`);
     }
-    const value = env[key];
-    if (value === undefined || value === '') {
-      continue;
-    }
-    if (found !== undefined && found !== value) {
-      throw new ShellPrivilegeDropError(
-        `Conflicting ${upperName} environment values detected.`,
-      );
-    }
-    found = value;
+    found = trimmed;
   }
   return found;
 }
 
-function isPrivilegeDropEnvKey(key: string): boolean {
-  const upper = key.toUpperCase();
-  return upper === SHELL_UID_ENV || upper === SHELL_GID_ENV;
-}
-
-export function withProcessPrivilegeDropEnv(
-  env: NodeJS.ProcessEnv,
-  source: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const sourceEntries: Array<[string, string]> = [];
-  for (const key of Object.keys(source)) {
-    const value = source[key];
-    if (isPrivilegeDropEnvKey(key) && value !== undefined && value !== '') {
-      sourceEntries.push([key, value]);
-    }
+function parsePositiveId(name: string, raw: string): number {
+  if (!POSITIVE_INT_RE.test(raw)) {
+    throw new ShellPrivilegeDropError(
+      `Invalid ${name}="${raw}": must be a positive base-10 integer.`,
+    );
   }
-  if (sourceEntries.length === 0) {
-    return env;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value > MAX_POSITIVE_ID) {
+    throw new ShellPrivilegeDropError(
+      `Invalid ${name}="${raw}": exceeds 32-bit signed integer limit.`,
+    );
   }
-  const result: NodeJS.ProcessEnv = { ...env };
-  for (const key of Object.keys(result)) {
-    if (isPrivilegeDropEnvKey(key)) {
-      delete result[key];
-    }
-  }
-  for (const [key, value] of sourceEntries) {
-    result[key] = value;
-  }
-  return result;
+  return value;
 }
 
 export function parseShellPrivilegeDropConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ShellPrivilegeDropConfig | null {
-  const rawUid = readEnvCaseInsensitive(env, SHELL_UID_ENV);
-  const rawGid = readEnvCaseInsensitive(env, SHELL_GID_ENV);
-  const hasUid = rawUid !== undefined;
-  const hasGid = rawGid !== undefined;
-
-  if (!hasUid && !hasGid) {
-    return null;
-  }
-
-  if (!hasUid || !hasGid) {
+  const rawUid = readEnvCI(env, SHELL_UID_ENV);
+  const rawGid = readEnvCI(env, SHELL_GID_ENV);
+  if (rawUid === undefined && rawGid === undefined) return null;
+  if (rawUid === undefined || rawGid === undefined) {
     throw new ShellPrivilegeDropError(
-      `${SHELL_UID_ENV} and ${SHELL_GID_ENV} must both be set when enabling shell privilege drop.`,
+      `${SHELL_UID_ENV} and ${SHELL_GID_ENV} must both be set.`,
     );
   }
-
   return {
-    uid: parsePositiveInt32(rawUid, SHELL_UID_ENV),
-    gid: parsePositiveInt32(rawGid, SHELL_GID_ENV),
+    uid: parsePositiveId(SHELL_UID_ENV, rawUid),
+    gid: parsePositiveId(SHELL_GID_ENV, rawGid),
   };
 }
 
 function stripOperatorEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const copy: NodeJS.ProcessEnv = { ...env };
   for (const key of Object.keys(copy)) {
-    if (OPERATOR_ENV_KEYS_TO_STRIP.has(key.toUpperCase())) {
+    if (OPERATOR_ENV_KEYS.has(key.toUpperCase())) {
       delete copy[key];
     }
   }
   return copy;
 }
 
-function findSetpriv(): string | null {
+function resolveSetpriv(override?: string | null): string {
+  if (override !== undefined) {
+    if (!override) {
+      throw new ShellPrivilegeDropError(
+        `Cannot apply ${SHELL_UID_ENV}/${SHELL_GID_ENV}: setpriv not found.`,
+      );
+    }
+    return override;
+  }
   for (const candidate of SETPRIV_CANDIDATES) {
     try {
-      if (!fs.statSync(candidate).isFile()) {
-        continue;
+      if (fs.statSync(candidate).isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
       }
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
     } catch {
-      // Try next candidate.
+      // try next candidate
     }
   }
-  return null;
-}
-
-interface PasswdEntry {
-  readonly username: string;
-  readonly home: string;
-}
-
-function defaultPasswdReader(): string | null {
-  try {
-    return fs.readFileSync('/etc/passwd', 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function lookupPasswdByUid(
-  uid: number,
-  passwdReader: () => string | null,
-): PasswdEntry | null {
-  let content: string | null;
-  try {
-    content = passwdReader();
-  } catch {
-    return null;
-  }
-  if (!content) {
-    return null;
-  }
-  const uidStr = String(uid);
-  for (const line of content.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) {
-      continue;
-    }
-    const fields = line.split(':');
-    if (fields.length < 6) {
-      continue;
-    }
-    if (fields[2] === uidStr) {
-      return {
-        username: fields[0] ?? '',
-        home: fields[5] ?? '',
-      };
-    }
-  }
-  return null;
+  throw new ShellPrivilegeDropError(
+    `Cannot apply ${SHELL_UID_ENV}/${SHELL_GID_ENV}: executable setpriv not found in /usr/bin/setpriv or /bin/setpriv.`,
+  );
 }
 
 export function applyShellPrivilegeDrop(
   launch: ShellPrivilegeDropLaunch,
-  deps?: ShellPrivilegeDropDeps,
-): ShellPrivilegeDropResult {
+  deps: ShellPrivilegeDropDeps = {},
+): { executable: string; args: string[]; env: NodeJS.ProcessEnv } {
   const config = parseShellPrivilegeDropConfig(launch.env);
   if (!config) {
-    return launch;
+    return {
+      executable: launch.executable,
+      args: launch.args,
+      env: launch.env,
+    };
   }
-
-  const platform = deps?.platform ?? os.platform();
+  const platform = deps.platform ?? os.platform();
   if (platform !== 'linux') {
     throw new ShellPrivilegeDropError(
-      `${SHELL_UID_ENV}/${SHELL_GID_ENV} shell privilege drop is only supported on Linux (current platform: ${platform}).`,
+      `${SHELL_UID_ENV}/${SHELL_GID_ENV} is only supported on Linux (got ${platform}).`,
     );
   }
 
-  const currentUid = deps?.getuid
-    ? deps.getuid()
-    : typeof process.getuid === 'function'
-      ? process.getuid()
-      : undefined;
-  const currentGid = deps?.getgid
-    ? deps.getgid()
-    : typeof process.getgid === 'function'
-      ? process.getgid()
-      : undefined;
-  const hasSyntheticIdentity =
-    deps?.getuid !== undefined ||
-    deps?.geteuid !== undefined ||
-    deps?.getgid !== undefined ||
-    deps?.getegid !== undefined;
-  const effectiveUid = deps?.geteuid
-    ? deps.geteuid()
-    : deps?.getuid
-      ? currentUid
-      : typeof process.geteuid === 'function'
-        ? process.geteuid()
-        : undefined;
-  const effectiveGid = deps?.getegid
-    ? deps.getegid()
-    : deps?.getgid
-      ? currentGid
-      : typeof process.getegid === 'function'
-        ? process.getegid()
-        : undefined;
-  const groups = deps?.getgroups
-    ? deps.getgroups()
-    : hasSyntheticIdentity
-      ? currentGid !== undefined
-        ? [currentGid]
-        : undefined
-      : typeof process.getgroups === 'function'
-        ? process.getgroups()
-        : undefined;
+  const getuid = deps.getuid ?? process.getuid;
+  const getgid = deps.getgid ?? process.getgid;
+  const geteuid = deps.geteuid ?? (deps.getuid ? deps.getuid : process.geteuid);
+  const getegid = deps.getegid ?? (deps.getgid ? deps.getgid : process.getegid);
+  if (!getuid || !getgid || !geteuid || !getegid) {
+    throw new ShellPrivilegeDropError(
+      'Unable to inspect process UID/GID on this platform.',
+    );
+  }
+
+  const uid = getuid();
+  const gid = getgid();
+  const euid = geteuid();
+  const egid = getegid();
 
   if (
-    currentUid === undefined ||
-    effectiveUid === undefined ||
-    currentGid === undefined ||
-    effectiveGid === undefined
+    uid === config.uid &&
+    euid === config.uid &&
+    gid === config.gid &&
+    egid === config.gid
   ) {
-    throw new ShellPrivilegeDropError(
-      'Cannot drop shell privileges: process UID/GID inspection APIs are unavailable.',
-    );
-  }
-
-  const matchesUidAndGid =
-    currentUid === config.uid &&
-    effectiveUid === config.uid &&
-    currentGid === config.gid &&
-    effectiveGid === config.gid;
-  const hasOnlyTargetGroups =
-    groups !== undefined && groups.every((group) => group === config.gid);
-  const isExactTargetIdentity = matchesUidAndGid && hasOnlyTargetGroups;
-
-  if (!isExactTargetIdentity && effectiveUid !== 0) {
-    if (matchesUidAndGid) {
-      throw new ShellPrivilegeDropError(
-        `Cannot drop shell privileges to ${config.uid}:${config.gid}: non-root process holds supplementary groups [${groups ? groups.join(', ') : 'unknown'}] that cannot be cleared without root.`,
-      );
-    }
-    throw new ShellPrivilegeDropError(
-      `Cannot drop shell privileges to ${config.uid}:${config.gid} from non-root identity uid=${currentUid} euid=${effectiveUid} gid=${currentGid} egid=${effectiveGid}.`,
-    );
-  }
-
-  const setprivPath =
-    deps?.setprivPath !== undefined ? deps.setprivPath : findSetpriv();
-  if (!setprivPath) {
-    throw new ShellPrivilegeDropError(
-      'Cannot drop shell privileges: executable setpriv binary not found at /usr/bin/setpriv or /bin/setpriv.',
-    );
-  }
-
-  if (isExactTargetIdentity) {
+    const setpriv = resolveSetpriv(deps.setprivPath);
     return {
-      executable: setprivPath,
+      executable: setpriv,
       args: ['--no-new-privs', '--', launch.executable, ...launch.args],
       env: stripOperatorEnv(launch.env),
     };
   }
 
-  const passwdEntry = lookupPasswdByUid(
-    config.uid,
-    deps?.passwdReader ?? defaultPasswdReader,
-  );
-  const env = stripOperatorEnv(launch.env);
-  const username = passwdEntry?.username || String(config.uid);
-  env['HOME'] = passwdEntry?.home || launch.cwd;
-  env['USER'] = username;
-  env['LOGNAME'] = username;
+  if (euid !== 0) {
+    throw new ShellPrivilegeDropError(
+      `Cannot drop to ${config.uid}:${config.gid} while running as non-root ${uid}:${gid} (euid ${euid}).`,
+    );
+  }
+
+  const setpriv = resolveSetpriv(deps.setprivPath);
+  // ponytail: set HOME=cwd and numeric USER/LOGNAME instead of hand-parsing /etc/passwd.
+  const childEnv = stripOperatorEnv(launch.env);
+  childEnv['HOME'] = launch.cwd;
+  childEnv['USER'] = String(config.uid);
+  childEnv['LOGNAME'] = String(config.uid);
 
   return {
-    executable: setprivPath,
+    executable: setpriv,
     args: [
       '--reuid',
       String(config.uid),
@@ -346,6 +202,6 @@ export function applyShellPrivilegeDrop(
       launch.executable,
       ...launch.args,
     ],
-    env,
+    env: childEnv,
   };
 }

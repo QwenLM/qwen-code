@@ -559,22 +559,6 @@ function consumeContainedWalkChild(
         }
       }
 
-      const full = path.join(plan.requestedSearchDir, relFromSearch);
-      if (options.shouldExcludePath) {
-        let excluded: boolean;
-        try {
-          excluded = options.shouldExcludePath(full);
-        } catch (error) {
-          stopped = true;
-          terminate(true);
-          settleReject(error);
-          return;
-        }
-        if (excluded) {
-          return;
-        }
-      }
-
       if (entries.length >= options.entryLimit) {
         hitLimit = true;
         stopped = true;
@@ -582,6 +566,7 @@ function consumeContainedWalkChild(
         return;
       }
 
+      const full = path.join(plan.requestedSearchDir, relFromSearch);
       const mtimeMs = parseMtime();
       entries.push({
         fullpath: () => full,
