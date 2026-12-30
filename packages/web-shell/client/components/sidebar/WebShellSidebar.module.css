@@ -783,8 +783,18 @@
   gap: 2px;
 }
 
+.sidebar:not(.mobileOpen):not([data-action-sheet]) {
+  --sidebar-workspace-margin: 6px;
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover {
+    --sidebar-workspace-margin: 6px;
+  }
+}
+
 .workspaceSessionBody {
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .workspaceDropBefore {
@@ -1434,6 +1444,36 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sidebar:not(.mobileOpen):not([data-action-sheet])
+  .sessionRow[role='button']:hover:not(
+    .currentSession,
+    :focus-visible,
+    [data-pressing='true'],
+    .selectionRow
+  ) {
+  background: color-mix(
+    in srgb,
+    var(--sidebar-accent) 50%,
+    var(--sidebar-background)
+  );
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover
+    .sessionRow[role='button']:hover:not(
+      .currentSession,
+      :focus-visible,
+      [data-pressing='true'],
+      .selectionRow
+    ) {
+    background: color-mix(
+      in srgb,
+      var(--sidebar-accent) 50%,
+      var(--sidebar-row-surface)
+    );
+  }
+}
+
 .sessionRow[role='status'] {
   pointer-events: none;
 }
@@ -1778,6 +1818,7 @@ button.livePendingSession:hover {
 
 .collapsedSessionPopover {
   --session-reorder-bg: var(--popover);
+  --sidebar-row-surface: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -2452,6 +2493,46 @@ button.livePendingSession:hover {
   color: var(--session-question-color);
 }
 
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet])) .sessionAttention {
+  color: color-mix(
+    in srgb,
+    var(--session-approval-color) 70%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet]))
+  .sessionAttentionUserInput {
+  color: color-mix(
+    in srgb,
+    var(--session-question-color) 70%,
+    var(--sidebar-foreground)
+  );
+}
+
+@media (pointer: fine) {
+  :where(.collapsedSessionPopover) .sessionAttention {
+    color: color-mix(
+      in srgb,
+      var(--session-approval-color) 70%,
+      var(--sidebar-foreground)
+    );
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  :where(.collapsedSessionPopover) .sessionAttentionUserInput {
+    color: color-mix(
+      in srgb,
+      var(--session-question-color) 70%,
+      var(--sidebar-foreground)
+    );
+  }
+}
+
 .sessionContinuation {
   min-height: 18px;
   display: inline-flex;
@@ -2538,7 +2619,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-approval-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 
@@ -2546,7 +2627,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-question-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 

@@ -13,6 +13,7 @@ import {
   runUserPromptSubmit,
   type UserPromptSubmitDecision,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import type { SkillInvocation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import {
   useState,
@@ -2014,6 +2015,7 @@ export const useLlmStream = (
       isCurrentSubmission?: () => boolean,
       modPrompt?: ModQueuedPrompt,
     ): Promise<{
+      skillInvocation?: SkillInvocation;
       queryToSend: PartListUnion | null;
       shouldProceed: boolean;
       scheduledClientTool?: {
@@ -2276,6 +2278,7 @@ export const useLlmStream = (
 
               return {
                 queryToSend: localQueryToSendToLlm,
+                skillInvocation: slashCommandResult.skillInvocation,
                 shouldProceed: true,
               };
             }
@@ -4583,6 +4586,7 @@ export const useLlmStream = (
       const submission = promptIdContext.run(prompt_id, async () => {
         let queuedGoal = metadata?.goal;
         let preparedQuery: {
+          skillInvocation?: SkillInvocation;
           queryToSend: PartListUnion | null;
           shouldProceed: boolean;
           scheduledClientTool?: {
@@ -5012,6 +5016,9 @@ export const useLlmStream = (
             ...(metadata?.recordedVideoTaskId
               ? { userTurn: { promptId: prompt_id! } }
               : {}),
+            ...(preparedQuery.skillInvocation && {
+              skillInvocation: preparedQuery.skillInvocation,
+            }),
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
             modelOverride: modelOverrideRef.current,

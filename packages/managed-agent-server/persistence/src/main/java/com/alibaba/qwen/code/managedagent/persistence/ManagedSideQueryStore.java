@@ -480,8 +480,9 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 && !("recap".equals(row.query().kind()) && "insufficient_context".equals(result.outcome()))) {
             throw error(409, "side_query_state_conflict");
         }
+        String usageJson = SideQueryRequests.encodeUsage(json, result.usage());
         if (!"running".equals(result.status())) {
-            return terminal(row, result.status(), result.outcome(), result.text(), result.usage(), result.errorCode());
+            return terminal(row, result.status(), result.outcome(), result.text(), usageJson, result.errorCode());
         }
         if (!"running".equals(row.query().status())) {
             throw error(409, "side_query_state_conflict");
@@ -489,8 +490,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         long now = now();
         if (now - row.query().updatedAt() >= 1000) {
             jdbc.update("UPDATE ma_side_query SET answer_text=?,usage_json=?,result_revision=result_revision+1,gmt_modified=?"
-                    + " WHERE tenant_id=? AND query_id=?", result.text(), result.usage() == null ? null : encode(result.usage()), now,
-                    row.tenant(), row.query().queryId());
+                    + " WHERE tenant_id=? AND query_id=?", result.text(), usageJson, now, row.tenant(), row.query().queryId());
         }
         return read(tenant, session, id, false).query();
     }
@@ -572,13 +572,13 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         return row;
     }
 
-    private Query terminal(Row row, String state, String outcome, String text, Map<String, Object> usage, String errorCode) {
+    private Query terminal(Row row, String state, String outcome, String text, String usageJson, String errorCode) {
         if (row.query().terminal()) {
             return row.query();
         }
         jdbc.update("UPDATE ma_side_query SET state=?,outcome=?,answer_text=?,usage_json=?,error_code=?,"
                         + "result_revision=result_revision+1,gmt_modified=? WHERE tenant_id=? AND query_id=?", state, outcome, text,
-                usage == null ? null : encode(usage), errorCode, now(), row.tenant(), row.query().queryId());
+                usageJson, errorCode, now(), row.tenant(), row.query().queryId());
         releaseInput(jdbc, row.tenant(), row.query().sessionId(), row.query().queryId(), row.lease());
         return read(row.tenant(), row.query().sessionId(), row.query().queryId(), false).query();
     }
