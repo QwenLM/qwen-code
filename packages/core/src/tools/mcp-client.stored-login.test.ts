@@ -300,6 +300,39 @@ it.each([
   },
 );
 
+it.each([
+  ['httpUrl', 'POST'],
+  ['url', 'GET'],
+] as const)(
+  'keeps a configured-header refusal retryable after an OAuth retry on %s',
+  async (transport, method) => {
+    login.token = 'stored';
+    status = 401;
+    unauthenticatedStatus = 403;
+    login.forcedRefresh = async () => {
+      // The renewed token is already in the renewal window. The next token
+      // read hits the outage before the SDK sends its one authentication retry.
+      login.token = null;
+      login.failure = 'transient';
+      return 'short-lived-token';
+    };
+    const name = `configured metadata after OAuth retry ${transport}`;
+    const config = {
+      [transport]: login.mcpServerUrl,
+      headers: { 'X-Trace-Id': 'mcp-discovery' },
+    } as MCPServerConfig;
+    await expect(makeClient(name, config).connect()).rejects.toMatchObject({
+      name: 'McpOAuthRefreshUnavailableError',
+    });
+    await expect(probeMcpServerForOAuth(name, config)).resolves.toBe(false);
+    expect(requests.mock.calls).toEqual([
+      [method, 'Bearer stored'],
+      [method, undefined],
+    ]);
+    expect(mcpServerRequiresOAuth.has(name)).toBe(false);
+  },
+);
+
 it('sends the configured API key on an existing transport when renewal fails', async () => {
   login.token = 'stored';
   status = 202;

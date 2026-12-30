@@ -1890,9 +1890,11 @@ function trackSilentOAuthTransport<T extends Transport>(
 }
 
 function fetchWithOAuthHeaderFallback(
+  serverName: string,
   fetchFn: typeof fetch,
   authProvider: StreamableHTTPClientTransportOptions['authProvider'],
   configuredHeaderFallback = false,
+  reportEventSourceError?: (error: McpOAuthRefreshUnavailableError) => void,
 ): typeof fetch {
   if (
     !configuredHeaderFallback &&
@@ -1907,12 +1909,21 @@ function fetchWithOAuthHeaderFallback(
         authProvider.tryingConfiguredHeaders &&
         !new Headers(init?.headers).has('authorization'));
     const response = await fetchFn(input, init);
-    if (!usingConfiguredHeaders || response.status !== 403) return response;
-    // Only 401 reaches the SDK's onUnauthorized callback, including for
-    // EventSource. A 403 refusing just the configured headers has the same
-    // meaning here: the saved token was unavailable and can still be retried.
+    if (
+      !usingConfiguredHeaders ||
+      (response.status !== 401 && response.status !== 403)
+    ) {
+      return response;
+    }
     await response.body?.cancel().catch(() => {});
-    return new Response(null, { status: 401, headers: response.headers });
+    const error = new McpOAuthRefreshUnavailableError(serverName);
+    if (reportEventSourceError) {
+      // EventSource treats a thrown fetch error as a network failure and
+      // retries it itself. End the stream open and preserve the cause for start().
+      reportEventSourceError(error);
+      return new Response(null, { status: 503 });
+    }
+    throw error;
   };
 }
 
@@ -1928,6 +1939,7 @@ function createMcpHttpTransport(
     {
       ...options,
       fetch: fetchWithOAuthHeaderFallback(
+        serverName,
         createMcpStreamableHttpFetch(
           serverName,
           config,
@@ -1941,6 +1953,47 @@ function createMcpHttpTransport(
   return options.authProvider
     ? trackSilentOAuthTransport(transport, serverName, config, () => challenge)
     : transport;
+}
+
+function createMcpSseTransport(
+  serverName: string,
+  config: MCPServerConfig,
+  options: SSEClientTransportOptions,
+  configuredHeaderFallback = false,
+): SSEClientTransport {
+  const url = new URL(config.url!);
+  if (!options.authProvider) return new SSEClientTransport(url, options);
+
+  let eventSourceError: McpOAuthRefreshUnavailableError | undefined;
+  const fallbackFetch = (
+    reportEventSourceError?: (error: McpOAuthRefreshUnavailableError) => void,
+  ) =>
+    fetchWithOAuthHeaderFallback(
+      serverName,
+      fetch,
+      options.authProvider,
+      configuredHeaderFallback,
+      reportEventSourceError,
+    );
+  const transport = new SSEClientTransport(url, {
+    ...options,
+    fetch: fallbackFetch(),
+    eventSourceInit: {
+      fetch: fallbackFetch((error) => {
+        eventSourceError = error;
+      }),
+    },
+  });
+  const start = transport.start.bind(transport);
+  transport.start = async () => {
+    eventSourceError = undefined;
+    try {
+      await start();
+    } catch (error) {
+      throw eventSourceError ?? error;
+    }
+  };
+  return trackSilentOAuthTransport(transport, serverName, config);
 }
 
 /**
@@ -1986,16 +2039,11 @@ async function createTransportWithOAuth(
     if (mcpServerConfig.url) {
       const sseOptions: SSEClientTransportOptions = {
         authProvider: silentAuthProvider,
-        fetch: fetchWithOAuthHeaderFallback(fetch, silentAuthProvider),
       };
       if (customHeaders) {
         sseOptions.requestInit = { headers: customHeaders };
       }
-      return trackSilentOAuthTransport(
-        new SSEClientTransport(new URL(mcpServerConfig.url), sseOptions),
-        mcpServerName,
-        mcpServerConfig,
-      );
+      return createMcpSseTransport(mcpServerName, mcpServerConfig, sseOptions);
     }
 
     return null;
@@ -3721,9 +3769,6 @@ export async function createTransport(
         configuredHeaderFallback = true;
         transportAuthProvider = {
           token: async () => undefined,
-          onUnauthorized: async () => {
-            throw new McpOAuthRefreshUnavailableError(mcpServerName);
-          },
         };
       } else {
         debugLogger.warn(
@@ -3772,18 +3817,12 @@ export async function createTransport(
   }
 
   if (mcpServerConfig.url) {
-    const transport = new SSEClientTransport(new URL(mcpServerConfig.url), {
-      authProvider: transportAuthProvider,
-      requestInit,
-      fetch: fetchWithOAuthHeaderFallback(
-        fetch,
-        transportAuthProvider,
-        configuredHeaderFallback,
-      ),
-    });
-    return transportAuthProvider
-      ? trackSilentOAuthTransport(transport, mcpServerName, mcpServerConfig)
-      : transport;
+    return createMcpSseTransport(
+      mcpServerName,
+      mcpServerConfig,
+      { authProvider: transportAuthProvider, requestInit },
+      configuredHeaderFallback,
+    );
   }
 
   if (mcpServerConfig.command) {
