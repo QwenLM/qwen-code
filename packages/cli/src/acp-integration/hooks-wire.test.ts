@@ -240,6 +240,10 @@ describe('serializeHookConfig wire boundary', () => {
     ...templatedBase,
     url: '${HOOK_BASE_URL}?event=${HOOK_PATH}',
   };
+  const templatedBareQuery = {
+    ...templatedQuery,
+    url: '$HOOK_BASE_URL?event=${HOOK_PATH}',
+  };
 
   it.each<[string, Record<string, string>, string]>([
     [
@@ -275,6 +279,7 @@ describe('serializeHookConfig wire boundary', () => {
     ],
     [templatedBase.url, templatedBase.env, templatedBase.url],
     [templatedQuery.url, templatedQuery.env, templatedQuery.url],
+    [templatedBareQuery.url, templatedBareQuery.env, templatedBareQuery.url],
   ])('uses the resolved URL to interpret %s', (url, env, shown) => {
     const hook: HookConfig = { type: HookType.Http, url };
     const { hooks } = resolveEnvVarsInObjectWithHooks(
@@ -308,6 +313,7 @@ describe('serializeHookConfig wire boundary', () => {
     templatedPort,
     templatedBase,
     templatedQuery,
+    templatedBareQuery,
   ])('preserves $url after runtime URL expansion', ({ url, env }) => {
     const allowedEnvVars = Object.keys(env);
     try {
