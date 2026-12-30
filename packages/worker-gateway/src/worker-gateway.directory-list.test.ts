@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sha256Hex } from './crypto-utils.js';
+import {
+  computePhysicalKey,
+  deriveWorkspaceId,
+  sha256Hex,
+} from './crypto-utils.js';
 import { createWorkerGateway } from './index.js';
 import {
   actorHeaders,
@@ -304,6 +309,42 @@ describe('Worker Gateway workspace actions', () => {
       );
       expect(active.map((ws) => ws.workspaceId)).toEqual([expectedId]);
       previous = active[0]!;
+    }
+  });
+
+  it('derives workspace IDs matching the shared contract fixtures', () => {
+    const vectors = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../serve/src/contracts/personal-worker-workspace-id.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      cases: Array<{
+        tenantId: string;
+        actorId: string;
+        nodeId: string;
+        canonicalRoot: string;
+        physicalKey: string;
+        registrationRevision: number;
+        workspaceId: string;
+      }>;
+    };
+    expect(vectors.cases.length).toBeGreaterThan(0);
+    for (const item of vectors.cases) {
+      expect(
+        computePhysicalKey(
+          item.tenantId,
+          item.actorId,
+          item.nodeId,
+          item.canonicalRoot,
+        ),
+      ).toBe(item.physicalKey);
+      expect(
+        deriveWorkspaceId(item.physicalKey, item.registrationRevision),
+      ).toBe(item.workspaceId);
     }
   });
 

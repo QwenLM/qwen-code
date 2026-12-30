@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -187,6 +188,54 @@ it('finishes interrupted removal on explicit rebind without reusing the old ID',
     },
   ]);
   expect(upstream.mock.calls[3]).toEqual(upstream.mock.calls[0]);
+});
+
+it('accepts workspace IDs derived by the Gateway contract for every revision', async () => {
+  const vectors = JSON.parse(
+    readFileSync(
+      new URL(
+        './contracts/personal-worker-workspace-id.fixtures.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as {
+    cases: Array<{
+      canonicalRoot: string;
+      physicalKey: string;
+      registrationRevision: number;
+      workspaceId: string;
+    }>;
+  };
+  for (const item of vectors.cases) {
+    const candidate = {
+      ...workspace,
+      workspaceId: item.workspaceId,
+      canonicalRoot: item.canonicalRoot,
+      physicalKey: item.physicalKey,
+      registrationRevision: item.registrationRevision,
+      virtualMountRoot: `/personal/${item.workspaceId}`,
+      aliasPath: `/personal/${item.workspaceId}`,
+    };
+    upstream
+      .mockResolvedValueOnce(
+        Response.json(candidate, {
+          headers: { 'X-Qwen-Workspace-Management': '1' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ workspaceId: item.workspaceId, state: 'active' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ workspaceId: item.workspaceId, operation: 'remove' }),
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    await request(app)
+      .post(`/v1/personal-workers/workspaces/${item.workspaceId}/manage`)
+      .set('Authorization', 'Bearer test')
+      .send({ operation: 'remove' })
+      .expect(200, { ok: true });
+  }
 });
 
 it('rejects a mismatched generation before consulting Java', async () => {
