@@ -18,6 +18,7 @@
 // limitations under the License.
 
 import { execSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -126,6 +127,34 @@ function listDistFiles(rootDir) {
   return files;
 }
 
+function computeTsconfigDigest() {
+  const hash = createHash('sha256');
+  const dirs = [
+    [pkgRoot, 'package'],
+    ...(repoRoot && repoRoot !== pkgRoot ? [[repoRoot, 'root']] : []),
+  ];
+  for (const [dir, label] of dirs) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const names = entries
+      .filter(
+        (entry) => entry.isFile() && /^tsconfig.*\.json$/u.test(entry.name),
+      )
+      .map((entry) => entry.name)
+      .sort();
+    for (const name of names) {
+      hash.update(`${label}/${name}\0`);
+      hash.update(readFileSync(join(dir, name)));
+      hash.update('\0');
+    }
+  }
+  return hash.digest('hex');
+}
+
 function readLastBuildManifest() {
   if (!manifestPath || !existsSync(manifestPath)) return undefined;
   try {
@@ -133,11 +162,12 @@ function readLastBuildManifest() {
     if (
       parsed &&
       typeof parsed === 'object' &&
-      parsed.version === 1 &&
+      parsed.version === 2 &&
+      typeof parsed.configDigest === 'string' &&
       Array.isArray(parsed.files) &&
       parsed.files.every((file) => typeof file === 'string')
     ) {
-      return parsed.files;
+      return parsed;
     }
   } catch {
     // Unreadable manifests force a clean rebuild.
@@ -156,13 +186,15 @@ function recordedOutputsExist(manifest) {
 }
 
 const buildInfoPath = resolveBuildInfoPath();
+const currentConfigDigest = computeTsconfigDigest();
 const previousManifest = readLastBuildManifest();
 const incremental =
   process.env.QWEN_INCREMENTAL_BUILD === '1' &&
   Boolean(buildInfoPath) &&
   existsSync(lastBuildPath) &&
   previousManifest !== undefined &&
-  recordedOutputsExist(previousManifest) &&
+  previousManifest.configDigest === currentConfigDigest &&
+  recordedOutputsExist(previousManifest.files) &&
   !hasDeletedSourcesInBuildInfo(buildInfoPath);
 
 const cleanAndBuild = () => {
@@ -276,7 +308,11 @@ async function main() {
     mkdirSync(dirname(manifestPath), { recursive: true });
     writeFileSync(
       manifestPath,
-      JSON.stringify({ version: 1, files: listDistFiles(distDir) }),
+      JSON.stringify({
+        version: 2,
+        configDigest: currentConfigDigest,
+        files: listDistFiles(distDir),
+      }),
     );
   }
   // Empty completion marker read by scripts/check-build-status.js; written

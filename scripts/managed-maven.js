@@ -22,43 +22,68 @@ function splitShellArgs(input) {
   let current = '';
   let quote = null;
   let escaped = false;
+  let tokenStarted = false;
+  const failQuoting = () => {
+    throw new Error(
+      'Invalid quoting in MAVEN_ARGS/MAVEN_OPTS. Avoid ambiguous quoted Maven arguments; set QWEN_MANAGED_MAVEN_REPO_LOCAL instead of quoting a repository path in MAVEN_ARGS or MAVEN_OPTS.',
+    );
+  };
+  const finishToken = () => {
+    if (tokenStarted) tokens.push(current);
+    current = '';
+    tokenStarted = false;
+  };
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
     if (escaped) {
       current += ch;
+      tokenStarted = true;
       escaped = false;
       continue;
     }
     if (quote === "'") {
-      if (ch === "'") quote = null;
-      else current += ch;
+      if (ch === "'") {
+        quote = null;
+        const next = input[i + 1];
+        if (next && !/\s/u.test(next)) failQuoting();
+      } else {
+        current += ch;
+      }
       continue;
     }
     if (quote === '"') {
-      if (ch === '"') quote = null;
-      else if (ch === '\\' && input[i + 1] === '"') escaped = true;
-      else current += ch;
+      if (ch === '"') {
+        quote = null;
+        const next = input[i + 1];
+        if (next && !/\s/u.test(next)) failQuoting();
+      } else if (ch === '\\' && input[i + 1] === '"') {
+        escaped = true;
+      } else {
+        current += ch;
+      }
       continue;
     }
     // Backslashes in Windows repository paths are directory separators.
     if (ch === '\\' && /[\s'"]/u.test(input[i + 1])) {
       escaped = true;
+      tokenStarted = true;
       continue;
     }
     if (ch === "'" || ch === '"') {
+      if (tokenStarted && !current.endsWith('=')) failQuoting();
+      tokenStarted = true;
       quote = ch;
       continue;
     }
     if (/\s/u.test(ch)) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
+      if (tokenStarted) finishToken();
       continue;
     }
     current += ch;
+    tokenStarted = true;
   }
-  if (current) tokens.push(current);
+  if (quote) failQuoting();
+  finishToken();
   return tokens;
 }
 

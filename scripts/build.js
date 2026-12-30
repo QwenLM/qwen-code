@@ -101,6 +101,15 @@ const preflight = () => {
   }
 };
 
+const generateSettingsSchema = () => {
+  // The test-tree workflow generates and checks the schema after bundling.
+  if (process.env.QWEN_CI_TEST_TREE === '1') return;
+  execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
+    stdio: 'inherit',
+    cwd: root,
+  });
+};
+
 preflight();
 if (process.argv.includes('--preflight')) {
   process.exit(0);
@@ -108,6 +117,7 @@ if (process.argv.includes('--preflight')) {
 
 if (managedBuildModule) {
   try {
+    generateSettingsSchema();
     managedBuildModule.runManagedBuild(cliArgs, { root });
   } catch (error) {
     console.error(
@@ -132,13 +142,7 @@ execSync(`corepack pnpm -r ${filter} run build`, {
   cwd: root,
 });
 
-// The test-tree workflow generates and checks the schema after bundling.
-if (process.env.QWEN_CI_TEST_TREE !== '1') {
-  execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
-    stdio: 'inherit',
-    cwd: root,
-  });
-}
+generateSettingsSchema();
 
 // also build container image if sandboxing is enabled
 // skip (-s) npm install + build since we did that above

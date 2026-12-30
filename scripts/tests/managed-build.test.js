@@ -24,7 +24,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   computeGlobalBuildDigest,
   computeInputsDigest,
+  defaultRunCommand,
   GENERATED_API_RELATIVE_PATH,
+  GLOBAL_BUILD_INPUT_PATHS,
   isMavenVersionSupported,
   MANAGED_BUILD_STAMP_RELATIVE_PATH,
   MANAGED_BUILD_STAMPS_VERSION,
@@ -83,6 +85,8 @@ function createFixtureRepo(root) {
           import: './dist/src/utils/shell-result.js',
         },
         './*': './dist/src/*',
+        './dist/*': './dist/*',
+        './src/*': './src/*',
       },
     }),
   );
@@ -704,6 +708,26 @@ describe('version, env, and toolchain helpers', () => {
       args: ['-e', '1'],
     });
   });
+
+  it('defaultRunCommand rejects non-zero exits in capture and inherit modes', () => {
+    expect(() =>
+      defaultRunCommand(process.execPath, ['-e', 'process.exit(3)'], {
+        capture: true,
+      }),
+    ).toThrow(/exited with status 3/);
+    expect(() =>
+      defaultRunCommand(
+        process.execPath,
+        ['-e', "console.log('boom'); process.exit(5)"],
+        { capture: true },
+      ),
+    ).toThrow(/exited with status 5[\s\S]*boom/);
+    expect(() =>
+      defaultRunCommand(process.execPath, ['-e', 'process.exit(4)'], {
+        capture: false,
+      }),
+    ).toThrow(/exited with status 4/);
+  });
 });
 
 describe('computeInputsDigest and resolveCoreDistImports', () => {
@@ -805,6 +829,27 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
     ]);
   });
 
+  it('resolves wildcard core exports to dist files and rejects src targets', () => {
+    writeText(
+      tmp,
+      'packages/core/dist/src/utils/debugLogger.js',
+      'export const log = 1;\n',
+    );
+    writeText(
+      tmp,
+      'packages/core/src/utils/debugLogger.js',
+      'export const log = 1;\n',
+    );
+    writeText(
+      tmp,
+      'packages/extra-probe/src/index.ts',
+      "import { log } from '@qwen-code/qwen-code-core/dist/src/utils/debugLogger.js';\nimport { srcLog } from '@qwen-code/qwen-code-core/src/utils/debugLogger.js';\nexport { log, srcLog };\n",
+    );
+    expect(resolveCoreDistImports(tmp, 'packages/extra-probe/src')).toEqual([
+      'packages/core/dist/src/utils/debugLogger.js',
+    ]);
+  });
+
   it('exposes managed build npm scripts with the managed entry flags', () => {
     const pkg = JSON.parse(
       readFileSync(path.join(repoRoot, 'package.json'), 'utf8'),
@@ -818,26 +863,38 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
     expect(pkg.scripts['build:managed:host']).toContain('--managed-host');
   });
 
-  it('hashes global build scripts and patches as shared inputs', () => {
-    const baseline = computeGlobalBuildDigest(tmp);
-    writeText(tmp, 'scripts/managed-build.js', '// rewritten managed build\n');
-    const afterManagedBuild = computeGlobalBuildDigest(tmp);
-    expect(afterManagedBuild).not.toBe(baseline);
-    writeText(tmp, 'scripts/build.js', '// rewritten build entry\n');
-    const afterBuildEntry = computeGlobalBuildDigest(tmp);
-    expect(afterBuildEntry).not.toBe(afterManagedBuild);
-    writeText(
-      tmp,
+  it('hashes every declared global build input', () => {
+    const expectedGlobalInputs = [
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'tsconfig.json',
+      '.npmrc',
+      '.pnpmfile.mjs',
+      'scripts/build.js',
+      'scripts/managed-build.js',
       'scripts/managed-maven.js',
-      '// rewritten maven repository\n',
+      'scripts/build_package.js',
+      'scripts/copy_files.js',
+      'patches',
+      'esbuild.config.js',
+    ];
+    expect([...GLOBAL_BUILD_INPUT_PATHS].sort()).toEqual(
+      [...expectedGlobalInputs].sort(),
     );
-    const afterManagedMaven = computeGlobalBuildDigest(tmp);
-    expect(afterManagedMaven).not.toBe(afterBuildEntry);
-    writeText(tmp, 'patches/fixture.patch', '+changed\n');
-    const afterPatch = computeGlobalBuildDigest(tmp);
-    expect(afterPatch).not.toBe(afterManagedMaven);
+    let previous = computeGlobalBuildDigest(tmp);
+    expectedGlobalInputs.forEach((entry, index) => {
+      if (entry === 'patches') {
+        writeText(tmp, `patches/${index}-probe.patch`, `+probe-${index}\n`);
+      } else {
+        writeText(tmp, entry, `// changed ${entry} ${index}\n`);
+      }
+      const current = computeGlobalBuildDigest(tmp);
+      expect(current, entry).not.toBe(previous);
+      previous = current;
+    });
     writeText(tmp, 'README.unrelated.md', '# unrelated\n');
-    expect(computeGlobalBuildDigest(tmp)).toBe(afterPatch);
+    expect(computeGlobalBuildDigest(tmp)).toBe(previous);
   });
 });
 
@@ -907,7 +964,12 @@ describe('runManagedBuild orchestration and caching', () => {
       (c) => c.command === 'mvn' && c.args.includes('install'),
     );
     expect(sdkInstallCall?.args).toEqual(
-      expect.arrayContaining(['-DskipTests', '-Dcheckstyle.skip=true']),
+      expect.arrayContaining([
+        '-DskipTests',
+        '-Dcheckstyle.skip=true',
+        'clean',
+        'install',
+      ]),
     );
     const stamps = JSON.parse(
       readFileSync(path.join(tmp, MANAGED_BUILD_STAMP_RELATIVE_PATH), 'utf8'),
@@ -924,6 +986,7 @@ describe('runManagedBuild orchestration and caching', () => {
         '-DskipTests',
         '-Dcheckstyle.skip=true',
         '-Dspotbugs.skip=true',
+        'clean',
         'package',
       ]),
     );
@@ -1242,12 +1305,14 @@ describe('runManagedBuild orchestration and caching', () => {
     expect(serverVerify.args).not.toContain('-DskipTests');
     expect(serverVerify.args).not.toContain('-Dcheckstyle.skip=true');
     expect(serverVerify.args).not.toContain('-Dspotbugs.skip=true');
+    expect(serverVerify.args).toContain('clean');
     const sdkVerify = verifyRun.calls.find(
       (c) => c.command === 'mvn' && c.args.includes('install'),
     );
     expect(sdkVerify).toBeDefined();
     expect(sdkVerify.args).not.toContain('-DskipTests');
     expect(sdkVerify.args).not.toContain('-Dcheckstyle.skip=true');
+    expect(sdkVerify.args).toContain('clean');
   });
 
   it('reuses existing transcript under --no-web and rebuilds web-templates when transcript.js changes', () => {
@@ -1517,6 +1582,115 @@ describe('runManagedBuild orchestration and caching', () => {
           c.args.includes('@qwen-code/qwen-code-core'),
       ),
     ).toBe(true);
+  });
+
+  it('rebuilds web-shell when packages/channels changes', () => {
+    writeText(
+      tmp,
+      'packages/channels/base/src/sanitize.ts',
+      'export const x = 1;\n',
+    );
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+    writeText(
+      tmp,
+      'packages/channels/base/src/sanitize.ts',
+      'export const x = 2;\n',
+    );
+    const edited = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: edited.runCommand,
+      log: () => {},
+    });
+    expect(
+      edited.calls.some(
+        (c) =>
+          c.command === 'corepack' && c.args.includes('@qwen-code/web-shell'),
+      ),
+    ).toBe(true);
+  });
+
+  it('verifies the managed-host bundle output and drives --managed --managed-host', () => {
+    rmSync(path.join(tmp, 'packages', 'web-shell', 'dist-managed-host'), {
+      recursive: true,
+      force: true,
+    });
+    const base = createFakeCommandRunner(tmp, m2Repo);
+    const skipHostOutput = (command, args, options) => {
+      if (command === 'npm' && args.includes('build:managed-host')) {
+        return { status: 0 };
+      }
+      return base.runCommand(command, args, options);
+    };
+    expect(() =>
+      runManagedBuild(
+        ['--managed', '--managed-host', '--no-java', '--no-bundle'],
+        {
+          root: tmp,
+          env,
+          platform: 'darwin',
+          runCommand: skipHostOutput,
+          log: () => {},
+        },
+      ),
+    ).toThrow(/dist-managed-host\/index\.js/);
+
+    const combined = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(
+      ['--managed', '--managed-host', '--no-java', '--no-bundle'],
+      {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: combined.runCommand,
+        log: () => {},
+      },
+    );
+    const summary = combined.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(summary).toContain(
+      'npm run build:managed-host --workspace=@qwen-code/web-shell',
+    );
+    expect(summary).not.toContain('npm run bundle');
+  });
+
+  it('expands ~ in QWEN_MANAGED_MAVEN_REPO_LOCAL', () => {
+    const fakeHome = path.join(tmp, 'tilde-home');
+    const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    try {
+      const expandedRepo = path.join(fakeHome, 'tilde-m2');
+      const run = createFakeCommandRunner(tmp, expandedRepo);
+      runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
+        root: tmp,
+        env: { ...env, QWEN_MANAGED_MAVEN_REPO_LOCAL: '~/tilde-m2' },
+        platform: 'darwin',
+        runCommand: run.runCommand,
+        resolveJava: () => '/fake/java',
+        log: () => {},
+      });
+      const installCall = run.calls.find(
+        (c) => c.command === 'mvn' && c.args.includes('install'),
+      );
+      expect(installCall?.args).toContain(`-Dmaven.repo.local=${expandedRepo}`);
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+    }
   });
 
   it('tracks OpenAPI generator, shared sdk-protocol types, docs/users, and --no-web web-shell payload', () => {
@@ -1939,6 +2113,7 @@ describe('runManagedBuild orchestration and caching', () => {
         'build.js',
         'managed-build.js',
         'managed-maven.js',
+        'generate-settings-schema.ts',
       ]) {
         copyFileSync(
           path.join(repoRoot, 'scripts', script),
@@ -1974,6 +2149,9 @@ const logFile = ${JSON.stringify(logFile)};
 const cmd = process.argv[2];
 const args = process.argv.slice(3);
 appendFileSync(logFile, cmd + ' ' + args.join(' ') + '\\n');
+if (cmd === 'node') {
+  process.exit(0);
+}
 const write = (rel, content = 'x') => {
   const full = path.join(root, rel);
   mkdirSync(path.dirname(full), { recursive: true });
@@ -2008,7 +2186,7 @@ write('packages/cli/dist/index.js');
 write('packages/cli/dist/.last_build', '');
 `,
       );
-      for (const name of ['npm', 'corepack']) {
+      for (const name of ['npm', 'corepack', 'node']) {
         if (process.platform === 'win32') {
           writeFileSync(
             path.join(binDir, `${name}.cmd`),
@@ -2051,6 +2229,9 @@ write('packages/cli/dist/.last_build', '');
       expect(stamps.cli).toBeDefined();
       const fakeLog = readFileSync(logFile, 'utf8');
       expect(fakeLog).toMatch(/^corepack pnpm install --frozen-lockfile/);
+      expect(fakeLog).toContain(
+        'node --import tsx/esm scripts/generate-settings-schema.ts',
+      );
       expect(fakeLog).toContain('npm run generate');
       expect(fakeLog).toContain(
         'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',

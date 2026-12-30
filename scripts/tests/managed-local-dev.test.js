@@ -669,6 +669,24 @@ describe.skipIf(process.platform === 'win32')(
       setMtime(esbuildConfig, 35_000);
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
 
+      // Managed build recipe scripts are part of the delegated build closure.
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 36_000);
+      const buildPackageScript = path.join(
+        repoRoot,
+        'scripts',
+        'build_package.js',
+      );
+      fs.mkdirSync(path.dirname(buildPackageScript), { recursive: true });
+      fs.writeFileSync(buildPackageScript, '// changed recipe');
+      setMtime(buildPackageScript, 37_000);
+      expect(
+        collectCliSourceWatchPaths(repoRoot).some(
+          (p) => path.resolve(p) === path.resolve(buildPackageScript),
+        ),
+      ).toBe(true);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+
       // Root manifest edits must still trigger the delegated build (which now
       // hashes the root manifest in its global input digest).
       fs.writeFileSync(cliEntry, 'cli');
@@ -761,6 +779,70 @@ describe.skipIf(process.platform === 'win32')(
       setMtime(sourceFile, 60_000);
       expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
         true,
+      );
+    });
+
+    it('clamps explicit pre-build baselines and future-dated sources', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const sourceFile = path.join(
+        repoRoot,
+        'packages',
+        'cli',
+        'src',
+        'index.ts',
+      );
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      createWebShell(repoRoot);
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(cliEntry, 'cli');
+      const now = Date.now();
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const past = new Date(now - 60_000);
+      fs.utimesSync(sourceFile, past, past);
+
+      // Source saved after the baseline was sampled must still rebuild.
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath,
+        sourceMtimeMs: now - 120_000,
+      });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+
+      // A future-dated source must be clamped instead of pinning the baseline
+      // ahead of later edits.
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const future = new Date(now + 365 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(sourceFile, future, future);
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath,
+        sourceMtimeMs: future.getTime(),
+      });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      fs.utimesSync(sourceFile, past, past);
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
       );
     });
 

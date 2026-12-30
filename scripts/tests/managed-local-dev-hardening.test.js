@@ -341,6 +341,75 @@ describe.skipIf(process.platform === 'win32')(
         }),
       ).toBe(path.join(root, 'repo', '.m2-local'));
 
+      // Ambiguous/unbalanced quotes must fail closed instead of fabricating a
+      // path: apostrophes, embedded quotes, and unclosed quotes all throw.
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: "-Dmaven.repo.local=/data/it's-m2" },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_OPTS: "-Dmaven.repo.local=/data/it's-m2" },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: '-Dmaven.repo.local=/data/my"m2"' },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      expect(() =>
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: '-Dmaven.repo.local="/tmp/C:\\m2 -Xmx4g' },
+          homeDir,
+        }),
+      ).toThrow(/QWEN_MANAGED_MAVEN_REPO_LOCAL/);
+      const quotedApostropheRepo = path.join(root, "it's-m2");
+      expect(
+        resolveMavenLocalRepository({
+          env: {
+            MAVEN_ARGS: `-Dmaven.repo.local="${quotedApostropheRepo}"`,
+          },
+          homeDir,
+        }),
+      ).toBe(quotedApostropheRepo);
+
+      const explicitSettings = path.join(root, 'explicit-settings.xml');
+      fs.writeFileSync(
+        explicitSettings,
+        `<settings><!-- <localRepository>/commented-out</localRepository> --><localRepository>\${user.home}/from-settings</localRepository></settings>`,
+      );
+      const envSettings = path.join(root, 'env-settings.xml');
+      fs.writeFileSync(
+        envSettings,
+        `<settings><localRepository>\${env.CUSTOM_M2}</localRepository></settings>`,
+      );
+      const envRepo = path.join(root, 'env-m2');
+      expect(
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: `-s ${explicitSettings}` },
+          homeDir,
+        }),
+      ).toBe(path.join(homeDir, 'from-settings'));
+      expect(
+        resolveMavenLocalRepository({
+          env: { MAVEN_ARGS: `--settings=${explicitSettings}` },
+          homeDir,
+        }),
+      ).toBe(path.join(homeDir, 'from-settings'));
+      expect(
+        resolveMavenLocalRepository({
+          env: {
+            MAVEN_ARGS: `--settings ${envSettings}`,
+            CUSTOM_M2: envRepo,
+          },
+          homeDir,
+        }),
+      ).toBe(envRepo);
+
       // End-to-end 2nd run reuse when MAVEN_ARGS overrides repo local (Verify F7 / R1-6)
       const repoRoot = path.join(root, 'repo');
       const jdk21 = createFakeJdk(path.join(homeDir, 'opt'), 'jdk-21', '21');
@@ -443,6 +512,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(runCommand).toHaveBeenCalledTimes(2);
       for (const [, args] of runCommand.mock.calls) {
         expect(args).toContain(`-Dmaven.repo.local=${customRepo}`);
+        expect(args).toContain('clean');
       }
       expect(runCommand.mock.calls[1][1]).toContain('-Pmanaged-local-aot');
       const serverBuildEnv = runCommand.mock.calls[1][2].env;
@@ -463,8 +533,8 @@ describe.skipIf(process.platform === 'win32')(
       await runDryRun();
       expect(runCommand).not.toHaveBeenCalled();
 
-      const overrideRepo = path.join(root, 'override-m2');
-      env.QWEN_MANAGED_MAVEN_REPO_LOCAL = overrideRepo;
+      const overrideRepo = path.join(homeDir, 'override-m2');
+      env.QWEN_MANAGED_MAVEN_REPO_LOCAL = '~/override-m2';
       runCommand.mockClear();
       await runDryRun();
       expect(runCommand).toHaveBeenCalledTimes(2);

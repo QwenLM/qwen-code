@@ -860,7 +860,13 @@ export function collectCliSourceWatchPaths(repoRoot) {
   const basePaths = [
     path.join(root, 'package.json'),
     path.join(root, 'esbuild.config.js'),
+    path.join(root, 'scripts', 'build.js'),
+    path.join(root, 'scripts', 'managed-build.js'),
+    path.join(root, 'scripts', 'managed-maven.js'),
+    path.join(root, 'scripts', 'build_package.js'),
+    path.join(root, 'scripts', 'copy_files.js'),
     path.join(root, 'scripts', 'copy_bundle_assets.js'),
+    path.join(root, 'patches'),
   ];
   const cliDir = path.join(root, 'packages', 'cli');
   if (!fs.existsSync(path.join(cliDir, 'package.json'))) {
@@ -1013,13 +1019,19 @@ export function recordJsBuildStamp({
   cliEntry,
   stampPath = defaultJsBuildStampPath(repoRoot),
   log = (line) => console.warn(line),
+  sourceMtimeMs,
 }) {
   if (!fs.existsSync(cliEntry)) return;
+  const observedSourceMtimeMs =
+    sourceMtimeMs ?? newestCliSourceMtimeMs(repoRoot);
   const stamp = {
     repoRoot: path.resolve(repoRoot),
     cliEntry,
     cliMtimeMs: fs.statSync(cliEntry).mtimeMs,
-    newestSourceMtimeMs: newestCliSourceMtimeMs(repoRoot),
+    newestSourceMtimeMs:
+      sourceMtimeMs === undefined
+        ? observedSourceMtimeMs
+        : Math.min(observedSourceMtimeMs, Date.now()),
   };
   writeJsonFileSafely(stampPath, stamp, log, 'JS build stamp');
 }
@@ -1296,7 +1308,7 @@ export async function runManagedLocalDev(
   // Match managed-build.js override precedence so both paths share one repo.
   const mavenRepoOverride = buildEnv.QWEN_MANAGED_MAVEN_REPO_LOCAL?.trim();
   const m2RepoDir = mavenRepoOverride
-    ? path.resolve(repoRoot, mavenRepoOverride)
+    ? path.resolve(repoRoot, expandHomePrefix(mavenRepoOverride, homeDir))
     : resolveMavenLocalRepository({
         env: buildEnv,
         homeDir,
@@ -1331,6 +1343,7 @@ export async function runManagedLocalDev(
           '-f',
           path.join(sdkDir, 'pom.xml'),
           `-Dmaven.repo.local=${m2RepoDir}`,
+          'clean',
           'install',
           '-DskipTests',
           '-Dgpg.skip=true',
@@ -1400,6 +1413,7 @@ export async function runManagedLocalDev(
           'server-local',
           '-am',
           '-Pmanaged-local-aot',
+          'clean',
           'package',
           '-DskipTests',
           '-Dcheckstyle.skip=true',
@@ -1437,6 +1451,11 @@ export async function runManagedLocalDev(
       stampPath: jsStampPath,
     });
     if (jsCheck.rebuild) {
+      const buildStartedAtMs = Date.now();
+      const sourceMtimeMs = Math.min(
+        newestCliSourceMtimeMs(repoRoot),
+        buildStartedAtMs,
+      );
       log(
         `[dev:managed-local] Building and bundling CLI (${jsCheck.reason})...`,
       );
@@ -1449,6 +1468,7 @@ export async function runManagedLocalDev(
         cliEntry,
         stampPath: jsStampPath,
         log,
+        sourceMtimeMs,
       });
     } else {
       log(`[dev:managed-local] Reusing up-to-date CLI bundle: ${cliEntry}`);

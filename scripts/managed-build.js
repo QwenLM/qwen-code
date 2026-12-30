@@ -23,7 +23,10 @@ import {
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveMavenLocalRepository } from './managed-maven.js';
+import {
+  expandHomePrefix,
+  resolveMavenLocalRepository,
+} from './managed-maven.js';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -390,20 +393,87 @@ function extractImportSpecifiers(filePath, sourceText) {
 
 function resolveCoreExportTargets(root, exportsMap, subpath, jsOnly = false) {
   const key = subpath ? `./${subpath}` : '.';
-  const explicit = exportsMap[key];
   const targets = [];
-  if (typeof explicit === 'string') {
-    targets.push(explicit);
-  } else if (explicit && typeof explicit === 'object') {
-    if (typeof explicit.import === 'string') targets.push(explicit.import);
-    if (!jsOnly && typeof explicit.types === 'string') {
-      targets.push(explicit.types);
+  const addTarget = (entry) => {
+    if (typeof entry === 'string') {
+      targets.push(entry);
+    } else if (entry && typeof entry === 'object') {
+      if (typeof entry.import === 'string') targets.push(entry.import);
+      if (!jsOnly && typeof entry.types === 'string') {
+        targets.push(entry.types);
+      }
     }
+  };
+  if (Object.prototype.hasOwnProperty.call(exportsMap, key)) {
+    addTarget(exportsMap[key]);
   } else if (subpath) {
-    const jsRel = `./dist/src/${subpath}`;
-    targets.push(jsRel);
-    if (!jsOnly && jsRel.endsWith('.js')) {
-      targets.push(jsRel.replace(/\.js$/, '.d.ts'));
+    let bestPattern;
+    for (const pattern of Object.keys(exportsMap)) {
+      const starIndex = pattern.indexOf('*');
+      if (starIndex === -1) continue;
+      const prefix = pattern.slice(0, starIndex);
+      const suffix = pattern.slice(starIndex + 1);
+      if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+      if (key.length < prefix.length + suffix.length) continue;
+      if (
+        !bestPattern ||
+        prefix.length > bestPattern.prefixLength ||
+        (prefix.length === bestPattern.prefixLength &&
+          suffix.length > bestPattern.suffixLength)
+      ) {
+        bestPattern = {
+          prefix,
+          suffix,
+          prefixLength: prefix.length,
+          suffixLength: suffix.length,
+          entry: exportsMap[pattern],
+        };
+      }
+    }
+    if (bestPattern) {
+      const capture = key.slice(
+        bestPattern.prefix.length,
+        key.length - bestPattern.suffix.length,
+      );
+      const expand = (entry) => {
+        if (typeof entry === 'string') return entry.replaceAll('*', capture);
+        if (entry && typeof entry === 'object') {
+          return {
+            ...(typeof entry.import === 'string'
+              ? { import: entry.import.replaceAll('*', capture) }
+              : {}),
+            ...(typeof entry.types === 'string'
+              ? { types: entry.types.replaceAll('*', capture) }
+              : {}),
+          };
+        }
+        return entry;
+      };
+      const expanded = expand(bestPattern.entry);
+      addTarget(expanded);
+      if (!jsOnly) {
+        const addTypeSibling = (target) => {
+          if (typeof target === 'string' && target.endsWith('.js')) {
+            targets.push(target.replace(/\.js$/, '.d.ts'));
+          }
+        };
+        if (typeof expanded === 'string') {
+          addTypeSibling(expanded);
+        } else if (
+          expanded &&
+          typeof expanded === 'object' &&
+          typeof expanded.import === 'string' &&
+          typeof expanded.types !== 'string'
+        ) {
+          addTypeSibling(expanded.import);
+        }
+      }
+    } else {
+      const jsRel = `./dist/src/${subpath}`;
+      targets.push(jsRel);
+      if (!jsOnly && jsRel.endsWith('.js')) {
+        targets.push(jsRel.replace(/\.js$/, '.d.ts'));
+      }
     }
   }
   const existing = [];
@@ -413,6 +483,7 @@ function resolveCoreExportTargets(root, exportsMap, subpath, jsOnly = false) {
       'packages/core',
       target.replace(/^\.\//, ''),
     );
+    if (!normalized.startsWith('packages/core/dist/')) continue;
     if (existsSync(path.resolve(root, normalized))) {
       existing.push(normalized);
     }
@@ -980,7 +1051,7 @@ function buildJavaArtifacts({
   );
   const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
   const m2Repo = override
-    ? path.resolve(root, override)
+    ? path.resolve(root, expandHomePrefix(override))
     : resolveMavenLocalRepository({ env, cwd: root });
   // Pin both invocations so settings the resolver cannot read (global
   // settings, .mvn/maven.config, property expressions) cannot install elsewhere.
@@ -1030,7 +1101,7 @@ function buildJavaArtifacts({
     if (!options.verifyJava) {
       sdkArgs.push('-DskipTests', '-Dcheckstyle.skip=true');
     }
-    sdkArgs.push('install');
+    sdkArgs.push('clean', 'install');
     runCommand('mvn', sdkArgs, { cwd: root, env });
     if (!existsSync(sdkInstalledJar)) {
       throw new Error(
@@ -1122,12 +1193,13 @@ function buildJavaArtifacts({
       '-am',
     ];
     if (options.verifyJava) {
-      serverArgs.push('verify');
+      serverArgs.push('clean', 'verify');
     } else {
       serverArgs.push(
         '-DskipTests',
         '-Dcheckstyle.skip=true',
         '-Dspotbugs.skip=true',
+        'clean',
         'package',
       );
     }
@@ -1403,6 +1475,27 @@ function ensureSdkTypescript({
   });
 }
 
+const MANAGED_HOST_BUNDLE_RELATIVE_PATH = path.join(
+  'packages',
+  'web-shell',
+  'dist-managed-host',
+  'index.js',
+);
+
+function buildManagedHostEntry({ root, env, runCommand, log }) {
+  log('[managed-build] Building @qwen-code/web-shell managed-host entry...');
+  runCommand(
+    'npm',
+    ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
+    { cwd: root, env: withHeapLimit(env, 4096) },
+  );
+  if (!existsSync(path.join(root, MANAGED_HOST_BUNDLE_RELATIVE_PATH))) {
+    throw new Error(
+      `npm run build:managed-host completed without producing ${MANAGED_HOST_BUNDLE_RELATIVE_PATH}.`,
+    );
+  }
+}
+
 export function runManagedBuild(
   argv,
   {
@@ -1497,14 +1590,7 @@ export function runManagedBuild(
         env,
         log,
       });
-      log(
-        '[managed-build] Building @qwen-code/web-shell managed-host entry...',
-      );
-      runCommand(
-        'npm',
-        ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
-        { cwd: root, env: withHeapLimit(env, 4096) },
-      );
+      buildManagedHostEntry({ root, env, runCommand, log });
       safeWriteBuildStamps(stampPath, stamps, log);
       log(
         `[managed-build] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`,
@@ -1662,6 +1748,7 @@ export function runManagedBuild(
             root,
             [
               'packages/web-shell',
+              'packages/channels',
               'packages/sdk-typescript/dist',
               'packages/sdk-protocol/dist',
               'packages/acp-bridge/dist',
@@ -1790,14 +1877,7 @@ export function runManagedBuild(
     });
 
     if (options.managedHost) {
-      log(
-        '[managed-build] Building @qwen-code/web-shell managed-host entry...',
-      );
-      runCommand(
-        'npm',
-        ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
-        { cwd: root, env: withHeapLimit(env, 4096) },
-      );
+      buildManagedHostEntry({ root, env, runCommand, log });
     }
 
     if (!options.noBundle) {
@@ -1816,6 +1896,7 @@ export function runManagedBuild(
           'scripts/copy_bundle_assets.js',
           'integrations/external-context/src',
           'packages/worker-gateway/src',
+          'packages/channels',
           'docs/users',
         ],
         { excludeFileRe: TEST_FILE_RE },

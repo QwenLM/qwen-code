@@ -270,7 +270,56 @@ writeFileSync(
           'utf8',
         ),
       ).version,
-    ).toBe(1);
+    ).toBe(2);
+  });
+
+  it('cleans orphan outputs when tsconfig changes while old sources remain on disk', () => {
+    const { pkgDir, buildScript, env } = setupStubPackage(`
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const pkg = process.cwd();
+const buildInfo = path.join(pkg, 'tsconfig.tsbuildinfo');
+if (existsSync(buildInfo)) {
+  // Incremental no-op: stale emit from the previous tsconfig must not survive
+  // a clean fallback when the config digest changes.
+  process.exit(0);
+}
+const config = JSON.parse(readFileSync(path.join(pkg, 'tsconfig.json'), 'utf8'));
+const distDir = path.join(pkg, 'dist', 'src');
+mkdirSync(distDir, { recursive: true });
+for (const file of config.files) {
+  const out = path.basename(file).replace(/\\.ts$/, '.js');
+  writeFileSync(path.join(distDir, out), 'export {};\\n');
+}
+writeFileSync(
+  buildInfo,
+  JSON.stringify({ fileNames: config.files.map((f) => './' + f) }),
+);
+`);
+    writeFileSync(
+      path.join(pkgDir, 'tsconfig.json'),
+      JSON.stringify({ files: ['src/keep.ts', 'src/remove.ts'] }),
+    );
+    execFileSync(process.execPath, [buildScript], { cwd: pkgDir, env });
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
+      true,
+    );
+    writeFileSync(path.join(pkgDir, 'dist', 'sentinel.txt'), 'present');
+
+    // Keep src/remove.ts on disk but stop including it in tsconfig.
+    writeFileSync(
+      path.join(pkgDir, 'tsconfig.json'),
+      JSON.stringify({ files: ['src/keep.ts'] }),
+    );
+    execFileSync(process.execPath, [buildScript], {
+      cwd: pkgDir,
+      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
+    });
+    expect(existsSync(path.join(pkgDir, 'dist', 'sentinel.txt'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'keep.js'))).toBe(true);
   });
 
   it('removes the completion marker before incremental emit and recovers after failure', () => {

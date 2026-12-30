@@ -228,16 +228,18 @@ detected versions.
      (stripping XML comments and non-project nested blocks such as `<parent>`,
      `<dependencies>`, `<build>`, `<profiles>`, `<properties>`; failing closed
      on unresolved `${...}` placeholders or invalid coordinates).
-   - Resolve the effective local Maven repository (`-Dmaven.repo.local` from
+   - Resolve the effective local Maven repository (`QWEN_MANAGED_MAVEN_REPO_LOCAL` override > `-Dmaven.repo.local` from
      `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>` in Maven settings >
-     `~/.m2/repository`) and compare source tree mtime (`pom.xml`, `src/`) and
+     `~/.m2/repository`), expand a leading `~` in the override, and compare
+     source tree mtime (`pom.xml`, `src/`) and
      the resolved `qwencode-sdk-<ver>.jar` against a worktree-scoped stamp file
      (`.qwen/managed-local-dev/sdk-java-stamp.json`, recording `repoRoot`,
-     `sdkVersion`, `m2RepoDir`, and `m2JarMtimeMs`). This prevents both stale
-     cross-worktree `~/.m2` artifacts and unnecessary rebuilds when contributors
-     use `-Dmaven.repo.local`.
+     `sdkVersion`, `m2RepoDir`, and `m2JarMtimeMs`). The resolved path is
+     passed explicitly via `-Dmaven.repo.local` so lookup and install never
+     diverge. This prevents both stale cross-worktree `~/.m2` artifacts and
+     unnecessary rebuilds when contributors use `-Dmaven.repo.local`.
    - When stale (and `--skip-java-build` is not set), run
-     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`
+     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`
      with the discovered `JAVA_HOME`.
 2. **Managed Agent Server (`packages/managed-agent-server`)**:
    - Parse project `<version>` from `packages/managed-agent-server/pom.xml`
@@ -250,10 +252,10 @@ detected versions.
      `target/`, `verification/`, and `distribution/`) or shared runtime
      contracts under `packages/core/src/managed-runtime/contracts` is newer
      than the JAR, running
-     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
+     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am clean package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
 3. **CLI JS Bundle (`dist/cli.js`)**:
    - Unless `--skip-js-build` is set, the launcher requires both `index.html` and `assets/` in either `dist/web-shell` or `packages/web-shell/dist`. An incomplete UI in both locations triggers the delegated build even if `dist/cli.js` is fresh. If the build stamp identifies the current CLI as a `--no-web` bundle, the launcher asks the build to recheck Web Shell inputs even when UI files exist. This keeps a newer CLI timestamp from masking an earlier UI edit.
-   - When `--skip-js-build` is not set, build (`npm run build -- --managed --no-java`) if `dist/cli.js` is missing or older than root `package.json`, `esbuild.config.js`, `scripts/copy_bundle_assets.js`, `packages/cli`, or any workspace package in the CLI dependency closure (transitively resolved from `packages/cli/package.json`, plus the `worker-gateway` / `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`). Incremental reuse and stage skipping are governed by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`; after a successful delegated pass the launcher records the newest watched-source mtime in `.qwen/managed-local-dev/js-build-stamp.json` and compares against that baseline on later launches, so content-identical touches converge even when `npm run bundle` skips rewriting `dist/cli.js`.
+   - When `--skip-js-build` is not set, build (`npm run build -- --managed --no-java`) if `dist/cli.js` is missing or older than root `package.json`, `esbuild.config.js`, the managed build recipe scripts (`scripts/build.js`, `scripts/managed-build.js`, `scripts/managed-maven.js`, `scripts/build_package.js`, `scripts/copy_files.js`, `scripts/copy_bundle_assets.js`) and `patches`, `packages/cli`, or any workspace package in the CLI dependency closure (transitively resolved from `packages/cli/package.json`, plus the `worker-gateway` / `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`). Incremental reuse and stage skipping are governed by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`; the launcher samples the watched-source mtime before delegating (clamped to the build start) and records that baseline in `.qwen/managed-local-dev/js-build-stamp.json` after a successful pass, so content-identical touches converge even when `npm run bundle` skips rewriting `dist/cli.js`, while mid-build saves and future-dated sources still trigger a rebuild.
 4. **Runtime Directory Staging**:
    - Resolve `cliVersion` with the spawned CLI's exact precedence
      (`env.CLI_VERSION || package.json.version`), so the staged manifest always

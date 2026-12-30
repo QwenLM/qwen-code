@@ -126,6 +126,31 @@ describe('package asset resync', () => {
     ).toBe(true);
   });
 
+  it('prunes stale copied markdown files whose source disappeared', () => {
+    const rootDir = makeRoot();
+    stubConsole();
+    const coreDir = path.join(rootDir, 'packages', 'core');
+    writeFile(rootDir, 'packages/core/src/commands/help/guide.md', '# Guide\n');
+    writeFile(rootDir, 'packages/core/src/commands/help/keep.json', '{}\n');
+
+    copyFiles({ root: coreDir });
+    expect(
+      existsSync(path.join(coreDir, 'dist/src/commands/help/guide.md')),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(coreDir, 'dist/src/commands/help/keep.json')),
+    ).toBe(true);
+
+    rmSync(path.join(rootDir, 'packages/core/src/commands/help/guide.md'));
+    copyFiles({ root: coreDir });
+    expect(
+      existsSync(path.join(coreDir, 'dist/src/commands/help/guide.md')),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(coreDir, 'dist/src/commands/help/keep.json')),
+    ).toBe(true);
+  });
+
   it('resyncs bundle-time examples and locales without wiping when sources are absent', () => {
     const rootDir = makeRoot();
     stubConsole();
