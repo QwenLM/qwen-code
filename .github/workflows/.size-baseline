@@ -52,8 +52,9 @@
 6495 pr-self-report-label.yml
 9646 qwen-autofix-fork-bridge.yml
 5942 qwen-autofix-fork-signal.yml
+75581 qwen-autofix-issue.yml
 369 qwen-autofix-pr.yml
-469091 qwen-autofix.yml
+413068 qwen-autofix.yml
 81512 qwen-ci-flaky-rerun.yml
 355748 qwen-code-pr-review.yml
 107075 qwen-fleet-shepherd.yml
