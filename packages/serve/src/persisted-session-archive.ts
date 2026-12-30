@@ -67,6 +67,37 @@ import { runWithWorkspaceRuntimeStorage } from './workspace-runtime-storage.js';
 
 class HistoryWriteError extends Error {}
 
+interface HarnessNode extends Record<string, unknown> {
+  toolIds?: string[];
+}
+
+function finishedBranch(branch: HarnessNode[]) {
+  const pending = new Set<string>();
+  let completed = false;
+  let compacting = false;
+  for (const node of branch) {
+    const type = node['type'];
+    if (type === 'system' && node['subtype'] === 'compact_boundary') {
+      // A summary carries the preceding turn's state, never proof of a reply.
+      completed = completed && !pending.size;
+      pending.clear();
+      compacting = true;
+      continue;
+    }
+    if (type !== 'assistant' && type !== 'user') continue;
+    if (compacting && node['prefix'] && !node.toolIds) continue;
+    compacting = false;
+    for (const call of node.toolIds ?? []) {
+      if (type === 'assistant') {
+        if (pending.has(call)) return false;
+        pending.add(call);
+      } else if (!pending.delete(call)) return false;
+    }
+    completed = node['completed'] === true;
+  }
+  return completed && !pending.size;
+}
+
 // The replay projection omits stop reasons. For maintenance we need positive
 // evidence of a finished turn, even when the transcript ends in a title.
 async function completedHarnessReply(
@@ -78,11 +109,13 @@ async function completedHarnessReply(
   const handle = await openNoFollow(file, { nonBlocking: true });
   try {
     // Keep only branch links and completion evidence, never message bodies.
-    const entries: Array<Record<string, unknown>> = [];
+    const entries: HarnessNode[] = [];
+    const siblingResults = new Map<string, string[]>();
     let leaf: string | undefined;
     let worktree: string | undefined;
-    let pending = new Set<string>();
-    let retained: { uuid: string; pending: Set<string> } | undefined;
+    let relocation: string | undefined;
+    let retained: string | undefined;
+    let invalidCursor = false;
     for await (const line of handle.readLines()) {
       if (!line.trim()) continue;
       const entry = JSON.parse(line) as Record<string, unknown>;
@@ -96,13 +129,20 @@ async function completedHarnessReply(
         return false;
       if (entry['isSidechain'] === true) continue;
       const type = entry['type'];
-      if (type === 'relocated' && entry['relocatedCwd'] !== cwd) return false;
+      if (relocation && type !== 'worktree-state') return false;
+      if (type === 'relocated') {
+        const target = entry['relocatedCwd'];
+        if (typeof target !== 'string' || !target) return false;
+        if (target !== cwd) relocation = target;
+        continue;
+      }
       if (type === 'worktree-state') {
         const state = entry['worktreeSession'] as Record<
           string,
           unknown
         > | null;
         if (state === null) {
+          if (relocation) return false;
           worktree = undefined;
           continue;
         }
@@ -115,28 +155,25 @@ async function completedHarnessReply(
           !path.isAbsolute(root) ||
           typeof target !== 'string' ||
           !path.isAbsolute(target) ||
-          !isWithinRoot(target, root)
+          !isWithinRoot(target, root) ||
+          (relocation && relocation !== target)
         )
           return false;
-        worktree = target;
+        relocation = undefined;
+        worktree = state['pendingExit'] === true ? undefined : target;
+        continue;
       }
       if (type === 'active-leaf') {
         const target = entry['leafUuid'];
-        if (entry['rewound']) return false;
-        if (target === null && !leaf && entry['explicit'] === true) continue;
-        if (typeof target !== 'string' || !target) return false;
-        if (target !== leaf) {
-          if (
-            !retained ||
-            retained.uuid !== target ||
-            entry['explicit'] ||
-            pending.size
-          )
-            return false;
-          pending = retained.pending;
-          retained = undefined;
-          leaf = target;
-        }
+        // A later checkpoint supersedes a historical rewind. Keep refusing
+        // an effective rewind or a jump outside a retained segment.
+        const initial = target === null && !leaf && entry['explicit'] === true;
+        const current =
+          typeof target === 'string' &&
+          target &&
+          (target === leaf || (target === retained && !entry['explicit']));
+        invalidCursor = Boolean(entry['rewound']) || !(initial || current);
+        if (current) leaf = target;
         entries.push({ type, leafUuid: target });
         continue;
       }
@@ -154,12 +191,10 @@ async function completedHarnessReply(
         const metadata = entry['compactMetadata'] as
           | { preservedSegment?: { tailUuid?: string } }
           | undefined;
-        const tail = metadata?.preservedSegment?.tailUuid ?? leaf;
-        retained = tail ? { uuid: tail, pending } : undefined;
-        pending = new Set();
+        retained = metadata?.preservedSegment?.tailUuid ?? leaf;
       }
       leaf = uuid;
-      const node: Record<string, unknown> = {
+      const node: HarnessNode = {
         type,
         uuid,
         subtype,
@@ -169,8 +204,13 @@ async function completedHarnessReply(
       entries.push(node);
       if (type !== 'user' && type !== 'assistant') continue;
       if (entry['sessionId'] !== id) return false;
-      if (!entry['isCompactSummary'] && !entry['isCompactionPrefix'])
-        retained = undefined;
+      if (
+        type === 'user' &&
+        (entry['isCompactSummary'] === true ||
+          entry['isCompactionPrefix'] === true)
+      )
+        node['prefix'] = true;
+      else retained = undefined;
       const message = entry['message'] as {
         role?: string;
         stop_reason?: string;
@@ -181,26 +221,23 @@ async function completedHarnessReply(
       if (!Array.isArray(message.content)) return false;
       let text = false;
       for (const block of message.content as Array<Record<string, unknown>>) {
-        if (block['type'] === 'tool_use') {
-          const call = block['id'];
+        if (block['type'] === 'tool_use' || block['type'] === 'tool_result') {
+          const result = block['type'] === 'tool_result';
+          if (result !== (type === 'user')) return false;
+          const call = result ? block['tool_use_id'] : block['id'];
+          if (typeof call !== 'string' || !call) return false;
+          // Parallel tool results can all point to the same assistant.
+          // The active chain contains only one of those siblings.
+          const source = entry['sourceToolAssistantUUID'];
           if (
-            type !== 'assistant' ||
-            typeof call !== 'string' ||
-            !call ||
-            pending.has(call)
-          )
-            return false;
-          pending.add(call);
-        }
-        if (block['type'] === 'tool_result') {
-          const call = block['tool_use_id'];
-          if (
-            type !== 'user' ||
-            typeof call !== 'string' ||
-            !pending.delete(call)
-          )
-            return false;
-          node['toolResult'] = true;
+            result &&
+            typeof source === 'string' &&
+            source === entry['parentUuid']
+          ) {
+            node.toolIds = siblingResults.get(source) ?? [];
+            siblingResults.set(source, node.toolIds);
+          }
+          (node.toolIds ??= []).push(call);
         }
         if (
           block['type'] === 'text' &&
@@ -214,18 +251,17 @@ async function completedHarnessReply(
         (message.stop_reason === 'end_turn' ||
           message.stop_reason === 'max_tokens' ||
           message.stop_reason === 'refusal') &&
-        text &&
-        !pending.size;
+        text;
     }
-    if (worktree || pending.size) return false;
+    if (worktree || relocation || invalidCursor) return false;
     const branch = resolveActiveHarnessChain(entries);
-    const last = branch.findLast(
-      (item) =>
-        item['type'] === 'user' ||
-        item['type'] === 'assistant' ||
-        item['subtype'] === 'compact_boundary',
-    );
-    if (last?.['completed'] !== true) return false;
+    const tail = entries.at(-1);
+    if (
+      tail?.['type'] === 'active-leaf' &&
+      branch.at(-1)?.['uuid'] !== tail['leafUuid']
+    )
+      return false;
+    if (!finishedBranch(branch)) return false;
     return !shadow || (await checkLegacyReply(shadow, id, { branch }));
   } finally {
     await handle.close();
@@ -245,10 +281,7 @@ export function hasCompletedReply(
 async function checkLegacyReply(
   file: string,
   id: string,
-  {
-    service,
-    branch,
-  }: { service?: SessionService; branch?: Array<Record<string, unknown>> },
+  { service, branch }: { service?: SessionService; branch?: HarnessNode[] },
 ) {
   // Check the lease's original transcript once. A later title append can
   // push the last reply outside a fixed-size tail window.
@@ -271,7 +304,7 @@ async function checkLegacyReply(
           (entry) =>
             entry['type'] === 'user' &&
             entry['uuid'] === last.uuid &&
-            (entry['toolResult'] === true) === (last.type === 'tool_result'),
+            !!entry.toolIds === (last.type === 'tool_result'),
         )
       );
     }

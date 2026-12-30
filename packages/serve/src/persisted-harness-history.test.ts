@@ -651,12 +651,12 @@ it.each(['split', 'foreign', 'managed', 'pending legacy', 'pending Harness'])(
   },
 );
 
-it.each(['append', 'rewrite', 'remove', 'replace'])(
-  'blocks a legacy %s between completion and the Core snapshot',
+it.each(['append', 'rewrite', 'remove', 'replace', 'Harness append'])(
+  'blocks a concurrent %s between completion and the Core snapshot',
   async (change) => {
     const legacy = write(first);
     const native = harness(first);
-    const original = fs.readFileSync(native);
+    let expected = fs.readFileSync(native);
     const archive = SessionService.prototype.archiveSessions;
     const spy = vi
       .spyOn(SessionService.prototype, 'archiveSessions')
@@ -665,6 +665,15 @@ it.each(['append', 'rewrite', 'remove', 'replace'])(
         ids,
         guards,
       ) {
+        if (change === 'Harness append') {
+          append(native, {
+            type: 'user',
+            uuid: randomUUID(),
+            cwd,
+            message: { role: 'user', content: 'concurrent turn' },
+          });
+          expected = fs.readFileSync(native);
+        }
         if (change === 'append') fs.appendFileSync(legacy, '\n');
         if (change === 'rewrite') {
           const content = fs
@@ -683,7 +692,8 @@ it.each(['append', 'rewrite', 'remove', 'replace'])(
       errors: [{ sessionId: first }],
     });
     expect(spy).toHaveBeenCalledOnce();
-    expect(fs.readFileSync(native)).toEqual(original);
+    expect(fs.readFileSync(native)).toEqual(expected);
+    expect(fs.existsSync(archivedPath(native))).toBe(false);
     expect(fs.existsSync(archivedPath(legacy))).toBe(false);
   },
 );

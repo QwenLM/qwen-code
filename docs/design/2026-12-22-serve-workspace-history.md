@@ -162,14 +162,20 @@ rollback on a failed rename. A crash or failed rollback can still split
 the pair, which requires online maintenance. Verify with a resumed legacy
 fixture, concurrent writes, rename failures and repeated archive/restore.
 
-Stream the original entries under the lease. Follow the active branch
-across compaction, including a retained tail written before its summary.
+Stream the original entries under the lease. Resolve the active branch
+before checking calls and replies. Count parallel results linked to the
+same assistant. A completed turn with a new checkpoint supersedes a
+historical rewind. Reject a trailing rewind or an invalid leaf. A compact
+summary and its prefix carry the previous turn's completion state. Follow
+a retained tail even when written before its summary.
 Require an assistant text reply ending in `end_turn`, `max_tokens` or
 `refusal` with no unresolved tool calls. Allow same-directory forks and
 completed worktree visits. Ignore explicit empty checkpoints before the
 first message. Sidechain messages neither complete a main turn nor clear
-its pending tool calls. Refuse uncertain records, rewinds, open worktrees
-and relocation to a different workspace. Preserve Core's
+its pending tool calls. A worktree relocation must match the following
+worktree state and its original workspace. A validated `pendingExit`
+returns the runtime to that workspace. Refuse uncertain records, open
+worktrees and unrelated relocation. Preserve Core's
 duplicate-title handling. Verify with native and forked CLI conversations
 including a tool call, a restart after the
 checkout disappears, archive, denied replay and restore. Without a title
