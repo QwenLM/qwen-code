@@ -96,7 +96,7 @@ class ManagedSchemaTextNarrowingTest {
         // Catalog stays cleanly at V17 with zero failed Flyway rows and untouched data.
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20", "22");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -130,7 +130,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20", "22");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23");
     }
 
     @Test
@@ -198,7 +198,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("19", "20", "22");
+                String.class)).doesNotContain("19", "20", "22", "23");
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -282,7 +282,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("20", "22");
+                String.class)).doesNotContain("20", "22", "23");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -376,7 +376,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(textJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("22");
+                String.class)).doesNotContain("22", "23");
         assertThat(textJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -412,7 +412,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(mediumJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("22");
+                String.class)).doesNotContain("22", "23");
         assertThat(mediumJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();

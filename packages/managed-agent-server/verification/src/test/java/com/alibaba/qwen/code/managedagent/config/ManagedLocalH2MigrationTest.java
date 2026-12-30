@@ -512,7 +512,7 @@ class ManagedLocalH2MigrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 4, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21})
+    @ValueSource(ints = {1, 4, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22})
     void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);

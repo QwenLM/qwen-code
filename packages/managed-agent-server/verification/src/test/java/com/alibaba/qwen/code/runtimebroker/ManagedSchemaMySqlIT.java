@@ -726,9 +726,13 @@ class ManagedSchemaMySqlIT {
                             "ALTER TABLE ma_operation ALTER CHECK ck_ma_operation_kind ENFORCED");
                 }
             }
-            String operationCheck = ManagedSchema.ddl().lines()
+            String operationCheck = ManagedSchema.migrations().stream()
+                    .flatMap(script -> script.sql().lines())
                     .filter(line -> line.contains("CONSTRAINT ck_ma_operation_kind CHECK"))
-                    .findFirst().orElseThrow().trim().replaceFirst(",$", "");
+                    .reduce((first, second) -> second).orElseThrow()
+                    .trim()
+                    .replaceFirst("^ALTER TABLE ma_operation ADD ", "")
+                    .replaceFirst("[,;]$", "");
             statement.execute("ALTER TABLE ma_operation " + dropCheck + "ck_ma_operation_kind");
             ManagedSchema.validate(source);
             statement.execute("ALTER TABLE ma_operation ADD "
