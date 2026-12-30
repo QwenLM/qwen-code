@@ -1334,11 +1334,7 @@ export class HookEventHandler {
             config.type === HookType.Command
               ? result.exitCode === 0
               : result.output !== undefined;
-          const denied =
-            eventName === HookEventName.PermissionRequest &&
-            typeof result.output?.hookSpecificOutput === 'object' &&
-            new PermissionRequestHookOutput(result.output).isPermissionDenied();
-          if (ran && !denied) {
+          if (ran) {
             this.sessionHooksManager.removeHook(sessionId, sessionEntry.hookId);
           }
         }
@@ -1770,6 +1766,8 @@ export class HookEventHandler {
         result.stdout,
         result.stderr,
         result.error?.message,
+        toProgressOutcome(eventName, result).outcome,
+        result.errorType,
       );
 
       logHookCall(this.config, hookCallEvent);

@@ -66,6 +66,7 @@ describe('FunctionHookRunner', () => {
 
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('success');
+      expect(result.errorType).toBeUndefined();
       expect(result.output?.decision).toBe('allow');
       expect(mockCallback).toHaveBeenCalledWith(createMockInput(), undefined);
     });
@@ -153,6 +154,7 @@ describe('FunctionHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.error?.message).toContain('Invalid callback');
+      expect(result.errorType).toBe('callback_error');
     });
 
     it('should handle abort signal during execution', async () => {
@@ -202,6 +204,7 @@ describe('FunctionHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('blocking');
+      expect(result.errorType).toBeUndefined();
       expect(result.output?.continue).toBe(false);
       expect(result.output?.decision).toBe('block');
       expect(result.output?.reason).toBe('Validation failed');
@@ -264,18 +267,22 @@ describe('FunctionHookRunner', () => {
       expect(onSuccess).toHaveBeenCalled();
     });
 
-    it('should determine outcome from HookOutput decision', async () => {
-      const result = await run(
-        vi.fn().mockResolvedValue({
-          decision: 'block',
-          reason: 'Security violation',
-        }),
-      );
+    it.each(['block', 'deny'])(
+      'should determine outcome from HookOutput decision %s',
+      async (decision) => {
+        const result = await run(
+          vi.fn().mockResolvedValue({
+            decision,
+            reason: 'Security violation',
+          }),
+        );
 
-      expect(result.success).toBe(false);
-      expect(result.outcome).toBe('blocking');
-      expect(result.output?.decision).toBe('block');
-    });
+        expect(result.success).toBe(false);
+        expect(result.outcome).toBe('blocking');
+        expect(result.errorType).toBeUndefined();
+        expect(result.output?.decision).toBe(decision);
+      },
+    );
 
     it('should determine outcome from HookOutput continue=false', async () => {
       const result = await run(
@@ -286,6 +293,7 @@ describe('FunctionHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('blocking');
+      expect(result.errorType).toBeUndefined();
       expect(result.output?.continue).toBe(false);
     });
 
@@ -334,6 +342,7 @@ describe('FunctionHookRunner', () => {
       const result = await timedOut();
 
       expect(result.outcome).toBe('timeout');
+      expect(result.errorType).toBe('timeout');
       expect(result.success).toBe(false);
     });
 
@@ -351,6 +360,7 @@ describe('FunctionHookRunner', () => {
       const result = await execution;
 
       expect(result.outcome).toBe('cancelled');
+      expect(result.errorType).toBe('cancelled');
       expect(result.success).toBe(false);
     });
 
@@ -360,6 +370,7 @@ describe('FunctionHookRunner', () => {
       );
 
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('callback_error');
     });
 
     it('keeps the configured error message prefix on a timeout', async () => {
@@ -378,6 +389,7 @@ describe('FunctionHookRunner', () => {
       const result = await run(callback, {}, { signal: controller.signal });
 
       expect(result.outcome).toBe('cancelled');
+      expect(result.errorType).toBe('cancelled');
       expect(callback).not.toHaveBeenCalled();
     });
   });

@@ -20,6 +20,7 @@ vi.stubGlobal('fetch', mockFetch);
 // Mutable DNS resolution result so individual tests can control what
 // hostnames resolve to.
 const mockDns = vi.hoisted(() => ({
+  error: null as Error | null,
   addresses: [{ address: '8.8.8.8', family: 4 }] as Array<{
     address: string;
     family: number;
@@ -32,11 +33,11 @@ vi.mock('dns', () => ({
     _hostname: string,
     _options: object,
     callback: (
-      err: null,
+      err: Error | null,
       addresses: Array<{ address: string; family: number }>,
     ) => void,
   ) => {
-    callback(null, mockDns.addresses);
+    callback(mockDns.error, mockDns.addresses);
   },
 }));
 
@@ -63,6 +64,7 @@ describe('HttpHookRunner', () => {
   beforeEach(() => {
     httpRunner = new HttpHookRunner([ALLOWED_URL_PATTERN]);
     vi.clearAllMocks();
+    mockDns.error = null;
     process.env = { ...originalEnv };
     mockDns.addresses = [{ address: '8.8.8.8', family: 4 }];
   });
@@ -111,10 +113,12 @@ describe('HttpHookRunner', () => {
     runner: HttpHookRunner,
     url: string,
     message: string,
+    errorType = 'url_validation',
   ) {
     const result = await run({ url }, { runner });
 
     expect(result.success).toBe(false);
+    expect(result.errorType).toBe(errorType);
     expect(result.error?.message).toContain(message);
     expect(mockFetch).not.toHaveBeenCalled();
   }
@@ -240,6 +244,7 @@ describe('HttpHookRunner', () => {
       );
       expect(result).toMatchObject({
         outcome: 'non_blocking_error',
+        errorType: 'transport_error',
         httpRequestState: 'outcome_unknown',
       });
     });
@@ -304,12 +309,51 @@ describe('HttpHookRunner', () => {
       );
       expect(lost).toMatchObject({
         outcome: 'non_blocking_error',
+        errorType: 'transport_error',
         httpRequestState: 'outcome_unknown',
       });
     });
   });
 
   describe('execute', () => {
+    it('attributes request serialization errors before fetch', async () => {
+      const input = createMockInput();
+      Object.assign(input, { cycle: input });
+      const result = await httpRunner.execute(
+        createMockConfig(),
+        HookEventName.PreToolUse,
+        input,
+      );
+      expect(result.errorType).toBe('execution_error');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects malformed URLs before fetch', async () => {
+      expect(await run({ url: 'malformed' })).toMatchObject({
+        success: false,
+        errorType: 'url_validation',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('attributes fetch failure after failed DNS lookup to transport', async () => {
+      mockDns.error = new Error('lookup failed');
+      mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+      expect(await run()).toMatchObject({
+        success: true,
+        outcome: 'non_blocking_error',
+        errorType: 'transport_error',
+      });
+      expect(mockFetch).toHaveBeenCalledOnce();
+    });
+
+    it('allows plain text without an error type', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('ok'));
+      const result = await run();
+      expect(result.outcome).toBe('success');
+      expect(result.errorType).toBeUndefined();
+    });
+
     it('should fail for URL not in whitelist', () =>
       expectBlocked(
         httpRunner,
@@ -369,7 +413,12 @@ describe('HttpHookRunner', () => {
         }),
       });
 
-      expectContinued(await run());
+      const result = await run();
+      expectContinued(result);
+      expect(result).toMatchObject({
+        outcome: 'non_blocking_error',
+        errorType: 'http_status',
+      });
       // Exactly one request, to the validated URL, with redirects disabled
       // so the whitelist and SSRF checks cannot be bypassed by a 30x.
       expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -410,6 +459,8 @@ describe('HttpHookRunner', () => {
         input,
       );
       expect(result.success).toBe(true);
+      expect(result.errorType).toBeUndefined();
+      expect(result.outcome).toBe('success');
       expect(mockFetch).toHaveBeenCalledTimes(1); // Still 1
     });
 
@@ -476,6 +527,7 @@ describe('HttpHookRunner', () => {
       const result = await run();
 
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('invalid_response');
       expect(result.error?.message).toBe(
         'HTTP hook response is not valid JSON',
       );
@@ -504,7 +556,12 @@ describe('HttpHookRunner', () => {
 
     it('should block a hostname resolving to a private IP when the flag is off', async () => {
       resolveTo('172.16.254.215');
-      await expectBlocked(flagOff(), internalHost, 'private/link-local');
+      await expectBlocked(
+        flagOff(),
+        internalHost,
+        'private/link-local',
+        'resolved_host_blocked',
+      );
     });
 
     it('should allow a literal private IP when the flag is on', () =>
@@ -545,12 +602,22 @@ describe('HttpHookRunner', () => {
 
     it('should block a hostname resolving to a metadata IP when the flag is on', async () => {
       resolveTo('169.254.169.254');
-      await expectBlocked(flagOn(), internalHost, 'metadata');
+      await expectBlocked(
+        flagOn(),
+        internalHost,
+        'metadata',
+        'resolved_host_blocked',
+      );
     });
 
     it('should block a hostname resolving to the Alibaba metadata IP when the flag is on', async () => {
       resolveTo('100.100.100.200');
-      await expectBlocked(flagOn(), internalHost, 'metadata');
+      await expectBlocked(
+        flagOn(),
+        internalHost,
+        'metadata',
+        'resolved_host_blocked',
+      );
     });
   });
 
@@ -578,6 +645,7 @@ describe('HttpHookRunner', () => {
       const result = await run();
 
       expect(result.success).toBe(true);
+      expect(result.errorType).toBe('http_status');
       expect(result.outcome).toBe('non_blocking_error');
       expect(result.error?.message).toContain('500');
     });
@@ -598,6 +666,7 @@ describe('HttpHookRunner', () => {
       );
 
       expect(result.outcome).toBe('timeout');
+      expect(result.errorType).toBe('timeout');
       expect(result.success).toBe(true);
       expect(result.error?.message).toContain('20ms');
     });
@@ -619,6 +688,7 @@ describe('HttpHookRunner', () => {
 
         expect(await execution).toMatchObject({
           outcome: 'cancelled',
+          errorType: 'cancelled',
           success: true,
           output: { continue: true },
         });
@@ -641,7 +711,10 @@ describe('HttpHookRunner', () => {
         );
         if (cancel) caller.abort('qwen:user-cancel');
 
-        expect(await execution).toMatchObject({ outcome });
+        expect(await execution).toMatchObject({
+          outcome,
+          errorType: cancel ? 'cancelled' : 'resolved_host_blocked',
+        });
         expect(mockFetch).not.toHaveBeenCalled();
       },
     );
@@ -701,6 +774,7 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('non_blocking_error');
       expect(result.error).toBe(connectionError);
+      expect(result.errorType).toBe('transport_error');
     });
 
     it('reports a 2xx deny as blocking while the hook still succeeds', async () => {
@@ -712,6 +786,7 @@ describe('HttpHookRunner', () => {
 
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('blocking');
+      expect(result.errorType).toBeUndefined();
     });
 
     it('reports a plain 2xx response as success', async () => {
@@ -721,6 +796,7 @@ describe('HttpHookRunner', () => {
 
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('success');
+      expect(result.errorType).toBeUndefined();
     });
 
     it('decodes a JSON media type with mixed case and a parameter', async () => {
@@ -761,7 +837,9 @@ describe('HttpHookRunner', () => {
           }),
         );
 
-        expect(await run({ onFailure: 'block' })).toMatchObject({
+        const result = await run({ onFailure: 'block' });
+        expect(result.errorType).toBeUndefined();
+        expect(result).toMatchObject({
           outcome: 'success',
           output: { continue: true },
         });
@@ -802,6 +880,7 @@ describe('HttpHookRunner', () => {
       const result = await run({}, { signal: controller.signal });
 
       expect(result.outcome).toBe('cancelled');
+      expect(result.errorType).toBe('cancelled');
       expect(mockFetch).not.toHaveBeenCalled();
     });
 

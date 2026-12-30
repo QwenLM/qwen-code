@@ -909,6 +909,7 @@ export class HookRunner {
         eventName,
         success: false,
         outcome: 'cancelled',
+        errorType: 'cancelled',
         error: new Error(`Hook execution cancelled (aborted): ${hookId}`),
         duration: 0,
       };
@@ -990,6 +991,7 @@ export class HookRunner {
         eventName,
         success: false,
         outcome: 'non_blocking_error',
+        errorType: 'execution_error',
         error: error instanceof Error ? error : new Error(errorMessage),
         duration,
       };
