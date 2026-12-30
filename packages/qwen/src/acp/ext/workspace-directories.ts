@@ -53,7 +53,11 @@ export interface WorkspaceDirectoriesHost {
     options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
-  applySettingsChange?(cwd: string, tightening: boolean): Promise<void>;
+  applySettingsChange?(
+    cwd: string,
+    tightening: boolean,
+    permissionScope?: 'user' | 'workspace',
+  ): Promise<void>;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -460,7 +464,6 @@ export async function handleWorkspaceDirectories(
 }
 
 const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
-  'permissions',
   'sessionWorkflow',
   'modelProviders',
   'skills',
@@ -481,7 +484,7 @@ export async function handleWorkspaceDirectoryChange(
       SERVE_CONTROL_EXT_METHODS.workspaceChange,
     );
   }
-  if (kind !== 'directories' && kind !== 'settings') {
+  if (kind !== 'directories' && kind !== 'settings' && kind !== 'permissions') {
     throw RequestError.invalidParams(
       undefined,
       'Unsupported workspace change kind',
@@ -502,12 +505,17 @@ export async function handleWorkspaceDirectoryChange(
       'Invalid workspace change envelope',
     );
   }
-  if (kind === 'settings') {
+  if (kind === 'settings' || kind === 'permissions') {
     if (!host.applySettingsChange)
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.workspaceChange,
       );
-    await host.applySettingsChange(params['cwd'], params['tightening']);
+    const scope =
+      kind === 'permissions' ? (params['scope'] ?? 'workspace') : undefined;
+    if (scope !== undefined && scope !== 'workspace' && scope !== 'user') {
+      throw RequestError.invalidParams(undefined, 'Invalid permission scope');
+    }
+    await host.applySettingsChange(params['cwd'], params['tightening'], scope);
     return { v: 1, revision, acknowledged: true };
   }
   const action = params['action'];
@@ -566,15 +574,10 @@ export function createWorkspaceDirectoriesHandler(
 
 /** Serializes workspace directory + sibling change calls on one ACP server. */
 export function createWorkspaceDirectoryHandlers(
-  host: WorkspaceDirectoriesHost,
-): {
-  workspaceDirectories: (
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
-  workspaceChange: (
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
-} {
+  host: WorkspaceDirectoriesHost & {
+    setPermissionRules(params: Record<string, unknown>): Promise<unknown>;
+  },
+) {
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(
     fn: () => Promise<T>,
@@ -587,9 +590,11 @@ export function createWorkspaceDirectoryHandlers(
     return run as Promise<unknown> as Promise<Record<string, unknown>>;
   };
   return {
-    workspaceDirectories: (params) =>
+    setPermissionRules: (params: Record<string, unknown>) =>
+      enqueue(() => host.setPermissionRules(params)),
+    workspaceDirectories: (params: Record<string, unknown>) =>
       enqueue(() => handleWorkspaceDirectories(params, host)),
-    workspaceChange: (params) =>
+    workspaceChange: (params: Record<string, unknown>) =>
       enqueue(() => handleWorkspaceDirectoryChange(params, host)),
   };
 }

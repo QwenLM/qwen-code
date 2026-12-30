@@ -202,7 +202,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       ).rejects.toMatchObject({ code: -32602 });
       await expect(
         server.extMethod(PERMISSIONS_SET_RULES_METHOD, {}),
-      ).rejects.toMatchObject({ code: -32601 });
+      ).rejects.toMatchObject({ code: -32602 });
     } finally {
       if (prevApprovalsPath === undefined) {
         delete process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
