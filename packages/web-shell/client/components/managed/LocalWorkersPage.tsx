@@ -146,19 +146,16 @@ function Workers({
   });
   const workers = status?.workers;
   const items = Array.isArray(workers?.items) ? workers.items : [];
-  const live = new Map<string, { pid: number; items: typeof items }>();
-  const livePids = new Set<number>();
+  const live = new Map<number, typeof items>();
   const inactive: typeof items = [];
   for (const item of items) {
     if (!item.alive) {
       inactive.push(item);
       continue;
     }
-    livePids.add(item.pid);
-    const key = `${item.pid}:${item.sameBoot !== false}`;
-    const group = live.get(key);
-    if (group) group.items.push(item);
-    else live.set(key, { pid: item.pid, items: [item] });
+    const group = live.get(item.pid);
+    if (group) group.push(item);
+    else live.set(item.pid, [item]);
   }
   return (
     <section
@@ -203,7 +200,7 @@ function Workers({
           <>
             <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-4">
               {[
-                [processes, livePids.size],
+                [processes, live.size],
                 [records, workers.total],
                 [
                   t('managedLocalOps.workers.rss'),
@@ -243,40 +240,42 @@ function Workers({
             {!items.length && (
               <p role="status">{t('managedLocalOps.workers.none')}</p>
             )}
-            {[...live].map(([key, group]) => (
-              <article key={key} className="rounded-lg border border-border">
-                <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border p-3">
-                  <h2 className="font-semibold">PID {group.pid}</h2>
-                  <span>
-                    {records} · {group.items.length}
-                  </span>
-                  <span className="ms-auto">
-                    {formatManagedBytes(group.items[0].rssBytes)}
-                  </span>
-                  {group.items[0].startedAt && (
-                    <div className="w-full text-xs text-muted-foreground">
-                      {started} ·{' '}
-                      {new Date(group.items[0].startedAt).toLocaleString(
-                        language,
-                      )}
-                    </div>
-                  )}
-                </header>
-                <ul className="divide-y divide-border px-3">
-                  {group.items.map((item, index) => (
-                    <li
-                      key={`${item.id}-${index}`}
-                      className="flex flex-wrap justify-between gap-2 py-2"
-                    >
-                      <bdi className="font-mono">{item.id}</bdi>
-                      <span>
-                        {item.state} · v{item.version}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))}
+            {[...live].map(([pid, group]) => {
+              const head = group.find((i) => i.sameBoot !== false) ?? group[0];
+              return (
+                <article key={pid} className="rounded-lg border border-border">
+                  <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border p-3">
+                    <h2 className="font-semibold">PID {pid}</h2>
+                    <span>
+                      {records} · {group.length}
+                    </span>
+                    <span className="ms-auto">
+                      {formatManagedBytes(head.rssBytes)}
+                    </span>
+                    {head.startedAt && (
+                      <div className="w-full text-xs text-muted-foreground">
+                        {started} ·{' '}
+                        {new Date(head.startedAt).toLocaleString(language)}
+                      </div>
+                    )}
+                  </header>
+                  <ul className="divide-y divide-border px-3">
+                    {group.map((item, index) => (
+                      <li
+                        key={`${item.id}-${index}`}
+                        className="flex flex-wrap justify-between gap-2 py-2"
+                      >
+                        <bdi className="font-mono">{item.id}</bdi>
+                        <span>
+                          {item.sameBoot === false ? 'previous boot · ' : ''}
+                          {item.state} · v{item.version}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              );
+            })}
             {!!inactive.length && (
               <details>
                 <summary className="cursor-pointer font-medium">

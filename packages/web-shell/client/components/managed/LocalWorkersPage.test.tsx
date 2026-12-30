@@ -232,15 +232,31 @@ it('closes when the bound session changes', async () => {
   }
 });
 
-it('does not merge a reused PID from a previous boot into the live group', async () => {
+it('uses current-boot metadata and flags previous-boot records under one PID', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   const request = vi.fn(async () =>
     Response.json(
       workers([
-        { id: 'cur', pid: 11, state: 'READY', alive: true, sameBoot: true },
-        { id: 'prev', pid: 11, state: 'READY', alive: true, sameBoot: false },
+        {
+          id: 'prev',
+          pid: 11,
+          state: 'READY',
+          alive: true,
+          sameBoot: false,
+          rssBytes: 1048576,
+          startedAt: '2020-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'cur',
+          pid: 11,
+          state: 'READY',
+          alive: true,
+          sameBoot: true,
+          rssBytes: 2097152,
+          startedAt: '2026-12-30T00:00:00.000Z',
+        },
       ]),
     ),
   );
@@ -254,8 +270,15 @@ it('does not merge a reused PID from a previous boot into the live group', async
         </I18nProvider>,
       ),
     );
-    expect(host.querySelectorAll('article')).toHaveLength(2);
+    const article = host.querySelector('article')!;
+    expect(host.querySelectorAll('article')).toHaveLength(1);
     expect([...host.querySelectorAll('dd')][0].textContent).toBe('1');
+    expect(article.textContent).toContain('2.0 MiB');
+    expect(article.textContent).not.toContain('1.0 MiB');
+    expect(article.textContent).toContain('previous boot');
+    expect(article.textContent).toContain(
+      new Date('2026-12-30T00:00:00.000Z').toLocaleString('en'),
+    );
   } finally {
     act(() => root.unmount());
     host.remove();
