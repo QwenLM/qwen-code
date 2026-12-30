@@ -5,6 +5,8 @@
  */
 
 import type { Application, RequestHandler, Response } from 'express';
+import { SessionConflictError } from '../../acp-session-bridge.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import type { SendBridgeError } from '../../server/error-response.js';
 import {
   parseClientIdHeader,
@@ -92,11 +94,25 @@ export function registerReportDraftRoutes(
           );
           const service = createWorkspaceRuntimeSessionService(runtime);
           const live = workspaceRegistry.resolveLiveSessionOwner(id);
+          let storageId = id;
           if (live.kind === 'not_found') {
-            // sessionExistsInAnyState also returns true for unreadable storage.
-            const location = await service.getSessionLocation(id);
-            if (location !== 'active' && location !== 'archived')
-              return sendWorkspaceRuntimeUnavailable(res);
+            try {
+              storageId =
+                (await service.findSessionIdIgnoringCase(id)) ?? storageId;
+            } catch (error) {
+              if (error instanceof SessionIdCaseConflictError)
+                throw new SessionConflictError(id);
+              throw error;
+            }
+            const location = await service.getSessionLocation(storageId);
+            if (location === 'conflict') throw new SessionConflictError(id);
+            if (location !== 'active' && location !== 'archived') {
+              res.status(404).json({
+                code: 'session_not_found',
+                error: 'Session not found',
+              });
+              return;
+            }
           } else if (live.kind !== 'found' || live.runtime !== runtime) {
             return sendWorkspaceRuntimeUnavailable(res);
           }
@@ -119,7 +135,7 @@ export function registerReportDraftRoutes(
             }
             const result = await sessionReport(
               service,
-              id,
+              storageId,
               method,
               safeBody(req),
               assertCurrent,

@@ -40,7 +40,8 @@ import {
 } from './session-prompt-time-sidecar.js';
 import { sessionRecencyPath } from './session-recency.js';
 import {
-  lockDraft,
+  lockDraftForCleanup,
+  removeReportDraftTemps,
   reportDirectory,
   reportDraftPath,
 } from './session-report-storage.js';
@@ -150,7 +151,7 @@ export async function cleanupRemovedSessionFiles({
   warn,
   assertOwned,
   batch,
-}: CleanupRemovedSessionFilesParams): Promise<void> {
+}: CleanupRemovedSessionFilesParams): Promise<Error | undefined> {
   const snapshotIndex = batch
     ? (assertOwned?.(), await batch.getSnapshotIndex())
     : undefined;
@@ -187,6 +188,33 @@ export async function cleanupRemovedSessionFiles({
       ? fs.promises.rm(p, { recursive: true, force: true })
       : fs.rmSync(p, { recursive: true, force: true });
   assertOwned?.();
+  let reportDraftError: Error | undefined;
+  try {
+    const file = reportDraftPath(projectDir, sessionId);
+    let directory;
+    try {
+      directory = reportDirectory(file);
+    } catch {
+      warn(`Could not remove report draft for ${sessionId}`);
+    }
+    if (directory) {
+      const lock = await lockDraftForCleanup(file);
+      try {
+        assertOwned?.();
+        lock.assertHeld();
+        unlinkFileIfPresent(file);
+        removeReportDraftTemps(file);
+      } finally {
+        await lock.release();
+      }
+    }
+  } catch (error) {
+    assertOwned?.();
+    const code = (error as NodeJS.ErrnoException).code;
+    reportDraftError = new Error(
+      `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
+    );
+  }
   await removeWorktreeSidecarsAndSnapshots(
     states.map((s) => path.join(chatsDirs[s], `${sessionId}.worktree.json`)),
     sessionId,
@@ -226,22 +254,6 @@ export async function cleanupRemovedSessionFiles({
     path.join(Storage.getGlobalQwenDir(), FILE_HISTORY_DIR, sessionId),
   );
   assertOwned?.();
-  try {
-    const file = reportDraftPath(projectDir, sessionId);
-    if (reportDirectory(file)) {
-      const lock = await lockDraft(file);
-      try {
-        assertOwned?.();
-        lock.assertHeld();
-        unlinkFileIfPresent(file);
-      } finally {
-        await lock.release();
-      }
-    }
-  } catch {
-    assertOwned?.();
-    warn(`Could not remove report draft for ${sessionId}`);
-  }
   const videoRoot = path.join(projectDir, 'video-tasks');
   let hasVideoRoot: boolean;
   if (batch) {
@@ -312,4 +324,5 @@ export async function cleanupRemovedSessionFiles({
       await rmDir(harnessSessionDir);
     }
   }
+  return reportDraftError;
 }

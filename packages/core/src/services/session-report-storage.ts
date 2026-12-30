@@ -22,29 +22,101 @@ export function reportDirectory(file: string) {
   return stat;
 }
 
-export async function lockDraft(file: string) {
+function draftTempEntries(file: string) {
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.name.startsWith(prefix) &&
+        /^[0-9a-f]{12}\.tmp$/.test(entry.name.slice(prefix.length)),
+    )
+    .map((entry) => ({
+      entry,
+      path: path.join(dir, entry.name),
+    }));
+}
+
+export function hasReportDraftTemps(file: string) {
+  try {
+    return reportDirectory(file) && draftTempEntries(file).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+export function hasReportDraftState(file: string) {
+  try {
+    if (!reportDirectory(file)) return false;
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return true;
+    return draftTempEntries(file).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+export function removeReportDraftTemps(file: string) {
+  for (const { entry, path: tempPath } of draftTempEntries(file)) {
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    try {
+      fs.unlinkSync(tempPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+async function acquireDraftLock(file: string, waitForRelease: boolean) {
   const parent = reportDirectory(file);
   if (!parent) throw new Error('Missing report directory');
   let compromised = false;
+  const lockPath = `${file}.lock`;
   const release = await lockfile.lock(file, {
     realpath: false,
-    retries: { retries: 20, minTimeout: 10, maxTimeout: 100 },
+    retries: waitForRelease
+      ? // Deletion must outlive proper-lockfile's default 10s stale window.
+        { retries: 25, minTimeout: 500, maxTimeout: 500 }
+      : { retries: 20, minTimeout: 10, maxTimeout: 100 },
     onCompromised: () => {
       compromised = true;
     },
   });
+  const lockDirectory = fs.lstatSync(lockPath);
+  const held = () => {
+    if (compromised) return false;
+    try {
+      const current = reportDirectory(file);
+      const currentLock = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+      return (
+        current?.dev === parent.dev &&
+        current.ino === parent.ino &&
+        currentLock?.isDirectory() === true &&
+        currentLock.dev === lockDirectory.dev &&
+        currentLock.ino === lockDirectory.ino
+      );
+    } catch {
+      return false;
+    }
+  };
   return {
     assertHeld() {
-      const current = reportDirectory(file);
-      if (
-        compromised ||
-        current?.dev !== parent.dev ||
-        current.ino !== parent.ino
-      )
+      if (!held()) {
+        compromised = true;
         throw new Error('Report lock lost');
+      }
     },
     async release() {
-      if (!compromised) await release();
+      if (held()) await release();
+      else compromised = true;
     },
   };
+}
+
+export function lockDraft(file: string) {
+  return acquireDraftLock(file, false);
+}
+
+export function lockDraftForCleanup(file: string) {
+  return acquireDraftLock(file, true);
 }

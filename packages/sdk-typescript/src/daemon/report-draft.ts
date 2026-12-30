@@ -51,6 +51,14 @@ export function makeSessionReport(
         opts,
       );
     },
+    discard(id: string, opts?: Options) {
+      return request<{ revision: number; document: null }>(
+        id,
+        'DELETE',
+        { discard: true },
+        opts,
+      );
+    },
     preview(id: string, expectedRevision: number, opts?: Options) {
       return request<{ revision: number; html: string }>(
         id,

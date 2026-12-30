@@ -32,6 +32,7 @@ import {
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { GoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { reportDraftPath } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   sessionTitleSidecarPath,
@@ -607,6 +608,96 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it('refuses to move a session with a saved report draft', async () => {
+    const { move, source, transcript, traffic } = await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const draft = reportDraftPath(
+      path.dirname(service.getChatsDirForArchiveState('active')),
+      sessionId,
+    );
+    await mkdir(path.dirname(draft), { recursive: true });
+    const saved = JSON.stringify({
+      revision: 1,
+      document: {
+        schemaVersion: 1,
+        id: 'doc',
+        revision: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        title: 'Saved report',
+        description: '',
+        blocks: [
+          {
+            id: 'a',
+            type: 'text',
+            title: 'Text',
+            text: 'saved draft',
+          },
+        ],
+      },
+    });
+    const historyBefore = await readFile(transcript, 'utf8');
+    for (const draftBody of [
+      saved,
+      JSON.stringify({ revision: 2, document: null }),
+    ]) {
+      await writeFile(draft, draftBody);
+      const response = await move().expect(409);
+      expect(response.body.code).toBe('session_artifact_snapshot');
+      expect(traffic.uploads).toBe(0);
+      expect(await readFile(transcript, 'utf8')).toBe(historyBefore);
+      expect(await readFile(draft, 'utf8')).toBe(draftBody);
+    }
+  });
+
+  it('reports a draft saved during upload instead of waiting for cleanup', async () => {
+    const { deps, move, source, target, transcript } = await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const draft = reportDraftPath(
+      path.dirname(service.getChatsDirForArchiveState('active')),
+      sessionId,
+    );
+    deps.policy = {
+      async redactHistory({ jsonl }) {
+        await mkdir(path.dirname(draft), { recursive: true });
+        await writeFile(
+          draft,
+          JSON.stringify({
+            revision: 1,
+            document: {
+              schemaVersion: 1,
+              id: 'doc',
+              revision: 1,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+              title: 'Saved during transfer',
+              description: '',
+              blocks: [
+                {
+                  id: 'a',
+                  type: 'text',
+                  title: 'Text',
+                  text: 'saved',
+                },
+              ],
+            },
+          }),
+        );
+        return jsonl;
+      },
+    };
+    const response = await move().expect(409);
+    expect(response.body.code).toBe('session_artifact_snapshot');
+    expect(existsSync(transcript)).toBe(true);
+    expect(
+      existsSync(
+        createWorkspaceRuntimeSessionService(target).getSessionTranscriptPath(
+          sessionId,
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     [false, false, false, false],
     [true, false, false, false],

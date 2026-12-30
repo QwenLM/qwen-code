@@ -10,9 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { lockDraft } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { moveDaemonSession } from './session-archive.js';
-import { sessionReport } from './report-draft.js';
+import { sessionReport, withReportMove } from './report-draft.js';
 
 const id = '550e8400-e29b-41d4-a716-446655440206';
 const missing = '550e8400-e29b-41d4-a716-446655440207';
@@ -112,6 +113,30 @@ it('does not clean through a linked draft directory', async () => {
   expect(fs.existsSync(file(source))).toBe(true);
 });
 
+it('reports a draft cleanup failure rather than claiming deletion succeeded', async () => {
+  fs.rmSync(file(source));
+  fs.mkdirSync(file(source));
+  await expect(source.removeSession(id)).rejects.toThrow(
+    'Could not remove report draft',
+  );
+  expect(await source.getSessionLocation(id)).toBeUndefined();
+  expect(fs.statSync(file(source)).isDirectory()).toBe(true);
+});
+
+it('waits for an in-flight draft writer before removing the session draft', async () => {
+  const lock = await lockDraft(file(source));
+  const timer = setTimeout(() => {
+    void lock.release();
+  }, 2_200);
+  try {
+    expect(await source.removeSession(id)).toBe(true);
+    expect(fs.existsSync(file(source))).toBe(false);
+  } finally {
+    clearTimeout(timer);
+    await lock.release().catch(() => {});
+  }
+}, 10_000);
+
 function move(
   liveSession?: Pick<
     Parameters<typeof moveDaemonSession>[0]['bridge'],
@@ -138,7 +163,7 @@ function move(
 }
 
 it('preserves the active source when a saved report blocks a workspace move', async () => {
-  const draft = JSON.stringify({
+  const valid = JSON.stringify({
     revision: 2,
     document: {
       schemaVersion: 1,
@@ -151,7 +176,75 @@ it('preserves the active source when a saved report blocks a workspace move', as
       blocks: [{ id: 'a', type: 'text', title: 'Text', text: 'saved' }],
     },
   });
-  fs.writeFileSync(file(source), draft);
+  const legacy = JSON.stringify({
+    revision: 2,
+    document: {
+      schemaVersion: 1,
+      id: 'doc',
+      revision: 2,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      title: 'Draft',
+      description: '',
+      blocks: [
+        {
+          id: 'chart',
+          title: 'Chart',
+          type: 'chart',
+          alt: '',
+          scope: {
+            sourceType: 'CSV',
+            selection: 'A1',
+            capturedAt: '2026-12-01T00:00:00Z',
+            actualRows: 1,
+            actualColumns: 1,
+            availableRows: 1,
+            availableColumns: 1,
+            sampled: false,
+            truncated: false,
+          },
+          image: {
+            kind: 'png-data-uri',
+            dataUri:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          },
+        },
+      ],
+    },
+  });
+  for (const draft of [valid, legacy, '{']) {
+    fs.writeFileSync(file(source), draft);
+    const closeSession = vi.fn();
+    await expect(
+      move({
+        closeSession,
+        getSessionSummary: () => ({
+          sessionId: id,
+          workspaceCwd: source.getProjectRoot(),
+          createdAt: '2024-01-01T00:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        }),
+      }),
+    ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
+    expect(closeSession).not.toHaveBeenCalled();
+    await expect(source.getSessionLocation(id)).resolves.toBe('active');
+    await expect(target.getSessionLocation(id)).resolves.toBeUndefined();
+    expect(fs.readFileSync(file(source), 'utf8')).toBe(draft);
+  }
+});
+
+it('does not leave empty draft directories after a session with no draft moves', async () => {
+  fs.rmSync(path.dirname(file(source)), { recursive: true, force: true });
+  fs.rmSync(path.dirname(file(target)), { recursive: true, force: true });
+  await move();
+  expect(fs.existsSync(path.dirname(file(source)))).toBe(false);
+  expect(fs.existsSync(path.dirname(file(target)))).toBe(false);
+});
+
+it('blocks a move when a deletion revision has an orphan temp file', async () => {
+  const temp = `${file(source)}.0123456789ab.tmp`;
+  fs.writeFileSync(temp, 'partial secret');
   const closeSession = vi.fn();
   await expect(
     move({
@@ -166,9 +259,43 @@ it('preserves the active source when a saved report blocks a workspace move', as
     }),
   ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
   expect(closeSession).not.toHaveBeenCalled();
-  await expect(source.getSessionLocation(id)).resolves.toBe('active');
-  await expect(target.getSessionLocation(id)).resolves.toBeUndefined();
-  expect(fs.readFileSync(file(source), 'utf8')).toBe(draft);
+  expect(fs.existsSync(temp)).toBe(true);
+  expect(JSON.parse(fs.readFileSync(file(source), 'utf8'))).toEqual(empty);
+});
+
+it('keeps both drafts when publication reports moved but retains the source', async () => {
+  await withReportMove(
+    source,
+    target,
+    [id],
+    () => {},
+    async () => {},
+    () => true,
+  );
+  expect(JSON.parse(fs.readFileSync(file(source), 'utf8'))).toEqual(empty);
+  expect(JSON.parse(fs.readFileSync(file(target), 'utf8'))).toEqual(empty);
+});
+
+it('removes a staged target when fstat fails after creation', async () => {
+  const fstat = vi.spyOn(fs, 'fstatSync').mockImplementationOnce(() => {
+    throw new Error('fstat failed');
+  });
+  try {
+    await expect(
+      withReportMove(
+        source,
+        target,
+        [id],
+        () => {},
+        async () => {},
+        () => false,
+      ),
+    ).rejects.toThrow('fstat failed');
+  } finally {
+    fstat.mockRestore();
+  }
+  expect(fs.existsSync(file(target))).toBe(false);
+  expect(JSON.parse(fs.readFileSync(file(source), 'utf8'))).toEqual(empty);
 });
 
 it('moves a deletion revision without resetting CAS', async () => {

@@ -12,6 +12,7 @@ import {
   withTransferCleanup,
 } from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
 import { releaseArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
@@ -26,6 +27,7 @@ import {
   sessionMoveIds,
   sessionLiveOnBridge,
 } from '../server/session-archive.js';
+import { assertReportDraftTransferable } from '../server/report-draft.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   check,
@@ -200,6 +202,17 @@ export async function assertMovable(
     409,
   );
   await assertLocalStateCleared(service, id);
+  try {
+    await assertReportDraftTransferable(service, id);
+  } catch (error) {
+    const reason =
+      error instanceof SessionMoveError ? error.reason : 'artifact_snapshot';
+    throw new PortabilityError(
+      409,
+      `session_${reason}`,
+      `Cannot transfer this session (${reason}).`,
+    );
+  }
   const snapshot = await service.readPersistedSessionGoal(id);
   check(
     snapshot && snapshot !== 'conflict',
@@ -622,7 +635,8 @@ export async function finishMove(
       (error.code === 'session_goal_unsupported' ||
         error.code === 'session_pr_bindings_unsupported' ||
         error.code === 'session_organization_unsupported' ||
-        error.code === 'session_recovery_pending')
+        error.code === 'session_recovery_pending' ||
+        error.code === 'session_artifact_snapshot')
     )
       throw error;
     else return record;

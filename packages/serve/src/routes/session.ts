@@ -1997,6 +1997,20 @@ export function registerSessionRoutes(
     }
   };
 
+  const sessionMatchesAnyState = async (
+    service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
+    sessionId: string,
+  ): Promise<string | undefined> => {
+    if (await service.sessionExistsInAnyState(sessionId)) return sessionId;
+    try {
+      return await service.findSessionIdIgnoringCase(sessionId);
+    } catch (error) {
+      if (error instanceof SessionIdCaseConflictError)
+        throw new SessionConflictError(sessionId);
+      throw error;
+    }
+  };
+
   const resolveSessionAnyStateRuntime = async (
     res: Response,
     route: string,
@@ -2021,13 +2035,13 @@ export function registerSessionRoutes(
       }
       const runtime = generation.runtime;
       const service = createWorkspaceRuntimeSessionService(runtime);
-      const exists = await service.sessionExistsInAnyState(sessionId);
+      const matchedId = await sessionMatchesAnyState(service, sessionId);
       if (!assertCurrentInternalGeneration(entry, generation, res)) {
         return undefined;
       }
-      if (!exists) continue;
+      if (!matchedId) continue;
       const metadata = await readLoadableLiveConversationMetadata(
-        sessionId,
+        matchedId,
         service,
       );
       if (!assertCurrentInternalGeneration(entry, generation, res)) {
@@ -2039,7 +2053,7 @@ export function registerSessionRoutes(
     if (owner.kind !== 'found' || isInternalWorkspaceRuntime(owner.runtime)) {
       for (const runtime of workspaceRegistry.list()) {
         const service = createWorkspaceRuntimeSessionService(runtime);
-        if (await service.sessionExistsInAnyState(sessionId)) {
+        if (await sessionMatchesAnyState(service, sessionId)) {
           matches.add(runtime);
         }
       }

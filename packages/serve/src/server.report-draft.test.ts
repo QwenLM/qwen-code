@@ -15,14 +15,17 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { crc32, deflateSync } from 'node:zlib';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  REPORT_LIMITS,
   renderReportHtml,
   type ReportDocumentV1,
 } from '@qwen-code/web-templates';
 import {
   baseOpts,
+  nonTrustedEmbedOpts,
   request,
   createServeApp,
   fakeBridge,
@@ -85,8 +88,8 @@ vi.mock('@qwen-code/web-templates', async (importOriginal) => {
     await importOriginal<typeof import('@qwen-code/web-templates')>();
   return {
     ...templates,
-    assertReportDocument(value: unknown) {
-      const doc = templates.assertReportDocument(value);
+    assertReportDocument(value: unknown, options?: { maxDraftBytes?: number }) {
+      const doc = templates.assertReportDocument(value, options);
       if (
         doc.title === '\u200b' ||
         doc.blocks.some(
@@ -166,6 +169,19 @@ function setup({ trusted = true, live = true, ambiguous = false } = {}) {
   };
 }
 
+it('rejects unauthenticated report writes before parsing JSON', async () => {
+  const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+    bridge: fakeBridge(),
+  });
+  const response = await request(app)
+    .put(url)
+    .set('Host', `0.0.0.0:${baseOpts.port}`)
+    .set('Content-Type', 'application/json')
+    .send('{');
+  expect(response.status).toBe(401);
+  expect(response.body.code).toBe('token_required');
+});
+
 it('serializes writers and preserves deletion revisions across recovery', async () => {
   const { api, file, primary } = setup();
   await api.get(url).set(headers).expect(200, { revision: 0, document: null });
@@ -234,15 +250,15 @@ it('previews only the saved version without writing and rejects read-only mutati
     .send({ expectedRevision: 0 })
     .expect(404);
   await api.put(url).set(headers).send(save).expect(200);
-  const before = await stat(file);
-  write.mockImplementation(() => {
-    throw new Error('read only');
-  });
   await api
     .post(url + '/preview')
     .set(headers)
     .send({ ...save, expectedRevision: 1 })
     .expect(400);
+  const before = await stat(file);
+  write.mockImplementation(() => {
+    throw new Error('read only');
+  });
   await api
     .post(url + '/preview')
     .set(headers)
@@ -297,9 +313,263 @@ it('keeps the saved revision when the runtime closes before commit', async () =>
 it('does not read a linked draft from another session', async () => {
   const { api, file } = setup();
   await api.put(url).set(headers).send(save).expect(200);
-  await link(file, path.join(root, 'another.json'));
+  const alias = path.join(root, 'another.json');
+  await link(file, alias);
   const response = await api.get(url).set(headers).expect(500);
   expect(response.text).not.toContain(document.title);
+  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
+    revision: 0,
+    document: null,
+  });
+  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(JSON.parse(await readFile(alias, 'utf8'))).toMatchObject({
+    revision: 1,
+  });
+});
+
+it('discards unreadable drafts only with the explicit DELETE signal', async () => {
+  const { api, file } = setup();
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, '{');
+  const temp = `${file}.0123456789ab.tmp`;
+  await writeFile(temp, 'partial secret');
+  await api.delete(url).set(headers).send({ expectedRevision: 1 }).expect(500);
+  await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: 1, discard: true })
+    .expect(400);
+  await api.put(url).set(headers).send(save).expect(500);
+  expect(await readFile(file, 'utf8')).toBe('{');
+  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
+    revision: 0,
+    document: null,
+  });
+  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(temp)).rejects.toMatchObject({ code: 'ENOENT' });
+  await api.delete(url).set(headers).send({ discard: true }).expect(200, {
+    revision: 0,
+    document: null,
+  });
+  await api.get(url).set(headers).expect(200, {
+    revision: 0,
+    document: null,
+  });
+});
+
+it('does not discard readable, deleted or future-schema drafts', async () => {
+  const { api, file } = setup();
+  await api.put(url).set(headers).send(save).expect(200);
+  await api.delete(url).set(headers).send({ discard: true }).expect(409, {
+    code: 'report_revision_conflict',
+    error: 'Report revision changed',
+    revision: 1,
+  });
+  expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+    revision: 1,
+  });
+  await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: 1 })
+    .expect(200, { revision: 2, document: null });
+  await api.delete(url).set(headers).send({ discard: true }).expect(409, {
+    code: 'report_revision_conflict',
+    error: 'Report revision changed',
+    revision: 2,
+  });
+  for (const future of [
+    JSON.stringify({
+      revision: 1,
+      document: { ...document, revision: 1, schemaVersion: 2 },
+    }),
+    JSON.stringify({
+      revision: 1,
+      schemaVersion: 2,
+      document: { ...document, revision: 1, schemaVersion: 2 },
+    }),
+    JSON.stringify({
+      revision: 1,
+      document: { ...document, revision: 2, schemaVersion: 2 },
+    }),
+  ]) {
+    await writeFile(file, future);
+    await api.delete(url).set(headers).send({ discard: true }).expect(500);
+    expect(await readFile(file, 'utf8')).toBe(future);
+  }
+  const oversizedFuture = JSON.stringify({
+    revision: 1,
+    document: { ...document, revision: 1, schemaVersion: 2 },
+  }).padEnd(REPORT_LIMITS.maxDraftBytes + 129, ' ');
+  await writeFile(file, oversizedFuture);
+  await api.get(url).set(headers).expect(500);
+  await api.delete(url).set(headers).send({ discard: true }).expect(500);
+  expect(await readFile(file, 'utf8')).toBe(oversizedFuture);
+});
+
+function pngChunk(name: string, data = Buffer.alloc(0)) {
+  const result = Buffer.alloc(data.length + 12);
+  result.writeUInt32BE(data.length);
+  result.write(name, 4);
+  data.copy(result, 8);
+  result.writeUInt32BE(crc32(result.subarray(4, -4)), result.length - 4);
+  return result;
+}
+
+function pngOfLength(bytes?: number) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const parts = [
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(Buffer.alloc(4))),
+    pngChunk('IEND'),
+  ];
+  if (bytes) {
+    parts.splice(
+      2,
+      0,
+      pngChunk('paDd', Buffer.alloc(bytes - Buffer.concat(parts).length - 12)),
+    );
+  }
+  return Buffer.concat(parts);
+}
+
+it('recovers a legacy draft whose probe exceeds the 5 MiB limit', async () => {
+  const { api, file } = setup();
+  const basePng = pngOfLength();
+  const baseQ = Math.ceil((basePng.length + 12) / 3);
+  const buildDocument = (q: number, extras: number[]) => {
+    const dataUri = `data:image/png;base64,${pngOfLength(3 * q).toString('base64')}`;
+    return {
+      schemaVersion: 1,
+      id: 'doc',
+      revision: 7,
+      title: 'x',
+      description: '',
+      createdAt: time,
+      updatedAt: time,
+      blocks: Array.from({ length: 8 }, (_, index) => ({
+        id: String.fromCharCode(97 + index),
+        title: 'x',
+        type: 'chart',
+        alt: '',
+        image: { kind: 'png-data-uri', dataUri },
+        scope: {
+          sourceType: 'x',
+          selection: 'x',
+          capturedAt: time,
+          actualRows: 1,
+          actualColumns: 1,
+          availableRows: extras[index] ?? 1,
+          availableColumns: 1,
+          sampled: false,
+          truncated: false,
+        },
+      })),
+    };
+  };
+  const baseLength = Buffer.byteLength(
+    JSON.stringify(buildDocument(baseQ, [])),
+  );
+  const q = baseQ + Math.floor((REPORT_LIMITS.maxDraftBytes - baseLength) / 32);
+  expect(3 * q).toBeLessThanOrEqual(REPORT_LIMITS.maxChartBytes);
+  const extras = Array.from({ length: 8 }, () => 1);
+  let remainder =
+    REPORT_LIMITS.maxDraftBytes -
+    Buffer.byteLength(JSON.stringify(buildDocument(q, extras)));
+  for (let index = 0; remainder > 0; index++) {
+    const digits = Math.min(remainder, 15);
+    extras[index] = 10 ** digits;
+    remainder -= digits;
+  }
+  const document = buildDocument(q, extras);
+  const raw = JSON.stringify({ revision: 7, document });
+  expect(Buffer.byteLength(JSON.stringify(document))).toBe(
+    REPORT_LIMITS.maxDraftBytes,
+  );
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, raw);
+  await api.get(url).set(headers).expect(422, {
+    code: 'report_replacement_required',
+    error: 'Saved report requires replacement',
+    revision: 7,
+  });
+  await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: 7 })
+    .expect(200, { revision: 8, document: null });
+});
+
+it('cleans orphan temp files during saves, deletes and discard', async () => {
+  const { api, file } = setup();
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.0123456789ab.tmp`;
+  const discardedTemp = `${file}.abcdef012345.tmp`;
+  await writeFile(temp, 'partial save');
+  await api.put(url).set(headers).send(save).expect(200);
+  await expect(stat(temp)).rejects.toMatchObject({ code: 'ENOENT' });
+  await writeFile(temp, 'partial delete');
+  await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: 1 })
+    .expect(200, { revision: 2, document: null });
+  await expect(stat(temp)).rejects.toMatchObject({ code: 'ENOENT' });
+  await writeFile(discardedTemp, 'partial discard');
+  await api.delete(url).set(headers).send({ discard: true }).expect(409);
+  await expect(stat(discardedTemp)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+    revision: 2,
+    document: null,
+  });
+});
+
+it('resolves a legacy uppercase transcript spelling for draft access', async () => {
+  const { api, project } = setup({ live: false });
+  const stored = id.toUpperCase();
+  const transcript = path.join(project, 'chats', `${stored}.jsonl`);
+  await mkdir(path.dirname(transcript), { recursive: true });
+  await writeFile(
+    transcript,
+    JSON.stringify({
+      uuid: 'row',
+      sessionId: stored,
+      cwd: WS_DIFFERENT,
+      timestamp: time,
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+    }) + '\n',
+  );
+  await api.get(url).set(headers).expect(200, {
+    revision: 0,
+    document: null,
+  });
+  await api.put(url).set(headers).send(save).expect(200);
+});
+
+it('returns session_conflict when active and archived transcripts both exist', async () => {
+  const { api, project } = setup({ live: false });
+  const active = path.join(project, 'chats', `${id}.jsonl`);
+  const archived = path.join(project, 'chats', 'archive', `${id}.jsonl`);
+  const row =
+    JSON.stringify({
+      uuid: 'row',
+      sessionId: id,
+      cwd: WS_DIFFERENT,
+      timestamp: time,
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+    }) + '\n';
+  await mkdir(path.dirname(archived), { recursive: true });
+  await writeFile(active, row);
+  await writeFile(archived, row);
+  const response = await api.get(url).set(headers).expect(409);
+  expect(response.body.code).toBe('session_conflict');
 });
 
 it.each([

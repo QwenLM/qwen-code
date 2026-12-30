@@ -5315,7 +5315,10 @@ export class SessionService {
     options: RemoveSessionOptions,
     propagateOrganizationFailure: boolean,
   ): Promise<void> {
-    await this.cleanupRemovedSessionFiles(sessionId, options);
+    const cleanupError = await this.cleanupRemovedSessionFiles(
+      sessionId,
+      options,
+    );
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
     await this.archiveMeta.del(sessionId, assertCleanupOwned);
@@ -5325,13 +5328,14 @@ export class SessionService {
       assertCleanupOwned,
       propagateOrganizationFailure,
     );
+    if (cleanupError) throw cleanupError;
   }
 
-  private async cleanupRemovedSessionFiles(
+  private cleanupRemovedSessionFiles(
     sessionId: string,
     options: RemoveSessionOptions,
-  ): Promise<void> {
-    await cleanupRemovedSessionFiles({
+  ): Promise<Error | undefined> {
+    return cleanupRemovedSessionFiles({
       sessionId,
       chatsDirs: {
         active: this.getChatsDirForState('active'),
@@ -5352,7 +5356,14 @@ export class SessionService {
   ): Promise<boolean> {
     const removed = await this.removeSessionTranscripts(sessionId);
     if (removed) {
-      await this.cleanupRemovedSessionFiles(sessionId, { batchCleanup });
+      const cleanupError = await this.cleanupRemovedSessionFiles(sessionId, {
+        batchCleanup,
+      });
+      if (cleanupError) {
+        await this.archiveMeta.del(sessionId);
+        await this.removeSessionOrganization(sessionId);
+        throw cleanupError;
+      }
     }
     return removed;
   }
