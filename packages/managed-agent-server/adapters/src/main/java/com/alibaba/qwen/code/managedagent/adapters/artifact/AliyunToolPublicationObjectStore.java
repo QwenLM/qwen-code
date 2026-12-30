@@ -10,13 +10,20 @@ import com.aliyun.oss.OSSException;
 import com.aliyun.oss.common.comm.RequestMessage;
 import com.aliyun.oss.common.comm.ResponseMessage;
 import com.aliyun.oss.common.comm.RetryStrategy;
+import com.aliyun.oss.model.AbortMultipartUploadRequest;
 import com.aliyun.oss.model.BucketVersioningConfiguration;
 import com.aliyun.oss.model.CannedAccessControlList;
+import com.aliyun.oss.model.CompleteMultipartUploadRequest;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import com.aliyun.oss.model.GetObjectRequest;
+import com.aliyun.oss.model.InitiateMultipartUploadRequest;
+import com.aliyun.oss.model.InitiateMultipartUploadResult;
 import com.aliyun.oss.model.OSSObject;
 import com.aliyun.oss.model.ObjectMetadata;
+import com.aliyun.oss.model.PartETag;
 import com.aliyun.oss.model.PutObjectRequest;
+import com.aliyun.oss.model.SimplifiedObjectMeta;
+import org.apache.commons.lang3.StringUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
@@ -28,7 +35,11 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,7 +63,7 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
             public boolean shouldRetry(Exception error, RequestMessage request,
                     ResponseMessage response, int retries) {
                 if (error instanceof OSSException service && request != null && response != null
-                        && request.getMethod() == HttpMethod.GET
+                        && (request.getMethod() == HttpMethod.GET || request.getMethod() == HttpMethod.HEAD)
                         && !"InvalidResponse".equals(service.getErrorCode())
                         && (response.getStatusCode() == 500 || response.getStatusCode() == 502
                                 || response.getStatusCode() == 503)) {
@@ -135,12 +146,113 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
         if ("PUT".equals(method)) {
             request.setContentType("application/octet-stream");
         }
+        return signUrl(request);
+    }
+
+    @Override
+    public String initiateMultipartUpload(String key) {
+        requireNonBlank(key, "Object key is required");
+        validateConfiguration();
+        ObjectMetadata metadata = new ObjectMetadata();
+        metadata.setContentType("application/octet-stream");
+        metadata.setHeader("x-oss-forbid-overwrite", "true");
+        InitiateMultipartUploadRequest request = new InitiateMultipartUploadRequest(bucket, key, metadata);
+        try {
+            InitiateMultipartUploadResult result = client.initiateMultipartUpload(request);
+            if (result == null || StringUtils.isBlank(result.getUploadId())) {
+                throw new IllegalStateException("OSS returned no multipart upload id");
+            }
+            return result.getUploadId();
+        } catch (OSSException | ClientException error) {
+            throw storageFailure(error);
+        }
+    }
+
+    @Override
+    public URI presignPart(String key, String uploadId, int partNumber, Instant expiresAt) {
+        requireNonBlank(key, "Object key is required");
+        requireNonBlank(uploadId, "Multipart upload id is required");
+        if (partNumber < 1 || partNumber > MAX_MULTIPART_PART_NUMBER) {
+            throw new IllegalArgumentException(
+                    "Multipart part number must be between 1 and " + MAX_MULTIPART_PART_NUMBER);
+        }
+        Objects.requireNonNull(expiresAt, "Presigned URL expiration is required");
+        GeneratePresignedUrlRequest request = new GeneratePresignedUrlRequest(bucket, key, HttpMethod.PUT);
+        request.setExpiration(Date.from(expiresAt));
+        request.setContentType("application/octet-stream");
+        request.addQueryParameter("uploadId", uploadId);
+        request.addQueryParameter("partNumber", Integer.toString(partNumber));
+        return signUrl(request);
+    }
+
+    @Override
+    public void completeMultipartUpload(String key, String uploadId, List<CompletedPart> parts) {
+        requireNonBlank(key, "Object key is required");
+        requireNonBlank(uploadId, "Multipart upload id is required");
+        if (parts == null || parts.isEmpty()) {
+            throw new IllegalArgumentException("Multipart upload requires at least one part");
+        }
+        List<PartETag> partETags = new ArrayList<>(parts.size());
+        Set<Integer> seenPartNumbers = new HashSet<>(parts.size());
+        for (CompletedPart part : parts) {
+            if (part == null) {
+                throw new IllegalArgumentException("Multipart part must not be null");
+            }
+            if (!seenPartNumbers.add(part.partNumber())) {
+                throw new IllegalArgumentException("Duplicate multipart part number: " + part.partNumber());
+            }
+            partETags.add(new PartETag(part.partNumber(), part.etag()));
+        }
+        partETags.sort(Comparator.comparingInt(PartETag::getPartNumber));
+        validateConfiguration();
+        CompleteMultipartUploadRequest request = new CompleteMultipartUploadRequest(bucket, key, uploadId, partETags);
+        request.addHeader("x-oss-forbid-overwrite", "true");
+        try {
+            client.completeMultipartUpload(request);
+        } catch (OSSException | ClientException error) {
+            throw storageFailure(error);
+        }
+    }
+
+    @Override
+    public void abortMultipartUpload(String key, String uploadId) {
+        requireNonBlank(key, "Object key is required");
+        requireNonBlank(uploadId, "Multipart upload id is required");
+        validateConfiguration();
+        try {
+            client.abortMultipartUpload(new AbortMultipartUploadRequest(bucket, key, uploadId));
+        } catch (OSSException error) {
+            if (!"NoSuchUpload".equals(error.getErrorCode())) {
+                throw storageFailure(error);
+            }
+        } catch (ClientException error) {
+            throw storageFailure(error);
+        }
+    }
+
+    @Override
+    public long objectSize(String key) {
+        requireNonBlank(key, "Object key is required");
+        SimplifiedObjectMeta meta = read(() -> client.getSimplifiedObjectMeta(bucket, key), () -> {});
+        if (meta == null || meta.getSize() < 0) {
+            throw new IllegalStateException("OSS returned invalid object metadata");
+        }
+        return meta.getSize();
+    }
+
+    private URI signUrl(GeneratePresignedUrlRequest request) {
         try {
             return client.generatePresignedUrl(request).toURI();
         } catch (ClientException error) {
             throw storageFailure(error);
         } catch (URISyntaxException error) {
             throw new IllegalStateException("OSS signed an invalid URL", error);
+        }
+    }
+
+    private static void requireNonBlank(String value, String message) {
+        if (StringUtils.isBlank(value)) {
+            throw new IllegalArgumentException(message);
         }
     }
 
@@ -262,7 +374,9 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
     }
 
     private static ToolPublicationStorageException storageFailure(RuntimeException error) {
-        var reason = error instanceof OSSException service && "AccessDenied".equals(service.getErrorCode())
+        var reason = error instanceof OSSException service
+                && ("AccessDenied".equals(service.getErrorCode())
+                        || "AccessForbidden".equals(service.getErrorCode()))
                 ? ToolPublicationStorageException.Reason.ACCESS_DENIED : ToolPublicationStorageException.Reason.FAILURE;
         return new ToolPublicationStorageException(reason, error);
     }

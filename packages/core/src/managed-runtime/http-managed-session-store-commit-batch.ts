@@ -117,6 +117,26 @@ const BATCHABLE_OPERATIONS: ReadonlySet<string> = new Set([
   'hostedModelAttempt',
   'hostedBatchPlan',
 ]);
+const EXTENDED_BATCHABLE_OPERATIONS: ReadonlySet<string> = new Set([
+  'commitHookRecord',
+  'commitMcpRecord',
+  'applyExtensions.apply.prepared',
+  'applyExtensions.apply.committed',
+]);
+/**
+ * Store requests that need no flush of the held commits: none resolves a
+ * journal record a held commit changes. A skill grant query does walk the
+ * committed `config_install` chain, but only back to its last `active`
+ * record, and the one `config_install` record the Harness holds is
+ * `apply.prepared`.
+ */
+const FLUSH_EXEMPT_STORE_PATHS: ReadonlySet<string> = new Set([
+  '/memory:query',
+  '/writers:renew',
+  '/approval:query',
+  '/skill-grants:query',
+  '/model-config:query',
+]);
 const MAX_BATCH_TRANSACTIONS = 8;
 
 function heldBytes(entry: HeldCommit): number {
@@ -178,11 +198,20 @@ export class CommitBatcher {
     // Building the body awaited: a Store request may have sent the held
     // commits meanwhile, and this commit must not overtake that batch.
     if (this.inFlight !== undefined)
-      return this.inFlight.then(() => this.offer(entry, exclusive, options));
+      return this.inFlight.then(async () => {
+        if (this.client.pendingAppend !== undefined)
+          await this.client.settleAppend();
+        return this.offer(entry, exclusive, options);
+      });
+    const operation = entry.body.descriptor.operation;
+    const operationBatchable =
+      BATCHABLE_OPERATIONS.has(operation) ||
+      (this.client.grant?.extendedCommitBatches === true &&
+        EXTENDED_BATCHABLE_OPERATIONS.has(operation));
     const batchable =
       this.client.grant?.commitBatches === true &&
       !exclusive &&
-      BATCHABLE_OPERATIONS.has(entry.body.descriptor.operation) &&
+      operationBatchable &&
       this.held.reduce((sum, held) => sum + heldBytes(held), 0) +
         heldBytes(entry) <=
         MANAGED_SESSION_LIMITS.maxTransactionBytes;
@@ -202,17 +231,16 @@ export class CommitBatcher {
 
   /**
    * Held commits reach the Store before any request that could read what
-   * they write. Memory queries, claims and renewals read no journal state; a
-   * claim still waits for a held queued message, whose commit consumes it.
-   * An unsettled append is resolved by the next commit first.
+   * they write. `FLUSH_EXEMPT_STORE_PATHS`, claims and renewals do not need
+   * a flush; a claim still waits for a held queued message, whose commit
+   * consumes it. An unsettled append is resolved by the next commit first.
    */
   beforeRequest(path: string): Promise<void> | undefined {
     if (
       (this.held.length > 0 || this.inFlight !== undefined) &&
       this.client.pendingAppend === undefined &&
       !path.startsWith('/transactions:commit') &&
-      path !== '/memory:query' &&
-      path !== '/writers:renew' &&
+      !FLUSH_EXEMPT_STORE_PATHS.has(path) &&
       !(path === '/user-messages:claim' && !this.holdsQueuedInput())
     )
       return this.sendHeld();

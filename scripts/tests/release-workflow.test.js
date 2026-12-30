@@ -91,7 +91,7 @@ const desktopReleaseWorkflow = readFileSync(
   'utf8',
 );
 const liveHostInstaller = readFileSync(
-  'packages/cli/src/serve/live/live-host-installer.ts',
+  'packages/serve/src/live/live-host-installer.ts',
   'utf8',
 );
 const liveHostCiWorkflow = readFileSync(
@@ -755,7 +755,6 @@ describe('release workflow', () => {
           env: {
             ...process.env,
             PUBLISH_AUDIO_CAPTURE: 'true',
-            PUBLISH_EXTERNAL_CONTEXT_MEM0: 'true',
           },
         },
       );
@@ -903,7 +902,6 @@ describe('release workflow', () => {
               IS_DRY_RUN: dryRun,
               NPM_TAG: 'preview',
               PUBLISH_AUDIO_CAPTURE: optional,
-              PUBLISH_EXTERNAL_CONTEXT_MEM0: optional,
               PUBLISH_FAILURE: failure,
               CLI_PUBLISHED: cliPublished,
               PUBLISH_LOG: publishLog,
@@ -930,11 +928,7 @@ describe('release workflow', () => {
         expect(selected).toEqual(
           RELEASE_WORKSPACES.filter(
             (name) =>
-              optional === 'true' ||
-              ![
-                '@qwen-code/audio-capture',
-                '@qwen-code/external-context-mem0',
-              ].includes(name),
+              optional === 'true' || name !== '@qwen-code/audio-capture',
           ),
         );
         expect(publishCalls[0][1]).toContain('pnpm -r publish');
@@ -994,7 +988,6 @@ describe('release workflow', () => {
           IS_DRY_RUN: 'false',
           NPM_TAG: 'latest',
           PUBLISH_AUDIO_CAPTURE: 'false',
-          PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
           PUBLISH_LOG: publishLog,
           RELEASE_VERSION: '1.2.3',
         };
@@ -2150,7 +2143,12 @@ describe('release workflow', () => {
       String(step.uses ?? '').includes('actions/upload-artifact'),
     );
     expect(upload.with.name).toBe('release-quality-build');
+    expect(upload.with.path).toBe('${{ runner.temp }}/release-build.tar.xz');
+    expect(upload.with['compression-level']).toBe(0);
     expect(upload.with.overwrite).toBe(true);
+    expect(releaseYaml.jobs.quality_build.outputs?.build_artifact_sha256).toBe(
+      '${{ steps.pack_build.outputs.build_artifact_sha256 }}',
+    );
   });
 
   it('keeps the build artifact alive long enough for re-run failed jobs', () => {
@@ -2175,19 +2173,41 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
     ]) {
-      const steps = releaseYaml.jobs[id].steps;
+      const job = releaseYaml.jobs[id];
+      const steps = job.steps;
       // The download only waits for the upload when the needs edge
       // exists; without it the consumer races the producer.
-      expect([].concat(releaseYaml.jobs[id].needs ?? []), id).toContain(
-        'quality_build',
+      expect([].concat(job.needs ?? []), id).toContain('quality_build');
+      expect(job.permissions, id).toEqual({
+        contents: 'read',
+        actions: 'read',
+      });
+      const cacheIndex = steps.findIndex(
+        (step) => step.name === 'Restore Build Outputs Cache (self-hosted)',
       );
+      expect(
+        cacheIndex,
+        `${id} lost the build cache restore step`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(steps[cacheIndex].id, id).toBe('release_build_cache');
+      expect(steps[cacheIndex].if, id).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(steps[cacheIndex].env, id).toMatchObject({
+        BUILD_ARTIFACT_SHA256:
+          '${{ needs.quality_build.outputs.build_artifact_sha256 }}',
+        GH_TOKEN: '${{ github.token }}',
+      });
       const downloadIndex = steps.findIndex((step) =>
         String(step.uses ?? '').includes('actions/download-artifact'),
       );
       expect(
         downloadIndex,
         `${id} lost the build download step`,
-      ).toBeGreaterThanOrEqual(0);
+      ).toBeGreaterThan(cacheIndex);
+      expect(steps[downloadIndex].if, id).toBe(
+        "${{ steps.release_build_cache.outputs.cache_hit != 'true' }}",
+      );
       expect(steps[downloadIndex].with.name, id).toBe('release-quality-build');
       expect(steps[downloadIndex].with.path, id).toBe(
         '${{ runner.temp }}/release-quality-build',
@@ -2198,9 +2218,10 @@ describe('release workflow', () => {
       // Unpack must stay after download: reversed, tar would read a path
       // that does not exist yet.
       expect(unpackIndex, id).toBeGreaterThan(downloadIndex);
-      expect(steps[unpackIndex].run, id).toBe(
-        'tar -xzf "${RUNNER_TEMP}/release-quality-build/release-build.tgz"',
+      expect(steps[unpackIndex].run, id).toContain(
+        'archive="${RUNNER_TEMP}/release-quality-build/release-build.tar.xz"',
       );
+      expect(steps[unpackIndex].run, id).toContain('tar -xJf "${archive}"');
     }
   });
 
@@ -4647,7 +4668,7 @@ describe('release workflow', () => {
         ].map((id) => [id, releaseYaml.jobs[id]['timeout-minutes']]),
       ),
     ).toEqual({
-      prepare: 30,
+      prepare: 45,
       // The three bounds an operator can retune without a PR; their defaults
       // are pinned by their own tests above.
       quality_static:
@@ -4988,13 +5009,10 @@ describe('release workflow', () => {
     );
   });
 
-  it('publishes the Mem0 Extension only after trusted publishing bootstrap', () => {
+  it('restricts audio capture publishing to the upstream repository', () => {
     const publishSteps = releaseYaml.jobs.publish.steps;
     const publishStep = publishSteps.find(
       (step) => step.name === 'Publish npm packages',
-    );
-    expect(publishStep.env.PUBLISH_EXTERNAL_CONTEXT_MEM0).toContain(
-      "vars.NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED == 'true'",
     );
     // The audio-capture switch replaced a deleted step-level
     // `if: github.repository == 'QwenLM/qwen-code'` gate. Unpinned, a fork
@@ -5388,6 +5406,10 @@ describe('release workflow', () => {
     expect(checkout.with['persist-credentials']).toBe(false);
     expect(
       steps.find((step) => step.id === 'push_release_branch').env.CI_BOT_PAT,
+    ).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(
+      steps.find((step) => step.name === 'Stage Draft GitHub Release').env
+        .GITHUB_TOKEN,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(
       steps.find((step) => step.name === 'Create GitHub Release and Tag').env

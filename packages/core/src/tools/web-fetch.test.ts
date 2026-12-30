@@ -1243,6 +1243,41 @@ describe('WebFetchTool', () => {
       expect(result.llmContent).toContain('saved to');
     });
 
+    it('points the PDF hint at the sandboxed shell when a tool sandbox is configured', async () => {
+      stubFetch(PDF);
+      // beforeEach default: extraction unavailable
+      const sandboxedConfig = {
+        ...mockConfig,
+        getShellExecutionSandbox: vi.fn(() => ({
+          backend: 'bwrap',
+          filesystem: 'workspace-write',
+          network: 'open',
+        })),
+      } as unknown as Config;
+
+      const result = await run(
+        'https://example.com/doc.pdf',
+        'what does it say?',
+        { config: sandboxedConfig },
+      );
+
+      expect(result.llmContent).toContain(
+        'No text could be extracted from this binary content',
+      );
+      expect(result.llmContent).not.toContain('reads PDFs natively');
+      // The hint carries the read path's own refusal wording (fileUtils).
+      expect(result.llmContent).toContain(
+        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.',
+      );
+      // The sandbox note must still read as a persisted-output stub, or
+      // microcompaction would orphan the saved PDF path.
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+      // The model-facing declaration must not promise native PDF reads either.
+      const declaration = new WebFetchTool(sandboxedConfig).description;
+      expect(declaration).toContain('read_file refuses PDFs in this mode');
+      expect(declaration).not.toContain('reads PDFs and images natively');
+    });
+
     it('should sniff mislabeled PDFs (application/octet-stream) via magic bytes', async () => {
       stubFetch({
         contentType: 'application/octet-stream',

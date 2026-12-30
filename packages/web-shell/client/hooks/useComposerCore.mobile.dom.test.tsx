@@ -651,6 +651,21 @@ describe('useComposerCore mobile textarea backend', () => {
     }
   });
 
+  it('keeps a staged TSV out of a one-click history send', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    const file = {
+      name: 'report.tsv',
+      media_type: 'text/tab-separated-values',
+      text: 'a\tb',
+    };
+    act(() => latest!.handle.restoreFiles([file]));
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.submitSearchMatch('earlier'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
   it('submits a selected history-search match through the pipeline', async () => {
     mockTouchDevice();
     const { onSubmit } = await mount();
@@ -666,6 +681,17 @@ describe('useComposerCore mobile textarea backend', () => {
     expect(onSubmit.mock.calls[0][0]).toBe('first message');
     expect(latest!.searchState.searchMode).toBe(false);
     expect(latest!.mobileComposer!.value).toBe('');
+  });
+
+  it('does not send an unrelated table selection with a history entry', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    const tag = { id: 'a', kind: 'table-selection', value: 'Private cells' };
+    act(() => latest!.addTags([tag]));
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.submitSearchMatch('earlier'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toBe('earlier');
   });
 
   it('restores a history match instead of sending when the touch keyboard presses Enter', async () => {

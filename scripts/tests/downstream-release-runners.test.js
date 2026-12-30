@@ -155,7 +155,8 @@ describe('downstream release pool', () => {
     expect(workflow('desktop-release').jobs.build['runs-on']).toBe(
       '${{ matrix.os }}',
     );
-    expect(workflow('release-sdk').jobs['release-sdk']['runs-on']).toBe(
+    expect(workflow('release-sdk').jobs.build['runs-on']).toBe('ubuntu-latest');
+    expect(workflow('release-sdk').jobs.publish['runs-on']).toBe(
       'ubuntu-latest',
     );
     expect(workflow('live-host-release').jobs.publish['runs-on']).toBe(
@@ -167,9 +168,12 @@ describe('downstream release pool', () => {
     expect(workflow('release-sdk-java').jobs.release['runs-on']).toBe(
       'ubuntu-latest',
     );
-    expect(
-      workflow('release-sdk-python').jobs['release-sdk-python']['runs-on'],
-    ).toBe('ubuntu-latest');
+    expect(workflow('release-sdk-python').jobs.build['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(workflow('release-sdk-python').jobs.publish['runs-on']).toBe(
+      'ubuntu-latest',
+    );
   });
 
   it('isolates persistent tool and credential state', () => {
@@ -190,23 +194,25 @@ describe('downstream release pool', () => {
 
 describe('SDK release packaging', () => {
   const jobs = workflow('release-sdk').jobs;
-  const publisher = jobs['release-sdk'];
+  const builder = jobs.build;
+  const publisher = jobs.publish;
 
-  it('runs as a single hosted job without a release-host build split', () => {
+  it('keeps both SDK build and publish jobs on hosted runners without a self-hosted build split', () => {
     expect(jobs['build-sdk']).toBeUndefined();
+    expect(builder['runs-on']).toBe('ubuntu-latest');
     expect(publisher['runs-on']).toBe('ubuntu-latest');
-    expect(publisher.needs).toBeUndefined();
+    expect(publisher.needs).toEqual(['build']);
   });
 
   it('restores the chosen CLI after tests, packs without lifecycle scripts, and publishes with provenance', () => {
-    const names = publisher.steps.map((s) => s.name);
+    const buildNames = builder.steps.map((s) => s.name);
     for (const mode of ['npm', 'source'])
       expect(
-        names.indexOf(`Restore CLI into SDK (from ${mode})`),
-      ).toBeGreaterThan(names.indexOf('Run SDK Integration Tests'));
+        buildNames.indexOf(`Restore CLI into SDK (from ${mode})`),
+      ).toBeGreaterThan(buildNames.indexOf('Run SDK Integration Tests'));
     expect(
-      names.indexOf('Pack the tested SDK without lifecycle scripts'),
-    ).toBeGreaterThan(names.indexOf('Record bundled CLI version'));
+      buildNames.indexOf('Pack the tested SDK without lifecycle scripts'),
+    ).toBeGreaterThan(buildNames.indexOf('Record bundled CLI version'));
     const publish = publisher.steps.find(
       (s) => s.name === 'Publish @qwen-code/sdk',
     );
@@ -214,9 +220,12 @@ describe('SDK release packaging', () => {
       'npm publish "$tarball" --ignore-scripts --provenance',
     );
     expect(publish.run).toContain('dist.integrity');
-    expect(jobs['report-failure'].needs).toEqual(['release-sdk']);
+    expect(jobs['report-failure'].needs).toEqual(['build', 'publish']);
     expect(jobs['report-failure'].if).toContain(
-      "needs.release-sdk.result == 'failure'",
+      "needs.build.result == 'failure'",
+    );
+    expect(jobs['report-failure'].if).toContain(
+      "needs.publish.result == 'failure'",
     );
     expect(jobs['report-failure'].if).toContain('inputs.dry_run != true');
   });

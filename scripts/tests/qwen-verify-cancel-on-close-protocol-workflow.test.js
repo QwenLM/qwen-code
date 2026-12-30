@@ -664,5 +664,5 @@ process.exit(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 });

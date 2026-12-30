@@ -33,6 +33,12 @@ const CHILD_STATUS_RANK: Record<
 };
 
 export interface SessionTreeOptions {
+  childLimit?: number;
+  showAllParentIds?: ReadonlySet<string>;
+  activeSessionId?: string;
+  editingSessionId?: string;
+  focusedChildSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
   expandedParentIds?: ReadonlySet<string>;
   /**
    * Parent ids rendered expanded regardless of the stored toggle. A search or
@@ -52,11 +58,18 @@ export interface SessionTreeOptions {
 
 export interface SessionTreeRow {
   session: DaemonSessionSummary;
+  disclosure?: {
+    parentId: string;
+    hidden: number;
+    status: SessionTreeChildStatus;
+    count: number;
+  };
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
+  childStatusCount?: number;
   /** Present only when the session belongs to a stack of two or more. */
   stack?: SessionStackInfo;
 }
@@ -68,31 +81,93 @@ export interface SessionTreeRenderOptions {
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
+  childStatusCount?: number;
   stack?: SessionStackInfo;
   onToggle: () => void;
+  onRowFocus?: (rowElement: HTMLElement) => void;
+  onRowBlur?: () => void;
+  onRowMenuOpenChange?: (open: boolean) => void;
+}
+
+function childStatusOf(
+  child: DaemonSessionSummary,
+  isUnread?: SessionTreeOptions['isSessionUnread'],
+): SessionTreeChildStatus {
+  if (child.isWaitingForPermission) return 'approval';
+  if (child.isWaitingForUserQuestion) return 'input';
+  if (child.hasTurnError) return 'error';
+  if (hasLiveWork(child)) return 'running';
+  return isUnread?.(child) ? 'unread' : null;
 }
 
 export function summarizeSessionTreeChildStatus(
   children: readonly DaemonSessionSummary[],
-  isSessionUnread?: (session: DaemonSessionSummary) => boolean,
-): SessionTreeChildStatus {
-  let best: Exclude<SessionTreeChildStatus, null> | null = null;
+  isSessionUnread?: SessionTreeOptions['isSessionUnread'],
+) {
+  let status: SessionTreeChildStatus = null;
+  let count = 0;
   for (const child of children) {
-    let status: Exclude<SessionTreeChildStatus, null> | null = null;
-    if (child.isWaitingForPermission) status = 'approval';
-    else if (child.isWaitingForUserQuestion) status = 'input';
-    else if (child.hasTurnError) status = 'error';
-    else if (hasLiveWork(child)) status = 'running';
-    else if (isSessionUnread?.(child)) status = 'unread';
-    if (
-      status !== null &&
-      (best === null || CHILD_STATUS_RANK[status] < CHILD_STATUS_RANK[best])
-    ) {
-      best = status;
-      if (best === 'approval') return best;
+    const next = childStatusOf(child, isSessionUnread);
+    if (!next) continue;
+    if (next === status) count++;
+    else if (!status || CHILD_STATUS_RANK[next] < CHILD_STATUS_RANK[status]) {
+      status = next;
+      count = 1;
     }
   }
-  return best;
+  return { status, count };
+}
+
+function previewChildren(
+  parentId: string,
+  ordered: readonly DaemonSessionSummary[],
+  options: SessionTreeOptions,
+) {
+  const {
+    childLimit,
+    activeSessionId,
+    editingSessionId,
+    focusedChildSessionId,
+    menuAnchorSessionId,
+    isSessionUnread,
+  } = options;
+  if (!childLimit || ordered.length <= childLimit) return { visible: ordered };
+  if (options.showAllParentIds?.has(parentId)) {
+    return {
+      visible: ordered,
+      disclosure: { parentId, hidden: 0, status: null, count: 0 },
+    };
+  }
+  const ranked = ordered.map((child) => {
+    const pinned =
+      child.sessionId === activeSessionId ||
+      child.sessionId === editingSessionId ||
+      child.sessionId === focusedChildSessionId ||
+      child.sessionId === menuAnchorSessionId;
+    const status = childStatusOf(child, isSessionUnread);
+    return {
+      child,
+      rank: pinned ? -1 : status ? CHILD_STATUS_RANK[status] : Infinity,
+    };
+  });
+  ranked.sort((a, b) => a.rank - b.rank);
+  const pinnedCount = ranked.filter((item) => item.rank === -1).length;
+  const selected = new Set(
+    ranked
+      .slice(0, Math.max(childLimit, pinnedCount))
+      .map((item) => item.child),
+  );
+  const hidden = ordered.filter((child) => !selected.has(child));
+  const visible = ordered.filter((child) => selected.has(child));
+  if (hidden.length === 0) return { visible };
+  return {
+    visible,
+    disclosure: {
+      parentId,
+      hidden: hidden.length,
+      ...summarizeSessionTreeChildStatus(hidden, isSessionUnread),
+    },
+  };
 }
 
 /**
@@ -132,10 +207,8 @@ export function buildSessionTree(
         children.length > 0 &&
         (expandedParentIds?.has(session.sessionId) === true ||
           forceExpandedParentIds?.has(session.sessionId) === true);
-      const childStatus =
-        children.length > 0
-          ? summarizeSessionTreeChildStatus(children, isSessionUnread)
-          : null;
+      const { status: childStatus, count: childStatusCount } =
+        summarizeSessionTreeChildStatus(children, isSessionUnread);
       rows.push({
         session,
         depth: 0,
@@ -143,6 +216,7 @@ export function buildSessionTree(
         expanded,
         isLastChild: false,
         childStatus,
+        childStatusCount,
         ...(stacks?.get(session.sessionId)
           ? { stack: stacks.get(session.sessionId) }
           : {}),
@@ -153,14 +227,21 @@ export function buildSessionTree(
       const ordered = stacks
         ? sortSessionStackSiblings(children, stacks)
         : children;
-      for (let i = 0; i < ordered.length; i += 1) {
-        const child = ordered[i]!;
+      const { visible, disclosure } = previewChildren(
+        session.sessionId,
+        ordered,
+        options,
+      );
+      for (let i = 0; i < visible.length; i += 1) {
+        const child = visible[i]!;
+        const isLastChild = i === visible.length - 1;
         rows.push({
           session: child,
           depth: 1,
           childCount: 0,
           expanded: false,
-          isLastChild: i === ordered.length - 1,
+          isLastChild,
+          ...(isLastChild && disclosure ? { disclosure } : {}),
           childStatus: null,
           ...(stacks?.get(child.sessionId)
             ? { stack: stacks.get(child.sessionId) }
@@ -237,33 +318,46 @@ export function findSessionTreeRootIndex(
 }
 
 /**
- * Raises a preview root limit just enough to keep `activeSessionId` (and its
- * auto-expanded parent when it is a child) visible without changing the
- * caller's persisted visible count.
+ * Raises a preview root limit just enough to keep `activeSessionId` and a
+ * keyboard-focused child (with their expanded parents) visible without
+ * changing the caller's persisted visible count.
  */
 export function resolveSessionTreeVisibleRootCount(
   rows: readonly SessionTreeRow[],
   baseRootLimit: number,
   activeSessionId: string | undefined,
+  focusedSessionId?: string,
+  menuAnchorSessionId?: string,
 ): number {
-  if (!activeSessionId) return baseRootLimit;
-  const activeRootIndex = findSessionTreeRootIndex(
-    rows,
-    (session) => session.sessionId === activeSessionId,
-  );
-  if (activeRootIndex < 0) return baseRootLimit;
-  return Math.max(baseRootLimit, activeRootIndex + 1);
+  let visibleCount = baseRootLimit;
+  for (const sessionId of [
+    activeSessionId,
+    focusedSessionId,
+    menuAnchorSessionId,
+  ]) {
+    if (!sessionId) continue;
+    const rootIndex = findSessionTreeRootIndex(
+      rows,
+      (session) => session.sessionId === sessionId,
+    );
+    if (rootIndex >= 0) {
+      visibleCount = Math.max(visibleCount, rootIndex + 1);
+    }
+  }
+  return visibleCount;
 }
 
 /**
  * Computes root-space preview slicing for flat and grouped sidebar lists so
- * both an active session (or its auto-expanded parent) and an actively renamed
- * row beyond the preview bound stay visible.
+ * both an active session, a keyboard-focused child, their expanded parents,
+ * and an actively renamed row beyond the preview bound stay visible.
  */
 export function resolveSessionTreePreview(options: {
   rows: readonly SessionTreeRow[];
   baseRootLimit: number;
   activeSessionId: string | undefined;
+  focusedSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
   canLimit: boolean;
   isEditingSession?: (session: DaemonSessionSummary) => boolean;
 }): {
@@ -278,6 +372,8 @@ export function resolveSessionTreePreview(options: {
     options.rows,
     options.baseRootLimit,
     options.activeSessionId,
+    options.focusedSessionId ?? undefined,
+    options.menuAnchorSessionId ?? undefined,
   );
   const editingBeyondBound =
     options.isEditingSession !== undefined &&

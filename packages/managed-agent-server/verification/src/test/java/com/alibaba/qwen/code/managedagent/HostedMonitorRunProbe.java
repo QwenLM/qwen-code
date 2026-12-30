@@ -1,12 +1,12 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessEventStream;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,10 +27,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 // the case drives, and answers the driver's ground-truth probes over JDBC.
 final class HostedMonitorRunProbe implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private final JdbcTemplate jdbc;
+    private volatile JdbcTemplate jdbc;
     private final String tenant;
-    private final ManagedAgentStore store;
-    private final HarnessEventProjector projector;
+    private volatile ManagedAgentStore store;
+    private volatile HarnessEventProjector projector;
+    private final Supplier<ServletWebServerApplicationContext> brokerRestarter;
     // One relay per case: the latch and the failure record rebuild per
     // relay-start, and relay-stop hands the completed future back to null so
     // the next case's relay-start never reads it as still active.
@@ -40,12 +42,14 @@ final class HostedMonitorRunProbe implements AutoCloseable {
     private CompletableFuture<Void> relay;
 
     HostedMonitorRunProbe(JdbcTemplate jdbc, String tenant,
-            EmbeddedRuntimeBroker broker, ManagedAgentStore store,
-            HarnessEventProjector projector, HttpServer server) {
+            ManagedAgentStore store, HarnessEventProjector projector,
+            HttpServer server,
+            Supplier<ServletWebServerApplicationContext> brokerRestarter) {
         this.jdbc = jdbc;
         this.tenant = tenant;
         this.store = store;
         this.projector = projector;
+        this.brokerRestarter = brokerRestarter;
         server.createContext("/fg8/", exchange -> {
             try {
                 assertThat(exchange.getRequestMethod()).isEqualTo("POST");
@@ -84,6 +88,7 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                     case "ledger" -> ledger(sessionId);
                     case "workers" -> workers();
                     case "runtime" -> runtime(sessionId);
+                    case "restart-broker" -> restartBroker();
                     default -> throw new IllegalArgumentException(route[3]);
                 };
                 byte[] bytes = JSON.writeValueAsBytes(response);
@@ -220,6 +225,18 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                                 + " FROM ma_tool_execution WHERE"
                                 + " harness_session_id = ? ORDER BY"
                                 + " execution_call_id", sessionId));
+    }
+
+    private Map<String, Object> restartBroker() {
+        assertThat(brokerRestarter).as("broker restart callback").isNotNull();
+        ServletWebServerApplicationContext restarted = brokerRestarter.get();
+        this.jdbc = restarted.getBean("managedJdbcTemplate",
+                JdbcTemplate.class);
+        this.store = restarted.getBean(ManagedAgentStore.class);
+        this.projector = restarted.getBean(HarnessEventProjector.class);
+        String baseUrl = "http://127.0.0.1:"
+                + restarted.getWebServer().getPort();
+        return Map.of("brokerUrl", baseUrl, "storeUrl", baseUrl);
     }
 
     private List<Map<String, Object>> ledger(String sessionId) {

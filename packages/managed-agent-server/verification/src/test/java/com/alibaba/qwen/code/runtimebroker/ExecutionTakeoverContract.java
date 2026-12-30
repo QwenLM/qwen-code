@@ -86,6 +86,34 @@ public final class ExecutionTakeoverContract {
      * hold row still counts: the row's settle is not the Runtime Session's
      * release (the release-state filter lives in the service, tested there —
      * a settled hold whose Session was never released is still owed). */
+    /** Only a lapsed claim changes hands, and the execution keeps its state and generation. */
+    public static void verifyAdoption(ToolExecutionRepository repository, String prefix) throws InterruptedException {
+        RuntimeSessionRecord session = new RuntimeSessionRecord(new RuntimeSession(prefix + "-harness",
+                prefix + "-session", "bootstrap", new RuntimeScope("tenant", "workspace", "generation",
+                        "/workspace", "capability", "session")),
+                prefix + "-binding", 1, RuntimeSessionRecord.State.READY, 0, Instant.now());
+        Duration lease = Duration.ofMinutes(10);
+        for (boolean cancelled : new boolean[] {false, true}) {
+            ToolExecutionRecord held = executing(repository, session, prefix + "-" + cancelled);
+            String id = held.getExecutionCallId();
+            if (cancelled) {
+                held = repository.requestCancel(id, held.getVersion());
+            }
+            assertNull(repository.adoptDispatch(id, "new-owner", lease), "a live claim stays");
+            repository.renewDispatch(id, "old-owner", held.getDispatchGeneration(), Duration.ofMillis(1));
+            // The database keeps a lease until the end of its last second.
+            Thread.sleep(1_100);
+            ToolExecutionRecord adopted = repository.adoptDispatch(id, "new-owner", lease);
+            assertEquals(held.getState(), adopted.getState());
+            assertEquals(held.getDispatchGeneration(), adopted.getDispatchGeneration());
+            assertEquals("new-owner", repository.findByExecutionCallId(id).getDispatchOwner());
+            assertNull(repository.renewDispatch(id, "old-owner", held.getDispatchGeneration(), lease));
+            assertNotNull(repository.renewDispatch(id, "new-owner", held.getDispatchGeneration(), lease));
+        }
+        ToolExecutionRecord prepared = repository.findOrCreate(prepared(session, prefix + "-prepared"));
+        assertNull(repository.adoptDispatch(prepared.getExecutionCallId(), "new-owner", lease));
+    }
+
     public static void verifyHoldRowsByHarnessSession(ToolExecutionRepository repository, String prefix) {
         RuntimeScope scope = new RuntimeScope("tenant", "workspace", "generation",
                 "/workspace", "capability", "session");

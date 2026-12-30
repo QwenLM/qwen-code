@@ -56,7 +56,7 @@
     },
     {
       "name": "acp-bridge",
-      "paths": ["packages/acp-bridge/"],
+      "paths": ["packages/acp-bridge/", "packages/acp-protocol/"],
       "owners": ["qqqys"],
       "backups": ["wenshao", "yiliang114"]
     },
@@ -83,7 +83,7 @@
     },
     {
       "name": "cli-serve",
-      "paths": ["packages/cli/src/serve/", "packages/serve/src/support/serve/"],
+      "paths": ["packages/serve/src/", "packages/serve/src/support/serve/"],
       "owners": ["wenshao"],
       "backups": ["qqqys", "yiliang114"]
     },

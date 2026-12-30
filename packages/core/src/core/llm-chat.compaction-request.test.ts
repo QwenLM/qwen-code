@@ -175,7 +175,7 @@ describe('Live conversation transitions', () => {
           isSessionTurn,
           preparedRequest,
           onPreparedRequest: async (prepared) => {
-            requests.push(prepared);
+            requests.push(structuredClone(prepared));
           },
         },
       );

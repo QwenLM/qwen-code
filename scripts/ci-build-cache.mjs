@@ -50,6 +50,7 @@ const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
 // instead include tests in their separate output keys.
 const compiledTestDirs = new Set([
   'packages/acp-bridge',
+  'packages/acp-protocol',
   'packages/audio-capture',
   'packages/harness/cli',
   'packages/harness/core',
@@ -89,6 +90,8 @@ export const GLOBAL_BUILD_SCRIPTS = new Set([
   'scripts/esbuild-shims.js',
   'scripts/generate-git-commit-info.js',
   'scripts/generate-settings-schema.ts',
+  'scripts/managed-build.js',
+  'scripts/managed-maven.js',
   'scripts/prepare.js',
   'scripts/sdk-node-exporter-stub.js',
 ]);

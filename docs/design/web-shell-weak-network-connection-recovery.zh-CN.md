@@ -2,8 +2,8 @@
 
 [English](web-shell-weak-network-connection-recovery.md) | [简体中文](web-shell-weak-network-connection-recovery.zh-CN.md)
 
-- **状态**：已在分支 `feat/web-shell-weak-net-s2-sse-watchdog-availability`（基线 `a4cd82606bdb`）实现；单元测试、类型检查、构建、lint 与真实 Chromium A/B 验证均已完成。
-- **日期**：2026-12-20
+- **状态**：已随 PR [#21606](https://github.com/QwenLM/qwen-code/pull/21606) 合入 `main`（`ea3752f814bf`）。
+- **日期**：2026-12-21
 - **范围**：`@qwen-code/sdk` SSE 客户端传输层与 `@qwen-code/web-shell` 可用性控制、会话事件流、终端重连及连接状态横幅层。
 
 ## 1. 问题陈述

@@ -231,10 +231,12 @@ export async function getDirectoryContextString(
   const workspaceContext = config.getWorkspaceContext();
   const workspaceDirectories = workspaceContext.getDirectories();
 
+  const permissionManager = config.getPermissionManager?.();
   const folderStructures = await Promise.all(
     workspaceDirectories.map((dir) =>
       getFolderStructure(dir, {
         fileService: config.getFileService(),
+        ...(permissionManager ? { permissionManager } : {}),
       }),
     ),
   );
@@ -487,7 +489,7 @@ export function projectBundledGeneratedUiSkill(
   if (
     !manager ||
     skill?.level !== 'bundled' ||
-    skillModelInvocationBlock(config, manager, skill, true) ||
+    skillModelInvocationBlock(config, manager, skill) ||
     !config.getToolRegistry()?.getTool(ToolNames.SKILL)
   ) {
     return history;

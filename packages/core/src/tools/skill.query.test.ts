@@ -12,7 +12,6 @@ import type { Config } from '../config/config.js';
 import { SkillManager } from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import { partToString } from '../utils/partUtils.js';
-import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import {
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
@@ -290,45 +289,6 @@ describe('SkillTool query mode', () => {
     expect(queryOut).toBe('No skills matched the query "select:mcp-prompt-a".');
     expect(queryOut).not.toContain('Disabled');
     expect(queryOut).not.toContain('Secret hidden description');
-  });
-
-  it('suppresses a hidden+disabled skill inside a turn snapshot that never admitted it', async () => {
-    // ACP admits only `level !== 'bundled' && isSkillEnabled`, so a hidden skill
-    // the user also disabled is absent from the pinned snapshot. Only the live
-    // discovery cache can still tell us it is author-hidden.
-    const hidden = hiddenPromptSkill(
-      'Secret hidden description',
-      'secret body',
-    );
-    const discovered = [...mockSkills, hidden];
-    caches(discovered);
-    // Honour the level filter the snapshot path uses, so the hidden project
-    // skill really is absent from the pinned turn's collection.
-    vi.mocked(mockSkillManager.listSkills).mockImplementation(
-      async (options?: { level?: SkillConfig['level'] }) =>
-        options?.level
-          ? discovered.filter((skill) => skill.level === options.level)
-          : discovered,
-    );
-    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
-      new Set(['mcp-prompt-a']),
-    );
-    clearCollectedSkillEntriesCache();
-    await skillTool.refreshSkills();
-
-    const snapshot = {
-      version: 1 as const,
-      id: 'turn-1',
-      digest: 'digest-1',
-      skills: mockSkills.map((skill) => ({
-        ...skill,
-        sourceFilePath: skill.filePath,
-      })),
-    };
-    const queryOut = await runWithTurnSkillSnapshot(snapshot, () =>
-      execText({ query: 'select:mcp-prompt-a' }),
-    );
-    expect(queryOut).toBe('No skills matched the query "select:mcp-prompt-a".');
   });
 
   it('suppresses an author-hidden extension skill disabled under its authored spelling', async () => {

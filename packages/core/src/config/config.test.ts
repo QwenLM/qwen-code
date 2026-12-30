@@ -258,6 +258,7 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.registerFactory = vi.fn();
   ToolRegistryMock.prototype.unregisterTool = vi.fn();
   ToolRegistryMock.prototype.registerPermissionDeferredFactory = vi.fn();
+  ToolRegistryMock.prototype.isPermissionDeferred = vi.fn(() => false);
   ToolRegistryMock.prototype.ensureTool = vi.fn();
   ToolRegistryMock.prototype.warmAll = vi.fn();
   ToolRegistryMock.prototype.discoverAllTools = vi.fn();
@@ -1370,6 +1371,10 @@ describe('Server Config (config.ts)', () => {
 
     it('copies the fresh primary directory in memory without changing scene or API routes', async () => {
       const source = await subscriptionConfig();
+      const thinkingStrength = [
+        { level: 'low' as const, budget_tokens: 1024 },
+        { level: 'high' as const, budget_tokens: 3456 },
+      ];
       vi.mocked(
         QwenSubscriptionSession.prototype.getModels,
       ).mockResolvedValueOnce({
@@ -1379,7 +1384,8 @@ describe('Server Config (config.ts)', () => {
             id: 'qwen3.8-max',
             contextWindowSize: 123456,
             modalities: { image: true },
-            thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+            thinkingStrength,
+            defaultEffort: 'high',
           },
         ],
         cached: false,
@@ -1406,7 +1412,8 @@ describe('Server Config (config.ts)', () => {
           contextWindowSize: 123456,
           modalities: { image: true },
         },
-        thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+        thinkingStrength,
+        capabilities: { reasoning: { defaultEffort: 'high' } },
       });
       expect(
         target
@@ -3629,7 +3636,12 @@ describe('Server Config (config.ts)', () => {
         network: 'closed' as const,
       },
     });
-    /** The tools a sandboxed session admits, in registration order. */
+    /**
+     * The tools a sandboxed session admits in every mode, in registration
+     * order. Non-bare sessions additionally register WEB_FETCH (before
+     * ASK_USER_QUESTION when interactive); bare sessions register no web
+     * tools, matching the non-sandbox path.
+     */
     const ADMITTED_TOOLS = [
       ToolNames.SHELL,
       ToolNames.TASK_STOP,
@@ -3707,6 +3719,7 @@ describe('Server Config (config.ts)', () => {
         expect(SkillManager.prototype.refreshCache).toHaveBeenCalled();
         expect(registeredToolNames()).toEqual([
           ...ADMITTED_TOOLS,
+          ToolNames.WEB_FETCH,
           ToolNames.ASK_USER_QUESTION,
         ]);
         expect(ToolRegistry.prototype.discoverAllTools).not.toHaveBeenCalled();
@@ -3778,6 +3791,8 @@ describe('Server Config (config.ts)', () => {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ]);
@@ -4858,6 +4873,22 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServerUnavailableReason('a')).toBe('removed');
       // A never-configured name has no reason (falls through to generic).
       expect(config.getMcpServerUnavailableReason('ghost')).toBeUndefined();
+    });
+
+    it('does not admit Object.prototype key names as configured', async () => {
+      const config = await reconciledWith({ a: srvA });
+
+      // Without an admission gate these names reach the trailing
+      // `undefined` either way; a narrowed allow-list is what makes the
+      // membership leak visible: `in` walked the prototype chain, so a
+      // skill-declared `constructor` looked configured and was reported
+      // not_allowed (#17323 R15).
+      config.setAllowedMcpServers(['a']);
+      expect(
+        config.getMcpServerUnavailableReason('constructor'),
+      ).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('toString')).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('a')).toBeUndefined();
     });
 
     it('reinitializeMcpServers replaces config then drives incremental reconcile', async () => {
@@ -8786,6 +8817,19 @@ describe('Server Config (config.ts)', () => {
         true,
       );
 
+    it('forwards explicit Qwen OAuth login to the content generator', async () => {
+      const config = makeConfig({ authType: AuthType.QWEN_OAUTH });
+      stubContentGenerator();
+
+      await config.refreshAuth(AuthType.QWEN_OAUTH, 'qwen-oauth-login');
+
+      expect(createContentGenerator).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authType: AuthType.QWEN_OAUTH }),
+        config,
+        'qwen-oauth-login',
+      );
+    });
+
     it('creates the initial generator with the model API resolved from raw OpenAI settings', async () => {
       const config = makeConfig({
         authType: AuthType.USE_OPENAI,
@@ -12671,17 +12715,15 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('getMaxToolCallsPerTurn', () => {
-    it('has no cap when unset', () => {
-      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+    it('defaults to 1000 when unset', () => {
+      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(1000);
     });
 
-    it('has no cap when a settings file sets it to null', () => {
+    it('defaults to 1000 when a settings file sets it to null', () => {
       const config = makeConfig({
         maxToolCallsPerTurn: null as unknown as number,
       });
-      expect(config.getMaxToolCallsPerTurn()).toBe(Number.POSITIVE_INFINITY);
+      expect(config.getMaxToolCallsPerTurn()).toBe(1000);
     });
 
     it('should use a custom maxToolCallsPerTurn if provided', () => {
@@ -14492,6 +14534,29 @@ describe('Model Switching and Config Updates', () => {
   });
 
   describe('getMcpServers cascade with runtime overlay', () => {
+    it('reports server config changes after the session config has been updated', () => {
+      const config = liveMcpConfig({ tracker: { command: 'old-tracker' } });
+      const changes: Array<[boolean, string | undefined]> = [];
+      config.onMcpServerConfigChange(() => {
+        changes.push([
+          config.isMcpServerDisabled('tracker'),
+          config.getMcpServers()?.['tracker']?.command,
+        ]);
+      });
+
+      config.setExcludedMcpServers(['tracker']);
+      config.setExcludedMcpServers([]);
+      config.setMcpServers({ tracker: { command: 'new-tracker' } });
+      config.setMcpServers({});
+
+      expect(changes).toEqual([
+        [true, 'old-tracker'],
+        [false, 'old-tracker'],
+        [false, 'new-tracker'],
+        [false, undefined],
+      ]);
+    });
+
     /** Settings `shared` runs settings-cmd; the runtime overlay runs runtime-cmd. */
     const overlaidShared = () => {
       const config = liveMcpConfig({

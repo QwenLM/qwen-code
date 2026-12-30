@@ -18,11 +18,13 @@ import { EnterWorktreeTool } from './enter-worktree.js';
 import { readWorktreeSession } from '../services/worktreeSessionService.js';
 import { SessionService } from '../services/sessionService.js';
 import type { Config } from '../config/config.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 // Real git invocations + user-global hooks can take 10-20s on slow
 // runners; bump per-test and per-hook timeouts. (Phase C #4174.)
 describe('EnterWorktreeTool — WorktreeSession sidecar', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let repoRoot: string;
   let sessionService: SessionService;

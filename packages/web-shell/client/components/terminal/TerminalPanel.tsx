@@ -88,7 +88,7 @@ function releaseTerminal(
 
 // Browsers cannot set Authorization on a WebSocket. The daemon decodes this
 // bearer subprotocol during the upgrade; keep the prefix in sync with it
-// (see packages/cli/src/serve/acp-http/index.ts).
+// (see packages/serve/src/acp-http/index.ts).
 function bearerSubprotocol(token: string): string {
   const bytes = new TextEncoder().encode(token);
   let binary = '';

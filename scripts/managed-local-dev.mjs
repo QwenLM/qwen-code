@@ -11,7 +11,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MANAGED_BUILD_STAMP_RELATIVE_PATH,
+  readBuildStamps,
+} from './managed-build.js';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
+import {
+  expandHomePrefix,
+  resolveMavenLocalRepository,
+} from './managed-maven.js';
+
+export { expandHomePrefix, resolveMavenLocalRepository };
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -113,14 +123,6 @@ export function parseDevLauncherArgs(argv) {
     options.passthroughArgs.push(arg);
   }
   return options;
-}
-
-export function expandHomePrefix(rawPath, homeDir = os.homedir()) {
-  if (rawPath === '~') return homeDir;
-  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
-    return path.join(homeDir, rawPath.slice(2));
-  }
-  return rawPath;
 }
 
 export function stripJsonComments(input) {
@@ -658,112 +660,6 @@ export function readMavenProjectVersion(pomPath) {
   return version;
 }
 
-function splitShellArgs(input) {
-  if (!input || typeof input !== 'string') return [];
-  const tokens = [];
-  let current = '';
-  let quote = null;
-  let escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      else current += ch;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = null;
-      else if (ch === '\\') escaped = true;
-      else current += ch;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) tokens.push(current);
-  return tokens;
-}
-
-/**
- * Resolves the effective local Maven repository matching `mvn`'s precedence:
- * `-Dmaven.repo.local` from `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>`
- * in Maven settings (`-s`/`--settings` or `~/.m2/settings.xml`) > `~/.m2/repository`.
- */
-export function resolveMavenLocalRepository({
-  env = process.env,
-  homeDir = os.homedir(),
-  cwd = process.cwd(),
-} = {}) {
-  let repoLocal;
-  let settingsFile;
-  const parseTokens = (tokens) => {
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (token.startsWith('-Dmaven.repo.local=')) {
-        const val = token.slice('-Dmaven.repo.local='.length).trim();
-        if (val) repoLocal = val;
-      } else if (token === '-s' || token === '--settings') {
-        const next = tokens[++i];
-        if (next && next.trim()) settingsFile = next.trim();
-      } else if (token.startsWith('--settings=')) {
-        const val = token.slice('--settings='.length).trim();
-        if (val) settingsFile = val;
-      }
-    }
-  };
-  parseTokens(splitShellArgs(env.MAVEN_OPTS));
-  parseTokens(splitShellArgs(env.MAVEN_ARGS));
-  if (repoLocal) {
-    return path.resolve(cwd, expandHomePrefix(repoLocal, homeDir));
-  }
-  const settingsPath = settingsFile
-    ? path.resolve(cwd, expandHomePrefix(settingsFile, homeDir))
-    : path.join(homeDir, '.m2', 'settings.xml');
-  if (fs.existsSync(settingsPath)) {
-    try {
-      const xml = fs
-        .readFileSync(settingsPath, 'utf8')
-        .replace(/<!--[\s\S]*?-->/g, '');
-      const match = xml.match(
-        /<localRepository>\s*([^<]+?)\s*<\/localRepository>/,
-      );
-      if (match) {
-        const expanded = match[1]
-          .replace(/\$\{user\.home\}/g, homeDir)
-          .replace(/\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) =>
-            typeof env[k] === 'string' ? env[k] : m,
-          )
-          .trim();
-        if (expanded && !expanded.includes('${')) {
-          return path.resolve(cwd, expandHomePrefix(expanded, homeDir));
-        }
-      }
-    } catch {
-      // Ignore unreadable settings.xml and fall back to default repository.
-    }
-  }
-  return path.join(homeDir, '.m2', 'repository');
-}
-
 export function newestMtimeMs(
   targetPaths,
   {
@@ -964,7 +860,13 @@ export function collectCliSourceWatchPaths(repoRoot) {
   const basePaths = [
     path.join(root, 'package.json'),
     path.join(root, 'esbuild.config.js'),
+    path.join(root, 'scripts', 'build.js'),
+    path.join(root, 'scripts', 'managed-build.js'),
+    path.join(root, 'scripts', 'managed-maven.js'),
+    path.join(root, 'scripts', 'build_package.js'),
+    path.join(root, 'scripts', 'copy_files.js'),
     path.join(root, 'scripts', 'copy_bundle_assets.js'),
+    path.join(root, 'patches'),
   ];
   const cliDir = path.join(root, 'packages', 'cli');
   if (!fs.existsSync(path.join(cliDir, 'package.json'))) {
@@ -1005,10 +907,10 @@ export function collectCliSourceWatchPaths(repoRoot) {
       if (depDir && !visited.has(depDir)) queue.push(depDir);
     }
   }
-  // `npm run build -- --cli-only` also builds these explicit workspace extras.
+  // `npm run build -- --managed --no-java` builds these additional workspace
+  // packages and bundles their outputs, so their edits refresh `dist/cli.js`.
   for (const extra of [
-    'packages/node-repl',
-    'packages/channels/plugin-example',
+    'packages/worker-gateway',
     'integrations/generated-ui',
   ]) {
     const extraDir = path.join(root, extra);
@@ -1019,35 +921,119 @@ export function collectCliSourceWatchPaths(repoRoot) {
   return watchPaths;
 }
 
-export function needsJsBuild({ repoRoot, cliEntry }) {
+function newestCliSourceMtimeMs(repoRoot) {
+  return newestMtimeMs(collectCliSourceWatchPaths(repoRoot), {
+    skipDirs: new Set([
+      'target',
+      'node_modules',
+      'dist',
+      '.git',
+      'coverage',
+      '.qwen',
+      '__tests__',
+      'e2e',
+      'generated',
+    ]),
+    skipFile: (filePath) => {
+      const baseName = path.basename(filePath);
+      return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
+    },
+  });
+}
+
+function defaultJsBuildStampPath(repoRoot) {
+  return path.join(
+    repoRoot,
+    '.qwen',
+    'managed-local-dev',
+    'js-build-stamp.json',
+  );
+}
+
+export function needsJsBuild({
+  repoRoot,
+  cliEntry,
+  stampPath = defaultJsBuildStampPath(repoRoot),
+}) {
   if (!fs.existsSync(cliEntry)) {
     return { rebuild: true, reason: `missing ${cliEntry}` };
   }
-  const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
-  const newestSourceMtimeMs = newestMtimeMs(
-    collectCliSourceWatchPaths(repoRoot),
-    {
-      skipDirs: new Set([
-        'target',
-        'node_modules',
-        'dist',
-        '.git',
-        'coverage',
-        '.qwen',
-        '__tests__',
-        'e2e',
-        'generated',
-      ]),
-      skipFile: (filePath) => {
-        const baseName = path.basename(filePath);
-        return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
-      },
-    },
+  const hasWebShell = [
+    path.join(repoRoot, 'dist', 'web-shell'),
+    path.join(repoRoot, 'packages', 'web-shell', 'dist'),
+  ].some(
+    (dir) =>
+      fs.existsSync(path.join(dir, 'index.html')) &&
+      fs.existsSync(path.join(dir, 'assets')),
   );
+  if (!hasWebShell) {
+    return { rebuild: true, reason: 'missing Web Shell assets' };
+  }
+  const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
+  const { managedBundle } = readBuildStamps(
+    path.join(repoRoot, MANAGED_BUILD_STAMP_RELATIVE_PATH),
+  );
+  if (managedBundle?.noWeb && managedBundle.cliJsMtimeMs === cliMtimeMs) {
+    return { rebuild: true, reason: 'runtime build skipped Web Shell' };
+  }
+  const newestSourceMtimeMs = newestCliSourceMtimeMs(repoRoot);
+  if (fs.existsSync(stampPath)) {
+    try {
+      const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+      if (
+        stamp.repoRoot === path.resolve(repoRoot) &&
+        stamp.cliEntry === cliEntry &&
+        stamp.cliMtimeMs === cliMtimeMs
+      ) {
+        if (newestSourceMtimeMs > stamp.newestSourceMtimeMs) {
+          return {
+            rebuild: true,
+            reason: 'TypeScript/Web Shell sources changed',
+          };
+        }
+        return { rebuild: false, reason: 'up to date' };
+      }
+    } catch {
+      // Ignore unreadable stamps and fall back to cli.js mtime comparison.
+    }
+  }
   if (newestSourceMtimeMs > cliMtimeMs) {
     return { rebuild: true, reason: 'TypeScript/Web Shell sources changed' };
   }
   return { rebuild: false, reason: 'up to date' };
+}
+
+function writeJsonFileSafely(filePath, value, log, label) {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
+  } catch (error) {
+    log(
+      `[dev:managed-local] Warning: failed to write ${label} (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+}
+
+export function recordJsBuildStamp({
+  repoRoot,
+  cliEntry,
+  stampPath = defaultJsBuildStampPath(repoRoot),
+  log = (line) => console.warn(line),
+  sourceMtimeMs,
+}) {
+  if (!fs.existsSync(cliEntry)) return;
+  const observedSourceMtimeMs =
+    sourceMtimeMs ?? newestCliSourceMtimeMs(repoRoot);
+  const stamp = {
+    repoRoot: path.resolve(repoRoot),
+    cliEntry,
+    cliMtimeMs: fs.statSync(cliEntry).mtimeMs,
+    newestSourceMtimeMs:
+      sourceMtimeMs === undefined
+        ? observedSourceMtimeMs
+        : Math.min(observedSourceMtimeMs, Date.now()),
+  };
+  writeJsonFileSafely(stampPath, stamp, log, 'JS build stamp');
 }
 
 function sha256File(filePath) {
@@ -1319,11 +1305,15 @@ export async function runManagedLocalDev(
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
-  const m2RepoDir = resolveMavenLocalRepository({
-    env: buildEnv,
-    homeDir,
-    cwd: repoRoot,
-  });
+  // Match managed-build.js override precedence so both paths share one repo.
+  const mavenRepoOverride = buildEnv.QWEN_MANAGED_MAVEN_REPO_LOCAL?.trim();
+  const m2RepoDir = mavenRepoOverride
+    ? path.resolve(repoRoot, expandHomePrefix(mavenRepoOverride, homeDir))
+    : resolveMavenLocalRepository({
+        env: buildEnv,
+        homeDir,
+        cwd: repoRoot,
+      });
 
   let sdkRebuilt = false;
   if (parsed.skipJavaBuild) {
@@ -1352,6 +1342,8 @@ export async function runManagedLocalDev(
           '--no-transfer-progress',
           '-f',
           path.join(sdkDir, 'pom.xml'),
+          `-Dmaven.repo.local=${m2RepoDir}`,
+          'clean',
           'install',
           '-DskipTests',
           '-Dgpg.skip=true',
@@ -1362,23 +1354,20 @@ export async function runManagedLocalDev(
       const installedMtime = fs.existsSync(sdkCheck.m2Jar)
         ? fs.statSync(sdkCheck.m2Jar).mtimeMs
         : Date.now();
-      fs.mkdirSync(devStateDir, { recursive: true });
-      fs.writeFileSync(
+      writeJsonFileSafely(
         stampPath,
-        `${JSON.stringify(
-          {
-            repoRoot,
-            sdkVersion,
-            m2RepoDir,
-            m2JarMtimeMs: installedMtime,
-            newestSourceMtimeMs: newestMtimeMs([
-              path.join(sdkDir, 'pom.xml'),
-              path.join(sdkDir, 'src'),
-            ]),
-          },
-          null,
-          2,
-        )}\n`,
+        {
+          repoRoot,
+          sdkVersion,
+          m2RepoDir,
+          m2JarMtimeMs: installedMtime,
+          newestSourceMtimeMs: newestMtimeMs([
+            path.join(sdkDir, 'pom.xml'),
+            path.join(sdkDir, 'src'),
+          ]),
+        },
+        log,
+        'SDK build stamp',
       );
       sdkRebuilt = true;
     } else {
@@ -1419,10 +1408,12 @@ export async function runManagedLocalDev(
           '--no-transfer-progress',
           '-f',
           path.join(serverDir, 'pom.xml'),
+          `-Dmaven.repo.local=${m2RepoDir}`,
           '-pl',
           'server-local',
           '-am',
           '-Pmanaged-local-aot',
+          'clean',
           'package',
           '-DskipTests',
           '-Dcheckstyle.skip=true',
@@ -1445,6 +1436,7 @@ export async function runManagedLocalDev(
   }
 
   const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+  const jsStampPath = path.join(devStateDir, 'js-build-stamp.json');
   if (parsed.skipJsBuild) {
     if (!fs.existsSync(cliEntry)) {
       throw new Error(
@@ -1453,16 +1445,31 @@ export async function runManagedLocalDev(
     }
     log(`[dev:managed-local] Skipping JS build; reusing ${cliEntry}`);
   } else {
-    const jsCheck = needsJsBuild({ repoRoot, cliEntry });
+    const jsCheck = needsJsBuild({
+      repoRoot,
+      cliEntry,
+      stampPath: jsStampPath,
+    });
     if (jsCheck.rebuild) {
+      const buildStartedAtMs = Date.now();
+      const sourceMtimeMs = Math.min(
+        newestCliSourceMtimeMs(repoRoot),
+        buildStartedAtMs,
+      );
       log(
         `[dev:managed-local] Building and bundling CLI (${jsCheck.reason})...`,
       );
-      runCommand('npm', ['run', 'build', '--', '--cli-only'], {
+      runCommand('npm', ['run', 'build', '--', '--managed', '--no-java'], {
         cwd: repoRoot,
         env: buildEnv,
       });
-      runCommand('npm', ['run', 'bundle'], { cwd: repoRoot, env: buildEnv });
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath: jsStampPath,
+        log,
+        sourceMtimeMs,
+      });
     } else {
       log(`[dev:managed-local] Reusing up-to-date CLI bundle: ${cliEntry}`);
     }

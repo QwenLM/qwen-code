@@ -284,6 +284,7 @@ describe('managed tool confirmation DTOs', () => {
       autoModeFallback: {
         reason: 'classifier_unavailable',
         message: 'Unavailable',
+        detail: 'timeout',
       },
     },
     {
@@ -334,7 +335,7 @@ describe('managed tool confirmation DTOs', () => {
         { secret: 'do not serialize' },
       ),
     });
-    expect(wire.autoModeFallback).toEqual({
+    expect(wire.autoModeFallback).toStrictEqual({
       reason: 'classifier_unavailable',
       message: 'Unavailable',
     });

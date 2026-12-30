@@ -362,6 +362,48 @@
   min-width: 0;
 }
 
+.threadReplyTriggerRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 2px;
+}
+
+.threadReplyForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--card, var(--background));
+  min-width: 0;
+}
+
+.threadReplyTextarea {
+  width: 100%;
+  min-height: 58px;
+  max-height: 180px;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.threadReplyTextarea:focus {
+  outline: none;
+  border-color: var(--primary, #3b82f6);
+}
+
 .noticeText {
   margin: 0;
   font-size: var(

@@ -200,7 +200,6 @@ export function rememberGroup(
 ) {
   if (
     isIgnoredFollowupTurn(owner, promptId) ||
-    followupGroup(owner)?.promptId === promptId ||
     suggestions.some((s) => s.length > MAX_TEXT)
   )
     return;

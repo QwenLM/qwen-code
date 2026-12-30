@@ -71,6 +71,13 @@ export class SessionStateDecryptionError extends SessionStateCryptoError {
   }
 }
 
+export class SessionStateCorruptJsonError extends SessionStateCryptoError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionStateCorruptJsonError';
+  }
+}
+
 /**
  * Returns the built-in fixed master key. No keychain, no file I/O.
  */

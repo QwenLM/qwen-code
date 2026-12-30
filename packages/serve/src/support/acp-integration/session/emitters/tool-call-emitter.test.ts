@@ -435,6 +435,22 @@ describe('ToolCallEmitter', () => {
   });
 
   describe('emitResult', () => {
+    it('preserves MCP cancellation in metadata without changing ACP status', async () => {
+      await emitter.emitResult({
+        callId: 'cancelled-call',
+        toolName: 'mcp__browser__click',
+        success: false,
+        wasCancelled: true,
+        message: createMockMessage('Stopped'),
+      });
+      expect(sendUpdateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          _meta: expect.objectContaining({ wasCancelled: true }),
+        }),
+      );
+    });
+
     it('should emit tool_call_update with completed status on success', async () => {
       await emitter.emitResult({
         toolName: 'test_tool',

@@ -108,7 +108,30 @@ test('touch fills the collapsed composer and sends only after editing @smoke', a
   });
 });
 
-test('dismiss the collapsed group without sending or clearing the draft @smoke', async ({
+test('dismiss individual suggestions without collapsing the touch list', async ({
+  page,
+}, info) => {
+  const daemon = await openFollowupList(page, info, 'dismiss-option', [
+    'Run tests',
+    'Read notes',
+    'Review changes',
+  ]);
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss-item]');
+  await page.locator('[data-web-shell-followup-expand]').tap();
+  await expect(dismiss).toHaveCount(3);
+  await expect(dismiss.nth(1)).toHaveCSS('opacity', '1');
+  await dismiss.nth(1).tap();
+  await expect(chips).toHaveText(['Run tests', 'Review changes']);
+  await dismiss.first().tap();
+  await expect(chips).toHaveText(['Review changes']);
+  await expect(dismiss).toHaveCount(0);
+  await page.locator('[data-web-shell-followup-dismiss]').tap();
+  await expect(chips).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('dismiss the collapsed group without sending or clearing the draft', async ({
   page,
 }, info) => {
   const daemon = await openFollowupList(page, info, 'dismiss-followup', [
@@ -130,7 +153,7 @@ test('dismiss the collapsed group without sending or clearing the draft @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('Escape closes the touch slash menu before dismissing the group @smoke', async ({
+test('Escape closes the touch slash menu before dismissing the group', async ({
   page,
 }, info) => {
   const daemon = await openFollowupList(page, info, 'escape-followup', [
@@ -161,7 +184,7 @@ test('Escape closes the touch slash menu before dismissing the group @smoke', as
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('@smoke touch multi-suggestion list expands, collapses and fills the draft', async ({
+test('touch multi-suggestion list expands, collapses and fills the draft', async ({
   page,
 }, info) => {
   const suggestions = [

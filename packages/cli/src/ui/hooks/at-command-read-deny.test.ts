@@ -202,6 +202,32 @@ describe('handleAtCommand read permission deny enforcement', () => {
     expect(JSON.stringify(result.processedQuery)).not.toContain('secret.txt');
   });
 
+  it('omits Read-denied nested subtrees when expanding an allowed parent directory', async () => {
+    await fsPromises.mkdir(path.join(testRootDir, 'private', 'nested'), {
+      recursive: true,
+    });
+    await fsPromises.writeFile(
+      path.join(testRootDir, 'private', 'nested', 'deep-secret.txt'),
+      'DEEP-SECRET',
+    );
+
+    const result = await handleAtCommand({
+      // A trailing `@.` parses as a lone `@` (sentence-boundary rule), so the
+      // directory has to be referenced as `@./` to actually be expanded.
+      query: 'Inspect @./',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 4,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    const serialized = JSON.stringify(result.processedQuery);
+    expect(serialized).toContain('readme.txt');
+    expect(serialized).not.toContain('secret.txt');
+    expect(serialized).not.toContain('deep-secret.txt');
+  });
+
   it('allows reads when PermissionManager is absent', async () => {
     const configWithoutPm = {
       ...mockConfig,

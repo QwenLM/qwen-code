@@ -21,13 +21,15 @@ function frame(event: string, data: object = {}) {
   return `event: ${event}\ndata: ${JSON.stringify({ v: 1, ...data })}\n\n`;
 }
 
-for (const touch of [false, true]) {
-  test.describe(touch ? 'touch' : 'desktop', () => {
+for (const entry of ['mention', 'click', 'tap'] as const) {
+  test.describe(entry, () => {
+    const touch = entry === 'tap';
+    const addMenu = entry !== 'mention';
     test.use({
       hasTouch: touch,
       viewport: touch
         ? { width: 390, height: 844 }
-        : { width: 1280, height: 820 },
+        : { width: entry === 'click' ? 800 : 1280, height: 820 },
     });
 
     test('searches other workspaces and sends the selected session UUID', async ({
@@ -94,23 +96,25 @@ for (const touch of [false, true]) {
       await daemon.sendEvent(
         replayCompleteEvent({ sessionId, replayedCount: 0 }),
       );
-      if (touch) {
-        await page.getByTestId('composer-add-menu-trigger').tap();
-        await page.getByTestId('composer-add-menu-sessions').tap();
+      const editor = page.locator(
+        '[data-web-shell-composer-editor] .cm-content',
+      );
+      if (addMenu) {
+        await page.getByTestId('composer-add-menu-trigger')[entry]();
+        await page.getByTestId('composer-add-menu-sessions')[entry]();
       } else {
-        await page
-          .locator('[data-web-shell-composer-editor] .cm-content')
-          .click();
+        await editor.click();
         await page.keyboard.insertText('@session:');
       }
-      const search = touch
+      const search = addMenu
         ? page.getByTestId('composer-add-menu-sessions-search')
         : page.locator('input[aria-controls="at-mention-listbox"]');
-      const items = touch
+      const items = addMenu
         ? page.getByTestId('composer-add-menu-sessions-item')
         : page.locator('#at-mention-listbox').getByRole('option');
       await expect(items).toHaveCount(1);
-      await search.fill('checkout');
+      await search.pressSequentially('checkout', { delay: 30 });
+      await expect(search).toHaveValue('checkout');
       await expect(items).toHaveCount(2);
       await expect(items).toContainText(['Storefront', 'Payments']);
       await expect(items).toContainText([
@@ -125,6 +129,7 @@ for (const touch of [false, true]) {
       await expect(items).toHaveCount(1);
       await expect(items).toContainText('Payments');
       await items.click();
+      if (!touch) await expect(editor).toBeFocused();
       await page.locator('[data-web-shell-composer-submit]').click();
       await expect
         .poll(() => daemon.promptRequests()[0]?.body)

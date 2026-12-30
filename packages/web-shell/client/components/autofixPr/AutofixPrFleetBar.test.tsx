@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -923,5 +925,151 @@ describe('AutofixPrFleetBar', () => {
         '[data-testid="watch-fleet-badge-verification-failed"]',
       )?.textContent,
     ).toContain('Verification failed');
+  });
+
+  it('hides unavailable Strict toggle when Strict is off and shows unified button + inline status when active', () => {
+    // Unavailable and off: no disabled/broken-looking Strict button, 2-column mobile grid.
+    const hiddenEl = renderBar(
+      makeProps({
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: false,
+        },
+        preferences: { mode: 'auto', auditOnStart: false, strict: false },
+      }),
+    );
+    expect(
+      hiddenEl.querySelector('[data-testid="watch-fleet-strict-toggle"]'),
+    ).toBeNull();
+    expect(
+      hiddenEl.querySelector('[data-testid="watch-fleet-strict-unavailable"]'),
+    ).toBeNull();
+    const auditBtn = hiddenEl.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-audit-toggle"]',
+    )!;
+    const pauseBtn = hiddenEl.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-pause-resume"]',
+    )!;
+    expect(auditBtn.getAttribute('data-slot')).toBe('button');
+    expect(pauseBtn.getAttribute('data-slot')).toBe('button');
+    expect(
+      auditBtn
+        .closest('[data-control-columns]')
+        ?.getAttribute('data-control-columns'),
+    ).toBe('2');
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    // Supported: unified Strict button with icon and 3-column mobile grid.
+    const supportedEl = renderBar(
+      makeProps({
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: true,
+        },
+        preferences: { mode: 'auto', auditOnStart: false, strict: false },
+      }),
+    );
+    const strictBtn = supportedEl.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-strict-toggle"]',
+    )!;
+    expect(strictBtn).not.toBeNull();
+    expect(strictBtn.getAttribute('data-slot')).toBe('button');
+    expect(strictBtn.querySelector('svg')).not.toBeNull();
+    expect(strictBtn.disabled).toBe(false);
+    expect(
+      strictBtn
+        .closest('[data-control-columns]')
+        ?.getAttribute('data-control-columns'),
+    ).toBe('3');
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    // Persisted Strict preference on unsupported daemon: toggle remains interactive
+    // with an inline on-screen status linked via aria-describedby.
+    const persistedEl = renderBar(
+      makeProps({
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: false,
+        },
+        preferences: { mode: 'auto', auditOnStart: false, strict: true },
+      }),
+    );
+    const persistedToggle = persistedEl.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-strict-toggle"]',
+    )!;
+    const hint = persistedEl.querySelector<HTMLElement>(
+      '[data-testid="watch-fleet-strict-unavailable"]',
+    )!;
+    expect(persistedToggle.disabled).toBe(false);
+    expect(hint).not.toBeNull();
+    expect(hint.getAttribute('role')).toBe('status');
+    expect(persistedToggle.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(hint.textContent).toContain('Strict requires a linked session');
+  });
+
+  it('tracks horizontal scroll-fade state on overflowing filter chips and suppresses mobile scrollbars in CSS', () => {
+    const el = renderBar(makeProps());
+    const group = el.querySelector<HTMLDivElement>('[data-scroll-fade]')!;
+    expect(group.getAttribute('data-scroll-fade')).toBe('none');
+
+    Object.defineProperty(group, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(group, 'scrollWidth', {
+      configurable: true,
+      value: 520,
+    });
+    Object.defineProperty(group, 'scrollLeft', {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+
+    act(() => {
+      group.dispatchEvent(new Event('scroll'));
+    });
+    expect(group.getAttribute('data-scroll-fade')).toBe('end');
+
+    group.scrollLeft = 80;
+    act(() => {
+      group.dispatchEvent(new Event('scroll'));
+    });
+    expect(group.getAttribute('data-scroll-fade')).toBe('both');
+
+    group.scrollLeft = 220;
+    act(() => {
+      group.dispatchEvent(new Event('scroll'));
+    });
+    expect(group.getAttribute('data-scroll-fade')).toBe('start');
+
+    const css = readFileSync(
+      resolve(__dirname, 'AutofixPrFleetBar.module.css'),
+      'utf8',
+    );
+    expect(css).toContain('scrollbar-width: none !important;');
+    expect(css).toContain('.filterGroup.filterGroup::-webkit-scrollbar');
+    expect(css).toContain(".filterGroup[data-scroll-fade='end']");
+    expect(css).toContain('.primaryAction:disabled');
   });
 });

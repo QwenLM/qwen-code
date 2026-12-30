@@ -37,6 +37,12 @@ import {
   type ManagedWorkspaceImportSidebarActions,
 } from './useLocalWorkspaceManagedImport';
 import type { ManagedAgentProvider } from './managed-agent-provider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import { formatPersonalWorkerBadgeText } from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import type { ToastTone } from '../ToastHost';
 
 interface LocalSkillAssetView {
@@ -147,6 +153,13 @@ export function LocalWorkspaceManagedImportDialog({
     () => new Set(),
   );
   const [batchImporting, setBatchImporting] = useState(false);
+
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const hasWorkerContext = hasWorkerWorkspaceContext(
+    personalWorkerCatalog,
+    managedWorkspaces,
+  );
+  const workerCopy = useWorkerWorkspaceMessages();
 
   const [targetWorkspaceId, setTargetWorkspaceId] = useState<string>(
     selectedManagedWorkspaceId ||
@@ -643,11 +656,22 @@ export function LocalWorkspaceManagedImportDialog({
                   {managedWorkspaces.length === 0 ? (
                     <option value="default">default</option>
                   ) : (
-                    managedWorkspaces.map((ws) => (
-                      <option key={ws.workspaceId} value={ws.workspaceId}>
-                        {ws.displayName} ({ws.workspaceId})
-                      </option>
-                    ))
+                    managedWorkspaces.map((ws) => {
+                      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(
+                        ws.workspaceId,
+                      );
+                      const suffix = workerMeta
+                        ? ` · ${formatPersonalWorkerBadgeText(workerMeta, workerCopy)}`
+                        : hasWorkerContext
+                          ? ` · ${workerCopy.localBadge}`
+                          : '';
+                      return (
+                        <option key={ws.workspaceId} value={ws.workspaceId}>
+                          {ws.displayName}
+                          {suffix} ({ws.workspaceId})
+                        </option>
+                      );
+                    })
                   )}
                 </select>
               </label>

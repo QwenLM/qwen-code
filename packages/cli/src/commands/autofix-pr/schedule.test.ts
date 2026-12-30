@@ -22,7 +22,7 @@ import {
   watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
 import { runSchedule, runScheduleRollback, scheduledTask } from './schedule.js';
-import { expectedAutofixTask } from '../../serve/routes/pr-link-lifecycle.js';
+import { expectedAutofixTask } from '@qwen-code/serve/routes/pr-link-lifecycle.js';
 import {
   autofixPrPaths,
   readState,

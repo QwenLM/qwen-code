@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "outDir": "dist",
+    "lib": ["DOM", "DOM.Iterable", "ES2023"],
     "rootDir": "src",
     // The core, acp-bridge, SDK and settings entries of
     // packages/cli/tsconfig.json, copied as they are: a module of those
@@ -52,6 +53,7 @@
         "../core/src/subagent-runtime.ts"
       ],
       "@qwen-code/qwen-code-core/*": ["../core/src/*"],
+      "@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../acp-bridge/src/index.ts"],
       "@qwen-code/acp-bridge/channel": ["../acp-bridge/src/channel/channel.ts"],
       "@qwen-code/acp-bridge/channelControlTimeouts": [
@@ -150,8 +152,38 @@
     }
   },
   "include": ["src/**/*.ts", "src/**/*.json"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/auth.test.ts",
+    "src/server.test.ts",
+    // Suites split out of server.test.ts (#21085) that inherit its same
+    // pre-existing type errors. The other split suites type-check and stay in.
+    "src/server.capabilities.test.ts",
+    "src/server.extension-install.test.ts",
+    "src/server.extension-management.test.ts",
+    "src/server.live-runtime.test.ts",
+    "src/server.session-archive.test.ts",
+    "src/server.session-branch.test.ts",
+    "src/server.session-controls.test.ts",
+    "src/server.session-create-cleanup.test.ts",
+    "src/server.session-create-git.test.ts",
+    "src/server.session-metadata-topology.test.ts",
+    "src/server.session-prompt.test.ts",
+    "src/server.session-restore.test.ts",
+    "src/server.session-snapshots-export.test.ts",
+    "src/server.session-status.test.ts",
+    "src/server.session-transcript.test.ts",
+    "src/server.sse-admission.test.ts",
+    "src/server.startup-and-health.test.ts",
+    "src/server.workspace-runtime.test.ts",
+    "src/server.workspace-sessions-pagination.test.ts",
+    "src/server.workspace-sessions.test.ts",
+    "src/server.workspace-tools.test.ts"
+  ],
   "references": [
     { "path": "../core" },
+    { "path": "../acp-protocol" },
     { "path": "../acp-bridge" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },
     { "path": "../settings" },

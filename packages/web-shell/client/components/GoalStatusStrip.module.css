@@ -2,7 +2,8 @@
   container-type: inline-size;
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
   width: calc(100% - 32px);
   min-width: 0;
   min-height: 42px;
@@ -22,11 +23,19 @@
 
 .summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 1 1 auto;
-  font-size: 13px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex: 1 1 0;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.25;
 }
 
@@ -55,10 +64,12 @@
   color: var(--muted-foreground);
 }
 
-.activity,
-.separator,
-.elapsed {
-  flex: 0 0 auto;
+.summary[aria-expanded='true'] .target {
+  transform: rotate(180deg);
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--primary);
 }
 
 .objective {
@@ -69,9 +80,42 @@
   font-weight: 500;
 }
 
-.separator,
-.elapsed {
-  color: color-mix(in srgb, var(--muted-foreground) 78%, transparent);
+.details:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: 0 0 100%;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  gap: 4px;
+}
+
+.text {
+  flex: 0 0 100%;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 20dvh;
+  overflow-y: auto;
+}
+
+.text:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.reason {
+  color: var(--status-attention-fg);
+}
+
+.activity {
+  flex: 1 1 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
 
 .actions {
@@ -123,19 +167,29 @@
   color: var(--agent-blue-500);
 }
 
-/*
- * `.root` establishes the container, so it can only style its DESCENDANTS from
- * here — an element is never its own container query target. Compacting the
- * strip's own gap/padding would need a separate outer element carrying
- * `container-type`; until then keep this block to what actually resolves,
- * rather than leaving half a responsive rule that silently does nothing.
- */
-@supports (container-type: inline-size) {
-  @container (max-width: 620px) {
-    .activity,
-    .separator,
-    .elapsed {
-      display: none;
-    }
+@container (max-width: 480px) {
+  .action,
+  .summary {
+    min-height: 36px;
+  }
+
+  .action {
+    width: 36px;
+  }
+
+  .status {
+    max-width: 55%;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (pointer: coarse) {
+  .summary,
+  .action {
+    min-height: 44px;
+  }
+
+  .action {
+    min-width: 44px;
   }
 }

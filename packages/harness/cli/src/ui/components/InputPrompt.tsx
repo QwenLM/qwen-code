@@ -23,6 +23,7 @@ import {
   type SuggestionsDisplayProps,
 } from './SuggestionsDisplay.js';
 import { theme, resolveThemeColor } from '../semantic-colors.js';
+import type { PopQueuedMessagesImageTarget } from '../hooks/useUserMessageQueue.js';
 import { useInputHistory } from '../hooks/useInputHistory.js';
 import { escapeAtSymbols } from '../utils/atMentionUtils.js';
 import {
@@ -37,7 +38,6 @@ import {
   cpIndexToOffset,
   containsControlCharacters,
 } from '../utils/textUtils.js';
-import chalk from 'chalk';
 import stringWidth from 'string-width';
 import { useShellHistory } from '../hooks/useShellHistory.js';
 import { useHistorySearch } from '../hooks/useHistorySearch.js';
@@ -63,7 +63,6 @@ import {
   type PastedContent,
   type SlashCommandSource,
   permissionModeColor,
-  isVisionSupportedModel,
   findStandaloneUltracodeRanges,
   type UltracodeKeywordRange,
 } from '@qwen-code/core';
@@ -78,7 +77,6 @@ import {
 import { parseSlashCommand } from '../../utils/commands.js';
 import { SCREEN_READER_USER_PREFIX } from '../textConstants.js';
 import { useUIState } from '../contexts/UIStateContext.js';
-import { useModel } from '../contexts/ConfigContext.js';
 import { useInputState } from '../contexts/InputContext.js';
 import {
   appEvents,
@@ -93,6 +91,7 @@ import { useRepeatedKeyPress } from '../hooks/useRepeatedKeyPress.js';
 import { usePasteExpansion } from '../hooks/usePasteExpansion.js';
 import {
   useClipboardPaste,
+  checkImageInputSupport,
   insertPastedImageFilePaths,
 } from '../hooks/useClipboardPaste.js';
 import {
@@ -110,6 +109,7 @@ import {
 import { formatCommand } from '../key/keybindingUtils.js';
 import { useVim } from '../hooks/vim.js';
 import { resolveColor } from '../themes/color-utils.js';
+import { isLowColorDepth } from '../utils/terminalUtils.js';
 import { useDeclaredCursor } from '../../ink/hooks/use-declared-cursor.js';
 import { InputFrame } from './shared/InputFrame.js';
 import {
@@ -199,7 +199,9 @@ export interface InputPromptProps {
   ) => void;
   setQueueErrorMessage: (message: string | null) => void;
   streamingState: StreamingState;
-  popAllMessages?: () => string | undefined;
+  popAllMessages?: (
+    imagePasteTarget?: PopQueuedMessagesImageTarget,
+  ) => string | undefined;
   onQueueMessage?: (
     message: string,
     options?: {
@@ -406,7 +408,6 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     isModelTurnActive,
     sessionName,
   } = useUIState();
-  const listedModel = useModel(config, currentModel);
   const [suppressCompletion, setSuppressCompletion] = useState(false);
   const [suppressWorkflowKeyword, setSuppressWorkflowKeyword] = useState(false);
   const workflowKeywordRanges = useMemo(
@@ -999,7 +1000,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   // Returns true if we should continue with input history navigation
   const tryLoadQueuedMessages = useCallback(() => {
     if (buffer.text.trim() === '' && popAllMessages) {
-      const allMessages = popAllMessages();
+      const imagePasteTarget =
+        typeof buffer.reserveImagePasteIds === 'function' &&
+        typeof buffer.addImagePaste === 'function'
+          ? {
+              reserveImagePasteIds: buffer.reserveImagePasteIds,
+              addImagePaste: buffer.addImagePaste,
+            }
+          : undefined;
+      const allMessages = popAllMessages(imagePasteTarget);
       if (allMessages) {
         buffer.setText(allMessages);
         return true;
@@ -1403,16 +1412,25 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         // resolved behind the stable placeholder by the async image pipeline.
         if (
           !shellModeActive &&
-          (!currentModel || isVisionSupportedModel(listedModel)) &&
           mayContainPastedFilePaths(pasteSequence)
         ) {
           const pastedImageSplit = extractPastedImagePaths(pasteSequence);
           if (pastedImageSplit) {
-            insertPastedImageFilePaths(
-              buffer,
-              pastedImageSplit.imagePaths,
-              pastedImageSplit.otherPaths,
-            );
+            const insertImages = () => {
+              insertPastedImageFilePaths(
+                buffer,
+                pastedImageSplit.imagePaths,
+                pastedImageSplit.otherPaths,
+              );
+            };
+            if (currentModel) {
+              void checkImageInputSupport(config, currentModel).then((supported) => {
+                if (supported === true) insertImages();
+                if (supported === false) insertPasteAsText();
+              });
+            } else {
+              insertImages();
+            }
             return true;
           }
         }
@@ -1999,8 +2017,8 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       handleClipboardImagePaste,
       handleClipboardPaste,
       handleExternalEditor,
+      config,
       currentModel,
-      listedModel,
       resetEscapeState,
       vimHandleInput,
       vimMode,
@@ -2660,14 +2678,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const highlightCursor = useCallback(
     (char: string, textColor: string): string => {
       if (
+        isLowColorDepth() ||
         !cursorSurfaceColor ||
         !cursorSurfaceColor.startsWith('#') ||
         !textColor.startsWith('#')
       ) {
-        // Fallback: colors are not hex (e.g. ansi theme uses Ink names like
-        // 'black', 'magenta'), so raw SGR truecolor codes won't work.
-        // Use simple inverse which works everywhere, even if imperfect.
-        return chalk.inverse(char);
+        // Fallback: low-color terminals (e.g. Apple_Terminal, GNU screen) or
+        // non-hex themes cannot render raw 24-bit SGR codes. Use SGR 7/27
+        // inverse directly so the cursor stays visible even under NO_COLOR.
+        return `\x1b[7m${char}\x1b[27m`;
       }
       // Build raw SGR sequences so the tokenizer sees a clean transition:
       //   normal -> cursor colors -> input surface/default background.

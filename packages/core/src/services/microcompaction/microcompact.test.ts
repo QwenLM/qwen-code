@@ -2288,9 +2288,10 @@ Full output sha256: ${'c'.repeat(64)}`;
     expect(cleared.endsWith(']')).toBe(true);
   });
 
-  it('strips nested media from non-compactable tool results (preserves text output)', () => {
+  it.each([4, 200_000])('strips only nested media (%i chars)', (size) => {
     // ask_user_question is NOT in COMPACTABLE_TOOLS — we want the user's
     // answer (response.output) preserved but the attached image dropped.
+    const output = 'x'.repeat(size);
     const oldNonCompactableWithImage: Content = {
       role: 'user',
       parts: [
@@ -2298,7 +2299,7 @@ Full output sha256: ${'c'.repeat(64)}`;
           functionResponse: {
             id: 'old',
             name: 'ask_user_question',
-            response: { output: 'user answered Yes' },
+            response: { output },
             parts: [
               {
                 inlineData: { mimeType: 'image/png', data: 'OLD_NESTED_IMG' },
@@ -2344,9 +2345,14 @@ Full output sha256: ${'c'.repeat(64)}`;
       parts?: unknown;
     };
     // Output text preserved.
-    expect(cleared.response.output).toBe('user answered Yes');
+    expect(cleared.response.output).toBe(output);
     // Nested media dropped.
     expect(cleared.parts).toBeUndefined();
+    expect(result.meta).toMatchObject({
+      mediaCleared: 1,
+      toolsCleared: 0,
+      tokensSaved: 1600,
+    });
     // Recent one still has its media.
     const recent = result.history[3]!.parts![0]!.functionResponse as {
       response: { output: string };

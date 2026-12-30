@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   DaemonClient,
   DaemonSettingDescriptor,
+  DaemonSettingUpdateResult,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
@@ -19,10 +20,68 @@ import {
   formatModelFallbacksValue,
   formatSubDialogTooltip,
   matchAuxSlashModelCommand,
+  matchInstalledModel,
   readCurrentModelSettings,
+  runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
 } from './model-setting-target';
+
+describe('matching an installed model from the refreshed picker', () => {
+  const installed = {
+    authType: 'openai',
+    baseUrl: 'https://models.example/v1',
+    modelIds: ['my:model'],
+  };
+  const route = { authType: installed.authType, baseUrl: installed.baseUrl };
+  const candidate = { ...route, id: 'opaque-route', baseModelId: 'my:model' };
+  it('uses the offered route for a single exact match', () => {
+    expect(
+      matchInstalledModel(installed, [
+        {
+          ...candidate,
+          id: 'other-endpoint',
+          baseUrl: 'https://other.example/v1',
+        },
+        { ...candidate, id: 'different-api', authType: 'openai-responses' },
+        candidate,
+      ]),
+    ).toBe(candidate.id);
+  });
+  it.each([
+    ['https://models.example', 'https://models.example/'],
+    ['https://models.example/v1/', 'https://models.example/v1'],
+  ])('matches %s with %s without ignoring the path', (submitted, listed) => {
+    expect(
+      matchInstalledModel({ ...installed, baseUrl: submitted }, [
+        { ...candidate, baseUrl: 'https://models.example/v2' },
+        { ...candidate, baseUrl: listed },
+      ]),
+    ).toBe(candidate.id);
+  });
+  it.each([
+    'my:model',
+    'my:model(openai)',
+    'openai:my:model\0https://models.example/v1',
+  ])('retains the selector %s when there is no separate base ID', (id) =>
+    expect(matchInstalledModel(installed, [{ ...route, id }])).toBe(id),
+  );
+  it('leaves missing, ambiguous, disabled and batch selections to the user', () => {
+    for (const models of [
+      [],
+      [candidate, candidate],
+      [{ ...candidate, disabled: true }],
+      [{ ...candidate, isRuntime: true }],
+    ]) {
+      expect(matchInstalledModel(installed, models)).toBeUndefined();
+    }
+    expect(
+      matchInstalledModel({ ...installed, modelIds: ['my:model', 'next'] }, [
+        candidate,
+      ]),
+    ).toBeUndefined();
+  });
+});
 
 function makeSetting(
   key: string,
@@ -101,6 +160,57 @@ describe('model-setting-target compactionModel helpers', () => {
       connectionModels: [],
     });
     expect(result.compactionUserScopeSet).toBe(false);
+  });
+
+  it('reads fastModel and compactionModel from targetedWorkspaceSettings over workspaceSettings', () => {
+    const workspaceSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:primary-fast',
+        workspace: 'openai:primary-fast',
+      }),
+      makeSetting('compactionModel', {
+        effective: 'openai:primary-compact',
+        workspace: 'openai:primary-compact',
+      }),
+    ];
+    const targetedWorkspaceSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:secondary-fast',
+        workspace: 'openai:secondary-fast',
+      }),
+      makeSetting('compactionModel', {
+        effective: 'openai:secondary-compact',
+        workspace: 'openai:secondary-compact',
+      }),
+    ];
+    const providers = [
+      {
+        authType: 'openai',
+        models: [
+          { modelId: 'primary-fast(openai)', baseModelId: 'primary-fast' },
+          { modelId: 'secondary-fast(openai)', baseModelId: 'secondary-fast' },
+          {
+            modelId: 'primary-compact(openai)',
+            baseModelId: 'primary-compact',
+          },
+          {
+            modelId: 'secondary-compact(openai)',
+            baseModelId: 'secondary-compact',
+          },
+        ],
+      },
+    ];
+    const result = readCurrentModelSettings({
+      scope: 'workspace',
+      modelSettingWorkspaceCwd: undefined,
+      secondarySnapshot: undefined,
+      workspaceSettings,
+      targetedWorkspaceSettings,
+      providers,
+      connectionModels: [],
+    });
+    expect(result.currentFastModel).toBe('secondary-fast(openai)');
+    expect(result.currentCompactionModel).toBe('secondary-compact(openai)');
   });
 
   it('builds compaction picker rows with conditional Use main model, filtered runtimes, and pinned stale entries', () => {
@@ -376,31 +486,108 @@ describe('model-setting-target compactionModel helpers', () => {
       kind: 'open-picker',
       mode: 'compaction',
       settingKey: 'compactionModel',
+      scope: 'workspace',
     });
     expect(matchAuxSlashModelCommand('--fast')).toEqual({
       kind: 'open-picker',
       mode: 'fast',
       settingKey: 'fastModel',
+      scope: 'workspace',
     });
-    for (const arg of [
-      '--compaction qwen-plus',
-      '--compaction\tclear',
-      '--compaction clear',
-      '--compaction clear --global',
-      '--global --compaction qwen-plus',
-      '--project --compaction',
-    ]) {
-      expect(matchAuxSlashModelCommand(arg)).toEqual({
-        kind: 'submit-prompt',
-        mode: 'compaction',
-      });
-    }
-    for (const arg of ['--fast qwen-turbo', '--global --fast qwen-turbo']) {
-      expect(matchAuxSlashModelCommand(arg)).toEqual({
-        kind: 'submit-prompt',
-        mode: 'fast',
-      });
-    }
+    expect(matchAuxSlashModelCommand('--project --compaction')).toEqual({
+      kind: 'open-picker',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+    });
+    expect(matchAuxSlashModelCommand('--global --fast')).toEqual({
+      kind: 'open-picker',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+    });
+    expect(matchAuxSlashModelCommand('--compaction qwen-plus')).toEqual({
+      kind: 'set',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+      modelId: 'qwen-plus',
+    });
+    expect(
+      matchAuxSlashModelCommand('--global --compaction qwen-plus'),
+    ).toEqual({
+      kind: 'set',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'user',
+      modelId: 'qwen-plus',
+    });
+    expect(matchAuxSlashModelCommand('--compaction\tclear')).toEqual({
+      kind: 'unset',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+    });
+    expect(matchAuxSlashModelCommand('--compaction clear --global')).toEqual({
+      kind: 'unset',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'user',
+    });
+    expect(matchAuxSlashModelCommand('--fast qwen-turbo')).toEqual({
+      kind: 'set',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'workspace',
+      modelId: 'qwen-turbo',
+    });
+    expect(matchAuxSlashModelCommand('--global --fast qwen-turbo')).toEqual({
+      kind: 'set',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+      modelId: 'qwen-turbo',
+    });
+    expect(matchAuxSlashModelCommand('--fast clear --global')).toEqual({
+      kind: 'unset',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+    });
+    expect(
+      matchAuxSlashModelCommand('--fast --project --global qwen-turbo'),
+    ).toEqual({
+      kind: 'invalid-option',
+      option: '--project/--global',
+    });
+    expect(matchAuxSlashModelCommand('--fast --bogus')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
+    expect(matchAuxSlashModelCommand('--fast --compaction qwen-plus')).toEqual({
+      kind: 'invalid-option',
+      option: '--compaction',
+    });
+    expect(matchAuxSlashModelCommand('--fast --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--fast',
+    });
+    expect(matchAuxSlashModelCommand('--fast modelA modelB')).toEqual({
+      kind: 'invalid-option',
+      option: 'modelB',
+    });
+    expect(matchAuxSlashModelCommand('--bogus --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
+    expect(matchAuxSlashModelCommand('--bogus --compaction')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
+    expect(matchAuxSlashModelCommand('--project --global --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--project/--global',
+    });
     for (const arg of [
       '',
       'qwen-plus',
@@ -416,6 +603,78 @@ describe('model-setting-target compactionModel helpers', () => {
     expect(settingsKeyToModelDialogMode('compactionModel')).toBe('compaction');
     expect(settingsKeyToModelDialogMode('fastModel')).toBe('fast');
     expect(settingsKeyToModelDialogMode('unknown')).toBeNull();
+  });
+
+  it('reports aux model write failures only for the current owner and warns only on reload failure', async () => {
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const writeError = new Error('write failed');
+    const onError = vi.fn();
+    const onRequiresRestart = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.reject(writeError),
+      isOwnerCurrent: () => true,
+      onRequiresRestart,
+      reload,
+      onError,
+    });
+    await flushAsync();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(writeError);
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+
+    onError.mockClear();
+    runAuxModelSettingWrite({
+      mode: 'compaction',
+      write: Promise.reject(new Error('stale write failed')),
+      isOwnerCurrent: () => false,
+      onRequiresRestart,
+      reload,
+      onError,
+    });
+    await flushAsync();
+    expect(onError).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+
+    const staleReload = vi.fn().mockResolvedValue(undefined);
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.resolve({
+        requiresRestart: true,
+      } as DaemonSettingUpdateResult),
+      isOwnerCurrent: () => false,
+      onRequiresRestart,
+      reload: staleReload,
+      onError,
+    });
+    await flushAsync();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(staleReload).toHaveBeenCalledOnce();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reloadError = new Error('reload failed');
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.resolve({
+        requiresRestart: true,
+      } as DaemonSettingUpdateResult),
+      isOwnerCurrent: () => true,
+      onRequiresRestart,
+      reload: vi.fn().mockRejectedValue(reloadError),
+      onError,
+    });
+    await flushAsync();
+    expect(onRequiresRestart).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[web-shell] failed to reload settings after fast model save',
+      reloadError,
+    );
+    warn.mockRestore();
   });
 
   it('routes unsetModelSettingForTarget to workspaceByCwd for secondary workspace writes and fallback otherwise', async () => {
@@ -591,4 +850,22 @@ describe('model-setting-target compactionModel helpers', () => {
       }
     }
   });
+});
+
+it('routes the video picker to the configured endpoint without an image selection', () => {
+  expect(settingsKeyToModelDialogMode('videoModel')).toBe('video');
+  const videoModel = 'openai:movie\0https://video.example/v1';
+  expect(
+    formatAuxModelValue(videoModel, {
+      configurations: [
+        {
+          authType: 'openai',
+          modelId: 'movie',
+          name: 'Movie',
+          baseUrl: 'https://video.example/v1',
+          videoModel,
+        },
+      ],
+    }),
+  ).toBe('Movie · video.example');
 });

@@ -18,9 +18,11 @@ import {
   MAX_EVENT_SUBSCRIPTIONS,
   MAX_READ_EVENTS,
   MAX_SUBSCRIPTION_NOTICES,
+  MAX_UNATTENDED_NOTICES,
   MAX_UNREAD_BYTES,
   MAX_UNREAD_EVENTS,
   McpEventSubscriptions,
+  CONNECTION_ATTACH_WAIT_MS,
   UNREAD_NOTICE_INTERVAL_MS,
 } from './event-subscriptions.js';
 
@@ -97,6 +99,8 @@ describe('McpEventSubscriptions', () => {
   ) => void;
   let configured: boolean;
   let connectionId: string;
+  let attached: boolean;
+  let connected: boolean;
   const stopListening = vi.fn();
   const notified = vi.fn();
   const never = new AbortController().signal;
@@ -108,6 +112,8 @@ describe('McpEventSubscriptions', () => {
     streams = [];
     configured = true;
     connectionId = 'original';
+    attached = true;
+    connected = true;
     events = {
       supported: true,
       subscribe: vi.fn(async (options: { cursor?: string | null }) => {
@@ -122,9 +128,14 @@ describe('McpEventSubscriptions', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => configured,
+      serverConfigId: () => (configured ? 'tracker-config' : undefined),
       eventsClient: (server) =>
-        server === 'tracker'
-          ? { client: events as unknown as EventsClientExtension, connectionId }
+        server === 'tracker' && attached
+          ? {
+              client: events as unknown as EventsClientExtension,
+              connectionId,
+              connected,
+            }
           : undefined,
       onServerStatus: (listener) => {
         serverStatus = listener;
@@ -352,6 +363,93 @@ describe('McpEventSubscriptions', () => {
     expect(monitors.get(id)?.status).toBe('running');
   });
 
+  it.each(['with Events', 'without Events', 'never attached'] as const)(
+    'waits for the session to take up a connection the server reports first (%s)',
+    async (replacement) => {
+      const id = await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await settle();
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await settle();
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+
+      attached = replacement !== 'never attached';
+      events.supported = replacement === 'with Events';
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+
+      if (events.supported) {
+        expect(monitors.get(id)?.status).toBe('running');
+        expect(events.subscribe).toHaveBeenCalledTimes(2);
+        expect(events.subscribe.mock.calls[1][0]).toMatchObject({
+          cursor: 'c1',
+        });
+      } else {
+        expect(monitors.get(id)).toMatchObject({
+          status: 'failed',
+          error: 'MCP server "tracker" reconnected without events.',
+        });
+        expect(notified).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.stringContaining('reconnected without events.'),
+          expect.objectContaining({ monitorId: id, status: 'failed' }),
+        );
+        expect(events.subscribe).toHaveBeenCalledTimes(1);
+        expect(subscriptions.read().groups[0]?.events).toEqual([
+          expect.objectContaining({ eventId: 'e1' }),
+        ]);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'keeps waiting when the server disconnects again (attached=%s)',
+    async (hasConnection) => {
+      const id = await subscriptions.subscribe(request(), never);
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      attached = hasConnection;
+      events.supported = false;
+      serverStatus('tracker', MCPServerStatus.DISCONNECTED);
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS * 2);
+
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([true, false])(
+    "waits for its own connection when another session's reconnects first (with Events: %s)",
+    async (withEvents) => {
+      const id = await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await settle();
+      events.supported = false;
+      connected = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTING);
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+
+      events.supported = withEvents;
+      connected = true;
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await settle();
+
+      expect(monitors.get(id)?.status).toBe(withEvents ? 'running' : 'failed');
+      expect(events.subscribe).toHaveBeenCalledTimes(withEvents ? 2 : 1);
+      expect(events.subscribe.mock.calls[1]?.[0].cursor).toBe(
+        withEvents ? 'c1' : undefined,
+      );
+    },
+  );
+
   it('marks a gap when a subscription without a cursor is made again', async () => {
     events.subscribe.mockImplementationOnce(async () => {
       const stream = new FakeStream(null);
@@ -510,6 +608,28 @@ describe('McpEventSubscriptions', () => {
     expect(notified.mock.calls[0][2]).toMatchObject({ status: 'failed' });
   });
 
+  it.each([
+    ['the server ends it', () => streams[0].cancel()],
+    ['it fails', () => streams[0].fail(new EventsError('notFound', 'gone'))],
+    ['its deadline passes', () => vi.advanceTimersByTimeAsync(5000)],
+  ])('keeps its unread events readable when %s', async (_name, finish) => {
+    const id = await subscriptions.subscribe(
+      request({ timeoutMs: 5000 }),
+      never,
+    );
+    streams[0].push(1);
+    streams[0].push(2);
+    await settle();
+    await finish();
+    await settle();
+
+    expect(monitors.get(id)?.status).toBe('failed');
+    const [group] = subscriptions.read().groups;
+    expect(group).toMatchObject({ id, server: 'tracker' });
+    expect(group.events.map((event) => event.eventId)).toEqual(['e1', 'e2']);
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
+  });
+
   it('ends at its deadline', async () => {
     const id = await subscriptions.subscribe(
       request({ timeoutMs: 5000 }),
@@ -526,9 +646,37 @@ describe('McpEventSubscriptions', () => {
     expect(streams[0].cancel).toHaveBeenCalled();
   });
 
+  it('clears unread events from finished subscriptions on stopAll()', async () => {
+    const id = await subscriptions.subscribe(
+      request({ timeoutMs: 5000 }),
+      never,
+    );
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    subscriptions.stopAll('The session switched to YOLO mode.');
+
+    expect(monitors.get(id)?.error).toBe(
+      'The subscription reached its deadline.',
+    );
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
+  });
+
+  it('keeps unread events after the finished subscription loses its connection', async () => {
+    await subscriptions.subscribe(request({ timeoutMs: 5000 }), never);
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    attached = false;
+    subscriptions.discardInvalidCompleted();
+
+    expect(subscriptions.read().groups[0]?.events[0]?.eventId).toBe('e1');
+  });
+
   it('stops at the notice limit and delivers the last event exactly once', async () => {
     const id = await subscriptions.subscribe(request(), never);
     for (let n = 1; n <= MAX_SUBSCRIPTION_NOTICES; n++) {
+      subscriptions.attended();
       streams[0].push(n);
       await settle();
       expect(subscriptions.read().groups[0]?.events).toEqual([
@@ -543,6 +691,116 @@ describe('McpEventSubscriptions', () => {
     });
     expect(streams[0].cancel).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('while nobody sends a message', () => {
+    const texts = () => notified.mock.calls.map(([text]) => String(text));
+    const PAUSE = 'now pause until the user sends a message';
+
+    /** Sends events that are read at once, each with a notice of its own. */
+    async function notices(count: number, stream = streams[0]) {
+      for (let n = 1; n <= count; n++) {
+        stream.push(n);
+        await settle();
+        subscriptions.read();
+      }
+    }
+
+    it('pauses the notices of all subscriptions together, and says so in the last one', async () => {
+      await subscriptions.subscribe(request(), never);
+      await subscriptions.subscribe(request({ description: 'other' }), never);
+      await notices(MAX_UNATTENDED_NOTICES - 1);
+      expect(texts().join()).not.toContain(PAUSE);
+
+      await notices(3, streams[1]);
+      await notices(3);
+
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES);
+      expect(texts().at(-1)).toContain('"other": 1 unread.');
+      expect(texts().at(-1)).toContain(PAUSE);
+    });
+
+    it('counts the reminders of events that stay unread', async () => {
+      await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await vi.advanceTimersByTimeAsync(60 * UNREAD_NOTICE_INTERVAL_MS);
+
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES);
+    });
+
+    it('keeps collecting events, and tells of them once a person is there', async () => {
+      await subscriptions.subscribe(request(), never);
+      await subscriptions.subscribe(request({ description: 'quiet' }), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      notified.mockClear();
+      for (let n = 1; n <= MAX_UNREAD_EVENTS + 20; n++) streams[0].push(n);
+      await vi.advanceTimersByTimeAsync(10 * UNREAD_NOTICE_INTERVAL_MS);
+      expect(notified).not.toHaveBeenCalled();
+      expect(streams[0].taken).toBe(MAX_UNATTENDED_NOTICES + MAX_UNREAD_EVENTS);
+
+      subscriptions.attended();
+
+      expect(texts()).toEqual([
+        expect.stringContaining(`"new issues": ${MAX_UNREAD_EVENTS} unread.`),
+      ]);
+      expect(texts()[0]).not.toContain(PAUSE);
+      await vi.advanceTimersByTimeAsync(UNREAD_NOTICE_INTERVAL_MS);
+      expect(texts()).toHaveLength(2);
+      const read = [];
+      for (let page; (page = subscriptions.read().groups[0]); await settle()) {
+        read.push(...page.events.map(({ eventId }) => eventId));
+      }
+      expect(read).toEqual(
+        Array.from({ length: MAX_UNREAD_EVENTS + 20 }, (_, n) => `e${n + 1}`),
+      );
+    });
+
+    it('starts counting again with each message, without a notice of its own', async () => {
+      await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES - 2);
+      streams[0].push(1);
+      await settle();
+      subscriptions.attended();
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES - 1);
+      subscriptions.read();
+
+      await notices(MAX_UNATTENDED_NOTICES + 5);
+
+      expect(texts()).toHaveLength(2 * MAX_UNATTENDED_NOTICES - 1);
+    });
+
+    it('starts again when a person approves another subscription', async () => {
+      await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      streams[0].push(1);
+      await settle();
+      notified.mockClear();
+
+      await subscriptions.subscribe(request({ description: 'other' }), never);
+      await notices(1, streams[1]);
+
+      expect(texts()).toEqual([
+        expect.stringContaining('"new issues": 1 unread.'),
+        expect.stringContaining('"other": 1 unread.'),
+      ]);
+    });
+
+    it('still reports the end of a subscription', async () => {
+      const id = await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      notified.mockClear();
+      streams[0].push(1);
+      await settle();
+      await streams[0].cancel();
+      await settle();
+
+      expect(notified).toHaveBeenCalledTimes(1);
+      expect(notified.mock.calls[0]?.[1]).toContain(
+        'The server ended the subscription.',
+      );
+      expect(monitors.get(id)?.status).toBe('failed');
+      expect(subscriptions.read().groups[0]?.events).toHaveLength(1);
+    });
   });
 
   it('cancels the SDK subscription when the task is stopped', async () => {
@@ -562,6 +820,8 @@ describe('McpEventSubscriptions', () => {
   it('ends every subscription with the reason on stopAll()', async () => {
     const a = await subscriptions.subscribe(request(), never);
     const b = await subscriptions.subscribe(request(), never);
+    streams[0].push(1);
+    await settle();
 
     subscriptions.stopAll('The session switched to YOLO mode.');
 
@@ -572,6 +832,7 @@ describe('McpEventSubscriptions', () => {
       });
     }
     expect(streams.every((s) => s.cancel.mock.calls.length === 1)).toBe(true);
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
   });
 
   it(`refuses more than ${MAX_EVENT_SUBSCRIPTIONS} subscriptions, and frees the slot of an ended one`, async () => {

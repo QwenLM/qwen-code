@@ -149,6 +149,8 @@ describe('Mod session display translation', () => {
         sites.includes(site) ? ['my-mod-0'] : [],
       promptHooks: ['my-mod-0'],
       submitPrompt: vi.fn().mockResolvedValue({ text: 'Next prompt' }),
+      failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       getCommands: () => [],
       render: vi.fn(async () => ({
@@ -191,6 +193,7 @@ describe('Mod session display translation', () => {
     expect(setup({ displayLanguage: 'fr' }).session).toBeUndefined();
     expect(setup({ displayLanguage: 'ru' }).session).toBeInstanceOf(ModSession);
     expect(setup({ displayLanguage: 'ja' }).session).toBeInstanceOf(ModSession);
+    expect(setup({ displayLanguage: 'ko' }).session).toBeInstanceOf(ModSession);
     // Headless output draws no rows.
     expect(
       ModSession.create(

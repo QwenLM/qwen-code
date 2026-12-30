@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const DEFAULT_PROTOCOL_VERSION = 1;
 const BUNDLED_RUNTIME_MANIFEST_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../packages/cli/src/serve/managed-runtime-manifest.json',
+  '../packages/serve/src/managed-runtime-manifest.json',
 );
 
 function readBundledRuntimeDefaults() {

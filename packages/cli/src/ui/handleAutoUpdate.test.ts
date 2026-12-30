@@ -391,6 +391,42 @@ describe('handleAutoUpdate — standalone path', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it('forwards releaseTag to performStandaloneUpdate for Bun AOT preview updates', async () => {
+    mockGetInstallationInfo.mockReturnValue({
+      updateCommand: undefined,
+      updateMessage:
+        'Standalone install detected. Attempting to automatically update now...',
+      isGlobal: true,
+      isStandalone: true,
+      standaloneDir: '/home/user/.qwen-aot-preview/qwen-code',
+      packageManager: PackageManager.STANDALONE,
+    });
+    mockPerformStandaloneUpdate.mockResolvedValue('done');
+
+    handleAutoUpdate(
+      {
+        ...mockUpdateInfo,
+        update: {
+          ...mockUpdateInfo.update,
+          latest: '0.30.9',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+      mockSettings,
+      '/root',
+      mockSpawn,
+    );
+    await vi.waitFor(() =>
+      expect(emitSpy).toHaveBeenCalledWith('update-success', expect.anything()),
+    );
+
+    expect(mockPerformStandaloneUpdate).toHaveBeenCalledWith(
+      '/home/user/.qwen-aot-preview/qwen-code',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
+  });
+
   it('emits deferred message when result is "deferred"', async () => {
     mockGetInstallationInfo.mockReturnValue({
       updateCommand: undefined,

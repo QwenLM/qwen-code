@@ -15,6 +15,7 @@ import { TaskRegistry } from '../../tasks/task-registry.js';
 import type { AgentUnifiedTask } from '../../tasks/unified-task.js';
 import { resumeBackgroundAgentWithMessage } from './agent-message-delivery.js';
 import { runLocalAgentInvocation } from '../local-agent-runner.js';
+import { AgentTerminateMode } from '../types.js';
 
 vi.mock('../local-agent-runner.js', () => ({
   runLocalAgentInvocation: vi.fn(),
@@ -142,6 +143,57 @@ describe('resumeBackgroundAgentWithMessage', () => {
       message: 'continue', origin: { kind: 'coordinator' },
     })).rejects.toThrow('startup failed');
     expect(dequeueAllMatching((item) => item.sessionId === 'session-root')).toEqual([]);
+  });
+
+  it('delivers completed status and model guidance when a resumed agent hits maxTurns', async () => {
+    const registry = new TaskRegistry();
+    const recipient = makeRecipient();
+    const wake = {
+      ...recipient,
+      taskId: 'wake-max-turns',
+      executionId: 1003,
+      notified: false,
+    };
+    let delivered: Promise<void> | undefined;
+    vi.mocked(runLocalAgentInvocation).mockImplementationOnce(async (params) => {
+      delivered = params.terminationBarrier;
+      registry.register({ ...wake, status: 'running' });
+      params.onTaskRegistered?.({
+        ...wake,
+        outputPath: '/wake.output',
+        transcriptPath: '',
+      });
+      return {
+        taskId: wake.taskId,
+        agentId: wake.agentId,
+        finalResult: 'interim findings',
+        terminateReason: AgentTerminateMode.MAX_TURNS,
+        terminationDetails: { maxTurns: 300 },
+        toolResult: {
+          llmContent: [{ text: 'interim findings' }],
+          returnDisplay: 'interim findings',
+        },
+      };
+    });
+
+    await resumeBackgroundAgentWithMessage({
+      context: makeContext(registry),
+      recipient,
+      message: 'continue',
+      origin: { kind: 'coordinator' },
+    });
+    await delivered;
+
+    const queue = dequeueAllMatching((item) => item.sessionId === 'session-root');
+    expect(queue).toHaveLength(1);
+    const notification = parseTaskNotificationXml(String(queue[0]?.prompt));
+    expect(notification).toMatchObject({
+      taskId: 'wake-max-turns',
+      status: 'completed',
+      summary:
+        'Agent "reviewer": Reached the maximum turn limit (300); partial progress returned.',
+    });
+    expect(String(queue[0]?.prompt)).toContain('Partial result:\ninterim findings');
   });
 
 });

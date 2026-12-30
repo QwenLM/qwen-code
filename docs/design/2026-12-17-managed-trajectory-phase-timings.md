@@ -98,9 +98,11 @@ ALTER TABLE ma_tool_execution
 
 - **`TurnExecutionStore`**:
   - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` — compare-and-set merge without a transaction, updating only `ma_turn.phase_timings_json`: a Turn's first write is one conditional UPDATE, and a write that lost a race re-reads the column and retries (at most three attempts, best effort).
-- **`SessionQueryStore`** (returns `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)`):
+- **`SessionQueryStore`** (returns `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)` and `TurnPhaseDiagnosticsPage(List<TurnPhaseDiagnostics> items, boolean hasMore)`):
   - `findTurnPhaseDiagnostics(String tenantId, String sessionId, String turnId)`
   - `listTurnPhaseDiagnostics(String tenantId, String sessionId)`
+  - `listTurnPhaseDiagnosticsPage(String tenantId, String sessionId, String afterTurnId, int limit)` — SQL keyset pagination using `uk_ma_turn_business_key` (anchor check) and `idx_ma_turn_session_created` (`LIMIT limit + 1`).
+  - `findTurnPhaseDiagnosticsByTurnIds(String tenantId, String sessionId, Collection<String> turnIds)` — SQL `turn_id IN (...)` batched lookup ordered by `gmt_create ASC, turn_id ASC`.
   - `findTurnPhaseDiagnosticsByPromptIds(String tenantId, String sessionId, Collection<String> promptIds)`
 - **`ToolExecutionRepository`** (returns `ToolExecutionPhaseDiagnostics(String executionCallId, String turnId, String toolCallId, ToolPhaseTimings phaseTimings, String traceId)`):
   - `mergePhaseTimings(String executionCallId, ToolPhaseTimings timings)` — transactional row-locked merge updating only `ma_tool_execution.phase_timings_json`, with best-effort multi-tenant `approvalWaitMs` backfill from settled `ma_session_record` `ACTION` rows.

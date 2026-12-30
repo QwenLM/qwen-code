@@ -22,6 +22,7 @@ import {
   FolderClosedIcon,
   FolderGit2Icon,
   FolderOpenIcon,
+  FolderInputIcon,
   GitBranchIcon,
   GitForkIcon,
   GitPullRequestIcon,
@@ -64,6 +65,7 @@ export interface WorkspaceMenuActions {
   openFolder?: () => void;
   openTerminal?: () => void;
   newSession?: () => void;
+  importSessions?: () => void;
   newWorktreeSession?: () => void;
   openInManaged?: () => void;
   openInManagedState?: 'open' | 'import' | 'importing';
@@ -118,6 +120,7 @@ export function hasWorkspaceMenuActions(
       actions.openFolder ||
       actions.openTerminal ||
       actions.newSession ||
+      actions.importSessions ||
       actions.newWorktreeSession ||
       actions.openInManaged ||
       actions.openPullRequests ||
@@ -254,6 +257,14 @@ export function WorkspaceMenu({
       <DropdownMenuItem key="open-terminal" onSelect={actions.openTerminal}>
         <TerminalIcon />
         {t('sidebar.openWorkspaceTerminal')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.importSessions) {
+    primary.push(
+      <DropdownMenuItem key="import-sessions" onSelect={actions.importSessions}>
+        <FolderInputIcon />
+        {t('portable.import')}
       </DropdownMenuItem>,
     );
   }
