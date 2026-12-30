@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
-import { buildLinkedSourcesByArtifactId } from './artifact-source-map';
+import { ArtifactSourceProvider } from './artifact-source-context';
+import {
+  buildLinkedSourcesByArtifactId,
+  syncPaneArtifactTabs,
+  updatePaneArtifactSnapshots,
+} from './artifact-source-map';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 
 const { readFileBytes, stat, workspaceByCwd, readSessionArtifactContent } =
@@ -342,6 +347,80 @@ describe('TurnOutputs artifact summaries', () => {
 });
 
 describe('TurnOutputs linked HTML source + saved preview card', () => {
+  it('shares changed state only for the same session and source version', async () => {
+    mockWorkspaceHtmlDownload('<h1>Edited</h1>');
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const render = (revision: number) => {
+      const card = makeLinkedCard('current', {
+        ...sourceHtmlArtifact,
+        revision,
+      });
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <ArtifactSourceProvider>
+              {['first', 'first', 'other'].map((session, index) => (
+                <section key={index}>
+                  <TurnOutputs
+                    turnId={String(index)}
+                    sourceSessionId={session}
+                    workspaceCwd="/primary"
+                    changes={[]}
+                    artifacts={[card]}
+                    scheduledTasks={[]}
+                    onReviewChanges={vi.fn()}
+                    onOpenScheduledTask={vi.fn()}
+                  />
+                </section>
+              ))}
+            </ArtifactSourceProvider>
+          </I18nProvider>,
+        ),
+      );
+    };
+    render(1);
+    const [first, same, other] = container.querySelectorAll('section');
+    const download = Array.from(first!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Download',
+    );
+    await act(async () => download!.click());
+    expect(same!.textContent).toContain('Source modified since published');
+    expect(other!.textContent).toContain('Current workspace file');
+    render(1);
+    expect(same!.textContent).toContain('Source modified since published');
+    render(2);
+    expect(same!.textContent).toContain('Current workspace file');
+  });
+
+  it('updates only the owning pane tab and clears a removed link', () => {
+    const snapshot = makeLinkedCard('current', sourceHtmlArtifact);
+    const tab = {
+      kind: 'artifact' as const,
+      id: 'pane:snapshot',
+      title: snapshot.title,
+      artifactId: snapshot.id,
+      sourceSessionId: 'pane',
+      linkedSource: snapshot.linkedSource,
+    };
+    const other = { ...tab, id: 'other:snapshot', sourceSessionId: 'other' };
+    const original = updatePaneArtifactSnapshots(new Map(), 'pane', [snapshot]);
+    expect(
+      updatePaneArtifactSnapshots(original, 'pane', [
+        makeLinkedCard('current', { ...sourceHtmlArtifact }),
+      ]),
+    ).toBe(original);
+    const panes = updatePaneArtifactSnapshots(original, 'pane', [
+      { ...snapshot, linkedSource: undefined },
+    ]);
+    const next = syncPaneArtifactTabs([tab, other], panes);
+    expect(next[0]).toEqual({ ...tab, linkedSource: undefined });
+    expect(next[1]).toBe(other);
+    expect(syncPaneArtifactTabs(next, panes)).toBe(next);
+    expect(updatePaneArtifactSnapshots(panes, 'pane', []).size).toBe(0);
+  });
+
   it('renders one report.html card where Download fetches the workspace source and Preview opens the saved snapshot', async () => {
     mockWorkspaceHtmlDownload('<!doctype html><h1>Source</h1>');
     const downloads: string[] = [];

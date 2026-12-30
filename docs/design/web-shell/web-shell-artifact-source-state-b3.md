@@ -37,7 +37,9 @@ Out of scope:
 
 `TurnOutputs` continues to consume the selector's trusted source link. It renders a visible status label, with `current` coming from the selector and `unavailable` taking precedence when content access is blocked or an unavailable response is received. The existing download hook still verifies the bytes about to be saved against `sourceSha256` before allowing a `current` download; a mismatch changes the displayed state to `changed` and requires a second explicit click.
 
-When opening a linked snapshot, the artifact tab keeps the data-only `linkedSource` projection from the artifact card, while the panel prefers the live `artifactsByTurn` projection so artifact-list tabs and refreshed files do not retain stale state.
+When opening a linked snapshot, the tab keeps the card's data-only `linkedSource` projection. The main session uses its live `artifactsByTurn` projection. Split and nested panes report their own projection with the session's artifact list. Matching tabs retain the latest link when the pane closes and clear it when a live snapshot loses its link.
+
+The card, preview and edit action share observations in memory within one Web Shell. Each observation belongs to a session, snapshot and source version. A new revision, hash, source state, update time or read capability invalidates the previous observation. A 403/404 takes precedence over a concurrent hash mismatch.
 
 `SavedWebPreview` always reads and renders the saved snapshot through `readSessionArtifactContent`. Its source strip is separate: it starts in the linked state, reads the workspace path only after the user asks to view or download it, verifies a `current` read against `sourceSha256`, and changes to `changed` or `unavailable` when the observation requires it. The same iframe switches between the saved snapshot and the latest source; `missing` never presents current-file actions. A transient source error shows an inline message without removing the actions, while an explicit retry in source mode continues to retry the saved snapshot read when the snapshot itself failed.
 
@@ -45,6 +47,7 @@ When opening a linked snapshot, the artifact tab keeps the data-only `linkedSour
 
 - The snapshot is never replaced by workspace bytes; a missing, changed, or unavailable source still leaves the saved preview available.
 - A `current` source is not called current after a hash mismatch. The UI changes to `changed` before offering the current-file download again.
+- Refreshing a source rereads the workspace file. If a download detects a mismatch while the source is visible, the preview uses the newly read bytes with the same size confirmation. Refreshing a loaded snapshot still uses its cached HTML.
 - The source path is the server-verified relative path carried by `linkedSource`; the client does not scan or infer paths.
 - Workspace reads and downloads are scoped through the existing workspace owner resolver. If that owner or read capability is absent, the source state is `unavailable` and actions are disabled.
 - Only an unavailable response (403/404) downgrades an observed source to `unavailable`; transient read failures leave the source state and actions intact for retry.
@@ -55,6 +58,7 @@ When opening a linked snapshot, the artifact tab keeps the data-only `linkedSour
 - Selector tests continue to cover trusted link state and revision/hash transitions.
 - `TurnOutputs.linked-source.dom.test.tsx` covers all four visible states and confirms preview remains the saved snapshot path.
 - `SavedWebPreview.test.tsx` covers source status, safe read/hash behavior, download, unavailable fallback, transient-error retry, large-source confirmation, single-frame switching, and request isolation.
+- `web-shell.linked-source.spec.ts` checks a split-pane deletion and consistency across source refresh, download, card and edit actions.
 - Run focused Web Shell tests, package build, package typecheck, repository bundle, lint, formatting, and `git diff --check`.
 - If a browser is available, perform a minimal Chromium check at desktop and narrow widths. If the runtime or dependencies are unavailable, report that fact rather than substituting a mock browser result.
 
@@ -67,3 +71,4 @@ When opening a linked snapshot, the artifact tab keeps the data-only `linkedSour
 5. Readable source exposes view and download actions without adding an endpoint or scan.
 6. Transient source failures keep source actions available for retry; large source previews require explicit confirmation before rendering.
 7. Existing HTML sandbox/security behavior and workspace library behavior are unchanged.
+8. An open panel follows its own pane's source changes. A runtime downgrade updates the card and panel together, and refreshing a source displays the latest bytes.

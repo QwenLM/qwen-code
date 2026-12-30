@@ -19,6 +19,7 @@ import {
   readDaemonHttpErrorInfo,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+import { useSourceObservation } from '../artifacts/artifact-source-context';
 import type { ArtifactWorkspaceActions } from '../artifacts/artifact-workspace-target';
 import {
   canDownloadLinkedWorkspaceSource,
@@ -82,14 +83,24 @@ export function SavedWebPreview({
     linkedSource,
     workspaceActions,
   );
-  const [sourceState, setSourceState] =
-    useState<WebShellLinkedSourceDisplayState>(computedInitialSourceState);
+  const { observedState, observe, sourceKey } = useSourceObservation(
+    sessionId,
+    artifact.id,
+    linkedSource,
+  );
+  const sourceState =
+    computedInitialSourceState === 'current' ||
+    computedInitialSourceState === 'changed'
+      ? (observedState ?? computedInitialSourceState)
+      : computedInitialSourceState;
   const [sourceBusy, setSourceBusy] = useState(false);
   const [sourceError, setSourceError] = useState<string>();
-  const [sourcePreviewText, setSourcePreviewText] = useState<string>();
-  const [sourcePreviewLarge, setSourcePreviewLarge] = useState(false);
-  const [sourcePreviewDocument, setSourcePreviewDocument] = useState<string>();
-  const [previewMode, setPreviewMode] = useState<'saved' | 'source'>('saved');
+  const [sourcePreview, setSourcePreview] = useState<{
+    key: string;
+    state: WebShellLinkedSourceDisplayState;
+    large?: Blob;
+    document?: string;
+  }>();
   const sourceRequestRef = useRef(0);
   const sourceAbortRef = useRef<AbortController | undefined>(undefined);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -101,7 +112,6 @@ export function SavedWebPreview({
     failed?: 'unavailable' | 'request';
   }>();
   const key = `${sessionId}:${artifact.id}:${attempt}`;
-  const sourceKey = `${artifact.id}:${linkedSource ? 'linked' : 'none'}:${linkedSource?.sourceArtifactId ?? ''}:${linkedSource?.workspacePath ?? ''}:${linkedSource?.sourceRevision ?? ''}:${linkedSource?.sourceSha256 ?? ''}:${linkedSource?.state ?? ''}:${linkedSource?.artifact?.updatedAt ?? ''}:${computedInitialSourceState}`;
   useEffect(() => {
     setDownloaded((prev) => (prev ? false : prev));
     if (confirmTimerRef.current !== undefined) {
@@ -119,12 +129,8 @@ export function SavedWebPreview({
     sourceRequestRef.current += 1;
     sourceAbortRef.current?.abort();
     sourceAbortRef.current = undefined;
-    setSourceState(computedInitialSourceState);
     setSourceError(undefined);
-    setSourcePreviewText(undefined);
-    setSourcePreviewLarge(false);
-    setSourcePreviewDocument(undefined);
-    setPreviewMode('saved');
+    setSourcePreview(undefined);
     setSourceBusy(false);
     return () => {
       sourceRequestRef.current += 1;
@@ -178,22 +184,16 @@ export function SavedWebPreview({
     [current?.html, title],
   );
   const sourcePath = linkedSource?.workspacePath;
-  const sourceActionsAvailable = Boolean(
-    linkedSource &&
-      sourceState !== 'missing' &&
-      sourceState !== 'unavailable' &&
-      canDownloadLinkedWorkspaceSource(
-        linkedSource,
-        linkedSource.artifact,
-        workspaceActions,
-      ),
-  );
-  const sourceViewOpen = Boolean(
-    previewMode === 'source' &&
-      sourceActionsAvailable &&
-      (sourcePreviewDocument !== undefined || sourcePreviewLarge),
-  );
-  const showingCurrentSource = Boolean(sourceViewOpen && sourcePreviewDocument);
+  const sourceActionsAvailable =
+    sourceState === 'current' || sourceState === 'changed';
+  const sourceViewOpen =
+    sourceActionsAvailable &&
+    sourcePreview?.key === sourceKey &&
+    sourcePreview.state === sourceState;
+  const sourcePreviewDocument = sourceViewOpen
+    ? sourcePreview.document
+    : undefined;
+  const showingCurrentSource = sourcePreviewDocument !== undefined;
   const sourceMimeType = linkedSource?.artifact?.mimeType ?? 'text/html';
   const sourceLabel =
     sourceState === 'current'
@@ -203,16 +203,15 @@ export function SavedWebPreview({
         : sourceState === 'missing'
           ? t('turnOutputs.sourceMissing')
           : t('turnOutputs.sourceUnavailable');
-  const observeSource = async (download: boolean) => {
+  const observeSource = async (action: 'preview' | 'download' | 'render') => {
     if (
       !linkedSource ||
       !workspaceActions ||
       !sourcePath ||
       !sourceActionsAvailable ||
       sourceBusy
-    ) {
+    )
       return;
-    }
     const requestId = ++sourceRequestRef.current;
     sourceAbortRef.current?.abort();
     const controller = new AbortController();
@@ -222,19 +221,17 @@ export function SavedWebPreview({
     setSourceBusy(true);
     setSourceError(undefined);
     try {
-      if (download) {
-        const result = await downloadVerifiedLinkedWorkspaceSource({
-          linkedSource,
-          workspacePath: sourcePath,
-          workspaceActions,
-          mimeType: sourceMimeType,
-          verifyHash: sourceState === 'current',
-          isCancelled: () => !isCurrentRequest(),
-        });
-        if (!isCurrentRequest()) return;
-        if (result === 'changed') setSourceState('changed');
+      let blob: Blob;
+      let state = sourceState;
+      if (action === 'render') {
+        if (!sourcePreview?.large) return;
+        blob = sourcePreview.large;
       } else {
-        const result = await readVerifiedLinkedWorkspaceSource({
+        const read =
+          action === 'download'
+            ? downloadVerifiedLinkedWorkspaceSource
+            : readVerifiedLinkedWorkspaceSource;
+        const result = await read({
           linkedSource,
           workspacePath: sourcePath,
           workspaceActions,
@@ -243,80 +240,40 @@ export function SavedWebPreview({
           isCancelled: () => !isCurrentRequest(),
         });
         if (!isCurrentRequest()) return;
-        if (result.changed) setSourceState('changed');
-        const text = await readBlobText(result.blob);
-        if (!isCurrentRequest()) return;
-        const large = result.blob.size > LARGE_SOURCE_PREVIEW_BYTES;
-        setSourcePreviewText(text);
-        setSourcePreviewLarge(large);
-        if (large) {
-          setSourcePreviewDocument(undefined);
-        } else {
-          const document = await loadArtifactPreviewDocument(
-            text,
-            sourcePath,
-            controller.signal,
-          );
-          if (!isCurrentRequest()) return;
-          setSourcePreviewDocument(document);
+        if (result.changed) {
+          state = 'changed';
+          observe(state);
         }
-        setPreviewMode('source');
+        if (action === 'download' && (!result.changed || !sourceViewOpen))
+          return;
+        blob = result.blob;
+        if (blob.size > LARGE_SOURCE_PREVIEW_BYTES) {
+          setSourcePreview({ key: sourceKey, state, large: blob });
+          return;
+        }
       }
-    } catch (error) {
+      const text = await readBlobText(blob);
       if (!isCurrentRequest()) return;
-      const { status } = readDaemonHttpErrorInfo(error);
-      if (status === 403 || status === 404) {
-        setSourceState('unavailable');
-        setPreviewMode('saved');
-        setSourcePreviewText(undefined);
-        setSourcePreviewLarge(false);
-        setSourcePreviewDocument(undefined);
-      }
-      setSourceError(extractErrorDetail(error));
-    } finally {
-      if (isCurrentRequest()) {
-        setSourceBusy(false);
-        if (sourceAbortRef.current === controller) {
-          sourceAbortRef.current = undefined;
-        }
-      }
-    }
-  };
-  const renderLargeSourcePreview = async () => {
-    if (
-      !linkedSource ||
-      !workspaceActions ||
-      !sourcePath ||
-      !sourcePreviewText ||
-      sourceBusy
-    ) {
-      return;
-    }
-    const requestId = ++sourceRequestRef.current;
-    sourceAbortRef.current?.abort();
-    const controller = new AbortController();
-    sourceAbortRef.current = controller;
-    const isCurrentRequest = () =>
-      sourceRequestRef.current === requestId && !controller.signal.aborted;
-    setSourceBusy(true);
-    setSourceError(undefined);
-    try {
       const document = await loadArtifactPreviewDocument(
-        sourcePreviewText,
+        text,
         sourcePath,
         controller.signal,
       );
       if (!isCurrentRequest()) return;
-      setSourcePreviewDocument(document);
+      setSourcePreview({ key: sourceKey, state, document });
+      if (showingCurrentSource) setFrameRevision((value) => value + 1);
     } catch (error) {
       if (!isCurrentRequest()) return;
+      const { status } = readDaemonHttpErrorInfo(error);
+      if (status === 403 || status === 404) {
+        observe('unavailable');
+        setSourcePreview(undefined);
+      }
       setSourceError(extractErrorDetail(error));
     } finally {
       if (isCurrentRequest()) {
         setSourceBusy(false);
-        if (sourceAbortRef.current === controller) {
-          sourceAbortRef.current = undefined;
-        }
+        sourceAbortRef.current = undefined;
       }
     }
   };
@@ -354,8 +311,8 @@ export function SavedWebPreview({
                 disabled={sourceBusy}
                 onClick={() =>
                   sourceViewOpen
-                    ? setPreviewMode('saved')
-                    : void observeSource(false)
+                    ? setSourcePreview(undefined)
+                    : void observeSource('preview')
                 }
               >
                 <EyeIcon aria-hidden="true" />
@@ -370,7 +327,7 @@ export function SavedWebPreview({
                 size="sm"
                 className="[@media(any-pointer:coarse)]:h-8"
                 disabled={sourceBusy}
-                onClick={() => void observeSource(true)}
+                onClick={() => void observeSource('download')}
               >
                 <DownloadIcon aria-hidden="true" />
                 {t('turnOutputs.downloadCurrentSource')}
@@ -387,19 +344,21 @@ export function SavedWebPreview({
           {t('webPreview.saved')} ·{' '}
           <time dateTime={artifact.createdAt}>{savedTimeText}</time>
         </p>
-        {current?.failed !== 'unavailable' && (
+        {(current?.failed !== 'unavailable' || sourceViewOpen) && (
           <div className="flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
               size="sm"
               className="[@media(any-pointer:coarse)]:h-8"
+              disabled={
+                sourceViewOpen && sourceBusy && current?.failed !== 'request'
+              }
               onClick={() => {
-                if (current?.failed) {
+                if (current?.failed === 'request') {
                   setAttempt((value) => value + 1);
-                } else if (
-                  showingCurrentSource ||
-                  current?.html !== undefined
-                ) {
+                } else if (sourceViewOpen) {
+                  void observeSource('preview');
+                } else if (current?.html !== undefined) {
                   setFrameRevision((value) => value + 1);
                 } else {
                   setAttempt((value) => value + 1);
@@ -407,7 +366,11 @@ export function SavedWebPreview({
               }}
             >
               <RefreshCwIcon aria-hidden="true" />
-              {t(current?.failed ? 'common.retry' : 'webPreview.refresh')}
+              {t(
+                current?.failed === 'request'
+                  ? 'common.retry'
+                  : 'webPreview.refresh',
+              )}
             </Button>
             {current?.html !== undefined && (
               <Button
@@ -454,7 +417,7 @@ export function SavedWebPreview({
             size="sm"
             className="[@media(any-pointer:coarse)]:h-8"
             disabled={sourceBusy}
-            onClick={() => void renderLargeSourcePreview()}
+            onClick={() => void observeSource('render')}
           >
             {t('artifact.renderFullPreview')}
           </Button>

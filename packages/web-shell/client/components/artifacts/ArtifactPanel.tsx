@@ -104,10 +104,6 @@ import {
 import { ArtifactPanelHeaderLeading } from './ArtifactPanelHeaderLeading';
 import { ArtifactDetailTab } from './ArtifactDetailTab';
 import {
-  ArtifactSourceProvider,
-  useArtifactLinkedSource,
-} from './artifact-source-context';
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1885,27 +1881,29 @@ export function ArtifactPanel({
           ) : activeTab.kind === 'source' ? (
             <SourceDetail key={activeTab.id} tab={activeTab} />
           ) : activeTab.kind === 'artifact' ? (
-            <ArtifactSourceProvider
-              linkedSource={
-                linkedSourcesByArtifactId?.has(activeTab.artifactId)
-                  ? linkedSourcesByArtifactId.get(activeTab.artifactId)
-                  : activeTab.linkedSource
-              }
-            >
-              <ArtifactDetailTab
-                key={activeTab.id}
-                artifacts={artifacts}
-                artifactId={activeTab.artifactId}
-                sourceSessionId={activeTab.sourceSessionId}
-                workspaceActions={activeWorkspaceActions}
-                previewContent={activeTab.previewContent}
-                loading={loading}
-                error={error}
-                renderArtifact={(artifact, props) => (
-                  <ArtifactDetail artifact={artifact} {...props} />
-                )}
-              />
-            </ArtifactSourceProvider>
+            <ArtifactDetailTab
+              key={activeTab.id}
+              artifacts={artifacts}
+              artifactId={activeTab.artifactId}
+              sourceSessionId={activeTab.sourceSessionId}
+              workspaceActions={activeWorkspaceActions}
+              previewContent={activeTab.previewContent}
+              loading={loading}
+              error={error}
+              renderArtifact={(artifact, props) => (
+                <ArtifactDetail
+                  artifact={artifact}
+                  {...props}
+                  linkedSource={
+                    (!activeTab.sourceSessionId ||
+                      activeTab.sourceSessionId === currentSessionId) &&
+                    linkedSourcesByArtifactId?.has(activeTab.artifactId)
+                      ? linkedSourcesByArtifactId.get(activeTab.artifactId)
+                      : activeTab.linkedSource
+                  }
+                />
+              )}
+            />
           ) : activeTab.kind === 'subagent' ? (
             deferSubagentMount ? null : (
               <SubagentDetail
@@ -4070,6 +4068,7 @@ function sortTree(node: FileTreeNode) {
 
 export function ArtifactDetail({
   artifact,
+  linkedSource,
   sourceSessionId,
   workspaceActions,
   previewContent,
@@ -4077,6 +4076,7 @@ export function ArtifactDetail({
   onSnapshotSessionNotFound,
 }: {
   artifact: DaemonSessionArtifact;
+  linkedSource?: WebShellLinkedSourceArtifact;
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
@@ -4084,7 +4084,6 @@ export function ArtifactDetail({
   onSnapshotSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
-  const linkedSource = useArtifactLinkedSource();
   const { artifactsProvider } = useWebShellCustomization();
   const openExternalLink = useExternalLinkOpener();
   const location = getArtifactLocation(artifact);

@@ -3,6 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
+import { useSourceObservation } from './artifact-source-context';
 import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
 import {
   isArtifactContentReadBlocked,
@@ -117,15 +118,15 @@ export async function readVerifiedLinkedWorkspaceSource({
 
 export async function downloadVerifiedLinkedWorkspaceSource(
   options: Parameters<typeof readVerifiedLinkedWorkspaceSource>[0],
-): Promise<'downloaded' | 'changed' | 'cancelled'> {
+) {
   const result = await readVerifiedLinkedWorkspaceSource(options);
-  if (options.isCancelled?.()) return 'cancelled';
-  if (result.changed) return 'changed';
-  triggerBlobDownload(
-    result.blob,
-    workspaceFileName(options.workspacePath) ?? options.workspacePath,
-  );
-  return 'downloaded';
+  if (!options.isCancelled?.() && !result.changed) {
+    triggerBlobDownload(
+      result.blob,
+      workspaceFileName(options.workspacePath) ?? options.workspacePath,
+    );
+  }
+  return result;
 }
 
 export function useArtifactCardDownload({
@@ -152,12 +153,12 @@ export function useArtifactCardDownload({
   const ownerRef = useRef<object | undefined>(undefined);
 
   const linkedSource = artifact.linkedSource;
-  const hasLinkedSource = Boolean(linkedSource);
-  const previouslyLinkedRef = useRef(false);
   const downloadTarget = linkedSource ? linkedSource.artifact : artifact;
-  const [observedState, setObservedState] = useState<
-    'changed' | 'unavailable'
-  >();
+  const { observedState, observe, sourceKey } = useSourceObservation(
+    sourceSessionId,
+    artifact.id,
+    linkedSource,
+  );
   const sourceState =
     !linkedSource || linkedSource.state === 'missing'
       ? linkedSource?.state
@@ -166,10 +167,6 @@ export function useArtifactCardDownload({
   useEffect(() => {
     const owner = {};
     ownerRef.current = owner;
-    if (hasLinkedSource || previouslyLinkedRef.current) {
-      setObservedState(undefined);
-    }
-    previouslyLinkedRef.current = hasLinkedSource;
     if (downloadingRef.current) {
       downloadingRef.current = false;
       setDownloading(false);
@@ -181,19 +178,7 @@ export function useArtifactCardDownload({
       abortRef.current?.abort();
       abortRef.current = undefined;
     };
-  }, [
-    artifact.id,
-    downloadTarget?.id,
-    hasLinkedSource,
-    linkedSource?.artifact?.updatedAt,
-    linkedSource?.sourceArtifactId,
-    linkedSource?.sourceRevision,
-    linkedSource?.sourceSha256,
-    linkedSource?.state,
-    linkedSource?.workspacePath,
-    sourceSessionId,
-    workspaceActions,
-  ]);
+  }, [sourceKey, workspaceActions, observedState]);
 
   const workspaceClient = workspace?.client;
   const snapshotWorkspaceAllowed =
@@ -258,8 +243,8 @@ export function useArtifactCardDownload({
             verifyHash: sourceState === 'current',
             isCancelled,
           });
-          if (!isCancelled() && result === 'changed') {
-            setObservedState('changed');
+          if (!isCancelled() && result.changed) {
+            observe('changed');
           }
         } else if (canCustomDownload && onDownloadArtifact && downloadTarget) {
           await onDownloadArtifact(downloadTarget);
@@ -275,7 +260,7 @@ export function useArtifactCardDownload({
         if (isCancelled()) return;
         if (linkedSource) {
           const { status } = readDaemonHttpErrorInfo(error);
-          if (status === 403 || status === 404) setObservedState('unavailable');
+          if (status === 403 || status === 404) observe('unavailable');
         }
         const message = t('common.downloadFailed', {
           message: extractErrorDetail(error),
@@ -349,6 +334,7 @@ export function useArtifactCardDownload({
     downloadTarget,
     downloadable,
     linkedSource,
+    observe,
     sourceState,
     onDownloadArtifact,
     onError,

@@ -57,6 +57,7 @@ import {
   getArtifactsByTurn,
   getFileChangesByTurn,
 } from './turnOutputSelectors';
+import { usePaneArtifactsChange } from './artifact-source-map';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import styles from './SubagentDetail.module.css';
 
@@ -232,14 +233,12 @@ function SubagentDetailContent({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
 
-  useEffect(() => {
-    const sessionId = connection.sessionId;
-    if (!sessionId) return;
-    onArtifactsChange?.(sessionId, artifacts);
-    return () => {
-      onArtifactsChange?.(sessionId, []);
-    };
-  }, [artifacts, connection.sessionId, onArtifactsChange]);
+  usePaneArtifactsChange(
+    connection.sessionId,
+    artifacts,
+    artifactsByTurn,
+    onArtifactsChange,
+  );
 
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
