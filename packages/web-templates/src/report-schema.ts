@@ -124,7 +124,10 @@ function text(
     limit(value.length, REPORT_LIMITS.maxTextCharacters * 2, field);
     limit(Array.from(value).length, REPORT_LIMITS.maxTextCharacters, field);
   }
-  if (required && /^[\s\p{Default_Ignorable_Code_Point}]*$/u.test(value))
+  if (
+    required &&
+    /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*$/u.test(value)
+  )
     invalid(field);
 }
 

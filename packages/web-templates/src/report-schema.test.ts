@@ -225,21 +225,23 @@ describe('analysis report', () => {
   });
 
   it('requires a visible label for every column', () => {
-    for (const label of [' ', '\u200b']) {
+    for (const label of [' ', '\u200b', '\u0001', '\ufff9', '\u2800']) {
       const columns = [{ key: 'private-key', label }, table.columns[1]];
       reject(report([{ ...table, columns }]));
     }
   });
 
   it('requires alternative text for charts', () => {
-    for (const alt of [' ', ' \u200d\u2060 ']) {
+    for (const alt of [' ', ' \u2800\u200d\u2060 ', '\u0085', '\ufe0f']) {
       reject(report([{ ...chart(), alt }]));
     }
   });
 
-  it('preserves joiners in visible text', () => {
-    const html = renderReportHtml(report([{ ...chart(), alt: '👩‍💻' }]));
-    expect(html).toContain('alt="👩‍💻"');
+  it('preserves joiners, accents and braille spaces in visible text', () => {
+    for (const alt of ['👩‍💻', 'e\u0301', '⠁\u2800⠃']) {
+      const html = renderReportHtml(report([{ ...chart(), alt }]));
+      expect(html).toContain(`alt="${alt}"`);
+    }
   });
 
   it('locates oversized cells by block, row and column', () => {
