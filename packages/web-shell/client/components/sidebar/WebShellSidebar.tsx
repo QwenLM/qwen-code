@@ -7567,7 +7567,7 @@ export function WebShellSidebar({
           data-has-tree-toggle={
             tree && tree.childCount > 0 ? 'true' : undefined
           }
-          scrollTitle={!useActionSheet}
+          scrollTitle={false}
           active={isSelected}
           running={running && !backgroundRunning}
           onClick={openRow}
@@ -7625,7 +7625,11 @@ export function WebShellSidebar({
             renameEditor
           ) : (
             <>
-              <SessionTitle label={label} snippet={searchSnippet} />
+              <SessionTitle
+                label={label}
+                desktop={!useActionSheet}
+                snippet={searchSnippet}
+              />
               <SessionTreeToggleButton
                 tree={tree}
                 className={styles.sessionTreeToggle}

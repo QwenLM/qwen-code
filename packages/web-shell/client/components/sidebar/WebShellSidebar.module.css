@@ -1562,16 +1562,6 @@ button.livePendingSession:hover {
   order: -1;
 }
 
-/* Keep the full-width label for the existing hover and focus scroll. */
-.compactTreeRow:not(:hover, :focus-within) .sessionText {
-  text-overflow: ellipsis;
-  mask-image: none;
-}
-
-.compactTreeRow:not(:hover, :focus-within) .sessionTextInner {
-  display: inline;
-}
-
 .compactTreeRow .sessionStatusSlot {
   position: static;
   transform: none;
@@ -2213,6 +2203,27 @@ button.livePendingSession:hover {
   min-width: max-content;
 }
 
+.sessionTextInner[data-desktop-title] {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sessionTextInner[data-desktop-title]:has(> span) {
+  display: flex;
+}
+
+.sessionTextInner[data-desktop-title] > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sessionTextInner[data-desktop-title] > span:last-child {
+  flex: none;
+  white-space: pre;
+}
+
 .sessionSearchSnippet {
   display: block;
   overflow: hidden;
@@ -2626,6 +2637,23 @@ button.livePendingSession:hover {
 @media (hover: hover) and (pointer: fine) {
   .sessionRow:hover .sessionMetaSlot {
     min-width: var(--session-actions-width, 78px);
+  }
+
+  /* A lone trigger fits the 6px title gap, 10px slot and 8px of the
+     scrollport gutter, leaving 4px clear of the resize handle. */
+  .sessionRow:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
+      > .sessionActions:only-child > button:only-child
+    ) {
+    min-width: 0;
+  }
+
+  .sessionRow:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved)
+    > .sessionActions:only-child
+    > button:only-child {
+    flex-basis: 24px;
+    margin-inline-end: -8px;
   }
 
   /* Rows with a PR badge hold the overlay's width at rest, so revealing the
@@ -3117,6 +3145,10 @@ button.livePendingSession:hover {
   .sessionRow:focus-within .sessionTextInner {
     animation: none;
   }
+}
+
+.sessionRow:is(:hover, :focus-within) .sessionTextInner[data-desktop-title] {
+  animation: none;
 }
 
 @keyframes sidebarPulse {

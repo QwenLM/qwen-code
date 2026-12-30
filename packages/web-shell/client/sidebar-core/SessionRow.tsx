@@ -1,4 +1,9 @@
-import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
+import {
+  forwardRef,
+  type ClipboardEvent,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react';
 import { measureSessionTitleScroll } from '../components/sidebar/sessionTitleScroll';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 
@@ -58,16 +63,47 @@ export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
   },
 );
 
+function copyTitleSelection(event: ClipboardEvent<HTMLSpanElement>) {
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+  // Native copy inserts a line break between the two flex items.
+  event.clipboardData.setData('text/plain', range.toString());
+  event.preventDefault();
+}
+
 export function SessionTitle({
   label,
+  desktop = false,
   snippet,
 }: {
   label: string;
+  desktop?: boolean;
   snippet?: string;
 }) {
+  const suffix = desktop
+    ? / (?:· [\p{L}\p{N}_-]{1,10}|#\d{1,10}|S\d{1,3}\.\d{1,3})$/u.exec(label)
+    : null;
   return (
     <span className={styles.sessionText} data-web-shell-session-title>
-      <span className={styles.sessionTextInner}>{label}</span>
+      <span
+        className={styles.sessionTextInner}
+        data-desktop-title={desktop || undefined}
+        onCopy={suffix ? copyTitleSelection : undefined}
+      >
+        {suffix && suffix.index > 0 ? (
+          <>
+            <span>{label.slice(0, suffix.index)}</span>
+            <span>
+              {' '}
+              <bdi dir="ltr">{suffix[0].slice(1)}</bdi>
+            </span>
+          </>
+        ) : (
+          label
+        )}
+      </span>
       {snippet && (
         <span className={styles.sessionSearchSnippet}>{snippet}</span>
       )}

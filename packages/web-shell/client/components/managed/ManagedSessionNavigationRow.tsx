@@ -45,7 +45,11 @@ export function ManagedSessionNavigationRow({
     .filter(Boolean)
     .join(' · ');
   const title = (
-    <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+    <SessionTitle
+      label={label}
+      desktop={!touch}
+      snippet={touch ? statusLabel : undefined}
+    />
   );
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
@@ -75,6 +79,7 @@ export function ManagedSessionNavigationRow({
     >
       <SessionRow
         active={active}
+        scrollTitle={false}
         running={running}
         className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
