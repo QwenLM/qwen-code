@@ -88,7 +88,7 @@ export function projectJavaAgentItem(
       item.status === 'in_progress' && typeof rawStatus === 'string'
         ? rawStatus
         : item.status;
-    const type = toolEventType(status);
+    const type = toolEventType(status, item.attributes?.['kind']);
     return [
       projectedItemEvent(
         item,
@@ -97,7 +97,7 @@ export function projectJavaAgentItem(
         normalizeData(type, {
           ...item.attributes,
           itemId: item.itemId,
-          status: status === 'queued' ? status : item.status,
+          status: item.status,
         }),
       ),
     ];
@@ -147,7 +147,7 @@ function eventType(
     case 'item.reasoning.delta':
       return 'assistant_thought';
     case 'item.tool_call.updated':
-      return toolEventType(data?.['status']);
+      return toolEventType(data?.['status'], data?.['kind']);
     case 'item.tool_result.updated':
       return 'tool_result_updated';
     case 'turn.completed':
@@ -176,7 +176,14 @@ function eventType(
   }
 }
 
-function toolEventType(value: unknown): ManagedAgentSessionEventType {
+function toolEventType(
+  value: unknown,
+  kind: unknown,
+): ManagedAgentSessionEventType {
+  if (kind === 'tool_call_update') {
+    if (value === 'queued') return 'workspace_wait';
+    if (value === 'pending') return 'workspace_wait_ended';
+  }
   const status = typeof value === 'string' ? value.toLowerCase() : '';
   if (['completed', 'failed', 'cancelled', 'success'].includes(status)) {
     return 'tool_completed';

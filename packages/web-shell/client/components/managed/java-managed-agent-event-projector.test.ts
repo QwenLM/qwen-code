@@ -363,6 +363,29 @@ describe('java managed agent event projector', () => {
     ).toBe('tool_requested');
   });
 
+  it('distinguishes a mount wait update from ordinary queueing and release', () => {
+    const tool = (kind: string, status: string) =>
+      projectJavaAgentEvent({
+        sequence: 1,
+        eventId: 'event-tool',
+        sessionId: 's',
+        turnId: 't',
+        itemId: 'item-tool',
+        createdAt: 10,
+        terminal: false,
+        type: 'item.tool_call.updated',
+        data: { kind, status },
+      });
+    const wait = tool('tool_call_update', 'queued')!;
+    expect(wait.type).toBe('workspace_wait');
+    expect(managedEventsToMessages([wait])).toEqual([]);
+    expect(tool('tool_call', 'queued')?.type).toBe('tool_requested');
+    expect(tool('tool_call', 'pending')?.type).toBe('tool_requested');
+    const released = tool('tool_call_update', 'pending')!;
+    expect(released.type).toBe('workspace_wait_ended');
+    expect(managedEventsToMessages([wait, released])).toEqual([]);
+  });
+
   it.each(['in_progress', 'cancelled', 'failed', 'completed'])(
     'only replays a busy hint on active tools: %s',
     (status) => {
@@ -374,7 +397,7 @@ describe('java managed agent event projector', () => {
         role: 'assistant',
         status,
         content: [],
-        attributes: { status: 'queued' },
+        attributes: { status: 'queued', kind: 'tool_call_update' },
         firstSequence: 1,
         lastSequence: 1,
         createdAt: 1,
@@ -382,7 +405,7 @@ describe('java managed agent event projector', () => {
       });
       expect(event).toMatchObject(
         status === 'in_progress'
-          ? { type: 'tool_requested', data: { status: 'queued' } }
+          ? { type: 'workspace_wait' }
           : { type: 'tool_completed', data: { status } },
       );
     },

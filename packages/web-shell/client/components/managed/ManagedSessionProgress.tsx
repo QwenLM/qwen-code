@@ -14,19 +14,11 @@ function waitingForWorkspace(
 ) {
   if (!summary.activeTurnId || summary.phase === 'cancelling') return false;
   for (let i = events.length - 1; i >= 0; i--) {
-    const { sessionId, turnId, type, data } = events[i];
+    const { sessionId, turnId, type } = events[i];
     if (sessionId !== summary.sessionId || turnId !== summary.activeTurnId)
       continue;
     if (type === 'artifact_changed' || type === 'context_changed') continue;
-    return (
-      type === 'tool_requested' &&
-      typeof data === 'object' &&
-      data !== null &&
-      'kind' in data &&
-      data.kind === 'tool_call_update' &&
-      'status' in data &&
-      data.status === 'queued'
-    );
+    return type === 'workspace_wait';
   }
   return false;
 }

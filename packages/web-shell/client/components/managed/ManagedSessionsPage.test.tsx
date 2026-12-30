@@ -8169,22 +8169,20 @@ describe('ManagedSessionsPage', () => {
   });
 
   it.each([
-    ['p1', 'queued', true],
-    ['p2', 'queued', false],
-    ['p1', 'pending', false],
+    ['p1', 'workspace_wait', true],
+    ['p2', 'workspace_wait', false],
+    ['p1', 'workspace_wait_ended', false],
+    ['p1', 'failed', false],
+    ['p1', 'cancelling', false],
   ] as const)(
     'shows mount wait only for active %s with status %s',
     async (activeTurnId, status, visible) => {
       mocks.client.getSession.mockResolvedValue(
         summary('s1', { phase: 'agent_running', activeTurnId }),
       );
-      const tool = {
-        ...event(1, ''),
-        type: 'tool_requested' as const,
-        data: { kind: 'tool_call_update', status: 'queued' },
-      };
+      const wait = { ...event(1, ''), type: 'workspace_wait' as const };
       mocks.client.getTranscript.mockResolvedValue({
-        events: [tool, { ...tool, id: 2, data: { ...tool.data, status } }],
+        events: [wait, { ...wait, id: 2, type: status }],
         lastEventId: 2,
       });
       await render('s1', 'zh-CN');
