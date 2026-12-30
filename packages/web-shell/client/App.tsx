@@ -28406,6 +28406,12 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
+  const appendPreviewText = (editor: EditorHandle, text: string) => {
+    const draft = editor.getText();
+    editor.insertText(draft && !draft.endsWith('\n') ? `\n${text}` : text, {
+      position: 'end',
+    });
+  };
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
     grantRef: localFilesGrantRef,
@@ -28487,9 +28493,11 @@ export function App({
     onWebPreviewChange: updateWebPreviewTab,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
-        ? (text: string) => {
+        ? (text: string, source?: 'web') => {
             revealPanelComposer();
-            editorRef.current?.insertText(text);
+            const editor = editorRef.current;
+            if (editor && source === 'web') appendPreviewText(editor, text);
+            else editor?.insertText(text);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,

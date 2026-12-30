@@ -6,8 +6,6 @@ import {
   CrosshairIcon,
   GlobeIcon,
   RotateCwIcon,
-  SendIcon,
-  Trash2Icon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isLocalDaemon } from '../../config/daemon';
@@ -21,16 +19,15 @@ import { PreviewAddress, PreviewHistory } from './PreviewAddress';
 import { PreviewStatus } from './PreviewStatus';
 import {
   PREVIEW_BRIDGE_CHANNEL,
-  appendPreviewDiagnostic,
   createPreviewBridgeSession,
   deletePreviewBridgeSession,
-  formatDiagnosticsForComposer,
   formatPickedElementForComposer,
   isLoopbackPreviewUrl,
   parsePreviewBridgeMessage,
   type PreviewBridgeSession,
-  type PreviewDiagnosticEvent,
 } from './preview-bridge';
+import { recordDiagnostic, type DiagnosticRounds } from './preview-diagnostics';
+import { PreviewDiagnosticsDrawer } from './PreviewDiagnosticsDrawer';
 import {
   parseWebPreviewUrl,
   webPreviewDocument,
@@ -114,7 +111,9 @@ export function WebPreviewPanel({
   const [directLoaded, setDirectLoaded] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<PreviewDiagnosticEvent[]>([]);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticRounds>({
+    current: [],
+  });
   const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
@@ -174,7 +173,15 @@ export function WebPreviewPanel({
     (effectiveHref !== undefined && allowedDesktopHref === effectiveHref);
 
   useEffect(() => {
-    setDiagnostics([]);
+    setDiagnostics(({ current }) =>
+      bridgeEnabled && current.length
+        ? { current: [], previous: current }
+        : { current: [] },
+    );
+  }, [revision, bridgeEnabled]);
+
+  useEffect(() => {
+    setDiagnostics({ current: [] });
     setDirectLoaded(false);
     stopCapture(false);
   }, [state.url, baseUrl, stopCapture]);
@@ -330,7 +337,9 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'diagnostic-event') {
-        setDiagnostics((prev) => appendPreviewDiagnostic(prev, parsed.payload));
+        setDiagnostics((prev) =>
+          recordDiagnostic(prev, parsed.payload, bridgeSession.proxyOrigin),
+        );
         return;
       }
       if (parsed.type === 'element-picked') {
@@ -358,9 +367,10 @@ export function WebPreviewPanel({
     onInsertContext,
   ]);
 
-  const errorCount = diagnostics.filter(
-    (item) => item.kind !== 'console-warn',
-  ).length;
+  const errorCount = diagnostics.current.reduce(
+    (sum, item) => (item.kind === 'console-warn' ? sum : sum + item.count),
+    0,
+  );
   const activeDisplayUrl = (bridgeReady && currentRouteHref) || urlHref || '';
 
   return (
@@ -496,68 +506,14 @@ export function WebPreviewPanel({
         />
       )}
       {diagnosticsOpen && bridgeReady && url ? (
-        <div
-          className="flex max-h-40 shrink-0 flex-col gap-1.5 overflow-hidden rounded-lg border border-border bg-muted/40 p-2 text-xs"
-          data-web-shell-preview-diagnostics
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-foreground">
-              {t('webPreview.diagnostics')} ({diagnostics.length})
-            </span>
-            <div className="flex items-center gap-1">
-              {onInsertContext && diagnostics.length > 0 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    onInsertContext(
-                      formatDiagnosticsForComposer(
-                        diagnostics,
-                        activeDisplayUrl,
-                      ),
-                    )
-                  }
-                >
-                  <SendIcon />
-                  {t('webPreview.sendDiagnostics')}
-                </Button>
-              )}
-              {diagnostics.length > 0 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  title={t('webPreview.clearDiagnostics')}
-                  aria-label={t('webPreview.clearDiagnostics')}
-                  onClick={() => setDiagnostics([])}
-                >
-                  <Trash2Icon />
-                </Button>
-              )}
-            </div>
-          </div>
-          {diagnostics.length === 0 ? (
-            <p className="text-muted-foreground">
-              {t('webPreview.diagnosticsEmpty')}
-            </p>
-          ) : (
-            <ul className="min-h-0 flex-1 space-y-1 overflow-auto font-mono text-[11px]">
-              {diagnostics.map((item) => (
-                <li
-                  key={item.id}
-                  className={
-                    item.kind === 'console-warn'
-                      ? 'text-muted-foreground'
-                      : 'text-destructive'
-                  }
-                >
-                  [{item.kind}] {item.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <PreviewDiagnosticsDrawer
+          key={`${bridgeSession.bridgeId}:${revision}`}
+          frame={iframeRef}
+          session={bridgeSession}
+          rounds={diagnostics}
+          onClear={() => setDiagnostics({ current: [] })}
+          onInsertContext={onInsertContext}
+        />
       ) : null}
       {url ? (
         <div

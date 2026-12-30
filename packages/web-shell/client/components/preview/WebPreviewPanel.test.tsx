@@ -205,6 +205,55 @@ describe('WebPreviewPanel', () => {
     expect(frame.style.transform).toBe('');
   });
 
+  it('gates failures on a dedicated port and discards them on drawer close', async () => {
+    const { contentWindow, onInsertContext } = await openBridge('Console');
+    const port = {
+      postMessage: vi.fn(),
+      close: vi.fn(),
+      onmessage: null as null | ((event: { data: unknown }) => void),
+    };
+    const remote = {};
+    vi.stubGlobal(
+      'MessageChannel',
+      class {
+        port1 = port;
+        port2 = remote;
+      },
+    );
+    const toggle = () =>
+      container!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(toggle().checked).toBe(false);
+    const failure = { status: 502, method: 'GET', path: '/*', ms: 12 };
+    await dispatchBridgeMessage(contentWindow, 'request-error', failure);
+    expect(container!.textContent).not.toContain('502 GET');
+    act(() => toggle().click());
+    expect(contentWindow.postMessage).toHaveBeenCalledWith(
+      {
+        channel: PREVIEW_BRIDGE_CHANNEL,
+        nonce: 'nonce-1',
+        type: 'observe-requests',
+      },
+      'http://localhost:55101',
+      [remote],
+    );
+    act(() => port.onmessage!({ data: failure }));
+    expect(container!.textContent).not.toContain('502 GET');
+    act(() => {
+      port.onmessage!({ data: 'ready' });
+      port.onmessage!({ data: failure });
+    });
+    expect(container!.textContent).toContain('502 GET /* · 12 ms');
+    expect(findButton('Draft')).toBeUndefined();
+    act(() => findButton('Console')!.click());
+    expect(port.postMessage).toHaveBeenCalledWith('stop');
+    expect(port.close).toHaveBeenCalled();
+    expect(port.onmessage).toBeNull();
+    act(() => findButton('Console')!.click());
+    expect(toggle().checked).toBe(false);
+    expect(container!.textContent).not.toContain('502 GET');
+    expect(onInsertContext).not.toHaveBeenCalled();
+  });
+
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
     container = document.createElement('div');
     document.body.append(container);
@@ -399,7 +448,7 @@ describe('WebPreviewPanel', () => {
       consoleButton.click();
     });
     await act(async () => {
-      findButton('Send to chat')!.click();
+      findButton('Draft fix')!.click();
     });
     expect(onInsertContext).toHaveBeenCalledTimes(2);
     expect(onInsertContext.mock.calls[1]![0]).toContain(

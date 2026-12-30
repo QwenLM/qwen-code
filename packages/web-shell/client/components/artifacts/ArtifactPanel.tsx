@@ -614,7 +614,7 @@ interface ArtifactPanelProps {
   tableComposer?: TableComposer;
   onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
-  onInsertPreviewContext?: (text: string) => void;
+  onInsertPreviewContext?: (text: string, source?: 'web') => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
@@ -1581,7 +1581,10 @@ export function ArtifactPanel({
                   tab.id === activeTab?.id ? previewSources : undefined
                 }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-                onInsertContext={onInsertPreviewContext}
+                onInsertContext={
+                  onInsertPreviewContext &&
+                  ((text) => onInsertPreviewContext(text, 'web'))
+                }
               />
             </div>
           ))}

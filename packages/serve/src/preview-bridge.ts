@@ -18,6 +18,7 @@ import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 
 import { isLoopbackBind } from './loopback-binds.js';
+import { previewRequestDiagnostics } from './preview-request-diagnostics.js';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'qwen-preview-bridge';
 const MAX_ACTIVE_BRIDGES = 16;
@@ -405,11 +406,14 @@ export function buildPreviewBridgeScript(
   window.addEventListener('click', onClick, true);
   window.addEventListener('keydown', onKeyDown, true);
 
+  ${previewRequestDiagnostics}
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.origin !== HOST_ORIGIN) return;
     const data = event.data;
     if (!data || data.channel !== CHANNEL || data.nonce !== NONCE) return;
-    if (data.type === 'set-inspect-mode') {
+    if (data.type === 'observe-requests' && event.ports?.length === 1) {
+      observeRequests(event.ports[0]);
+    } else if (data.type === 'set-inspect-mode') {
       setInspectMode(Boolean(data.payload && data.payload.enabled));
     } else if (data.type === 'check-ready') {
       post('bridge-ready', { href: window.location.href });
