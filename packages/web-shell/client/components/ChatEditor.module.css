@@ -3333,6 +3333,11 @@
     var(--status-running-fg, var(--agent-blue-500)),
     currentColor
   );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2.5px),
+    #000 calc(100% - 1.5px)
+  );
   mask: radial-gradient(
     farthest-side,
     transparent calc(100% - 2.5px),

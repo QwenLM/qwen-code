@@ -1897,7 +1897,7 @@ test('mobile drawer inserts commands without replacing or submitting the draft',
   await expect(textarea).toHaveValue('/goal keep my instructions');
 });
 
-test('mobile stop remains reachable with a queued draft', async ({
+test('mobile stop remains reachable with a queued draft @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1913,8 +1913,17 @@ test('mobile stop remains reachable with a queued draft', async ({
   const square = stop.locator('span');
   const ringAnimation = () =>
     square.evaluate((icon) => getComputedStyle(icon, '::after').animationName);
+  const ringMask = () =>
+    square.evaluate((icon) => {
+      const style = getComputedStyle(icon, '::after');
+      const mask = style.getPropertyValue('mask-image');
+      return mask && mask !== 'none'
+        ? mask
+        : style.getPropertyValue('-webkit-mask-image');
+    });
   await expect(square).toHaveCSS('animation-name', 'none');
   expect(await ringAnimation()).not.toBe('none');
+  expect(await ringMask()).toContain('radial-gradient');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(ringAnimation).toBe('none');
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
