@@ -62,7 +62,7 @@ No errors in 101 warm health and Web Shell requests (including 76 polls); 5/5 tu
 ## Interpretation and limits
 
 - R minus A: readiness +847 ms, turn +835 ms, JVM PSS −5.5/−38.1/−9.4 MiB. This includes initialization differences, not a confidence interval. B and D turn differences from A are smaller than this drift.
-- Relative to A, B saved 131.7 MiB idle and 205.5 MiB post; D saved 202.7 and 296.3 MiB. C saved only 14.1 MiB post versus B. C's 167.926 ms full pause does not explain the entire 1963 ms turn difference versus B: request to first marked model arrival alone took 3677 versus 1792 ms. No causal attribution.
+- Relative to A, B's JVM PSS was 131.7 MiB lower idle and 205.4 MiB lower post; D's was 202.7 and 296.3 MiB lower. C's JVM PSS was only 14.1 MiB lower than B's post. C's 167.926 ms full pause does not explain the entire 1963 ms turn difference versus B: request to first marked model arrival alone took 3677 versus 1792 ms. No causal attribution.
 - One warm turn per candidate, two defaults, fixed order on a shared host. No concurrency, sustained load, tail percentiles, real provider, large workspace, heap exhaustion, CPU isolation, cold comparison or cross-host validation. No production recommendation or CI acceptance.
 
 ## Evidence and cleanup
