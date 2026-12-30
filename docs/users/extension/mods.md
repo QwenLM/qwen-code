@@ -603,15 +603,16 @@ Mod discovery. Mod manifests must be relative paths inside the extension.
 and lists what it registers and which `$` methods it calls, with a column for the
 terminal, for headless runs and for the Web Shell. It does not install the
 extension, and no hook runs. It ends with exit code 1 when the extension has no
-Mod or its Mod does not load.
+Mod, its Mod fails to load, or the report cannot be produced.
 
 - `yes`: Qwen Code supports that part there. A matcher can still keep a hook from
-  running, and only the component of a `ui.render` hook is taken into account.
+  running. The report takes the `component` matcher into account.
 - `no`: the hook is skipped, or the call fails or does nothing. A skipped hook can
   also keep the whole Mod from loading there, if you set its
   [`unsupportedEvents`](#middleware-and-recovery) to `"reject"`.
 - `unknown name`: the event is not one of Claude Code's, which is often a typo.
 
+In Ink, the reply and thinking row hooks require the virtual history viewport.
 Other ACP clients are like the Web Shell without the reply and thinking rows.
 
 The command checks the Mod alone. It does not read your settings, so the Mod gets

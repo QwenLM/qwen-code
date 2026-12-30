@@ -73,12 +73,15 @@ describe('qwen extensions validate on the built CLI', () => {
     const report = await validate(`export function register(on) {
       const hook = () => { throw new Error('a hook ran'); };
       on('session.start', hook);
-      for (let i = 0; i < 100; i++) on('ui.' + 'long'.repeat(500) + i, hook);
+      // The registration fits the worker's limit, but the report is larger.
+      for (let i = 0; i < 125; i++) {
+        on('ui.' + 'long'.repeat(516) + String(i).padStart(3, '0'), hook);
+      }
     }`);
     expect(report).toMatchObject({ code: 0, stderr: '' });
-    expect(report.stdout.length).toBeGreaterThan(200_000);
+    expect(report.stdout.length).toBeGreaterThan(260_000);
     expect(report.stdout).toMatch(/^Mod "mod" loads\.\n/);
-    expect(report.stdout).toMatch(/\n {2}session\.start +yes +yes +yes\n/);
+    expect(report.stdout).toMatch(/\n {2}session\.start {2,60}yes +yes +yes\n/);
     expect(report.stdout).toMatch(/experimental\.mods on\.\n$/);
 
     expect(await validate(`throw new Error('BROKEN');`)).toMatchObject({

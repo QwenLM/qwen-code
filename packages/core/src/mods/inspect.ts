@@ -18,8 +18,8 @@ import { MOD_RENDER_SITES, MOD_ROW_SITES } from './render-tree.js';
 import { ModRuntime } from './runtime.js';
 import type { ModInspection } from './types.js';
 
-// What the hosts raise and answer: a terminal (Ink and OpenTUI), a headless
-// run, and a Web Shell session, which draws rows only.
+// OpenTUI offers all terminal sites. The report states the condition for
+// reply and thinking rows in Ink.
 const HOSTS = {
   terminal: {
     sites: MOD_RENDER_SITES,
@@ -64,11 +64,11 @@ function hookSupport({
   pattern,
   sites,
 }: ModInspection['hooks'][number]): ModSupport {
+  const componentLabel = patternMatches(pattern, 'ui.render')
+    ? sites?.join(', ') || 'other components'
+    : 'component matcher';
   return {
-    name:
-      sites && patternMatches(pattern, 'ui.render')
-        ? `${pattern} (${sites.join(', ') || 'other components'})`
-        : pattern,
+    name: sites ? `${pattern} (${componentLabel})` : pattern,
     runs: perHost((host) =>
       supportedModEvents({ ...host, stores: true, reads: true }).some(
         (event) =>

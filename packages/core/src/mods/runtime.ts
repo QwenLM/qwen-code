@@ -65,6 +65,9 @@ import {
 
 const MAX_MOD_PLUGINS = 32;
 const MAX_LOAD_BYTES = MAX_MOD_PLUGINS * MOD_MAX_SOURCE_BYTES + 8192;
+// Inspection returns the registrations and names from up to 2 MiB of
+// compiled modules, with space for JSON encoding.
+const MAX_INSPECT_REPLY_BYTES = 4 * MOD_MAX_SOURCE_BYTES;
 
 type ModToolResolver = (
   name: string,
@@ -1121,6 +1124,8 @@ export class ModRuntime {
     );
     const maxBytes =
       'plugins' in request ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
+    const maxReplyBytes =
+      request.type === 'inspect' ? MAX_INSPECT_REPLY_BYTES : MOD_MAX_BYTES;
     if (Buffer.byteLength(json) > maxBytes)
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');
@@ -1188,7 +1193,7 @@ export class ModRuntime {
           else if (reply.type === 'error') reject(new Error(reply.message));
           else if (reply.type === 'result') {
             try {
-              if (Buffer.byteLength(reply.json) > MOD_MAX_BYTES)
+              if (Buffer.byteLength(reply.json) > maxReplyBytes)
                 throw new Error('Mod reply is too large.');
               resolve(JSON.parse(reply.json));
             } catch (error) {

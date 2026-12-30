@@ -13,7 +13,7 @@ Qwen Code 只支持 Mod API 的一部分，而且终端、无界面运行和 Web
 目标：
 
 - 用一条只读命令说明目录里的 Mod 能否加载，以及每个 hook、每个 `$` 方法在哪里能运行。
-- 结论来自运行时所用的同一份表，不会与会话的实际行为脱节。
+- 复用运行时的事件规则，并说明什么情况下宿主的绘制模式会影响报告。
 
 非目标：
 
@@ -25,7 +25,7 @@ Qwen Code 只支持 Mod API 的一部分，而且终端、无界面运行和 Web
 
 ## 设计
 
-`qwen extensions validate <path>` 像会话一样找到 hooks 模块，输出一张 hook 表和一张调用表。退出码 0 表示 Mod 能加载；1 表示不能加载，或者没有 Mod。
+`qwen extensions validate <path>` 像会话一样找到 hooks 模块，输出一张 hook 表和一张调用表。退出码 0 表示生成了报告。没有 Mod、Mod 加载失败或报告无法生成时，退出码为 1。
 
 **hook 来自加载模块。** `register` 可以根据选项或在循环里算出要注册的名字，只读源码会漏掉一些。模块在与会话相同的 QuickJS worker 中加载，限制也相同。此时 `register` 拿不到 `$`，接触不到沙箱之外的任何东西。命令不触发任何事件，所以没有 hook 会运行。
 
@@ -39,9 +39,11 @@ Qwen Code 只支持 Mod API 的一部分，而且终端、无界面运行和 Web
 | 无界面    | 不绘制         | 是              | 是       | 是            |
 | Web Shell | 回复行和思考行 | 否              | 否       | 否            |
 
+终端一列包含 OpenTUI 支持的所有绘制位置。Ink 需要启用虚拟历史视口才支持回复行和思考行，报告会注明这个条件。
+
 Web Shell 接受 `$.command.register`，但从不运行该命令，所以这个调用是 `yes`，而 `command.run` hook 是 `no`。
 
-`ui.render` hook 会列出其 matcher 允许的组件；按 `component` 匹配的 hook，只在带有该字段的事件上算数。其他 matcher 字段都不参与判断：`yes` 表示宿主会触发这个事件，报告里写明 matcher 仍可能让 hook 不运行。不在 Claude Code 事件列表里的事件名标为 `unknown name`。
+`ui.render` hook 会列出其 matcher 允许的组件。按 `component` 匹配的 hook 只能收到带有该字段的事件，报告会按是否有组件 matcher 区分同一事件下的 hook。`yes` 表示宿主支持该事件，matcher 仍可能让 hook 跳过。不在 Claude Code 事件列表里的事件名标为 `unknown name`。
 
 ### 不读取的内容
 

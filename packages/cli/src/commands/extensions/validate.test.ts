@@ -68,6 +68,9 @@ describe('qwen extensions validate', () => {
       ['$.fs.write', 'no', 'no', 'no'],
     ]);
     expect(lines[3].indexOf('yes')).toBe(lines[2].indexOf('Terminal'));
+    expect(lines).toContain(
+      'Ink needs the virtual history viewport for AssistantMessage and Thinking hooks.',
+    );
     expect(lines).toContain('Needs, not checked here: helper');
     expect(lines).toContain('Needs these options set: token');
     const empty = formatModReport({
@@ -110,6 +113,21 @@ describe('qwen extensions validate', () => {
     expect(written).toEqual({
       stdout: '',
       stderr: 'This Mod does not load: BRO KEN\n',
+    });
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('fails on stderr if formatting the loaded Mod report fails', async () => {
+    inspect.mockResolvedValue({
+      ...report,
+      get hooks() {
+        throw new Error('BROKEN REPORT');
+      },
+    });
+    await handleValidate('./mod');
+    expect(written).toEqual({
+      stdout: '',
+      stderr: 'Could not format the Mod report: BROKEN REPORT\n',
     });
     expect(process.exitCode).toBe(1);
   });

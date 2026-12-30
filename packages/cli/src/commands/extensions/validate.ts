@@ -23,10 +23,15 @@ const HOST_LABELS: Record<ModHostName, string> = {
   headless: 'Headless',
   webShell: 'Web Shell',
 };
+const MAX_PADDED_NAME_WIDTH = 60;
 
 function table(title: string, rows: readonly ModSupport[]): string[] {
   const names = rows.map(({ name }) => `  ${sanitizeTerminalLine(name)}`);
-  const width = Math.max(title.length, ...names.map((name) => name.length));
+  const width = names.reduce(
+    (width, name) =>
+      Math.max(width, Math.min(name.length, MAX_PADDED_NAME_WIDTH)),
+    title.length,
+  );
   const line = (first: string, cells: readonly string[]) =>
     [first.padEnd(width), ...cells.map((cell) => cell.padEnd(9))]
       .join('  ')
@@ -67,6 +72,7 @@ export function formatModReport(report: ModReport): string {
     '',
     'yes: Qwen Code supports it there. A matcher can still keep a hook from running.',
     'no: the hook is skipped; the call fails or does nothing.',
+    'Ink needs the virtual history viewport for AssistantMessage and Thinking hooks.',
     'Calls are read from the source, so those in minified code or through another',
     'name than $ are missing.',
     'Your settings were not read. Mods run only in a trusted workspace with',
@@ -76,19 +82,21 @@ export function formatModReport(report: ModReport): string {
 
 export async function handleValidate(directory: string): Promise<void> {
   let stream: Writable = process.stderr;
+  let failureMessage = 'This Mod does not load';
   let text: string;
   try {
     const report = await inspectMod(directory);
-    if (report) stream = process.stdout;
-    text = report
-      ? formatModReport(report)
-      : sanitizeTerminalLine(
-          `${directory} has no Mod: its hooks manifest names no "modules".`,
-        );
+    if (report) {
+      failureMessage = 'Could not format the Mod report';
+      text = formatModReport(report);
+      stream = process.stdout;
+    } else {
+      text = sanitizeTerminalLine(
+        `${directory} has no Mod: its hooks manifest names no "modules".`,
+      );
+    }
   } catch (error) {
-    text = sanitizeTerminalLine(
-      `This Mod does not load: ${getErrorMessage(error)}`,
-    );
+    text = sanitizeTerminalLine(`${failureMessage}: ${getErrorMessage(error)}`);
   }
   if (stream === process.stderr) process.exitCode = 1;
   // `parseArguments` exits as soon as this resolves, which would cut a report

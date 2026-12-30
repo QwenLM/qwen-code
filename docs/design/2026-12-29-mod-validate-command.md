@@ -13,7 +13,7 @@ Qwen Code supports part of the Mod API, and the part differs between the termina
 Goals:
 
 - One read-only command says whether the Mod in a directory loads and, for each hook and each `$` method, where it runs.
-- Its answers come from the tables the runtime uses, so they cannot drift from what a session does.
+- Use the runtime's event rules and state when a host's rendering mode affects the report.
 
 Non-goals:
 
@@ -25,7 +25,7 @@ Non-goals:
 
 ## Design
 
-`qwen extensions validate <path>` finds the hooks module as a session does and prints a table of hooks and a table of calls. Exit code 0 means the Mod loads; 1 means it does not, or that there is none.
+`qwen extensions validate <path>` finds the hooks module as a session does and prints a table of hooks and a table of calls. Exit code 0 means the command produced a report. It exits with 1 when there is no Mod, the Mod fails to load, or the report cannot be produced.
 
 **Hooks come from loading the module.** `register` can compute the names it registers, from options or in a loop, so reading them from the source would miss some. The module is loaded in the same QuickJS worker and with the same limits as in a session. There, `register` has no `$`, so it can reach nothing outside the sandbox. No event is raised, so no hook runs.
 
@@ -39,9 +39,11 @@ Non-goals:
 | Headless  | nothing                 | yes             | yes         | yes               |
 | Web Shell | reply and thinking rows | no              | no          | no                |
 
+The terminal column includes all rendering sites available in OpenTUI. In Ink, the virtual history viewport is required for reply and thinking rows. The report mentions this condition.
+
 The Web Shell accepts `$.command.register` but never runs the command, so the call is a `yes` and a `command.run` hook a `no`.
 
-A `ui.render` hook is listed with the components its matcher allows, and a hook that matches on `component` counts only where an event carries one. No other matcher field is weighed: `yes` means that the host raises the event, and the report says that a matcher can still keep the hook from running. An event name outside Claude Code's list is marked `unknown name`.
+A `ui.render` hook is listed with the components its matcher allows, and a hook that matches on `component` counts only where an event carries one. The report distinguishes hooks for the same event with and without a component matcher. A `yes` means that the host supports the event. A matcher can still keep the hook from running. An event name outside Claude Code's list is marked `unknown name`.
 
 ### What it does not read
 

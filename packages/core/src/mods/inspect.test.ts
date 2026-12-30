@@ -116,6 +116,22 @@ describe('inspecting a Mod', () => {
   const hooksOf = async (source: string) =>
     (await inspectMod(await mod({ 'hooks/register.ts': source })))!.hooks;
 
+  it('keeps different results for hooks registered for the same event', async () => {
+    expect(
+      await hooksOf(`export function register(on) {
+        const hook = ($, e, next) => next(e);
+        on('session.start', hook);
+        on('session.start', { component: 'AbovePrompt' }, hook);
+      }`),
+    ).toEqual([
+      { name: 'session.start', runs: hosts(true, true, true) },
+      {
+        name: 'session.start (component matcher)',
+        runs: hosts(false, false, false),
+      },
+    ]);
+  });
+
   it('looks for a component only on the events that carry one', async () => {
     expect(
       await hooksOf(`export function register(on: any) {
@@ -127,8 +143,11 @@ describe('inspecting a Mod', () => {
       }`),
     ).toEqual([
       { name: '*', runs: hosts(true, true, true) },
-      { name: 'session.start', runs: hosts(false, false, false) },
-      { name: 'tool.call', runs: hosts(true, true, false) },
+      {
+        name: 'session.start (component matcher)',
+        runs: hosts(false, false, false),
+      },
+      { name: 'tool.call (component matcher)', runs: hosts(true, true, false) },
       { name: 'ui.* (AbovePrompt)', runs: hosts(true, false, false) },
     ]);
   });
