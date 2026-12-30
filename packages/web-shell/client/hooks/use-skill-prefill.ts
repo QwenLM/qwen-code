@@ -40,7 +40,12 @@ export function useSkillPrefill(
       editor.getText(),
       `/${pending.name}`,
     );
-    if (spec) editor.insertText(spec.changes.insert, { position: 'start' });
+    if (spec) {
+      editor.insertText(spec.changes.insert, {
+        position: 'start',
+        suppressSessionSuggestion: true,
+      });
+    }
     editor.focus();
   }, [blocked, chatActive, client, editorRef, scope, sessionId]);
 
