@@ -13,7 +13,10 @@ import type {
   AgentLoopOptions,
 } from '../core/agent-loop.js';
 import type { ToolCallRequestInfo } from '../core/turn.js';
-import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import {
+  evaluatePermissionFlow,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import {
   getCachedToolCallFingerprint,
   isReplayOfHandledToolCall,
@@ -588,7 +591,8 @@ export class StreamingToolDispatchController {
       flowResult.finalPermission !== 'allow' ||
       flowResult.requiresUserInteraction ||
       flowResult.pmForcedAsk ||
-      (this.config.getApprovalMode() === ApprovalMode.AUTO &&
+      (getToolApprovalMode(this.config, canonicalName, flowResult) ===
+        ApprovalMode.AUTO &&
         (await shouldRequireAutoModeReviewForAllow(
           invocation,
           flowResult.pmCtx,

@@ -36,6 +36,7 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { Clock } from 'lucide-react';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
@@ -589,6 +590,42 @@ function toolResultText(tool: ACPToolCall, includeExtractText = true): string {
   return includeExtractText ? (extractText(tool) ?? '') : '';
 }
 
+function planSubSessionResult(
+  tool: ACPToolCall,
+  t: ReturnType<typeof useI18n>['t'],
+  summary = false,
+): string | undefined {
+  if (
+    tool.toolName !== 'exit_plan_mode' ||
+    tool.status !== 'completed' ||
+    tool.wasCancelled
+  ) {
+    return;
+  }
+  const raw = tool.rawOutput as Record<string, unknown> | undefined;
+  // Replayed calls can carry just the text, without the plan_summary object.
+  const text =
+    toolResultText(tool) ||
+    (raw?.type === 'plan_summary' && typeof raw.message === 'string'
+      ? raw.message
+      : '');
+  const started =
+    /^Implementation started in \[sub-session ([\w-]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)\. This session remains in plan mode\.$/.exec(
+      text,
+    );
+  if (started) {
+    return t('plan.result.started', { id: started[1], href: started[2] });
+  }
+  const unconfirmed =
+    /^Could not confirm the sub-session launch: (.*) Remaining in plan mode\. Check for a running sub-session before requesting approval again\.$/s.exec(
+      text,
+    );
+  if (unconfirmed) {
+    const message = t('plan.result.unconfirmed', { reason: unconfirmed[1] });
+    return summary ? truncateText(message.split('\n')[0], 80) : message;
+  }
+}
+
 function cancelledOutputText(rawOutput: unknown): string {
   if (typeof rawOutput === 'string') return rawOutput;
   if (
@@ -631,12 +668,13 @@ function GenericToolDetails({
   );
   const resultText = useMemo(
     () =>
+      planSubSessionResult(tool, t) ||
       toolResultText(tool, !tool.wasCancelled) ||
       (tool.wasCancelled
         ? cancelledOutputText(tool.rawOutput)
         : stringifyValue(tool.rawOutput)) ||
       '',
-    [tool],
+    [tool, t],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
@@ -961,13 +999,19 @@ function DefaultToolHeaderExtra({
   );
 }
 
-function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
+function ToolHeaderExtra({
+  info,
+  description = info.description,
+}: {
+  info: ToolHeaderExtraRenderInfo;
+  description?: string;
+}) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const customExtra = renderToolHeaderExtra?.(info);
   if (customExtra) return <>{customExtra}</>;
   return (
     <DefaultToolHeaderExtra
-      description={info.description}
+      description={description}
       machine={isMachineToolDescription(
         info.tool,
         info.description,
@@ -1154,6 +1198,7 @@ function SingleToolSummary({
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   let result = '';
+  let displayDescription: string | undefined;
   if (import.meta.env.MODE !== 'transcript' && resultMode !== 'off') {
     const description =
       baseInfo.kind === 'read'
@@ -1161,7 +1206,7 @@ function SingleToolSummary({
         : baseInfo.description;
     if (resultMode === 'collapsed' || description !== baseInfo.description) {
       result = getCollapsedToolResult(tool, description, t);
-      if (result) baseInfo.description = description;
+      if (result) displayDescription = description;
     }
   }
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
@@ -1182,7 +1227,7 @@ function SingleToolSummary({
         {!info.hideDisplayName && (
           <span className={styles.lineName}>{info.displayName}</span>
         )}
-        <ToolHeaderExtra info={info} />
+        <ToolHeaderExtra info={info} description={displayDescription} />
         {result && <bdi className="shrink-0 tabular-nums">· {result}</bdi>}
       </span>
     </>
@@ -1928,6 +1973,7 @@ export const ToolLine = memo(function ToolLine({
       : undefined;
   const baseResult =
     quotaDisplay ??
+    planSubSessionResult(tool, t, !expanded) ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
@@ -2764,6 +2810,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
+              <Clock size={14} />
             ) : commands ? (
               <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
@@ -2792,7 +2840,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary tools={commands} />
+              <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}

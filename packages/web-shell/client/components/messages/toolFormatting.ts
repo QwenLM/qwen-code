@@ -767,10 +767,7 @@ export function getExecSource(tool: ACPToolCall): string | undefined {
 }
 
 export function extractText(tool: ACPToolCall): string | null {
-  if (!tool.content) {
-    return extractRawOutputText(tool.rawOutput);
-  }
-  for (const b of tool.content) {
+  for (const b of tool.content ?? []) {
     if (b.type === 'content' && b.content?.text) return b.content.text;
   }
   return extractRawOutputText(tool.rawOutput);
@@ -848,8 +845,7 @@ export function getCollapsedToolResult(
       return '';
     const count = raw === 'No matches found' ? 0 : Number(raw.split(' ')[1]);
     return Number.isSafeInteger(count)
-      ? t('toolSummary.matches', { count }) +
-          (raw.endsWith('(truncated)') ? '…' : '')
+      ? t('toolSummary.matches', { count }) + (raw.endsWith(')') ? '…' : '')
       : '';
   }
   if (name === 'read_file' || name === 'read' || name === 'readfile') {
@@ -875,7 +871,7 @@ export function getCollapsedToolResult(
     return `L${from + 1}–${from + limit}`;
   }
   if (
-    ['edit', 'editfile', 'write', 'write_file'].includes(name) &&
+    ['edit', 'editfile', 'write', 'write_file', 'writefile'].includes(name) &&
     raw &&
     typeof raw === 'object' &&
     'diffStat' in raw
@@ -898,6 +894,13 @@ export function getToolResultSummary(tool: ACPToolCall): string {
       (extractRawOutputText(tool.rawOutput) ?? '').trim(),
     );
     if (rawSummary) return rawSummary;
+
+    const text = extractText(tool);
+    if (!text) return '';
+    return (
+      parseGrepSummary(text.trim()) ??
+      `${text.split('\n').filter((line) => line.trim()).length} result(s)`
+    );
   }
 
   if (isAdvisorToolName(name)) {
@@ -931,14 +934,6 @@ export function getToolResultSummary(tool: ACPToolCall): string {
     if (lineCount > 3) return `${lineCount} lines of output`;
     const firstLine = lines[0] || '';
     return truncateText(firstLine, 80);
-  }
-
-  if (name === 'grep_search' || name === 'grep' || name === 'search') {
-    const summary = parseGrepSummary(text.trim());
-    if (summary) return summary;
-
-    const matchCount = lines.filter((l) => l.trim()).length;
-    return `${matchCount} result(s)`;
   }
 
   if (
@@ -1072,9 +1067,11 @@ function stripToolTitlePrefix(toolName: string, title: string): string | null {
 }
 
 function parseGrepSummary(text: string): string | null {
-  if (text === 'No matches found') return text;
-  if (/^Found \d+ match(?:es)?(?: \(truncated\))?$/.test(text)) return text;
-  return null;
+  return /^(?:No matches found|(?:Error: )?Search incomplete|Found \d+ match(?:es)?(?: \((?:truncated(?:, incomplete)?|incomplete)\))?)$/.test(
+    text,
+  )
+    ? text
+    : null;
 }
 
 function getDescriptionFromArgs(

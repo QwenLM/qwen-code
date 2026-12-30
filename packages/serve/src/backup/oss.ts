@@ -6,7 +6,16 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import { SaxesParser } from 'saxes';
+import { z } from 'zod';
 import type { BackupStorage } from './storage.js';
+
+export const ossCredentialsSchema = z.object({
+  accessKeyId: z.string().trim().min(1),
+  accessKeySecret: z.string().trim().min(1),
+  securityToken: z.string().trim().min(1),
+});
+
+export type OssCredentials = z.infer<typeof ossCredentialsSchema>;
 
 interface OssOptions {
   bucket: string;
@@ -14,11 +23,7 @@ interface OssOptions {
   prefix: string;
   repositoryId: string;
   endpoint?: string;
-  credentials: {
-    accessKeyId: string;
-    accessKeySecret: string;
-    securityToken: string;
-  };
+  credentials: OssCredentials;
 }
 
 const snapshot = /^snapshots\/[a-f0-9]{32}\.enc$/;
@@ -132,6 +137,37 @@ function hmac(key: string | Buffer, value: string) {
   return createHmac('sha256', key).update(value).digest();
 }
 
+function repositoryRoot(prefix: string, repositoryId: string) {
+  return `${prefix ? `${prefix}/` : ''}qwen-code/${repositoryId}/`;
+}
+
+const sampleId = '0'.repeat(32);
+export const MAX_OSS_PREFIX_BYTES =
+  1023 -
+  Buffer.byteLength(
+    `/${repositoryRoot('', sampleId)}objects/${sampleId}/${sampleId}`,
+  );
+
+const bucketPattern = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const regionPattern = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+const prefixSegmentPattern = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/;
+
+export function isValidOssBucket(bucket: string) {
+  return bucketPattern.test(bucket);
+}
+
+export function isValidOssRegion(region: string) {
+  return regionPattern.test(region);
+}
+
+export function isValidOssPrefix(prefix: string) {
+  return (
+    Buffer.byteLength(prefix) <= MAX_OSS_PREFIX_BYTES &&
+    (prefix === '' ||
+      prefix.split('/').every((part) => prefixSegmentPattern.test(part)))
+  );
+}
+
 /**
  * Requires a private, never-versioned bucket with stable configuration and
  * scoped STS permissions (including GetBucketVersioning, never DeleteObject).
@@ -148,21 +184,15 @@ export class OssBackupStorage implements BackupStorage {
   constructor(options: OssOptions, transport: typeof fetch = fetch) {
     const { bucket, region, prefix, repositoryId, credentials } = options;
     if (
-      !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
-      !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(region) ||
+      !isValidOssBucket(bucket) ||
+      !isValidOssRegion(region) ||
       !/^[a-f0-9]{32}$/.test(repositoryId) ||
-      (prefix &&
-        prefix
-          .split('/')
-          .some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part)))
+      !isValidOssPrefix(prefix)
     ) {
       throw new Error('Invalid OSS backup location');
     }
-    if (
-      !credentials.accessKeyId?.trim() ||
-      !credentials.accessKeySecret?.trim() ||
-      !credentials.securityToken?.trim()
-    ) {
+    const parsedCredentials = ossCredentialsSchema.safeParse(credentials);
+    if (!parsedCredentials.success) {
       throw new Error('OSS STS credentials required');
     }
     let origin = `https://${bucket}.oss-${region}.aliyuncs.com`;
@@ -186,11 +216,11 @@ export class OssBackupStorage implements BackupStorage {
       }
       origin = endpoint.origin;
     }
-    this.#credentials = { ...credentials };
+    this.#credentials = parsedCredentials.data;
     this.region = region;
     this.bucket = bucket;
     this.origin = origin;
-    this.root = `${prefix ? `${prefix}/` : ''}qwen-code/${repositoryId}/`;
+    this.root = repositoryRoot(prefix, repositoryId);
     this.transport = transport;
   }
 

@@ -1021,6 +1021,57 @@ function renderToolLine(
   return container;
 }
 
+describe('single-tool result header', () => {
+  const grep: ACPToolCall = {
+    callId: 'grep',
+    toolName: 'grep',
+    status: 'completed',
+    rawOutput: 'Found 1 match',
+  };
+  it('shows matches only while collapsed', () => {
+    const button = renderToolGroup([grep]).querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    expect(button.textContent).toContain('· 1 match');
+    act(() => button.click());
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(button.textContent).not.toContain('· 1 match');
+  });
+  it('keeps the elided machine path isolated and the range unique', () => {
+    const file_path = `src/${'module/'.repeat(13)}file.ts`;
+    const button = renderToolGroup([
+      {
+        callId: 'read',
+        toolName: 'read_file',
+        status: 'completed',
+        title: `ReadFile: src/.../${'module/'.repeat(9)}file.ts (lines 11-14)`,
+        args: { file_path, offset: 10, limit: 4 },
+        rawOutput: 'sample',
+      },
+    ]).querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    for (const expanded of ['false', 'true']) {
+      if (expanded === 'true') act(() => button.click());
+      expect(button.getAttribute('aria-expanded')).toBe(expanded);
+      const path = button.querySelector('bdi[dir="ltr"]')?.textContent;
+      expect(path).toContain('file.ts');
+      expect(path).not.toBe(file_path);
+      expect(button.textContent?.match(/L11–14/g)).toHaveLength(1);
+      expect(button.textContent).not.toContain('(lines');
+    }
+  });
+  it('omits result chips in documents and transcript builds', () => {
+    expect(
+      renderToolGroup([grep], {}, undefined, 'document').textContent,
+    ).not.toContain('· 1 match');
+    vi.stubEnv('MODE', 'transcript');
+    try {
+      expect(renderToolGroup([grep]).textContent).not.toContain('· 1 match');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 function renderToolGroup(
   tools: ACPToolCall[],
   customization = {},
@@ -1736,6 +1787,35 @@ describe('tool group summary logic', () => {
 });
 
 describe('tool output session links', () => {
+  it('localizes plan execution and opens the full child session', () => {
+    const id = 'f0f41d4d-1c18-452b-9240-1e4f45a4e888';
+    const text = `Implementation started in [sub-session f0f41d4d](qwen-session://${id}). This session remains in plan mode.`;
+    const tool = makeTool({
+      toolName: 'exit_plan_mode',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    const card = renderToolLine(tool, { forceExpanded: true }, {}, 'zh-CN');
+    expect(card.textContent).toContain(
+      '已在子会话 f0f41d4d 中开始执行。当前会话仍处于计划模式。',
+    );
+    const open = vi.fn();
+    window.addEventListener('qwen:open-session', open, { once: true });
+    card.querySelector<HTMLAnchorElement>('a[role="button"]')!.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ detail: id }));
+  });
+
+  it('keeps the launch diagnostic and leaves unrelated output alone', () => {
+    const rawOutput =
+      'Could not confirm the sub-session launch: timeout Remaining in plan mode. Check for a running sub-session before requesting approval again.';
+    const render = (toolName: string) => {
+      const tool = makeTool({ toolName, rawOutput });
+      return renderToolLine(tool, { forceExpanded: true }, {}, 'zh-CN')
+        .textContent;
+    };
+    expect(render('exit_plan_mode')).toContain('是否启动（timeout）。当前会话');
+    expect(render('custom_tool')).toContain(rawOutput);
+  });
+
   function renderSessionLinkTool(
     readonly: boolean,
     target = 'child-session',

@@ -27,6 +27,23 @@ export interface TasksRequests {
     params: SessionTaskCancelParams;
     result: SessionTaskCancelResult;
   };
+  /**
+   * When a session is loaded, its updates tell of the shells that ended with
+   * an earlier child. The daemon says here that its client has seen that, if it
+   * offered `RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY`. What the child did
+   * not add to the history it otherwise tells again at the next load.
+   */
+  [SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered]: {
+    params: {
+      sessionId: string;
+      /** All of them when it is absent. */
+      taskIds?: readonly string[];
+    };
+    result: {
+      /** How many of them the child has noted now. */
+      flushed: number;
+    };
+  };
   /** Fetches a finished video again whose download failed. */
   [SERVE_CONTROL_EXT_METHODS.retryVideoDownload]: {
     params: { sessionId: string; taskId: string };
@@ -209,6 +226,7 @@ export interface ServeSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -234,6 +252,7 @@ export interface ServeSessionAgentTaskStatus {
 
 export interface ServeSessionShellTaskStatus {
   kind: 'shell';
+  isBackgrounded?: boolean;
   id: string;
   label: string;
   description: string;

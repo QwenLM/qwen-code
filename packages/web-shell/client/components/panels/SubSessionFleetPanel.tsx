@@ -28,6 +28,7 @@ import {
   type SubSessionFleetBucket,
   type SubSessionFleetFilter,
 } from './sub-session-fleet-model';
+import { SubSessionProgress } from './SubSessionProgress';
 import styles from './EnvironmentPanel.module.css';
 
 export interface SubSessionFleetPanelProps {
@@ -45,7 +46,7 @@ export interface SubSessionFleetPanelProps {
 function statusLabelKey(bucket: SubSessionFleetBucket): string {
   switch (bucket) {
     case 'waiting':
-      return 'tasks.waitingForInput';
+      return 'sidebar.userInputNeeded';
     case 'running':
       return 'tasks.running';
     case 'completed':
@@ -410,6 +411,7 @@ export function SubSessionFleetPanel({
                 )}
               </div>
 
+              <SubSessionProgress entry={entry} />
               {hasDetails && (
                 <div className="flex flex-wrap items-center gap-1.5 ps-6 pb-1">
                   {entry.gitBranch && (
