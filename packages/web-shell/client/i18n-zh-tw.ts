@@ -5043,6 +5043,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.emptyDescription':
     '頻道輪詢、收到訊息或發表回覆後，事件會出現在這裡。',
   'channelEvents.errorTitle': '無法載入頻道事件',
+  'channelEvents.channelsErrorTitle': '無法載入頻道列表',
   'channelEvents.unavailable': '當前工作區未啟用頻道管理，無法檢視頻道事件。',
   'channelEvents.truncated': '更早的事件未顯示。',
   'channelEvents.loading': '正在載入事件…',

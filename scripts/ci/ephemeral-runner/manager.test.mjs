@@ -22,6 +22,7 @@ import './manager-quota-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
 import './manager.quota.test.mjs';
+import './manager-pool-cases.mjs';
 import './manager-reconciliation-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
@@ -389,8 +390,8 @@ test('rejects same-name runner with a different ID without deleting it', async (
     if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
         JSON.stringify({
-          runners: [{ name: state.runnerName, id: 43 }],
           total_count: 1,
+          runners: [{ name: state.runnerName, id: 43 }],
         }),
       );
     return f.command(program, args, options);
@@ -1124,7 +1125,11 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
     return f.command(program, args, options);
   };
   const manager = createManager(f.config, { command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.match(error.stderr, /API rate limit exceeded/);
+    return true;
+  });
   await assert.rejects(manager.cycle(1), /budget paused/);
   const resumed = Date.now() + 30001;
   t.mock.method(Date, 'now', () => resumed);

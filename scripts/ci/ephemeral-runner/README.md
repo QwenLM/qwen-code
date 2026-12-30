@@ -421,9 +421,9 @@ and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
 reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
-schedule the next check within 6.5 seconds of a grant. The 15-second lease
-allows 3 seconds for the host check, 5 seconds for the report and half a
-second for scheduling delays. Busy hosts may
+schedule the next check within 6.5 seconds of a grant. The 15-second lease is
+re-armed after the host storage check and allows 8 seconds for the local probe,
+5 seconds for the report and scheduling slack. Busy hosts may
 report sooner to refresh runner identities, start a due job scan or
 publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
@@ -468,8 +468,11 @@ the pool draining until clean. After a sampling, budget or hard quota
 trip, inspect the host and cleanup alerts before restarting
 fleet to clear the latch. A saved grant alone cannot clear it.
 
-Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
-also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+Disable the node to drain. Local resource probes have a separate 8-second bound;
+the 15-second lease is re-armed when each report attempt begins, the 5-second
+report timeout starts after probes complete, and a probe timeout reports its own
+reason. A rejected, invalid or
+timed-out report also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
