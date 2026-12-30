@@ -83,6 +83,7 @@ export interface DaemonMessageToolCall {
   kind?: DaemonMessageToolKind;
   startTime?: number;
   endTime?: number;
+  skillDurationMs?: number;
   /** 回答气泡的显示时间，与用于统计耗时的客户端时间分开。 */
   answerTimestamp?: number;
   wasCancelled?: boolean;

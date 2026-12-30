@@ -700,6 +700,76 @@ describe('SkillsManagerPage', () => {
     localStorage.removeItem(key);
   });
 
+  it('counts distinct top-level attempts only within the active workspace and session', async () => {
+    connectionState.current.sessionId = 'session';
+    skillsState.current.skills = [manual];
+    const call = {
+      callId: '1',
+      toolName: 'skill',
+      args: { skill: manual.name, args: 'private-value' },
+      status: 'completed' as const,
+      skillDurationMs: 0,
+    };
+    const composer: import('./SkillsManagerPage').SkillComposer = {
+      workspaceCwd: '/workspace/demo',
+      activity: [
+        {
+          role: 'tool_group',
+          id: 'tools',
+          tools: [
+            call,
+            call,
+            {
+              ...call,
+              callId: '2',
+              status: 'failed',
+              skillDurationMs: undefined,
+              skillActivation: { kind: 'loaded' },
+            },
+            { ...call, callId: '3', wasCancelled: true },
+            { ...call, callId: '4', parentToolCallId: 'parent' },
+            { ...call, callId: '5', status: 'pending' },
+            { ...call, callId: '5', skillActivation: { kind: 'command' } },
+            { ...call, callId: 'conflict' },
+            { ...call, callId: 'conflict', status: 'failed' },
+            { ...call, callId: '6', args: { ...call.args, query: 'private' } },
+            { ...call, callId: '7' },
+            { ...call, callId: '7', args: { skill: 'other' } },
+            {
+              ...call,
+              callId: '8',
+              status: 'pending',
+              skillDurationMs: undefined,
+            },
+          ],
+        },
+      ],
+    };
+    await renderPage(undefined, vi.fn(), composer);
+    await openSkill(manual.name);
+    const history = () =>
+      container.querySelector('section[aria-label="Call history"]');
+    expect(history()?.textContent).toContain(
+      'Attempts: 4 · Succeeded: 1 · Failed: 1',
+    );
+    expect(history()?.textContent).not.toContain('private-value');
+    expect(
+      Array.from(history()!.querySelectorAll('li'), (row) => row.textContent),
+    ).toEqual([
+      '#4UnfinishedNo timing',
+      '#3Cancelled0 ms',
+      '#2FailedNo timing',
+      '#1Succeeded0 ms',
+    ]);
+    await renderPage(undefined, vi.fn(), { ...composer, activity: [] });
+    expect(history()?.textContent).toContain('No matching calls');
+    await renderPage('/other', vi.fn(), composer);
+    expect(history()).toBeNull();
+    connectionState.current.sessionId = undefined;
+    await renderPage(undefined, vi.fn(), composer);
+    expect(history()).toBeNull();
+  });
+
   it('limits recent shortcuts to successful current-session calls in reverse order', async () => {
     const use = vi.fn();
     connectionState.current.sessionId = 'session';

@@ -46,6 +46,31 @@ it('keeps manual and automatic skill metadata on their own rows', () => {
   expect(JSON.stringify(messages)).not.toContain('private');
 });
 
+it.each([0, 37, undefined, -1, Infinity, NaN])(
+  'only projects measured Skill time: %s',
+  (durationMs) => {
+    const [message] = transcriptBlocksToDaemonMessages([
+      block({
+        id: 't',
+        kind: 'tool',
+        toolName: 'skill',
+        toolCallId: 'c',
+        title: 'Skill',
+        status: 'completed',
+        preview: {},
+        createdAt: 100,
+        updatedAt: 999,
+        durationMs,
+      }),
+    ]);
+    expect(message.role).toBe('tool_group');
+    if (message.role === 'tool_group')
+      expect(message.tools[0].skillDurationMs).toBe(
+        durationMs === 0 || durationMs === 37 ? durationMs : undefined,
+      );
+  },
+);
+
 describe('per-tool records identity', () => {
   it('unions the approval and tool blocks of the own call, not sub-agent blocks', () => {
     const messages = transcriptBlocksToDaemonMessages(

@@ -4687,6 +4687,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'skills.noDescription': '暫無描述',
   'skills.noMatches': '沒有匹配的 Skill。',
   'skills.notToggleable': '此 Skill 不支援啟用或禁用。',
+  'skills.history': '呼叫記錄',
+  'skills.history.scope':
+    '目前工作階段已載入的同名頂層 Skill 呼叫，最新在前。伺服器計時僅含工具呼叫，不代表任務耗時。',
+  'skills.history.empty': '已載入的記錄中沒有相符的呼叫。',
+  'skills.history.counts': (v) =>
+    `嘗試：${v?.['total']} · 成功：${v?.['ok']} · 失敗：${v?.['failed']}`,
+  'skills.history.unfinished': '未完成',
+  'skills.history.untimed': '無計時記錄',
   'skills.run': '引用 skill',
   'skills.search': '搜尋 Skills…',
   'skills.settingUpdated': 'Workspace 設定已更新。',

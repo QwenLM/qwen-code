@@ -90,7 +90,7 @@ import { SkillInstallDialog } from './SkillInstallDialog';
 import styles from './SkillsManagerPage.module.css';
 
 import type { Message } from '../../adapters/types';
-import { isSkillToolName } from '../messages/toolFormatting';
+import { skillCalls, SkillUsageHistory } from './SkillUsageHistory';
 import {
   daemonShortcutKey,
   shortcutDigest,
@@ -293,26 +293,14 @@ export function SkillsManagerPage({
     skillComposer?.workspaceCwd === targetWorkspaceCwd
       ? skillComposer?.activity
       : undefined;
-  const recentNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const message of activity ?? []) {
-      if (message.role !== 'tool_group') continue;
-      for (const tool of message.tools) {
-        const name = tool.args?.['skill'];
-        if (
-          tool.status === 'completed' &&
-          !tool.wasCancelled &&
-          !tool.parentToolCallId &&
-          isSkillToolName(tool.toolName) &&
-          typeof name === 'string'
-        ) {
-          names.delete(name);
-          names.add(name);
-        }
-      }
-    }
-    return [...names].reverse();
-  }, [activity]);
+  const calls = useMemo(() => skillCalls(activity ?? []), [activity]);
+  const recentNames = [
+    ...new Set(
+      calls
+        .filter((call) => call.status === 'completed')
+        .map((call) => call.name),
+    ),
+  ];
   const recentSkills = recentNames
     .flatMap((name) => eligible.find((skill) => skill.name === name) ?? [])
     .slice(0, 4);
@@ -697,6 +685,12 @@ export function SkillsManagerPage({
               ) : null}
             </CardContent>
           </Card>
+          {activity && (
+            <SkillUsageHistory
+              calls={calls.filter((call) => call.name === selectedSkill.name)}
+              onClose={onClose}
+            />
+          )}
           <AlertDialog
             open={deleteOpen}
             onOpenChange={(open) => {
