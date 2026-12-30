@@ -278,10 +278,7 @@ describe('prCommand', () => {
 
     for (const [status, expected] of [
       ['malformed', 'Invalid PR reference'],
-      [
-        'not-bound',
-        `PR #16865 is not bound to this session. (${RESOLVED.url})`,
-      ],
+      ['not-bound', 'PR #16865 is not bound to this session.'],
       ['not-delivery', 'Cannot set a dependency on a review or verify PR.'],
       [
         'ambiguous',

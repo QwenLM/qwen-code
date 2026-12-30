@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { BridgeEvent } from '../eventBus.js';
 import { WS_A, makeBridge, makeChannel } from '../internal/testUtils.js';
 
 describe('AcpSessionBridge.reconcileSessionPrs', () => {
@@ -216,12 +217,22 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
       },
     ]);
     const revision = bridge.getSessionCatalogVersion().revision;
+    const events: BridgeEvent[] = [];
+    const subscription = bridge.subscribeEvents(session.sessionId);
+    const drain = (async () => {
+      for await (const event of subscription) events.push(event);
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
 
     bridge.updateSessionMetadata(session.sessionId, {
       pr: { number: 3003, url: `${url}/files`, state: 'open' },
     });
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(bridge.getSessionCatalogVersion().revision).toBe(revision);
+    expect(
+      events.filter((event) => event.type === 'session_metadata_updated'),
+    ).toEqual([]);
     expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
       expect.objectContaining({
         number: 3003,
@@ -233,6 +244,55 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
       }),
     ]);
     await bridge.closeSession(session.sessionId);
+    await drain;
+    await bridge.shutdown();
+  });
+
+  it('publishes a source upgrade on a metadata rebind with unchanged state', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const url = 'https://github.com/QwenLM/qwen-code/pull/3004';
+    bridge.seedSessionPrs?.(session.sessionId, [
+      {
+        number: 3004,
+        url,
+        state: 'open',
+        source: 'review',
+      },
+    ]);
+    const revision = bridge.getSessionCatalogVersion().revision;
+    const events: BridgeEvent[] = [];
+    const subscription = bridge.subscribeEvents(session.sessionId);
+    const drain = (async () => {
+      for await (const event of subscription) events.push(event);
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const effective = bridge.updateSessionMetadata(session.sessionId, {
+      pr: { number: 3004, url, state: 'open' },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(effective.prs?.[0]).toMatchObject({
+      number: 3004,
+      url,
+      state: 'open',
+      source: 'create',
+    });
+    expect(bridge.getSessionCatalogVersion().revision).toBeGreaterThan(
+      revision,
+    );
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'session_metadata_updated' &&
+          (event.data as { prs?: unknown }).prs !== undefined,
+      ),
+    ).toHaveLength(1);
+    await bridge.closeSession(session.sessionId);
+    await drain;
     await bridge.shutdown();
   });
 

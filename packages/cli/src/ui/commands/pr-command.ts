@@ -223,9 +223,9 @@ export const prCommand: SlashCommand = {
               return {
                 type: 'message',
                 messageType: 'error',
-                content: `${t('PR #{{number}} is not bound to this session.', {
+                content: t('PR #{{number}} is not bound to this session.', {
                   number,
-                })} (${deliveryRef.url})`,
+                }),
               };
             case 'not-delivery':
               return {
