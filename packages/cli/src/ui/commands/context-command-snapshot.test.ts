@@ -174,6 +174,15 @@ describe('request-scoped context breakdown', () => {
     expect(await read()).toBeUndefined();
     names.add('ext:review');
     expect(await read()).toEqual(expected);
+    for (const name of ['-debug', '.hidden', ':ext', '.', '..']) {
+      names.add(name);
+      tracked.set(body, name);
+      expect(await read()).toEqual(
+        name === '.' || name === '..'
+          ? undefined
+          : [{ name, bodyTokens: count(body) }],
+      );
+    }
   });
 
   it('bills a sent skill body once under skills', async () => {
