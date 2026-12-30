@@ -432,6 +432,7 @@ it.each(['files', 'shell', 'mcp'])(
         'write_file',
         'edit',
         'web_fetch',
+        'get_worker_info',
         'mcp_write',
       ]);
       expect(declarations.at(-1)).toEqual(remote);

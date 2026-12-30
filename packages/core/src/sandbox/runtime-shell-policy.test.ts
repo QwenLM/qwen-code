@@ -91,6 +91,15 @@ describe('runtime shell policy admission', () => {
     };
   };
 
+  it('rejects the command policy before probing either sandbox backend', () => {
+    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+    expect(() => admit(params, root)).toThrow(
+      'cannot be combined with tools.executionSandbox',
+    );
+    expect(probeLandlock).not.toHaveBeenCalled();
+    expect(executeBwrap).not.toHaveBeenCalled();
+  });
+
   it('snapshots the canonical policy and both host state roots', () => {
     const workspaceAlias = path.join(root, 'workspace-alias');
     const installationAlias = path.join(root, 'installation-alias');

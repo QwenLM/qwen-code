@@ -14,6 +14,7 @@ import type { Readable } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { ToolErrorType } from '../utils/tool-error-type.js';
+import * as policy from '../services/shell-execution-policy.js';
 import * as workspaceContextUtils from '../utils/workspaceContext.js';
 
 const mockOsPlatform = vi.hoisted(() =>
@@ -777,6 +778,35 @@ describe('MonitorTool', () => {
         expect(killSpy).toHaveBeenCalledWith(-12345, 'SIGTERM');
       }
     };
+
+    it.each([undefined, '/session'])(
+      'anchors env grants before accepting a monitor directory (root %s)',
+      async (sessionRoot) => {
+        vi.mocked(mockConfig.getShellExecutionConfig).mockReturnValue({
+          sessionRoot,
+        });
+        vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+        vi.stubEnv(policy.EXECUTION_POLICY_SESSION_ROOT_ENV, undefined);
+        const wrap = vi
+          .spyOn(policy, 'wrapCommandWithExecutionPolicy')
+          .mockImplementation(() => {
+            throw new Error('stop before spawn');
+          });
+        try {
+          await run('echo test', { directory: '/test/dir/analysis' });
+          expect(wrap).toHaveBeenCalledWith(
+            expect.objectContaining({ cwd: '/test/dir/analysis' }),
+            expect.objectContaining({
+              sessionRoot: sessionRoot ?? '/test/dir',
+            }),
+          );
+          expect(mockSpawn).not.toHaveBeenCalled();
+        } finally {
+          wrap.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it('spawns a process and returns monitor ID', async () => {
       const result = await runWithCodeModeFields(() =>

@@ -420,23 +420,47 @@ final class RuntimeExecutionRecovery {
             } catch (RuntimeException notOurs) {
                 continue;
             }
+            ToolExecutionRecord resolved = invocation;
+            if (resolved.getState() == ToolExecutionRecord.State.PREPARED
+                    && resolved.getDispatchOwner() == null) {
+                ToolExecutionRecord settled = executionState.settleStrandedPrepared(resolved);
+                if (settled != null) {
+                    resolved = settled;
+                }
+            }
+            final ToolExecutionRecord parent = resolved;
+            if (parent.isTerminal()) {
+                executionState.settleUnstartedBackgroundSiblings(
+                        parent.getExecutionCallId(), parent.getResult());
+                ToolExecutionRecord repaired = executionRepository
+                        .findByExecutionCallId(processId);
+                if (repaired == null || repaired.isTerminal()) {
+                    context.lock();
+                    try {
+                        context.backgroundProcesses().remove(processId);
+                    } finally {
+                        context.unlock();
+                    }
+                    continue;
+                }
+            }
             // Status first. A drain gives a row the owner still counts
             // running one stop it must prove — an unproven stop keeps the
             // hold, and the busy answer behind it stays accurate. A routine
             // release stops nothing: the run holds its Runtime for as long
             // as it needs it, and the release answers held instead.
             chain = chain.thenCompose(ignored -> observeProcessRow(
-                    context, invocation, row)
+                    context, parent, row)
                     .thenCompose(current -> {
                         if (!drain || current.isTerminal()) {
                             return CompletableFuture.completedFuture(current);
                         }
                         verify.run();
-                        return controlProcessRow(context, invocation, current, stopKind(current));
+                        return controlProcessRow(context, parent, current, stopKind(current));
                     })
                     .thenCompose(current -> !drain || current.isTerminal()
                             ? CompletableFuture.completedFuture(current)
-                            : observeProcessRow(context, invocation, current))
+                            : observeProcessRow(context, parent, current))
                     .thenApply(current -> {
                         if (current.isTerminal()) {
                             context.lock();

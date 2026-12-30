@@ -146,6 +146,33 @@ describe('ToolConfirmationMessage', () => {
     expect(lastFrame()).toContain('- https://example.com/target');
   });
 
+  it.each([true, false])(
+    'uses dedicated hook approval choices only for pinned skills (%s)',
+    (canTrustSkillHooks) => {
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Skill',
+            prompt: 'Review hooks',
+            permissionRules: [],
+            canTrustSkillHooks,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={30}
+          contentWidth={90}
+        />,
+      );
+      expect(lastFrame()?.includes('Always allow in this project')).toBe(
+        canTrustSkillHooks,
+      );
+      expect(lastFrame()?.includes('Always allow for this user')).toBe(
+        canTrustSkillHooks,
+      );
+    },
+  );
+
   it('renders plain-text info prompts without interpreting Markdown or links', () => {
     const prompt =
       'Save "[visible](https://hidden.example/target) **bold** `code` <u>under</u>"';
@@ -433,6 +460,35 @@ describe('ToolConfirmationMessage', () => {
         ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault,
       ),
     );
+  });
+
+  it.each([
+    { reason: 'classifier_unavailable', compactMode: false },
+    { reason: 'consecutive_unavailable', compactMode: true },
+  ] as const)('keeps Plan active for $reason', ({ reason, compactMode }) => {
+    const { lastFrame } = renderWithProviders(
+      <ToolConfirmationMessage
+        confirmationDetails={{
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          hideAlwaysAllow: true,
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+          onConfirm: vi.fn(),
+        }}
+        compactMode={compactMode}
+        config={mockConfig}
+        availableTerminalHeight={20}
+        contentWidth={120}
+      />,
+    );
+    expect(lastFrame()).toContain('Yes, allow once');
+    expect(lastFrame()).not.toContain('Switch to Default Mode');
   });
 
   it('renders blocked retry guidance without offering a mode switch', () => {

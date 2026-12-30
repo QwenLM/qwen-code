@@ -38,6 +38,10 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import { ToolErrorType } from '../utils/tool-error-type.js';
 import {
   buildOutsideWorkspaceWarning,
@@ -406,22 +410,37 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
-      if (!sandboxed)
-        child = spawn(executable, [...argsPrefix, command], {
+      if (!sandboxed) {
+        const shellConfig = this.config.getShellExecutionConfig();
+        const monitorEnv = {
+          ...sanitizeChildEnv(process.env),
+          QWEN_CODE: '1',
+          TERM: 'dumb', // no color codes for streaming
+          ...getShellPagerEnv(shellConfig.pager, {
+            includeGitPager: false,
+            platform: os.platform(),
+          }),
+          ...getShellContextEnvVars(),
+        };
+        const wrapped = wrapCommandWithExecutionPolicy(
+          {
+            executable,
+            args: [...argsPrefix, command],
+            cwd,
+            env: monitorEnv,
+          },
+          resolveSessionExecutionPolicy(
+            shellConfig.executionPolicy,
+            shellConfig.sessionRoot ?? this.config.getTargetDir(),
+          ),
+        );
+        child = spawn(wrapped.executable, wrapped.args, {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
-          env: {
-            ...sanitizeChildEnv(process.env),
-            QWEN_CODE: '1',
-            TERM: 'dumb', // no color codes for streaming
-            ...getShellPagerEnv(this.config.getShellExecutionConfig().pager, {
-              includeGitPager: false,
-              platform: os.platform(),
-            }),
-            ...getShellContextEnvVars(),
-          },
+          env: wrapped.env,
         });
+      }
     } catch (err) {
       const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {

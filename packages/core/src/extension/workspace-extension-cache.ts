@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { MCPServerConfig } from '../config/mcp-server-config.js';
 import { SubagentError } from '../subagents/types.js';
 import { cloneSkillConfig } from '../skills/bundled-skills-manifest.js';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import { copyPortableHookMarker } from './agent-plugins-v1/hooks.js';
 import {
   AGENT_PLUGIN_MANIFEST,
@@ -26,6 +28,7 @@ import {
 import { getExtensionContextFileNames } from './context-files.js';
 import type { Extension } from './extensionManager.js';
 import type { ExtensionStoreSnapshot } from './extension-store.js';
+import { Override } from './override.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   EXTENSION_SETTINGS_FILENAME,
@@ -38,7 +41,296 @@ import {
 
 const MAX_WATCHED_PATHS = 512;
 const MAX_SUBRESOURCE_DEPTH = 3;
+const MAX_STORE_STATE_BYTES = 4 * 1024 * 1024;
 const SKIPPED_DIR_NAMES = new Set(['.git', 'node_modules']);
+const FOLD_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+export interface WorkspaceScopedExtensionStoreInspection {
+  readonly stateStamp: string;
+  readonly enablementStamp: string;
+  readonly inactivePrimaryDirs: ReadonlySet<string>;
+  readonly inactiveVersionSlots: ReadonlySet<string>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value))
+  );
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((x) => typeof x === 'string');
+}
+
+function normalizeRulePath(workspacePath: string): string {
+  let normalized = workspacePath.replace(/\\/g, '/');
+  if (!normalized.startsWith('/')) normalized = `/${normalized}`;
+  if (!normalized.endsWith('/')) normalized = `${normalized}/`;
+  return normalized;
+}
+
+function canonicalizeStorePath(targetPath: string): string | null {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? resolved : null;
+  }
+}
+
+function sameWorkspacePath(
+  candidateKey: string,
+  wsResolved: string,
+  wsCanon: string,
+): boolean {
+  if (!candidateKey || candidateKey.includes('\0')) return true;
+  const eq = (a: string, b: string) =>
+    FOLD_FS ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (eq(candidateKey, wsCanon) || eq(candidateKey, wsResolved)) return true;
+  const candidateCanon = canonicalizeStorePath(candidateKey);
+  if (candidateCanon === null) return true;
+  return eq(candidateCanon, wsCanon);
+}
+
+function readBoundedStoreFile(
+  filePath: string,
+): { raw: Record<string, unknown>; stamp: string } | 'missing' | null {
+  let fd: number;
+  try {
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : null;
+  }
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > BigInt(MAX_STORE_STATE_BYTES)) return null;
+    const buf = fs.readFileSync(fd);
+    if (buf.byteLength > MAX_STORE_STATE_BYTES) return null;
+    const parsed: unknown = JSON.parse(
+      buf.toString('utf8').replace(/^\uFEFF/, ''),
+    );
+    if (!isPlainRecord(parsed)) return null;
+    const stamp = `f:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    return { raw: parsed, stamp };
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function enablementMapAffectsWorkspace(
+  raw: Record<string, unknown>,
+  ruleCandidates: readonly string[],
+  pinnedLowerNames: ReadonlySet<string>,
+  projectedPrimaryLowerNames?: ReadonlySet<string>,
+): boolean {
+  const seenLowerNames = new Set<string>();
+  for (const [extName, entry] of Object.entries(raw)) {
+    if (!isPlainRecord(entry) || !isStringArray(entry['overrides'])) {
+      return true;
+    }
+    const lowerName = extName.toLowerCase();
+    if (seenLowerNames.has(lowerName)) {
+      return true;
+    }
+    seenLowerNames.add(lowerName);
+    if (
+      pinnedLowerNames.has(lowerName) &&
+      !projectedPrimaryLowerNames?.has(lowerName)
+    ) {
+      return true;
+    }
+    let enabled = true;
+    for (const rule of entry['overrides']) {
+      const override = Override.fromFileRule(rule);
+      if (ruleCandidates.some((c) => override.matchesPath(c))) {
+        enabled = !override.isDisable;
+      }
+    }
+    if (enabled) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Inspects global `extension-store/state.json` and `extension-enablement.json`
+ * scoped to `workspaceDir`. Returns file stamps and the sets of on-disk
+ * extensions already accounted for as inactive for `workspaceDir`, or `null`
+ * (fail closed) whenever any entry affects `workspaceDir` or cannot be parsed.
+ */
+export function inspectWorkspaceScopedExtensionStore(params: {
+  readonly statePath: string;
+  readonly enablementPath: string;
+  readonly workspaceDir: string;
+  readonly pinnedLowerNames: ReadonlySet<string>;
+}): WorkspaceScopedExtensionStoreInspection | null {
+  const wsResolved = path.resolve(params.workspaceDir);
+  const wsCanon = canonicalizeStorePath(wsResolved);
+  if (wsCanon === null) return null;
+  const ruleCandidates = [
+    normalizeRulePath(wsResolved),
+    normalizeRulePath(wsCanon),
+  ];
+  const inactivePrimaryDirs = new Set<string>();
+  const inactivePrimaryLowerNames = new Set<string>();
+  const inactiveVersionSlots = new Set<string>();
+
+  const stateRead = readBoundedStoreFile(params.statePath);
+  if (stateRead === null) return null;
+
+  let stateLegacyProjectionHash: string | undefined;
+  if (stateRead !== 'missing') {
+    const { raw } = stateRead;
+    if (raw['version'] !== 2) return null;
+    if (typeof raw['legacyProjectionHash'] === 'string') {
+      stateLegacyProjectionHash = raw['legacyProjectionHash'];
+    }
+    const extensions = raw['extensions'];
+    const versioned = raw['versionedExtensions'];
+    const remainder = raw['legacyProjectionRemainder'];
+    if (!isPlainRecord(extensions)) return null;
+    if (versioned !== undefined && !isPlainRecord(versioned)) return null;
+    if (remainder !== undefined) {
+      if (
+        !isPlainRecord(remainder) ||
+        enablementMapAffectsWorkspace(
+          remainder,
+          ruleCandidates,
+          params.pinnedLowerNames,
+        )
+      ) {
+        return null;
+      }
+    }
+
+    const inspectPolicies = (
+      map: Record<string, unknown>,
+      isVersionedMap: boolean,
+    ): boolean => {
+      for (const policy of Object.values(map)) {
+        if (!isPlainRecord(policy)) return false;
+        const name = policy['name'];
+        const defaultActivation = policy['defaultActivation'];
+        const overrides = policy['workspaceOverrides'];
+        const legacyPathRules = policy['legacyPathRules'];
+        const skillOverrides = policy['skillWorkspaceOverrides'];
+        const artifactDirectory = policy['artifactDirectory'];
+        const versionSlot = policy['versionSlot'];
+        if (
+          typeof name !== 'string' ||
+          !name ||
+          (defaultActivation !== 'enabled' &&
+            defaultActivation !== 'disabled') ||
+          !isPlainRecord(overrides) ||
+          !Object.values(overrides).every(
+            (v) => v === 'enabled' || v === 'disabled' || v === 'inherit',
+          ) ||
+          (legacyPathRules !== undefined && !isStringArray(legacyPathRules)) ||
+          (skillOverrides !== undefined && !isPlainRecord(skillOverrides)) ||
+          (artifactDirectory !== undefined &&
+            (typeof artifactDirectory !== 'string' || !artifactDirectory)) ||
+          (versionSlot !== undefined &&
+            (typeof versionSlot !== 'string' || !versionSlot)) ||
+          (isVersionedMap && typeof versionSlot !== 'string')
+        ) {
+          return false;
+        }
+        if (defaultActivation === 'enabled') return false;
+        if (
+          Object.keys(overrides).some((k) =>
+            sameWorkspacePath(k, wsResolved, wsCanon),
+          )
+        ) {
+          return false;
+        }
+        if (
+          skillOverrides !== undefined &&
+          Object.keys(skillOverrides).some((k) =>
+            sameWorkspacePath(k, wsResolved, wsCanon),
+          )
+        ) {
+          return false;
+        }
+        if (
+          legacyPathRules !== undefined &&
+          legacyPathRules.some((rule) => {
+            const ov = Override.fromFileRule(rule);
+            return ruleCandidates.some((c) => ov.matchesPath(c));
+          })
+        ) {
+          return false;
+        }
+        const isVersioned = isVersionedMap || versionSlot !== undefined;
+        if (
+          !isVersioned &&
+          params.pinnedLowerNames.has(name.toLowerCase()) &&
+          !Object.values(overrides).some((v) => v === 'enabled')
+        ) {
+          return false;
+        }
+        if (isVersioned) {
+          inactiveVersionSlots.add(
+            `${artifactDirectory ?? name}/${versionSlot}`,
+          );
+        } else {
+          inactivePrimaryDirs.add(artifactDirectory ?? name);
+          inactivePrimaryLowerNames.add(name.toLowerCase());
+        }
+      }
+      return true;
+    };
+
+    if (!inspectPolicies(extensions, false)) return null;
+    if (versioned !== undefined && !inspectPolicies(versioned, true)) {
+      return null;
+    }
+  }
+
+  const enRead = readBoundedStoreFile(params.enablementPath);
+  if (enRead === null) return null;
+  if (enRead !== 'missing') {
+    const matchesStateProjection =
+      stateLegacyProjectionHash !== undefined &&
+      createHash('sha256').update(JSON.stringify(enRead.raw)).digest('hex') ===
+        stateLegacyProjectionHash;
+    if (
+      enablementMapAffectsWorkspace(
+        enRead.raw,
+        ruleCandidates,
+        params.pinnedLowerNames,
+        matchesStateProjection ? inactivePrimaryLowerNames : undefined,
+      )
+    ) {
+      return null;
+    }
+  }
+
+  return {
+    stateStamp: stateRead === 'missing' ? 'missing' : stateRead.stamp,
+    enablementStamp: enRead === 'missing' ? 'missing' : enRead.stamp,
+    inactivePrimaryDirs,
+    inactiveVersionSlots,
+  };
+}
+
+function extractFingerprintEntryName(
+  part: string,
+  prefix: 'ext:' | 'ver:',
+): string | null {
+  const body = part.slice(prefix.length);
+  const sizeSep = body.lastIndexOf(':');
+  if (sizeSep <= 0) return null;
+  const mtimeSep = body.lastIndexOf(':', sizeSep - 1);
+  if (mtimeSep <= 0) return null;
+  return body.slice(0, mtimeSep);
+}
 
 let extensionMutationEpoch = 0;
 
@@ -187,6 +479,10 @@ export interface CompiledCatalogSourceBaseline {
   readonly mutationEpoch: number;
   readonly watchedStamps: ReadonlyArray<readonly [string, string]>;
   readonly versionsDir: string;
+  readonly workspaceDir: string;
+  readonly storeStatePath: string;
+  readonly enablementPath: string;
+  readonly pinnedLowerNames: readonly string[];
 }
 
 export type ExtensionSourceBaseline = string | CompiledCatalogSourceBaseline;
@@ -202,23 +498,89 @@ export function isExtensionSourcesUnchanged(
   if (baseline.mutationEpoch !== extensionMutationEpoch) {
     return false;
   }
-  if (!verifyExtensionWatchedStamps(baseline.watchedStamps)) {
-    return false;
-  }
   const sep = currentSourceFingerprint.indexOf('||');
   const dir =
     sep === -1
       ? currentSourceFingerprint
       : currentSourceFingerprint.slice(0, sep);
-  if (dir !== 'dir:-' && dir !== 'manifest:-' && dir !== 'manifest:untrusted') {
-    return false;
+  const dirHasNoExtensions =
+    dir === 'dir:-' || dir === 'manifest:-' || dir === 'manifest:untrusted';
+
+  if (
+    verifyExtensionWatchedStamps(baseline.watchedStamps) &&
+    dirHasNoExtensions
+  ) {
+    if (dir !== 'dir:-') return true;
+    try {
+      if (fs.readdirSync(baseline.versionsDir).length === 0) return true;
+    } catch {
+      return true;
+    }
   }
+
+  const storePaths = new Set([
+    path.resolve(baseline.storeStatePath),
+    path.resolve(baseline.enablementPath),
+  ]);
+  for (const [targetPath, expected] of baseline.watchedStamps) {
+    if (storePaths.has(path.resolve(targetPath))) continue;
+    if (statExtensionWatchPath(targetPath) !== expected) {
+      return false;
+    }
+  }
+
+  const inspection = inspectWorkspaceScopedExtensionStore({
+    statePath: baseline.storeStatePath,
+    enablementPath: baseline.enablementPath,
+    workspaceDir: baseline.workspaceDir,
+    pinnedLowerNames: new Set(baseline.pinnedLowerNames),
+  });
+  if (!inspection) return false;
+
   if (dir === 'dir:-') {
     try {
-      if (fs.readdirSync(baseline.versionsDir).length > 0) return false;
+      for (const extName of fs.readdirSync(baseline.versionsDir)) {
+        const extDir = path.join(baseline.versionsDir, extName);
+        let slots: string[];
+        try {
+          slots = fs.readdirSync(extDir);
+        } catch {
+          continue;
+        }
+        for (const slot of slots) {
+          try {
+            if (!fs.statSync(path.join(extDir, slot)).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          if (!inspection.inactiveVersionSlots.has(`${extName}/${slot}`)) {
+            return false;
+          }
+        }
+      }
     } catch {
       // Missing or unreadable versionsDir means no versioned extensions on disk.
     }
+    return true;
+  }
+
+  for (const part of dir.split('|')) {
+    if (part === 'manifest:-' || part === 'manifest:untrusted') continue;
+    if (part.startsWith('ext:')) {
+      const entry = extractFingerprintEntryName(part, 'ext:');
+      if (!entry || !inspection.inactivePrimaryDirs.has(entry)) {
+        return false;
+      }
+      continue;
+    }
+    if (part.startsWith('ver:')) {
+      const versionKey = extractFingerprintEntryName(part, 'ver:');
+      if (!versionKey || !inspection.inactiveVersionSlots.has(versionKey)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
   }
   return true;
 }
@@ -1249,6 +1611,15 @@ export function hydrateExtensionManagerFromCacheSnapshot(
           versionsDir:
             target.versionsDir ??
             path.join(path.dirname(target.configDir), 'extension-versions'),
+          workspaceDir: path.resolve(target.workspaceDir),
+          storeStatePath: path.join(target.storeDir, 'state.json'),
+          enablementPath: path.join(
+            target.configDir,
+            'extension-enablement.json',
+          ),
+          pinnedLowerNames: snapshot.extensions.map((ext) =>
+            ext.name.toLowerCase(),
+          ),
         }
       : snapshot.lastSourceFingerprint,
   });
