@@ -28,6 +28,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { scheduledTaskRunSessionName } from '../support/runtime/scheduled-task-run.js';
 import { createServeApp } from '../server.js';
 import {
   registerScheduledTasksRoutes,
@@ -1510,9 +1511,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(
       primaryBridgeHarness.titles.some((t) => /Webhook test/.test(t)),
     ).toBe(true);
-    expect(
-      primaryBridgeHarness.titles.some((t) => /1969|1970|01-01|12-31/.test(t)),
-    ).toBe(false);
+    expect(primaryBridgeHarness.titles).not.toContain(
+      scheduledTaskRunSessionName('Webhook test', 1000),
+    );
     primaryBridgeHarness.setPromptBlocker(async () => {
       close();
     });
