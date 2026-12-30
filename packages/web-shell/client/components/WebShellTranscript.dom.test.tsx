@@ -459,6 +459,109 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.querySelector('button[type="submit"]')).toBeNull();
   });
 
+  it('keeps Skill instructions out of document summaries and details', () => {
+    const { blocks } = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'command',
+          toolName: 'Skill',
+          status: 'completed',
+          title: 'private title',
+          rawInput: { skill: 'report', args: 'private argument' },
+          rawOutput: 'Executed command: report',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Respond in French only' },
+            },
+          ],
+        },
+      ],
+    );
+    expect(blocks[0]).toMatchObject({
+      resultPreview: { kind: 'text', text: 'Respond in French only' },
+    });
+    for (const expanded of [false, true]) {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={blocks}
+          renderMode="document"
+          documentExpanded={expanded}
+        />,
+      );
+      expect(container.innerHTML).not.toMatch(/French|private|Executed/);
+      expect(container.textContent).toContain('report');
+      expect(container.querySelector('pre')?.textContent).toBe(
+        expanded ? 'report' : undefined,
+      );
+    }
+    const { container } = render(<WebShellTranscript blocks={blocks} />);
+    expect(container.textContent).toContain('Executed command: report');
+    expect(container.innerHTML).not.toMatch(/French|private/);
+  });
+
+  it.each(['review', '../private', 'sk-test', undefined])(
+    'restores only a valid Skill name from a preview-only document (%s)',
+    (skill) => {
+      const rows = [{ label: 'args', value: 'private arguments' }];
+      if (skill) rows.push({ label: 'skill', value: skill });
+      const { container } = render(
+        <WebShellTranscript
+          renderMode="document"
+          blocks={[
+            block({
+              id: 'skill',
+              kind: 'tool',
+              toolCallId: 'call',
+              toolName: 'skill',
+              title: 'private title',
+              status: 'completed',
+              preview: { kind: 'key_value', rows },
+              resultPreview: { kind: 'text', text: 'private instructions' },
+            }),
+          ]}
+        />,
+      );
+      expect(container.innerHTML).not.toMatch(/private|sk-test/);
+      expect(container.querySelector('pre')?.textContent).toBe(
+        skill === 'review' ? 'review' : '—',
+      );
+    },
+  );
+
+  it('drops output merged into a document call before or after it is named Skill', () => {
+    const call = {
+      kind: 'tool',
+      toolCallId: 'call',
+      title: 'Tool',
+      status: 'completed',
+      preview: {
+        kind: 'key_value',
+        rows: [{ label: 'skill', value: 'review' }],
+      },
+    } as const;
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        blocks={[
+          block({
+            ...call,
+            id: 'first',
+            resultPreview: { kind: 'text', text: 'Earlier instructions' },
+          }),
+          block({ ...call, id: 'last', toolName: 'skill' }),
+          block({ id: 'chunk', kind: 'shell', text: 'Shell line' }),
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('review');
+    expect(container.textContent).not.toMatch(
+      /Earlier instructions|Shell line/,
+    );
+  });
+
   it('timestamps each answer at completion even when commands share its tool group', () => {
     const command = {
       type: 'tool.update',

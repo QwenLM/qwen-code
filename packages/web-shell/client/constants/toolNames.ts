@@ -12,6 +12,10 @@ export function isAgentTool(toolName: string | undefined): boolean {
   return toolName === AGENT_TOOL_NAME;
 }
 
+export function isSkillToolName(name: string): boolean {
+  return name.toLowerCase() === 'skill';
+}
+
 export function isAskUserQuestionToolName(toolName: string): boolean {
   const normalized = toolName.toLowerCase();
   return normalized === 'ask_user_question' || normalized === 'askuserquestion';

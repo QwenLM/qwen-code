@@ -781,12 +781,30 @@
   flex: 1 1 0;
 }
 
+.skillLine.chatSummary:disabled {
+  cursor: default;
+  color: var(--muted-foreground);
+}
+
+.skillLine.chatSummary:disabled .lineArg,
+.skillLine .lineMain:not([role='button']) .lineArg {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.skillLine .expandedCard {
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
 .skillLine .expandedCardBody {
-  padding: 5px 10px;
+  padding: 0 0 3px;
+  padding-inline-start: 19px;
 }
 
 .skillLine .payloadSections {
-  gap: 3px;
+  gap: 1px;
 }
 
 .skillLine .payloadSection {

@@ -60,7 +60,7 @@ it('shows the failure indicator for a failed single Skill summary only', () => {
     (container) => {
       expect(
         container.querySelector(
-          'button[aria-expanded] [role="img"][aria-label="Failed"]',
+          'button:disabled [role="img"][aria-label="Failed"]',
         ),
       ).not.toBeNull();
     },
@@ -109,6 +109,48 @@ it('applies skillLine to collapsed rows without rendering line output', () => {
   );
 });
 
+it('moves the Skill summary into the open details without repeating values', () => {
+  const tool = skill({ rawOutput: 'Review changes' });
+  for (const node of [
+    <ToolGroup key="group" tools={[tool]} />,
+    <ToolLine key="line" tool={tool} />,
+  ]) {
+    renderSkill(node, (container) => {
+      const header = container.querySelector<HTMLElement>(
+        '[aria-expanded="false"]',
+      )!;
+      expect(header.textContent).toContain('review · Review changes');
+      act(() => header.click());
+      expect(header.textContent).not.toContain('Review changes');
+      expect(container.textContent?.match(/Review changes/g)).toHaveLength(1);
+      expect(container.querySelectorAll('section')).toHaveLength(2);
+      act(() => header.click());
+      expect(header.textContent).toContain('review · Review changes');
+    });
+  }
+});
+
+it('keeps short results inline but allows longer values to expand', () => {
+  renderSkill(
+    <ToolLine
+      tool={skill({
+        args: { query: 'private' },
+        rawOutput: 'Queried 1 skill(s)',
+      })}
+    />,
+    (container) => {
+      expect(container.textContent).toContain('Queried 1 skill(s)');
+      expect(container.querySelector('[aria-expanded]')).toBeNull();
+    },
+  );
+  renderSkill(
+    <ToolLine tool={skill({ args: { skill: 'review'.repeat(10) } })} />,
+    (container) => {
+      expect(container.querySelector('[aria-expanded="false"]')).not.toBeNull();
+    },
+  );
+});
+
 it('renders argument-only and empty Skill cards with only visible sections', () => {
   renderSkill(<ToolLine tool={skill()} forceExpanded />, (container) => {
     expect(
@@ -134,12 +176,12 @@ it('renders argument-only and empty Skill cards with only visible sections', () 
 });
 
 it.each([
-  ['pending', false],
-  ['failed', false],
-  ['in_progress', true],
+  ['pending', false, 'Waiting for output…'],
+  ['failed', false, '—'],
+  ['in_progress', true, 'Cancelled'],
 ])(
   'keeps a single feedback section for empty %s/cancelled Skill',
-  (status, cancelled) => {
+  (status, cancelled, feedback) => {
     renderSkill(
       <ToolLine
         tool={skill({
@@ -153,7 +195,7 @@ it.each([
       (container) => {
         const sections = Array.from(container.querySelectorAll('section'));
         expect(sections).toHaveLength(1);
-        expect(sections[0]?.textContent).toContain('Result');
+        expect(sections[0]?.textContent).toBe(`Result${feedback}`);
       },
     );
   },
