@@ -2896,6 +2896,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
     active.resettingMembers.add(targetName);
     const previousSessionId = member.sessionId;
+    const hadPendingWake = active.pendingWakeMembers.has(targetName);
     const hadPreviousLiveSession = Boolean(
       previousSessionId && active.mcpOwners.has(previousSessionId),
     );
@@ -3028,6 +3029,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
                 delete m.resetCount;
               }
               m.updatedAt = Date.now();
+              // The swap cleared the parked wake; only this marker re-delivers it.
+              if (hadPendingWake) active.pendingWakeMembers.add(m.name);
             }
           })
           .catch(() => {});

@@ -793,4 +793,46 @@ describe('Swarm Warm Context Forking and fork_reset', () => {
 
     await swarm.stopSwarm('coord-rba');
   });
+
+  it('keeps a parked board wake when fork_reset fails after the roster swap', async () => {
+    const fake = createWarmForkFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord-rbw', { swarmId: 'wf-rbw' });
+    await swarm.addWorkers('wf-rbw', 'coordinator', {
+      name: 'alice',
+      brief: 'Task A',
+    });
+    const oldSessionId = 'fresh-session-1';
+    const wakePrompts = () =>
+      fake.prompts.filter((p) => p.sessionId === oldSessionId);
+
+    // alice is still working, so the mention parks instead of delivering.
+    const parked = wakePrompts().length;
+    await swarm.postMessage('wf-rbw', 'coordinator', {
+      text: 'ping @alice summarize the parser failures',
+    });
+    expect(wakePrompts()).toHaveLength(parked);
+
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('prompt rejected'),
+    );
+    const resetErr = await callSwarmMcp(fake.registry, 'coord-rbw', 'swarm', {
+      action: 'fork_reset',
+      name: 'alice',
+      summary: 'Rollback must keep the parked board wake',
+    });
+    expect(resetErr.isError).toBe(true);
+
+    fake
+      .ensureStream(oldSessionId)
+      .push({ type: 'turn_complete' } as unknown as BridgeEvent);
+    await vi.waitFor(() => {
+      expect(wakePrompts()).toHaveLength(parked + 1);
+    });
+    expect(wakePrompts().at(-1)?.text).toContain(
+      'summarize the parser failures',
+    );
+
+    await swarm.stopSwarm('coord-rbw');
+  });
 });
