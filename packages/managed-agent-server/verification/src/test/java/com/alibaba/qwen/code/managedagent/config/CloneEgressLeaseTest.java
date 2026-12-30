@@ -226,6 +226,7 @@ class CloneEgressLeaseTest {
         lease.renew(new Proof(BASE, 1, 95, 10));
         now = 105;
         lease.renew(new Proof(BASE, 2, now, 10));
+        lease.renew(new Proof(BASE, 3, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
@@ -234,7 +235,8 @@ class CloneEgressLeaseTest {
         var lease = new CloneEgressLease(BASE, settings, () -> now);
         lease.renew(new Proof(BASE, 1, now, 10));
         lease.renew(new Proof(BASE, 2, now + 1, 10));
-        now++;
+        now += 2;
+        lease.renew(new Proof(BASE, 3, now, 10));
         assertThat(allowed(lease)).isFalse();
     }
 
@@ -243,9 +245,12 @@ class CloneEgressLeaseTest {
         for (var proof : List.of(new Proof(BASE, 3, now, TimeUnit.SECONDS.toNanos(30) + 1),
                 new Proof(BASE, 3, 101, 10), new Proof(BASE, 3, 99, 1), new Proof(BASE, 3, now, 0),
                 new Proof(BASE, 2, now, 10), new Proof(BASE, 1, now, 10), new Proof(BASE, 3, 98, 10))) {
+            now = 100;
             var lease = new CloneEgressLease(BASE, settings, () -> now);
             lease.renew(new Proof(BASE, 2, 98, 10));
             lease.renew(proof);
+            now = 101;
+            lease.renew(new Proof(BASE, 4, now, 10));
             assertThat(allowed(lease)).as(proof.toString()).isFalse();
         }
     }
@@ -268,6 +273,41 @@ class CloneEgressLeaseTest {
         now++;
         assertThat(allowed(broken)).isFalse();
         now++;
+        broken.renew(new Proof(BASE, 2, now, 10));
         assertThat(allowed(broken)).isFalse();
+        now++;
+        assertThat(allowed(broken)).isFalse();
+    }
+
+    @Test
+    void renewalClockFailureAfterArmingClosesTheInstance() {
+        var failing = new AtomicBoolean(false);
+        var lease = new CloneEgressLease(BASE, settings, () -> {
+            if (failing.get()) {
+                throw new IllegalStateException();
+            }
+            return now;
+        });
+        lease.renew(new Proof(BASE, 1, now, 10));
+        failing.set(true);
+        now++;
+        lease.renew(new Proof(BASE, 2, now, 10));
+        failing.set(false);
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void mismatchedGrantArgumentsCloseTheInstance() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        lease.renew(new Proof(BASE, 1, now, 10));
+        assertThat(lease.githubOnly("t", "a", "v", SOCKET, "9:9")).isFalse();
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void defaultConstructorUsesTheMonotonicClock() {
+        var lease = new CloneEgressLease(BASE, settings);
+        lease.renew(new Proof(BASE, 1, System.nanoTime(), TimeUnit.SECONDS.toNanos(1)));
+        assertThat(allowed(lease)).isTrue();
     }
 }
