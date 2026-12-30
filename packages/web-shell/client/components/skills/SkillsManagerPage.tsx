@@ -17,6 +17,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
+  StarIcon,
 } from 'lucide-react';
 import {
   useConnection,
@@ -24,6 +25,7 @@ import {
   useWorkspace,
   type DaemonWorkspaceSkillStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { isExplicitNonSkillCommand } from '../../daemon/session/mappers';
 import { useI18n } from '../../i18n';
 import {
   continueGuardedNavigation,
@@ -103,7 +105,22 @@ import { SkillInstallDialog } from './SkillInstallDialog';
 import { SkillRefreshDialog } from './SkillRefreshDialog';
 import styles from './SkillsManagerPage.module.css';
 
+import type { Message } from '../../adapters/types';
+import { isSkillToolName } from '../messages/toolFormatting';
+import {
+  daemonShortcutKey,
+  shortcutDigest,
+  useShortcutPreferences,
+} from '../model-shortcuts';
+
+export interface SkillComposer {
+  workspaceCwd?: string;
+  activity: readonly Message[];
+  referenceBlocked?: boolean;
+}
+
 interface SkillsManagerPageProps {
+  skillComposer?: SkillComposer;
   onClose: () => void;
   onUseSkill: (name: string) => void;
   embedded?: EmbeddedManagerPage;
@@ -191,6 +208,7 @@ function ManualReferenceBadge({ compact = false }: { compact?: boolean }) {
 export function SkillsManagerPage({
   onClose,
   onUseSkill,
+  skillComposer,
   embedded,
   workspaceCwd,
   workspaceControl,
@@ -325,6 +343,72 @@ export function SkillsManagerPage({
     () => filterSkills(displayedSkills, query, levelFilter, statusFilter),
     [displayedSkills, levelFilter, query, statusFilter],
   );
+  const nonSkillCommands = useMemo(
+    () =>
+      new Set(
+        connection.commands
+          ?.filter(isExplicitNonSkillCommand)
+          .map((command) => command.name),
+      ),
+    [connection.commands],
+  );
+  const isSkillInScope = (skill: DaemonWorkspaceSkillStatus) =>
+    !!targetWorkspaceCwd &&
+    (skillComposer
+      ? targetWorkspaceCwd === skillComposer.workspaceCwd
+      : targetsActiveWorkspace) &&
+    (!connection.sessionId ||
+      (targetsActiveWorkspace &&
+        !nonSkillCommands.has(skill.name) &&
+        (connection.skills === undefined ||
+          connection.skills.includes(skill.name)))) &&
+    skill.status === 'ok' &&
+    skill.userInvocable !== false;
+  const canReference = (skill: DaemonWorkspaceSkillStatus) =>
+    isSkillInScope(skill) && !skillComposer?.referenceBlocked;
+  const favoriteKey = daemonShortcutKey('skill', {
+    daemonBaseUrl: workspace.baseUrl,
+    workspaceCwd: targetWorkspaceCwd,
+  });
+  const { favorites, toggleFavorite } = useShortcutPreferences(favoriteKey);
+  const favoriteId = (skill: DaemonWorkspaceSkillStatus) =>
+    shortcutDigest(
+      JSON.stringify([skill.level, skill.extensionName, skill.name]),
+    );
+  const pinned = selectedSkill && favorites.includes(favoriteId(selectedSkill));
+  const eligible = filteredSkills.filter(isSkillInScope);
+  const favoriteSkills = favorites.length
+    ? eligible.filter((skill) => favorites.includes(favoriteId(skill)))
+    : [];
+  const activity =
+    connection.sessionId &&
+    targetsActiveWorkspace &&
+    skillComposer?.workspaceCwd === targetWorkspaceCwd
+      ? skillComposer?.activity
+      : undefined;
+  const recentNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const message of activity ?? []) {
+      if (message.role !== 'tool_group') continue;
+      for (const tool of message.tools) {
+        const name = tool.args?.['skill'];
+        if (
+          tool.status === 'completed' &&
+          !tool.wasCancelled &&
+          !tool.parentToolCallId &&
+          isSkillToolName(tool.toolName) &&
+          typeof name === 'string'
+        ) {
+          names.delete(name);
+          names.add(name);
+        }
+      }
+    }
+    return [...names].reverse();
+  }, [activity]);
+  const recentSkills = recentNames
+    .flatMap((name) => eligible.find((skill) => skill.name === name) ?? [])
+    .slice(0, 4);
   const disabledCount = displayedSkills.filter(
     (skill) => skill.status === 'disabled',
   ).length;
@@ -729,6 +813,18 @@ export function SkillsManagerPage({
               </div>
             </div>
             <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
+              {favoriteKey && (pinned || isSkillInScope(selectedSkill)) && (
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-pressed={!!pinned}
+                  aria-label={t(pinned ? 'model.unpin' : 'model.favorites')}
+                  title={t(pinned ? 'model.unpin' : 'model.favorites')}
+                  onClick={() => toggleFavorite(favoriteId(selectedSkill))}
+                >
+                  <StarIcon className={pinned ? 'fill-current' : undefined} />
+                </Button>
+              )}
               {canEditSkillFiles &&
               skillSourceInfo?.writable &&
               skillSourceInfo.source?.type === 'github' ? (
@@ -743,8 +839,9 @@ export function SkillsManagerPage({
               ) : null}
               <Button
                 disabled={
-                  selectedSkill.status === 'disabled' ||
-                  !targetsActiveWorkspace ||
+                  !canReference(selectedSkill) ||
+                  busySkill !== null ||
+                  loading ||
                   editorBusy
                 }
                 onClick={() => requestNavigation('run')}
@@ -1104,6 +1201,37 @@ export function SkillsManagerPage({
           </Select>
         </div>
 
+        {(
+          [
+            ['model.favorites', favoriteSkills],
+            ['model.recent', recentSkills],
+          ] as const
+        ).map(
+          ([label, items]) =>
+            items.length > 0 && (
+              <section
+                key={label}
+                aria-label={t(label)}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <h2 className="text-sm font-medium">{t(label)}</h2>
+                {items.map((skill) => (
+                  <Button
+                    key={skill.name}
+                    variant="outline"
+                    className="max-w-full"
+                    aria-label={`${t('skills.run')}: /${skill.name}`}
+                    disabled={
+                      !canReference(skill) || busySkill !== null || loading
+                    }
+                    onClick={() => onUseSkill(skill.name)}
+                  >
+                    <span className="truncate">/{skill.name}</span>
+                  </Button>
+                ))}
+              </section>
+            ),
+        )}
         {filteredSkills.length ? (
           <div
             className={styles.skillGrid}
