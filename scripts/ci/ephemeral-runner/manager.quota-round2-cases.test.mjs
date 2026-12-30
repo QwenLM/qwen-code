@@ -87,7 +87,7 @@ test('normal start retires a marker-only slot above reduced capacity', async (t)
     },
   });
   const running = manager.start();
-  const deadline = Date.now() + 5000;
+  const deadline = performance.now() + 5000;
   for (;;) {
     try {
       await readFile(marker);
@@ -95,7 +95,7 @@ test('normal start retires a marker-only slot above reduced capacity', async (t)
       if (error.code === 'ENOENT') break;
       throw error;
     }
-    if (Date.now() > deadline)
+    if (performance.now() > deadline)
       throw new Error('overflow rejected marker was not retired');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -150,7 +150,7 @@ test('overflow marker settlement persists without creating a slot state', async 
     },
   });
   const running = next.start();
-  const deadline = Date.now() + 5000;
+  const deadline = performance.now() + 5000;
   for (;;) {
     try {
       await readFile(marker);
@@ -158,7 +158,7 @@ test('overflow marker settlement persists without creating a slot state', async 
       if (error.code === 'ENOENT') break;
       throw error;
     }
-    if (Date.now() > deadline)
+    if (performance.now() > deadline)
       throw new Error('overflow rejected marker was not retired');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -1085,6 +1085,78 @@ test('cleanup rolls back a label-recovered identity when the slot is replaced', 
     ),
     [],
   );
+});
+
+test('ambiguous label-recovered runner candidates leave a reusable marker', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const oldName = 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const successor = {
+    name: 'ecs-qwen-trial-1-cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    runnerName: 'ecs-qwen-trial-01-cccccccc',
+    runnerId: 2,
+    uncertain: false,
+  };
+  f.addOrphanContainer({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': oldName,
+  });
+  f.addForeignNetwork({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': oldName,
+  });
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-aaaaaaaa',
+    status: 'offline',
+  });
+  f.setExtraRunners([
+    { id: 2, name: successor.runnerName, status: 'offline' },
+    { id: 3, name: 'ecs-qwen-trial-01-bbbbbbbb', status: 'offline' },
+  ]);
+  let mutated = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (program === 'docker' && args[0] === 'ps' && !mutated) {
+        mutated = true;
+        await writeFile(slot, JSON.stringify(successor));
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cleanup(1, null),
+    (error) => error.slotReplaced === true,
+  );
+  const markers = (await readdir(f.config.stateDir)).filter((name) =>
+    name.endsWith('.rejected.json'),
+  );
+  assert.equal(markers.length, 1);
+  const marker = JSON.parse(
+    await readFile(join(f.config.stateDir, markers[0]), 'utf8'),
+  );
+  assert.equal(marker.name, oldName);
+  assert.equal(marker.runnerName, undefined);
+  await assert.rejects(
+    manager.cleanup(1, successor),
+    /Ambiguous runner identity/,
+  );
+  assert.deepEqual(
+    f
+      .runnerList()
+      .map((runner) => runner.id)
+      .sort((a, b) => a - b),
+    [1, 2, 3],
+  );
+  assert.ok(
+    (await readdir(f.config.stateDir)).some((name) =>
+      name.endsWith('.rejected.json'),
+    ),
+  );
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
 });
 
 test('busy identity marker settlement persists deferred schedule beside a successor state', async (t) => {

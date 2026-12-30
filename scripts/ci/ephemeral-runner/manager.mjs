@@ -1851,12 +1851,7 @@ export function createManager(config, dependencies = {}) {
         const marker = JSON.parse(
           await readFile(join(stateDir, entry), 'utf8'),
         );
-        if (
-          typeof marker?.name === 'string' &&
-          (typeof marker.runnerName === 'string' ||
-            Number.isSafeInteger(marker.runnerId)) &&
-          state?.name !== marker.name
-        ) {
+        if (typeof marker?.name === 'string' && state?.name !== marker.name) {
           const now = Date.now();
           const markerDeferred = marker.deferred;
           const usableDeferred =
@@ -1889,6 +1884,12 @@ export function createManager(config, dependencies = {}) {
             }),
             ...(Number.isSafeInteger(marker.runnerId) && {
               runnerId: marker.runnerId,
+            }),
+            ...(typeof state?.runnerName === 'string' && {
+              excludeRunnerName: state.runnerName,
+            }),
+            ...(Number.isSafeInteger(state?.runnerId) && {
+              excludeRunnerId: state.runnerId,
             }),
           });
         }
@@ -2077,7 +2078,13 @@ export function createManager(config, dependencies = {}) {
               /^[0-9a-f]{8}$/.test(
                 runner.name.slice(runnerName(slot).length + 1),
               ));
-      const runners = all.filter(matches);
+      const runners = all
+        .filter(matches)
+        .filter(
+          (runner) =>
+            runner.id !== state.excludeRunnerId &&
+            runner.name !== state.excludeRunnerName,
+        );
       if (
         state.runnerId &&
         (runners.some((runner) => runner.id !== state.runnerId) ||
