@@ -105,6 +105,81 @@ describe('SessionRowMeta stack marker placement', () => {
   });
 });
 
+describe('SessionRowMeta compact cue priority', () => {
+  const crowded = {
+    stackMarker,
+    scheduledTaskMarker: <span>Scheduled</span>,
+    gitIcon: <span>Git</span>,
+    worktreeLabel: 'feat/topic',
+    attention: { short: 'Input', full: 'Waiting for input' },
+    needsUserInput: true,
+    secondaryStatusBadge: {
+      kind: 'error' as const,
+      short: 'Error',
+      full: 'Error',
+    },
+    retryingBadge: { short: '2/5', full: 'Retrying' },
+  };
+
+  it.each([false, true])(
+    'keeps controls and one passive cue (touch: %s)',
+    (useActionSheet) => {
+      render({
+        ...crowded,
+        useActionSheet,
+        hasPrBadge: true,
+        prBadge: <button>PR</button>,
+        goalMarker: <button>Goal</button>,
+        actionsContent: <button>More</button>,
+      });
+      expect(container.querySelectorAll('button')).toHaveLength(3);
+      expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe('Input');
+      expect(
+        container.querySelector('[aria-label="Waiting for input"]'),
+      ).not.toBeNull();
+    },
+  );
+
+  it('falls back from failure to retry, stack, schedule and branch', () => {
+    const failed = { ...crowded, attention: null, needsUserInput: false };
+    render(failed);
+    expect(container.textContent).toBe('Error');
+    const retry = { ...failed, secondaryStatusBadge: null };
+    render(retry);
+    expect(container.textContent).toBe('2/5');
+    const idle = { ...retry, retryingBadge: null };
+    render(idle);
+    expect(container.textContent).toBe('2/3');
+    render({ ...idle, stackMarker: null });
+    expect(container.textContent).toBe('Scheduled');
+    render({ ...idle, stackMarker: null, scheduledTaskMarker: null });
+    expect(container.textContent).toBe('Git');
+  });
+
+  it('keeps execution visible when unread occupies the leading slot', () => {
+    render({
+      useActionSheet: true,
+      running: true,
+      leftShowsRunningStatus: false,
+      stackMarker,
+      worktreeLabel: 'feat/topic',
+    });
+    expect(container.querySelector('[aria-label="Running"]')).not.toBeNull();
+    expect(container.textContent).toBe('');
+  });
+
+  it('keeps all metadata and full time in detailed mode', () => {
+    render({
+      ...crowded,
+      details: { activity: { full: '3 min ago', short: '3m' } },
+    });
+    expect(secondary()?.textContent).toBe(
+      '2/3feat/topicScheduledInput2/5Error3m',
+    );
+    expect(secondary()?.querySelector('time')?.title).toBe('3 min ago');
+  });
+});
+
 describe('SessionRowMeta mobile single-line status badges', () => {
   it.each([
     [

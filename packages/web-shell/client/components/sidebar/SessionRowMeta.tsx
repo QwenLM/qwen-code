@@ -145,44 +145,6 @@ export function SessionRowMeta({
     '--session-actions-width': `${actionsWidthPx}px`,
   } as CSSProperties;
 
-  // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
-  // touch or desktop, and only yields to the running spinner.
-  const branchIconNode =
-    !running &&
-    !attention &&
-    !retryingBadge &&
-    !needsContinuation &&
-    secondaryStatusBadge?.kind !== 'error' &&
-    gitIcon ? (
-      <span className={styles.sessionGitIcon} title={gitTitle}>
-        {gitIcon}
-      </span>
-    ) : null;
-
-  if (!useActionSheet && !details) {
-    return (
-      <>
-        {stackMarker}
-        {prBadge}
-        {goalMarker}
-        <div
-          className={cx(
-            styles.sessionMetaSlot,
-            reserveActionsWidth && styles.sessionMetaSlotReserved,
-          )}
-          style={metaStyle}
-        >
-          {scheduledTaskMarker}
-          {attentionNode}
-          {retryingNode}
-          {continuationNode}
-          {loadingSpinner ?? branchIconNode}
-          {actionsContent}
-        </div>
-      </>
-    );
-  }
-
   const branchLabel = worktreeLabel || details?.branch;
   const prefix =
     details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
@@ -193,6 +155,23 @@ export function SessionRowMeta({
     scheduledTaskMarker,
     worktreeLabel: branchLabel,
   });
+  const showSecondary =
+    Boolean(details) || (useActionSheet && hasSecondaryMeta);
+  // PR and goal buttons are actions, not candidates for the single passive cue.
+  const compactStatus =
+    attentionNode ??
+    continuationNode ??
+    (secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null) ??
+    retryingNode ??
+    loadingSpinner;
+  const showStack = Boolean(
+    stackMarker && !compactStatus && (!useActionSheet || showSecondary),
+  );
+  const showSchedule = Boolean(
+    scheduledTaskMarker && !compactStatus && !showStack,
+  );
+  const showBranch =
+    !compactStatus && !showStack && !showSchedule && !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||
@@ -203,12 +182,15 @@ export function SessionRowMeta({
     hasSecondaryMeta || hasStatusSecondary || Boolean(stackMarker)
       ? activity?.short
       : undefined;
-  const showSecondary = Boolean(details) || hasSecondaryMeta;
-  const inlineErrorNode =
-    secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null;
-
   return (
     <>
+      {!showSecondary && (
+        <>
+          {showStack && stackMarker}
+          {prBadge}
+          {goalMarker}
+        </>
+      )}
       <div
         className={cx(
           styles.sessionMetaSlot,
@@ -218,13 +200,16 @@ export function SessionRowMeta({
       >
         {!showSecondary && (
           <>
-            {attentionNode}
-            {retryingNode}
-            {inlineErrorNode}
-            {continuationNode}
+            {compactStatus}
+            {showSchedule && scheduledTaskMarker}
+            {showBranch && !running && gitIcon && (
+              <span className={styles.sessionGitIcon} title={gitTitle}>
+                {gitIcon}
+              </span>
+            )}
           </>
         )}
-        {loadingSpinner ?? (!details && branchIconNode)}
+        {details && loadingSpinner}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -232,9 +217,10 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
-          {stackMarker}
+          {!details && compactStatus}
+          {(details || showStack) && stackMarker}
           {prBadge}
-          {branchLabel && (
+          {(details || showBranch) && branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
               data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
@@ -258,11 +244,15 @@ export function SessionRowMeta({
             </span>
           )}
           {goalMarker}
-          {scheduledTaskMarker}
-          {attentionNode}
-          {retryingNode}
-          {secondaryStatusNode}
-          {continuationNode}
+          {(details || showSchedule) && scheduledTaskMarker}
+          {details && (
+            <>
+              {attentionNode}
+              {retryingNode}
+              {secondaryStatusNode}
+              {continuationNode}
+            </>
+          )}
           {activity?.full && (
             <time
               title={shortTime ? activity.full : undefined}
