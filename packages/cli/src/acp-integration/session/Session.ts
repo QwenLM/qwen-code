@@ -77,7 +77,10 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
-import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
+import {
+  isToolOutputTruncated,
+  recordShellFailure,
+} from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -2243,7 +2246,7 @@ export class Session implements SessionContext {
   private readonly channelTaskCaptures = new Set<ChannelTaskResponseCapture>();
   private readonly channelDeliveries = new SessionChannelDeliveries({
     submit: (params) =>
-      this.client.extMethod(SERVE_CONTROL_EXT_METHODS.channelDelivery, {
+      requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.channelDelivery, {
         sessionId: this.sessionId,
         ...params,
       }),
@@ -3794,14 +3797,12 @@ export class Session implements SessionContext {
     }
     if (!this.liveScreenContextTool) {
       const tool = new CaptureScreenContextTool(async () => {
-        const response = await this.client.extMethod(
-          SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
-          { callerSessionId: this.sessionId },
-        );
-        const appName = response['appName'];
-        const windowTitle = response['windowTitle'];
-        const accessibilityText = response['accessibilityText'];
-        const screenshotPath = response['screenshotPath'];
+        const { appName, windowTitle, accessibilityText, screenshotPath } =
+          await requestDaemon(
+            this.client,
+            SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
+            { callerSessionId: this.sessionId },
+          );
         if (
           typeof appName !== 'string' ||
           !appName ||
@@ -3830,7 +3831,7 @@ export class Session implements SessionContext {
 
     if (this.liveTaskTools.length === 0) {
       const tools = createLiveTaskTools(async (name, args) =>
-        this.client.extMethod(SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
+        requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
           callerSessionId: this.sessionId,
           name,
           arguments: args,
@@ -3866,14 +3867,15 @@ export class Session implements SessionContext {
     if (!this.liveSpeakToUserTool) {
       const tool = new SpeakToUserTool(async (message) => {
         if (!this.liveConversationActive) return false;
-        const result = await this.client.extMethod(
+        const result = await requestDaemon(
+          this.client,
           SERVE_CONTROL_EXT_METHODS.liveSpeakToUser,
           {
             callerSessionId: this.sessionId,
             message,
           },
         );
-        return result['accepted'] !== false;
+        return result.accepted !== false;
       });
       registry.registerTool(tool);
       if (registry.getTool(SPEAK_TO_USER_TOOL_NAME) !== tool) {
@@ -6778,6 +6780,9 @@ export class Session implements SessionContext {
             }),
           );
         const turnTiming = tt.startHostTurnTiming(promptId);
+        let skillActivation:
+          | import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillActivation
+          | undefined;
         const promptInteractionPromise = withInteractionSpan(
           this.config,
           {
@@ -7000,9 +7005,18 @@ export class Session implements SessionContext {
                 this.config
                   .getLlmClient()!
                   .stripOrphanedUserEntriesFromHistory() ?? [];
-            } else if (!deferSlashRecording) {
-              // /clear rotates the recorder, so record it before its action.
-              // Private command candidates wait until command resolution.
+            }
+            let inputRecorded = false;
+            const recordInput = () => {
+              if (
+                inputRecorded ||
+                goalTurn?.origin === 'runtime' ||
+                isRetry ||
+                isContinue ||
+                isRestoreAskUserQuestion
+              )
+                return;
+              inputRecorded = true;
               const attachmentReferences = readDaemonAttachmentReferences(
                 promptMetadata?.[DAEMON_ATTACHMENT_REFERENCES_META_KEY],
               );
@@ -7020,6 +7034,7 @@ export class Session implements SessionContext {
                 payload:
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
+                  skillActivation ||
                   attachmentReferences ||
                   storedReferences.length > 0 ||
                   resourceLinks.length > 0
@@ -7027,6 +7042,7 @@ export class Session implements SessionContext {
                         displayText: promptDisplayText ?? promptText,
                         hookContext: '',
                         ...(inputAnnotations ? { inputAnnotations } : {}),
+                        ...(skillActivation && { skillActivation }),
                         ...(attachmentReferences
                           ? { attachmentReferences }
                           : {}),
@@ -7036,7 +7052,8 @@ export class Session implements SessionContext {
                 promptId,
                 daemonPromptId,
               });
-            }
+            };
+            if (!isSlashInput) recordInput();
 
             if (
               !isSlashInput &&
@@ -7079,6 +7096,10 @@ export class Session implements SessionContext {
                 this.config,
                 this.settings,
                 {
+                  // `/clear` rotates the recorder before its action returns.
+                  ...(!deferSlashRecording && {
+                    beforeNonSkillAction: recordInput,
+                  }),
                   // `/clear` swaps in a new Goal runtime under this
                   // long-lived Session; without this the goal-state
                   // subscription stays on the disposed instance.
@@ -7106,7 +7127,10 @@ export class Session implements SessionContext {
                     : {}),
                 },
                 this.slashCommandPolicy,
-              );
+              ).catch((error: unknown) => {
+                if (!deferSlashRecording) recordInput();
+                throw error;
+              });
               const resolvedCommandInfo = slashCommandResult.resolvedCommand;
               if (
                 slashCommandResult.type === 'message' &&
@@ -7146,33 +7170,15 @@ export class Session implements SessionContext {
                   resolvedCommandInfo.name,
                 )
               );
-              if (
-                deferSlashRecording &&
-                shouldRecordSlashCommand &&
-                goalTurn?.origin !== 'runtime' &&
-                !isRetry
-              ) {
-                const storedReferences =
-                  storedTextAttachmentReferences(modelPromptBlocks);
-                recordUserTurn(this.config, {
-                  kind: 'user',
-                  message: storedReferences.length
-                    ? [...storedReferences, { text: promptText }]
-                    : promptText,
-                  goalPermit: goalTurn?.permit,
-                  payload:
-                    promptDisplayText !== undefined ||
-                    inputAnnotations ||
-                    storedReferences.length > 0
-                      ? {
-                          displayText: promptDisplayText ?? promptText,
-                          hookContext: '',
-                          ...(inputAnnotations ? { inputAnnotations } : {}),
-                        }
-                      : undefined,
-                  promptId,
-                  daemonPromptId,
-                });
+              if (shouldRecordSlashCommand) {
+                if (
+                  slashCommandResult.type === 'submit_prompt' &&
+                  !isRetry &&
+                  goalTurn?.origin !== 'runtime'
+                ) {
+                  skillActivation = slashCommandResult.skillActivation;
+                }
+                recordInput();
               }
 
               try {
@@ -8226,10 +8232,20 @@ export class Session implements SessionContext {
           (result: { stopReason: PromptResponse['stopReason'] }) =>
             result.stopReason === 'cancelled' ? 'cancelled' : 'ok',
         );
-        return await turnTiming.settlePrompt(
+        const result = await turnTiming.settlePrompt(
           promptInteractionPromise,
           promptMetadata,
         );
+        return skillActivation
+          ? {
+              ...result,
+              _meta: {
+                ...result._meta,
+                skillActivation,
+                promptId: daemonPromptId ?? promptId,
+              },
+            }
+          : result;
       },
     ).finally(() => {
       if (
@@ -11205,17 +11221,15 @@ export class Session implements SessionContext {
     this.config
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
-            v: 1,
-            sessionId,
-            pr: { number: pr.number, url: pr.url },
-            ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
-          })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the badge
-            // until the client's next catalog refresh.
-          });
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.prBinding, {
+          v: 1,
+          sessionId,
+          pr: { number: pr.number, url: pr.url },
+          ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
+        }).catch(() => {
+          // Best-effort: a dropped notification only delays the badge
+          // until the client's next catalog refresh.
+        });
       });
 
     // Goal transitions persist the goal sidecar in the child's journal
@@ -17782,6 +17796,16 @@ export class Session implements SessionContext {
             mcpServerName,
           });
 
+          if (
+            status === 'error' &&
+            executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+          ) {
+            recordShellFailure(
+              responseParts,
+              invocation.params,
+              toolResult.returnDisplay,
+            );
+          }
           const modelResponseParts = withHookContext(responseParts, status);
           queueToolResultRecord?.(fc, {
             callId,

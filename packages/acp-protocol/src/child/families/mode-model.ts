@@ -61,7 +61,25 @@ export interface ModeModelRequests {
   };
 }
 
+/** What the child asks of the daemon. */
+export interface ModeModelRequestsToDaemon {
+  /**
+   * What the user can allow for the rest of the session when a tool call is
+   * about a path outside the workspace.
+   */
+  [SERVE_CONTROL_EXT_METHODS.resolveSessionAccess]: {
+    params: {
+      callerSessionId: string;
+      /** The absolute path itself, or the directory of the file. */
+      directory: string;
+    };
+    result: SessionAccessResult;
+  };
+}
+
 export interface ModeModelNotifications {
+  /** Nobody has to answer this permission request any more. */
+  [CHILD_NOTIFICATIONS.permissionCancelled]: { params: PermissionCancelled };
   /** Only sent when the handshake asks with `MODEL_ROUTE_HEALTH_META_KEY`. */
   [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: { params: ModelRouteHealthEvent };
   [CHILD_NOTIFICATIONS.modeUpdate]: { params: SessionModeUpdate };
@@ -88,6 +106,25 @@ export interface SessionApprovalModeResult {
   /** The mode after the plan is approved, never `plan`. */
   planExecutionMode?: ApprovalModeValue;
 }
+
+export type PermissionCancelled = {
+  sessionId: string;
+  /** From the request's `_meta`: `META_KEYS.childPermissionRequestId`. */
+  childRequestId: string;
+};
+
+export type SessionAccessResult = {
+  /**
+   * The directory, or the workspace that it is in. Without one the user can
+   * only allow the call.
+   */
+  root?: string;
+  /**
+   * Only for a workspace. It changes when the daemon opens the workspace
+   * again, and the user is then asked again.
+   */
+  generation?: string;
+};
 
 export type SessionLanguageParams = {
   sessionId: string;
