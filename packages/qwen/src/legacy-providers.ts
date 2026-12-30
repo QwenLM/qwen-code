@@ -422,7 +422,7 @@ export function findRoutingProvider(
  * the entry without an explicit endpoint, then the first match of that type.
  */
 export function findRecordedModel(
-  { providers, routes }: ModelLookup,
+  { providers, routes, configuredModel, availableModelKeys }: ModelLookup,
   recorded: {
     readonly modelId: string;
     readonly authType?: string;
@@ -447,7 +447,22 @@ export function findRecordedModel(
       : undefined;
     const match =
       exact ?? (candidates.length === 1 ? candidates[0] : undefined);
-    if (!match && protocol && candidates.length > 1) return '';
+    if (!match && protocol && candidates.length > 1) {
+      const keys = candidates.map(([id]) => `${id}/${modelId}`);
+      // Let the kernel keep its startup choice when the configured model matches.
+      if (configuredModel && keys.includes(configuredModel)) return '';
+      const available = keys.filter(
+        (key) => availableModelKeys?.has(key) ?? true,
+      );
+      return (
+        routes.find(
+          ({ key, matchesLegacyApiKey }) =>
+            matchesLegacyApiKey && available.includes(key),
+        )?.key ??
+        available[0] ??
+        ''
+      );
+    }
     return match && `${match[0]}/${modelId}`;
   }
 

@@ -475,6 +475,16 @@ export function readLegacySession(
       ? normalizeProtocol(authType)
       : undefined;
 
+  if (!latestApprovalMode) {
+    // A user snapshot can preserve Plan without importing execution permissions.
+    const lastUserMode = activeChain.findLast(
+      (rec) =>
+        rec.type === 'user' &&
+        typeof rec.executionContext?.approvalMode === 'string',
+    )?.executionContext?.approvalMode;
+    if (lastUserMode === 'plan') latestApprovalMode = { mode: 'plan' };
+  }
+
   return {
     sessionId: options.sessionId,
     cwd: detectedCwd,

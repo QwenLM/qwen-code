@@ -8,6 +8,7 @@ import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { getSettingsResolveOptions } from '@qwen-code/cli/daemon-host';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import { parseCustomProviderSettings } from '@qwen-code/core';
 import { createModelLookup } from '../legacy-settings-keys.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
@@ -80,7 +81,14 @@ export class QwenAcpAppFramework extends AcpAppFramework {
             headless: true,
             loadEnvironment: false,
           });
-          return createModelLookup({ ...merged });
+          const lookup = createModelLookup({ ...merged });
+          const { providers } = parseCustomProviderSettings(lookup.providers);
+          const availableModelKeys = new Set(
+            providers.flatMap(({ providerId, models }) =>
+              [...models.keys()].map((modelId) => `${providerId}/${modelId}`),
+            ),
+          );
+          return { ...lookup, availableModelKeys };
         },
       },
     );

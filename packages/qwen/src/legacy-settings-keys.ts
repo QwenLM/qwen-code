@@ -219,6 +219,8 @@ export interface ModelLookup {
   readonly providers: SettingsRoot;
   readonly routes: readonly ModelRoute[];
   readonly selectedType: unknown;
+  readonly configuredModel?: string;
+  readonly availableModelKeys?: ReadonlySet<string>;
 }
 
 function sha256(text: string): string {
@@ -354,7 +356,13 @@ export function createModelLookup(
       }
     }
   }
-  return { providers, routes, selectedType: auth['selectedType'] };
+  const name = record(settings['model'])['name'];
+  return {
+    providers,
+    routes,
+    selectedType: auth['selectedType'],
+    configuredModel: isNonEmptyString(name) ? name.trim() : undefined,
+  };
 }
 
 function providerProtocol(provider: SettingsRoot): Protocol {

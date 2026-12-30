@@ -34,6 +34,41 @@ describe('legacy-reader', () => {
     expect(objs[1]['uuid']).toBe('2');
   });
 
+  it('restores Plan from a user message when no mode was recorded separately', () => {
+    const sessionId = 'plan';
+    const filePath = path.join(tmpDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        uuid: 'user',
+        parentUuid: null,
+        sessionId,
+        type: 'user',
+        executionContext: { approvalMode: 'plan' },
+        message: { role: 'user', parts: [{ text: 'Plan the change' }] },
+      }) + '\n',
+    );
+
+    expect(readLegacySession(filePath, { sessionId })?.approvalMode).toEqual({
+      mode: 'plan',
+    });
+
+    fs.appendFileSync(
+      filePath,
+      JSON.stringify({
+        uuid: 'mode',
+        parentUuid: 'user',
+        sessionId,
+        type: 'system',
+        subtype: 'session_approval_mode',
+        systemPayload: { mode: 'default' },
+      }) + '\n',
+    );
+    expect(readLegacySession(filePath, { sessionId })?.approvalMode).toEqual({
+      mode: 'default',
+    });
+  });
+
   it('skips managed session journals but reads IDE/ACP legacy session_execution_engine records (R1-3)', () => {
     const managedPath = path.join(tmpDir, 'managed.jsonl');
     fs.writeFileSync(
