@@ -527,7 +527,7 @@ describe('runManagedBuild orchestration and modes', () => {
           log: () => {},
         },
       ),
-    ).toThrow(/dist-managed-host\/index\.js/);
+    ).toThrow(/dist-managed-host[\\/]index\.js/);
 
     const combined = createFakeCommandRunner(tmp, m2Repo);
     runManagedBuild(

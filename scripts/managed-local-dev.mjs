@@ -985,18 +985,31 @@ export function needsJsBuild({
           return {
             rebuild: true,
             reason: 'TypeScript/Web Shell sources changed',
+            sourceMtimeMs: newestSourceMtimeMs,
           };
         }
-        return { rebuild: false, reason: 'up to date' };
+        return {
+          rebuild: false,
+          reason: 'up to date',
+          sourceMtimeMs: newestSourceMtimeMs,
+        };
       }
     } catch {
       // Ignore unreadable stamps and fall back to cli.js mtime comparison.
     }
   }
   if (newestSourceMtimeMs > cliMtimeMs) {
-    return { rebuild: true, reason: 'TypeScript/Web Shell sources changed' };
+    return {
+      rebuild: true,
+      reason: 'TypeScript/Web Shell sources changed',
+      sourceMtimeMs: newestSourceMtimeMs,
+    };
   }
-  return { rebuild: false, reason: 'up to date' };
+  return {
+    rebuild: false,
+    reason: 'up to date',
+    sourceMtimeMs: newestSourceMtimeMs,
+  };
 }
 
 function writeJsonFileSafely(filePath, value, log, label) {
@@ -1435,7 +1448,7 @@ export async function runManagedLocalDev(
     if (jsCheck.rebuild) {
       const buildStartedAtMs = Date.now();
       const sourceMtimeMs = Math.min(
-        newestCliSourceMtimeMs(repoRoot),
+        jsCheck.sourceMtimeMs ?? newestCliSourceMtimeMs(repoRoot),
         buildStartedAtMs,
       );
       log(

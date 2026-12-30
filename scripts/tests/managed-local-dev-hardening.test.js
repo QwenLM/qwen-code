@@ -807,6 +807,97 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
+    it('reuses the source mtime sampled by needsJsBuild without rescanning', async () => {
+      const repoRoot = path.join(root, 'repo-source-mtime');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const sourceFile = path.join(
+        repoRoot,
+        'packages',
+        'cli',
+        'src',
+        'index.ts',
+      );
+      const serverJar = path.join(
+        repoRoot,
+        'packages',
+        'managed-agent-server',
+        'server-local',
+        'target',
+        'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
+      );
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      fs.mkdirSync(path.dirname(serverJar), { recursive: true });
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'sdk-java', 'qwencode'), {
+        recursive: true,
+      });
+      createWebShell(repoRoot);
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'sdk-java', 'qwencode', 'pom.xml'),
+        '<project><version>0.1.0-alpha</version></project>',
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'managed-agent-server', 'pom.xml'),
+        '<project><version>0.1.0-alpha</version></project>',
+      );
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.writeFileSync(serverJar, 'jar');
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const early = new Date(Date.now() - 60_000);
+      const future = new Date(Date.now() + 10_000);
+      fs.utimesSync(cliEntry, early, early);
+      fs.utimesSync(sourceFile, future, future);
+
+      const statCalls = [];
+      const origStatSync = fs.statSync;
+      const statSpy = vi
+        .spyOn(fs, 'statSync')
+        .mockImplementation((target, ...rest) => {
+          statCalls.push(String(target));
+          return origStatSync.call(fs, target, ...rest);
+        });
+      try {
+        const runCommand = vi.fn();
+        const result = await runManagedLocalDev(
+          ['--skip-java-build', '--dry-run', '--port', '0'],
+          {
+            repoRoot,
+            env: makeEnv(),
+            homeDir: path.join(root, 'user-home'),
+            platform: 'linux',
+            arch: 'x64',
+            nodeVersion: '22.23.4',
+            isBun: false,
+            runCommand,
+            resolveJava: () => ({
+              javaHome: path.join(root, 'fake-jdk'),
+              javaBin: path.join(root, 'fake-jdk', 'bin', 'java'),
+              source: 'test',
+            }),
+            stageRuntime: () => ({
+              manifest: { serverSha256: 'a'.repeat(64) },
+              runtimeDir: path.join(root, 'runtime'),
+              reused: true,
+            }),
+            log: () => {},
+            writeStdout: () => {},
+          },
+        );
+        expect(result.exitCode).toBe(0);
+        expect(runCommand).toHaveBeenCalledTimes(1);
+        expect(statCalls.filter((p) => p === sourceFile)).toHaveLength(1);
+      } finally {
+        statSpy.mockRestore();
+      }
+    });
+
     it('invalidates bundled docs when the entire source directory disappears', () => {
       const cliEntry = path.join(root, 'dist', 'cli.js');
       const launcher = { repoRoot: root, cliEntry };

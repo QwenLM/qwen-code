@@ -30,6 +30,7 @@ import {
   scrubManagedMavenEnv,
 } from './managed-maven.js';
 
+// Keep re-exports for callers still importing these helpers from managed-build.js.
 export { parseMavenProjectVersion, scrubManagedMavenEnv };
 
 const require = createRequire(import.meta.url);
