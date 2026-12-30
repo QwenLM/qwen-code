@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useMemo } from 'react';
 import type {
   DaemonClient,
   DaemonWorkspaceCapability,
@@ -14,15 +15,19 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import { isAbsolutePath } from './WorkspaceSection';
 
-export function trustedNonLiveWorkspaceCwds(
+export function useTrustedWorkspaceCwds(
   workspaces: readonly DaemonWorkspaceCapability[],
 ): string[] {
-  return workspaces
-    .filter(
-      (entry) =>
-        entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
-    )
-    .map((entry) => entry.cwd);
+  return useMemo(
+    () =>
+      workspaces
+        .filter(
+          (entry) =>
+            entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
+        )
+        .map((entry) => entry.cwd),
+    [workspaces],
+  );
 }
 
 export function markArchived(

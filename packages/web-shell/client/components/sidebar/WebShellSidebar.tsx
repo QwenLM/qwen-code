@@ -408,8 +408,8 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import {
   markArchived,
-  trustedNonLiveWorkspaceCwds,
   unmarkArchived,
+  useTrustedWorkspaceCwds,
 } from './sidebar-workspace-helpers';
 import {
   hasLiveWork,
@@ -1716,14 +1716,8 @@ export function WebShellSidebar({
     (!lockedWorkspaceCwd || lockedWorkspace?.primary === true) &&
     (workspaceFilter === 'all' ||
       displayedWorkspaces.some((workspace) => workspace.primary));
-  const liveStateWorkspaceCwds = useMemo(
-    () => trustedNonLiveWorkspaceCwds(displayedWorkspaces),
-    [displayedWorkspaces],
-  );
-  const trustedWorkspaceCwds = useMemo(
-    () => trustedNonLiveWorkspaceCwds(sidebarWorkspaces),
-    [sidebarWorkspaces],
-  );
+  const liveStateWorkspaceCwds = useTrustedWorkspaceCwds(displayedWorkspaces);
+  const trustedWorkspaceCwds = useTrustedWorkspaceCwds(sidebarWorkspaces);
   const liveStateWorkspaceCwdSet = useMemo(
     () => new Set(liveStateWorkspaceCwds),
     [liveStateWorkspaceCwds],
@@ -5821,6 +5815,13 @@ export function WebShellSidebar({
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
       const scope = resolveSessionWorkspaceScope(session);
       const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
+      const failUnarchive = () => {
+        onError(
+          new Error(t('sidebar.unarchiveFailed')),
+          t('sidebar.unarchiveFailed'),
+        );
+        removeArchivedExtraSessions(scope.cwd, [sessionId]);
+      };
       setSessionBusy(sessionId, true, session.workspaceCwd);
       void (async () => {
         let succeeded = false;
@@ -5835,22 +5836,14 @@ export function WebShellSidebar({
             if (itemError) {
               onError(new Error(itemError.error), t('sidebar.unarchiveFailed'));
             } else if (result.notFound?.includes(sessionId)) {
-              onError(
-                new Error(t('sidebar.unarchiveFailed')),
-                t('sidebar.unarchiveFailed'),
-              );
-              removeArchivedExtraSessions(scope.cwd, [sessionId]);
+              failUnarchive();
             } else {
               succeeded = true;
             }
           } else if (scope.kind === 'primary') {
             succeeded = await unarchiveSession(sessionId);
             if (!succeeded) {
-              onError(
-                new Error(t('sidebar.unarchiveFailed')),
-                t('sidebar.unarchiveFailed'),
-              );
-              removeArchivedExtraSessions(scope.cwd, [sessionId]);
+              failUnarchive();
             }
           } else {
             return;
