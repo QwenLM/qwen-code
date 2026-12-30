@@ -123,6 +123,7 @@ import type {
   AgentHooks,
   AgentExternalMessageEvent,
   AgentApprovalRequestEvent,
+  AgentEventMap,
   AgentEventListener,
 } from './agent-events.js';
 import { AgentEventEmitter, AgentEventType } from './agent-events.js';
@@ -488,11 +489,6 @@ interface RetryWaitScope {
   bind<T>(iterator: AsyncIterator<T>): AsyncIterableIterator<T>;
   /** True once the time limit aborted the round during a retry wait. */
   timedOut(): boolean;
-  /**
-   * Wall-clock time the round's RETRY_WAIT listeners have taken, which comes
-   * off the round's chunks the way the stream listeners' time does.
-   */
-  listenerMs(): number;
   close(): void;
 }
 
@@ -1222,11 +1218,12 @@ export class AgentCore {
     const checkSubagentLoop = (event: ServerLlmStreamEvent): boolean =>
       toolCallCap.check(event);
     // Wall-clock time the run's synchronous listeners have taken, kept across
-    // its rounds. It comes off each chunk's arrival: a listener that holds the
-    // clock for 2 ms has the next chunk read 2 ms late, and the limit asks
-    // when the round landed, not when the listeners gave it back. The count
-    // belongs to the run, because the clock a listener used in an earlier
-    // round is gone for good as well (#22503).
+    // its rounds. Every read of the run's time — a chunk's arrival, the check
+    // before a round, a wait's deadline — is taken less all of it: a listener
+    // that holds the clock for 2 ms has the next chunk read 2 ms late, and
+    // the limit asks when the round landed, not when the listeners gave it
+    // back. The count belongs to the run, because the clock a listener used
+    // in an earlier round is gone for good as well (#22503).
     const listenerClock = { ms: 0 };
 
     // Each model round is the shared agent loop's round on a `Turn` over this
@@ -1245,7 +1242,8 @@ export class AgentCore {
         break;
       }
 
-      const durationMin = (Date.now() - startTime) / (1000 * 60);
+      const durationMin =
+        (Date.now() - listenerClock.ms - startTime) / (1000 * 60);
       if (options?.maxTimeMinutes && durationMin >= options.maxTimeMinutes) {
         terminateMode = AgentTerminateMode.TIMEOUT;
         break;
@@ -1267,6 +1265,7 @@ export class AgentCore {
           roundAbortController,
           startTime,
           options,
+          listenerClock,
         );
 
         if (this.runtimeContext.getExecutionEnvironment?.()) {
@@ -1466,7 +1465,7 @@ export class AgentCore {
             // transcript writer) can persist each external message as a
             // user-role record. The framing prefix is stripped — the prefix
             // is a model-facing detail, not part of the original message.
-            this.emitExternalInputEvents(externalInputs);
+            this.emitExternalInputEvents(externalInputs, listenerClock);
           }
           if ((currentMessages[0]?.parts?.length ?? 0) === 0) {
             terminateMode = AgentTerminateMode.ERROR;
@@ -1478,7 +1477,10 @@ export class AgentCore {
             currentMessages = this.externalInputsToContent(
               immediateExternalInputs,
             );
-            this.emitExternalInputEvents(immediateExternalInputs);
+            this.emitExternalInputEvents(
+              immediateExternalInputs,
+              listenerClock,
+            );
           } else if (options?.shouldWaitForExternalMessages?.()) {
             emitCounted(listenerClock, () =>
               this.eventEmitter?.emit(AgentEventType.ROUND_END, {
@@ -1494,6 +1496,7 @@ export class AgentCore {
               abortController,
               startTime,
               turnCounter,
+              listenerClock,
             );
             if (waitResult.terminateMode) {
               finalText = roundText.trim();
@@ -1502,7 +1505,7 @@ export class AgentCore {
             }
             if (waitResult.inputs.length > 0) {
               currentMessages = this.externalInputsToContent(waitResult.inputs);
-              this.emitExternalInputEvents(waitResult.inputs);
+              this.emitExternalInputEvents(waitResult.inputs, listenerClock);
               continue;
             }
 
@@ -1528,12 +1531,14 @@ export class AgentCore {
               // Emit ROUND_END for the final round so all consumers see it.
               // Previously this was skipped, requiring AgentInteractive to
               // compensate with an explicit flushStreamBuffers() call.
-              this.eventEmitter?.emit(AgentEventType.ROUND_END, {
-                subagentId: this.subagentId,
-                round: turnCounter,
-                promptId,
-                timestamp: Date.now(),
-              } as AgentRoundEvent);
+              emitCounted(listenerClock, () =>
+                this.eventEmitter?.emit(AgentEventType.ROUND_END, {
+                  subagentId: this.subagentId,
+                  round: turnCounter,
+                  promptId,
+                  timestamp: Date.now(),
+                } as AgentRoundEvent),
+              );
               // null terminateMode = normal text completion
               break;
             }
@@ -1610,16 +1615,19 @@ export class AgentCore {
   /**
    * Observes the retry waits of one round's request: republishes them as
    * RETRY_WAIT events and, under `enforceTimeLimitDuringRetryWait`, aborts the
-   * round once the agent's time limit passes while a wait is active. `close()`
-   * ends every wait still registered and ignores later notifications, so a
-   * late callback cannot reach the next round.
+   * round once the agent's time limit passes while a wait is active. The
+   * events' listeners are timed into the run's `listenerClock` like every
+   * other listener, and the limit is read less it. `close()` ends every wait
+   * still registered and ignores later notifications, so a late callback
+   * cannot reach the next round.
    */
   private createRetryWaitScope(
     round: number,
     promptId: string,
     roundAbortController: AbortController,
     startTime: number,
-    options?: ReasoningLoopOptions,
+    options: ReasoningLoopOptions | undefined,
+    listenerClock: { ms: number },
   ): RetryWaitScope | undefined {
     const deadline =
       options?.enforceTimeLimitDuringRetryWait && options.maxTimeMinutes
@@ -1631,12 +1639,13 @@ export class AgentCore {
     const active = new Set<string>();
     let closed = false;
     let timedOut = false;
-    let listenerMs = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clearTimer = (): void => {
       if (timer) clearTimeout(timer);
       timer = undefined;
     };
+    // The run's clock: wall time less what its listeners have taken.
+    const now = (): number => Date.now() - listenerClock.ms;
     const armDeadline = (): void => {
       if (deadline === undefined) return;
       // Deferred even when already past, so the abort never runs inside the
@@ -1646,7 +1655,8 @@ export class AgentCore {
           timer = undefined;
           if (closed || active.size === 0) return;
           if (roundAbortController.signal.aborted) return;
-          if (Date.now() < deadline) {
+          // A listener may have held the clock while the timer was pending.
+          if (now() < deadline) {
             armDeadline();
             return;
           }
@@ -1655,19 +1665,19 @@ export class AgentCore {
             new Error('Agent time limit reached during a retry wait.'),
           );
         },
-        Math.min(Math.max(0, deadline - Date.now()), MAX_TIMER_DELAY_MS),
+        Math.min(Math.max(0, deadline - now()), MAX_TIMER_DELAY_MS),
       );
     };
     const publish = (event: RetryWaitEvent): void => {
-      const startedAt = Date.now();
-      emitter?.emit(AgentEventType.RETRY_WAIT, {
-        ...event,
-        subagentId: this.subagentId,
-        round,
-        promptId,
-        timestamp: Date.now(),
-      });
-      listenerMs += Date.now() - startedAt;
+      emitCounted(listenerClock, () =>
+        emitter?.emit(AgentEventType.RETRY_WAIT, {
+          ...event,
+          subagentId: this.subagentId,
+          round,
+          promptId,
+          timestamp: Date.now(),
+        }),
+      );
     };
     const observer = (event: RetryWaitEvent): void => {
       if (closed) return;
@@ -1685,7 +1695,6 @@ export class AgentCore {
     return {
       bind: (iterator) => bindRetryWaitObserver(observer, iterator),
       timedOut: () => timedOut,
-      listenerMs: () => listenerMs,
       close: () => {
         if (closed) return;
         closed = true;
@@ -1759,9 +1768,8 @@ export class AgentCore {
     // The run's listeners are timed into its clock, this round's like the
     // earlier rounds'. A retried attempt keeps the count: the clock a given-up
     // attempt's listeners used is gone for good (#22503). The listeners of the
-    // retry wait between the attempts are timed by the wait's scope and come
-    // off the same way; the backoff sleep itself still counts against the
-    // limit.
+    // retry wait between the attempts are timed the same way, by the wait's
+    // scope; the backoff sleep itself still counts against the limit.
     const emitText = (text: string, thought: boolean) =>
       emitCounted(listenerClock, () =>
         this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
@@ -1795,8 +1803,7 @@ export class AgentCore {
             }),
           ),
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
-          model.arrivedAt =
-            Date.now() - listenerClock.ms - (retryWaitScope?.listenerMs() ?? 0);
+          model.arrivedAt = Date.now() - listenerClock.ms;
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
@@ -1992,8 +1999,10 @@ export class AgentCore {
     toolsList: FunctionDeclaration[];
     duplicates: AgentLoopDuplicateState;
     refusedDuplicates: AgentLoopDuplicateState;
+    /** The run's listener time; the step's events add to it. */
+    listenerClock: { ms: number };
   }): SharedToolStep {
-    const { abortController, promptId, round } = params;
+    const { abortController, promptId, round, listenerClock } = params;
     const debugLogger = this.runtimeContext.getDebugLogger();
     const declaredToolNames = new Set(params.toolsList.map((t) => t.name));
     const generatedCallIdBase = randomUUID();
@@ -2096,6 +2105,7 @@ export class AgentCore {
                 },
               ];
               this.emitSyntheticToolError({
+                listenerClock,
                 callId,
                 name,
                 args,
@@ -2125,6 +2135,7 @@ export class AgentCore {
                 currentRound: round,
                 declaredToolNames,
                 isFinished: hooks.isFinished,
+                listenerClock,
                 onSettled: (call) => {
                   settled.set(call.response.callId, call);
                   const { callId, ruleReminderDigest } = call.response;
@@ -2155,6 +2166,7 @@ export class AgentCore {
             `[AgentCore] Suppressing duplicate provider tool-call id: ${request.providerCallId ?? request.callId} (tool: ${request.name}, round: ${round})`,
           );
           this.emitSyntheticToolError({
+            listenerClock,
             callId: `${request.callId}:duplicate:${round}:${replayIndex++}`,
             name: request.name,
             args: request.args,
@@ -2177,16 +2189,18 @@ export class AgentCore {
           };
         }
         const responses = batch.responses ?? [];
-        this.eventEmitter?.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
-          subagentId: this.subagentId,
-          round,
-          responses: responses.map(({ callId, parts }) => ({
-            callId,
-            responseParts: parts,
-            ...responseMetadata.get(callId),
-          })),
-          timestamp: Date.now(),
-        });
+        emitCounted(listenerClock, () =>
+          this.eventEmitter?.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
+            subagentId: this.subagentId,
+            round,
+            responses: responses.map(({ callId, parts }) => ({
+              callId,
+              responseParts: parts,
+              ...responseMetadata.get(callId),
+            })),
+            timestamp: Date.now(),
+          }),
+        );
         const emptyTaskListSignature =
           resolveEmptyTaskListBatchSignature(settledCalls);
         return {
@@ -2238,14 +2252,19 @@ export class AgentCore {
     ];
   }
 
-  private emitExternalInputEvents(inputs: AgentExternalInput[]): void {
+  private emitExternalInputEvents(
+    inputs: AgentExternalInput[],
+    listenerClock: { ms: number },
+  ): void {
     for (const input of inputs) {
-      this.eventEmitter?.emit(AgentEventType.EXTERNAL_MESSAGE, {
-        subagentId: this.subagentId,
-        kind: typeof input === 'string' ? 'message' : input.kind,
-        text: typeof input === 'string' ? input : input.text,
-        timestamp: Date.now(),
-      });
+      emitCounted(listenerClock, () =>
+        this.eventEmitter?.emit(AgentEventType.EXTERNAL_MESSAGE, {
+          subagentId: this.subagentId,
+          kind: typeof input === 'string' ? 'message' : input.kind,
+          text: typeof input === 'string' ? input : input.text,
+          timestamp: Date.now(),
+        }),
+      );
     }
   }
 
@@ -2259,9 +2278,13 @@ export class AgentCore {
   private getRemainingTimeMs(
     options: ReasoningLoopOptions | undefined,
     startTime: number,
+    listenerClock: { ms: number },
   ): number | undefined {
     if (!options?.maxTimeMinutes) return undefined;
-    return options.maxTimeMinutes * 60 * 1000 - (Date.now() - startTime);
+    return (
+      options.maxTimeMinutes * 60 * 1000 -
+      (Date.now() - listenerClock.ms - startTime)
+    );
   }
 
   private async waitForExternalInputs(
@@ -2269,6 +2292,7 @@ export class AgentCore {
     abortController: AbortController,
     startTime: number,
     turnCounter: number,
+    listenerClock: { ms: number },
   ): Promise<{
     inputs: AgentExternalInput[];
     terminateMode?: AgentTerminateMode;
@@ -2287,7 +2311,11 @@ export class AgentCore {
         return { inputs: [], terminateMode: AgentTerminateMode.MAX_TURNS };
       }
 
-      const remainingTimeMs = this.getRemainingTimeMs(options, startTime);
+      const remainingTimeMs = this.getRemainingTimeMs(
+        options,
+        startTime,
+        listenerClock,
+      );
       if (remainingTimeMs !== undefined && remainingTimeMs <= 0) {
         return { inputs: [], terminateMode: AgentTerminateMode.TIMEOUT };
       }
@@ -2374,6 +2402,7 @@ export class AgentCore {
     resultDisplay: ToolResultDisplay | undefined;
     currentRound: number;
     durationMs?: number;
+    listenerClock: { ms: number };
   }): void {
     const lifecycle =
       canonicalToolName(params.name) === ToolNames.TODO_WRITE
@@ -2382,35 +2411,39 @@ export class AgentCore {
             subagentId: this.subagentId,
             persist: false,
           }).finish('error', 'not_started');
-    this.eventEmitter?.emit(AgentEventType.TOOL_CALL, {
-      subagentId: this.subagentId,
-      round: params.currentRound,
-      callId: params.callId,
-      name: params.name,
-      args: params.args,
-      description: params.errorMessage,
-      isOutputMarkdown: false,
-      timestamp: Date.now(),
-    } as AgentToolCallEvent);
+    emitCounted(params.listenerClock, () =>
+      this.eventEmitter?.emit(AgentEventType.TOOL_CALL, {
+        subagentId: this.subagentId,
+        round: params.currentRound,
+        callId: params.callId,
+        name: params.name,
+        args: params.args,
+        description: params.errorMessage,
+        isOutputMarkdown: false,
+        timestamp: Date.now(),
+      } as AgentToolCallEvent),
+    );
 
     this.observeSyntheticToolResultProducer(params);
 
-    this.eventEmitter?.emit(AgentEventType.TOOL_RESULT, {
-      subagentId: this.subagentId,
-      round: params.currentRound,
-      callId: params.callId,
-      name: params.name,
-      lifecycle,
-      success: false,
-      error: params.errorMessage,
-      responseParts: params.responseParts,
-      resultDisplay: params.resultDisplay,
-      ...(isToolResultBoundaryDiagnosticsEnabled()
-        ? { boundaryArtifact: toolResultBoundaryArtifact([], []) }
-        : {}),
-      durationMs: params.durationMs ?? 0,
-      timestamp: Date.now(),
-    } as AgentToolResultEvent);
+    emitCounted(params.listenerClock, () =>
+      this.eventEmitter?.emit(AgentEventType.TOOL_RESULT, {
+        subagentId: this.subagentId,
+        round: params.currentRound,
+        callId: params.callId,
+        name: params.name,
+        lifecycle,
+        success: false,
+        error: params.errorMessage,
+        responseParts: params.responseParts,
+        resultDisplay: params.resultDisplay,
+        ...(isToolResultBoundaryDiagnosticsEnabled()
+          ? { boundaryArtifact: toolResultBoundaryArtifact([], []) }
+          : {}),
+        durationMs: params.durationMs ?? 0,
+        timestamp: Date.now(),
+      } as AgentToolResultEvent),
+    );
 
     this.recordToolCallStats(
       params.name,
@@ -2632,6 +2665,8 @@ export class AgentCore {
     currentRound: number;
     declaredToolNames: ReadonlySet<string | undefined>;
     isFinished?: () => boolean;
+    /** The run's listener time; the batch's events add to it. */
+    listenerClock: { ms: number };
     onSettled: (call: SettledToolCall) => void;
   }): Promise<void> {
     const {
@@ -2640,8 +2675,15 @@ export class AgentCore {
       currentRound,
       declaredToolNames,
       isFinished,
+      listenerClock,
       onSettled,
     } = params;
+    // The batch's events are timed into the run's clock like the round's own.
+    const emit = <E extends keyof AgentEventMap>(
+      event: E,
+      payload: AgentEventMap[E],
+    ): void =>
+      emitCounted(listenerClock, () => this.eventEmitter?.emit(event, payload));
     // Build scheduler
     let resolveBatch: (() => void) | null = null;
     const pendingToolWork = this.runtimeContext.requiresAgentToolSettlement?.()
@@ -2662,7 +2704,7 @@ export class AgentCore {
       lifecycle: ToolLifecycleEvent | undefined,
     ) => {
       if (!lifecycle) return;
-      this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+      emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
         subagentId: this.subagentId,
         round: currentRound,
         callId,
@@ -2695,7 +2737,7 @@ export class AgentCore {
         clearTimeout(state.retryTimer);
         state.retryTimer = undefined;
       }
-      this.eventEmitter.emit(AgentEventType.TOOL_APPROVAL_RESOLVED, {
+      emit(AgentEventType.TOOL_APPROVAL_RESOLVED, {
         subagentId: this.subagentId,
         round: currentRound,
         callId: state.callId,
@@ -2717,7 +2759,7 @@ export class AgentCore {
         modelFacingName?: string;
         modelFacingArgs?: Record<string, unknown>;
       };
-      this.eventEmitter?.emit(AgentEventType.TOOL_CALL, {
+      emit(AgentEventType.TOOL_CALL, {
         subagentId: this.subagentId,
         round: currentRound,
         callId,
@@ -2762,7 +2804,7 @@ export class AgentCore {
       const failedListeners: typeof listeners = [];
       for (const listener of listeners) {
         try {
-          listener(state.event);
+          emitCounted(listenerClock, () => listener(state.event));
         } catch (error) {
           failedListeners.push(listener);
           this.runtimeContext
@@ -2812,7 +2854,7 @@ export class AgentCore {
           const message =
             `Tool ${name} timed out after ${timeoutMs} ms. ` +
             'Waiting for it to stop before the agent can continue.';
-          this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
             subagentId: this.subagentId,
             round: currentRound,
             callId,
@@ -2857,7 +2899,7 @@ export class AgentCore {
         if (isFinished?.() || isShellProgressData(outputChunk)) {
           return;
         }
-        this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+        emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
           subagentId: this.subagentId,
           round: currentRound,
           callId,
@@ -2900,7 +2942,7 @@ export class AgentCore {
                     execution?.durationMs,
                   );
           // Emit tool result event
-          this.eventEmitter?.emit(AgentEventType.TOOL_RESULT, {
+          emit(AgentEventType.TOOL_RESULT, {
             subagentId: this.subagentId,
             round: currentRound,
             callId: call.request.callId,
@@ -2992,7 +3034,7 @@ export class AgentCore {
               // and (b) start the elapsed-time indicator from the
               // executing-transition timestamp rather than the first output
               // event.
-              this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+              emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
                 subagentId: this.subagentId,
                 round: currentRound,
                 callId: call.request.callId,
@@ -3176,7 +3218,7 @@ export class AgentCore {
           });
 
           const execution = executionResults.get(req.callId);
-          this.eventEmitter?.emit(AgentEventType.TOOL_RESULT, {
+          emit(AgentEventType.TOOL_RESULT, {
             subagentId: this.subagentId,
             round: currentRound,
             callId: req.callId,

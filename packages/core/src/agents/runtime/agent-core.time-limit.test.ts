@@ -5,19 +5,24 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { AgentCore } from './agent-core.js';
+import { AgentCore, type ReasoningLoopOptions } from './agent-core.js';
 import {
   AgentEventEmitter,
   AgentEventType,
+  type AgentApprovalRequestEvent,
   type AgentStreamTextEvent,
   type AgentUsageEvent,
 } from './agent-events.js';
 import { AgentTerminateMode } from './agent-types.js';
 import { ApprovalMode } from '../../config/config.js';
 import type { LlmChat } from '../../core/llm-chat.js';
-import { Kind } from '../../tools/tools.js';
+import { Kind, ToolConfirmationOutcome } from '../../tools/tools.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
-import { MockTool } from '../../test-utils/mock-tool.js';
+import {
+  MockTool,
+  MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+  MOCK_TOOL_GET_DEFAULT_PERMISSION,
+} from '../../test-utils/mock-tool.js';
 import { modelChunk } from '../../test-utils/model-fixtures.js';
 import { beginRetryWait } from '../../utils/retry-wait.js';
 import { ToolRegistry } from '../../tools/tool-registry.js';
@@ -145,7 +150,55 @@ function chatCallingThenAnswering(firstMs: number, secondMs: number) {
   } as unknown as LlmChat;
 }
 
-/** Synchronous listeners on the round's events, and the tools it may call. */
+/**
+ * A run of two rounds: the first is given up after one chunk `firstMs` after
+ * its request, waits as long as a retry layer's backoff — which it announces —
+ * and then asks for a tool call `callMs` after the request, with the usage;
+ * the second answers `secondMs` after its own.
+ */
+function chatRetryingCallThenAnswering(
+  firstMs: number,
+  callMs: number,
+  secondMs: number,
+) {
+  let round = 0;
+  return {
+    sendMessageStream: async () =>
+      (async function* () {
+        round += 1;
+        if (round === 1) {
+          await new Promise((resolve) => setTimeout(resolve, firstMs));
+          yield {
+            type: 'chunk',
+            value: modelChunk([{ text: 'Lost.' }], 'STOP'),
+          };
+          yield { type: 'retry' };
+          const delayMs = callMs - firstMs;
+          const endWait = beginRetryWait(delayMs);
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          endWait();
+          const call = { id: 'call-1', name: 'note', args: {} };
+          yield {
+            type: 'chunk',
+            value: {
+              ...modelChunk([{ functionCall: call }], 'STOP', USAGE),
+              functionCalls: [call],
+            },
+          };
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, secondMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'Done.' }], 'STOP', USAGE),
+        };
+      })(),
+    getHistoryToolCallFingerprints: () => [],
+    addHistory: vi.fn(),
+  } as unknown as LlmChat;
+}
+
+/** Synchronous listeners on the run's events, its tools, and its options. */
 interface RoundHooks {
   onUsage?: (event: AgentUsageEvent) => void;
   onRoundText?: () => void;
@@ -153,7 +206,14 @@ interface RoundHooks {
   onRoundStart?: () => void;
   onRetryWait?: () => void;
   onRoundEnd?: () => void;
+  onToolCall?: () => void;
+  onToolResult?: () => void;
+  onExternalMessage?: () => void;
+  onWaitingApproval?: (event: AgentApprovalRequestEvent) => void;
   tools?: MockTool[];
+  approvalMode?: ApprovalMode;
+  interactive?: boolean;
+  loopOptions?: Partial<ReasoningLoopOptions>;
 }
 
 async function runWithTimeLimit(
@@ -166,10 +226,19 @@ async function runWithTimeLimit(
     onRoundStart,
     onRetryWait,
     onRoundEnd,
+    onToolCall,
+    onToolResult,
+    onExternalMessage,
+    onWaitingApproval,
     tools = [],
+    approvalMode = ApprovalMode.YOLO,
+    interactive = false,
+    loopOptions = {},
   }: RoundHooks = {},
 ) {
-  const config = makeFakeConfig({ approvalMode: ApprovalMode.YOLO });
+  const config = makeFakeConfig({ approvalMode });
+  // Only an interactive run is asked to confirm a tool that needs it.
+  if (interactive) vi.spyOn(config, 'isInteractive').mockReturnValue(true);
   const registry = new ToolRegistry(config);
   vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
   for (const tool of tools) registry.registerTool(tool);
@@ -203,13 +272,25 @@ async function runWithTimeLimit(
   emitter.on(AgentEventType.ROUND_END, () => {
     onRoundEnd?.();
   });
+  emitter.on(AgentEventType.TOOL_CALL, () => {
+    onToolCall?.();
+  });
+  emitter.on(AgentEventType.TOOL_RESULT, () => {
+    onToolResult?.();
+  });
+  emitter.on(AgentEventType.EXTERNAL_MESSAGE, () => {
+    onExternalMessage?.();
+  });
+  emitter.on(AgentEventType.TOOL_WAITING_APPROVAL, (event) => {
+    onWaitingApproval?.(event);
+  });
 
   const run = core.runReasoningLoop(
     chat,
     [{ role: 'user', parts: [{ text: 'Summarize.' }] }],
     tools.length > 0 ? await core.prepareTools() : [],
     new AbortController(),
-    { maxTurns: 5, maxTimeMinutes },
+    { maxTurns: 5, maxTimeMinutes, ...loopOptions },
   );
   await vi.advanceTimersByTimeAsync(2 * 60_000);
   const result = await run;
@@ -534,15 +615,16 @@ describe('AgentCore time limit of a tool-calling round', () => {
         getHistoryToolCallFingerprints: () => [],
         addHistory: vi.fn(),
       } as unknown as LlmChat;
-      // The call arrives 10 ms before the limit; a listener on the round's
-      // text event moves the clock 11 ms further.
+      // The call arrives 10 ms before the limit, and the tool itself runs
+      // 20 ms past it: the batch's time is the run's, so the check before
+      // the next round ends the run there.
       const { result } = await runWithTimeLimit(chat, 1, {
-        onRoundText: () => vi.setSystemTime(Date.now() + 11),
         tools: [
           new MockTool({
             name: 'note',
             kind: Kind.Read,
             execute: async () => {
+              vi.setSystemTime(Date.now() + 20);
               order.push('tool');
               return { llmContent: 'noted', returnDisplay: 'noted' };
             },
@@ -625,4 +707,255 @@ describe('AgentCore time limit of a tool-calling round', () => {
       }
     },
   );
+});
+
+// The count of listener time belongs to the whole run. A listener on any
+// event the run emits between two arrivals — a retry wait, a tool call, its
+// result, an external message, an approval request — has used the clock no
+// less than a stream listener, and every read of the run's time, the check
+// before a round and the ones made during a wait included, is taken less all
+// of it.
+describe('AgentCore listener time of the whole run', () => {
+  const noteTool = () =>
+    new MockTool({
+      name: 'note',
+      kind: Kind.Read,
+      execute: async () => ({ llmContent: 'noted', returnDisplay: 'noted' }),
+    });
+
+  it("keeps the time a retry-wait listener took off a later round's arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round is given up 10 s in; the retry wait it announces has
+      // a listener that takes 2 ms of the clock when the wait starts and 2 ms
+      // more when it ends, and the round then asks for a tool call 30 s in.
+      // The second round's answer lands 1 ms before the limit in the
+      // provider's time and is read 3 ms past it: the wait's listener was an
+      // earlier round's.
+      const { result } = await runWithTimeLimit(
+        chatRetryingCallThenAnswering(10_000, 30_000, 29_999),
+        1,
+        {
+          onRetryWait: () => vi.setSystemTime(Date.now() + 2),
+          tools: [noteTool()],
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not end a retry wait behind its listener when the limit is enforced during waits', async () => {
+    vi.useFakeTimers();
+    try {
+      // The first attempt's chunk lands 10 ms before the limit and is given
+      // up; the wait's listener takes 12 ms of the clock as the wait starts.
+      // The wait ends and the retry's answer lands 5 ms before the limit in
+      // the provider's time: the limit is read during the wait off the same
+      // clock the arrival is.
+      const { result } = await runWithTimeLimit(
+        chatRetrying(59_990, 59_995),
+        1,
+        {
+          onRetryWait: () => vi.setSystemTime(Date.now() + 12),
+          loopOptions: { enforceTimeLimitDuringRetryWait: true },
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still ends with TIMEOUT when the limit passes during a retry wait behind its listener', async () => {
+    vi.useFakeTimers();
+    try {
+      // The same wait 15 ms longer: the limit passes during it in the
+      // provider's time, and the wait is cut there.
+      const { result } = await runWithTimeLimit(
+        chatRetrying(59_990, 60_010),
+        1,
+        {
+          onRetryWait: () => vi.setSystemTime(Date.now() + 12),
+          loopOptions: { enforceTimeLimitDuringRetryWait: true },
+        },
+      );
+
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The same two rounds with the listener on another event the first round
+  // fires after its arrival, in its batch or right behind it.
+  it.each([
+    ['a tool-call listener', 'onToolCall'],
+    ['a tool-result listener', 'onToolResult'],
+    ['an external-message listener', 'onExternalMessage'],
+  ] as const)(
+    "keeps the listener time an earlier round's batch spent off a later round's arrival with %s",
+    async (_name, hook) => {
+      vi.useFakeTimers();
+      try {
+        // The first round's call lands 30 s in and is accepted; a listener
+        // takes 2 ms of the clock on the batch's event or on the external
+        // message delivered after the batch. The second round's answer lands
+        // 1 ms before the limit in the provider's time.
+        let delivered = false;
+        const { result } = await runWithTimeLimit(
+          chatCallingThenAnswering(30_000, 29_999),
+          1,
+          {
+            [hook]: () => vi.setSystemTime(Date.now() + 2),
+            tools: [noteTool()],
+            loopOptions: {
+              getExternalMessages: () => {
+                if (delivered) return [];
+                delivered = true;
+                return ['next'];
+              },
+            },
+          },
+        );
+
+        expect(result.terminateMode).toBeNull();
+        expect(result.text).toBe('Done.');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps the time an approval request's listener took off a later round's arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round's call needs an approval; the request's listener takes
+      // 2 ms of the clock and grants it. The second round's answer lands 1 ms
+      // before the limit in the provider's time.
+      const approvals: string[] = [];
+      const { result } = await runWithTimeLimit(
+        chatCallingThenAnswering(30_000, 29_999),
+        1,
+        {
+          approvalMode: ApprovalMode.DEFAULT,
+          interactive: true,
+          onWaitingApproval: (event) => {
+            approvals.push(event.callId);
+            vi.setSystemTime(Date.now() + 2);
+            void event.respond(ToolConfirmationOutcome.ProceedOnce);
+          },
+          tools: [
+            new MockTool({
+              name: 'note',
+              getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
+              getConfirmationDetails: MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+            }),
+          ],
+        },
+      );
+
+      expect(approvals).toHaveLength(1);
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still ends with TIMEOUT for a later round that lands past the limit behind an earlier round', async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round's call lands 10 ms before the limit and is accepted;
+      // its round-text listener takes 11 ms of the clock. The next round
+      // starts all the same, the listener's time not being the run's, and its
+      // answer, 20 ms on in the provider's time, lands past the limit.
+      const { result } = await runWithTimeLimit(
+        chatCallingThenAnswering(59_990, 20),
+        1,
+        {
+          onRoundText: () => vi.setSystemTime(Date.now() + 11),
+          tools: [noteTool()],
+        },
+      );
+
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
+      expect(result.turnsUsed).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not end the run before a round on listener time an earlier round's batch spent", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round's call lands 1 s before the limit and is accepted;
+      // its batch runs, and the result's listener takes 2 s of the clock. The
+      // check before the next round asks the same clock the arrival did, so
+      // the round starts, and its answer, half a second on in the provider's
+      // time, ends the run normally.
+      const { result } = await runWithTimeLimit(
+        chatCallingThenAnswering(59_000, 500),
+        1,
+        {
+          onToolResult: () => vi.setSystemTime(Date.now() + 2_000),
+          tools: [noteTool()],
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the time a round-end listener took off the wait for an external message', async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round answers 1 s before the limit and the agent waits for
+      // an external message; the round-end event before the wait has a
+      // listener that takes 2 s of the clock. The message arrives half a
+      // second on, in the provider's time, and the next round's answer is
+      // the run's: the agent waits once.
+      let round = 0;
+      let waits = 0;
+      const chat = {
+        sendMessageStream: async () =>
+          (async function* () {
+            round += 1;
+            await new Promise((resolve) =>
+              setTimeout(resolve, round === 1 ? 59_000 : 400),
+            );
+            yield {
+              type: 'chunk',
+              value: modelChunk([{ text: 'Done.' }], 'STOP', USAGE),
+            };
+          })(),
+        getHistoryToolCallFingerprints: () => [],
+        addHistory: vi.fn(),
+      } as unknown as LlmChat;
+      const { result } = await runWithTimeLimit(chat, 1, {
+        onRoundEnd: () => vi.setSystemTime(Date.now() + 2_000),
+        loopOptions: {
+          shouldWaitForExternalMessages: () => waits === 0,
+          waitForExternalMessages: async () => {
+            waits += 1;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            return ['next'];
+          },
+        },
+      });
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
