@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.DelegatingBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -28,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Snapshot;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -39,6 +41,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -922,6 +925,59 @@ class DeploymentEvidenceTest {
                     .toCompletableFuture().join());
             assertNull(broker.abandonTerminalHold("harness", "term-1",
                     admission.hold().getExecutionCallId()).toCompletableFuture().join());
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void controlFenceStartsOutsideEvidenceLock() throws Exception {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        when(transport.control(any(), any(), any())).thenReturn(completedFuture(Map.of("state", "settled")));
+        var source = source();
+        var entered = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var repository = new DelegatingBindingRepository(new JdbcRuntimeBindingRepository(
+                source, new AesGcmSecretProtector("test", new byte[32]))) {
+            @Override
+            public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
+                entered.countDown();
+                try {
+                    if (!proceed.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("timed out waiting for control fence");
+                    }
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+                return super.beginControlDispatch(binding);
+            }
+        };
+        when(clock.instant()).thenReturn(START);
+        var workers = Executors.newFixedThreadPool(2);
+        try (var broker = new RuntimeBrokerService(id -> completedFuture(managedScope), provider, transport,
+                repository, new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), "broker",
+                Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> UUID.randomUUID().toString())) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            evidence.replace(1, VALID);
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var ordinary = Map.<String, Object>of("kind", "hook-execute", "operationId", "hook",
+                    "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
+            var control = CompletableFuture.supplyAsync(() -> broker.control("harness", "session", ordinary), workers)
+                    .thenCompose(stage -> stage);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var replaced = CompletableFuture.runAsync(() -> evidence.replace(2, null), workers);
+            try {
+                replaced.get(2, TimeUnit.SECONDS);
+                proceed.countDown();
+                denied(control);
+                verify(transport, never()).control(any(), any(), any());
+            } finally {
+                proceed.countDown();
+            }
+        } finally {
+            workers.shutdownNow();
         }
     }
 

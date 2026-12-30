@@ -2081,6 +2081,7 @@ export function EmbeddedApp() {
           askUserFreeTextLabel={t('askUser.other')}
           additionalSlashCommands={slashCommands}
           hiddenSlashCommands={[...VSCODE_HIDDEN_SLASH_COMMANDS]}
+          hiddenSlashCommandScope="builtins"
           onSlashCommand={({ command, input }) => {
             if (command === 'auth' || command === 'login') {
               void openAuthentication();

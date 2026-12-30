@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.186.0",
+    "version": "1.187.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -20190,6 +20190,16 @@
           "previewId": { "type": "string" },
           "remainingMs": { "type": "integer", "minimum": 1, "maximum": 60000 },
           "observedAt": { "type": "integer", "format": "int64" },
+          "fromCache": {
+            "type": "boolean",
+            "description": "Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads."
+          },
+          "cachedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache."
+          },
           "hasMore": { "type": "boolean" },
           "rows": {
             "type": "array",
@@ -20288,10 +20298,25 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": { "type": "string" },
-          "cwdRelative": { "type": "string" },
-          "clientId": { "type": "string" },
-          "previewId": { "type": "string" },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "previewId": {
+            "type": "string",
+            "minLength": 1
+          },
           "number": { "type": "integer", "minimum": 1 },
           "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
         }
@@ -20320,9 +20345,26 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": { "type": "string" },
-          "cwdRelative": { "type": "string" },
-          "clientId": { "type": "string" }
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "summaryCacheMode": {
+            "type": "string",
+            "enum": ["prefer", "refresh"],
+            "description": "Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads."
+          }
         }
       },
       "WebShellPrPreviewRow": {
@@ -24553,6 +24595,11 @@
                 "type": "integer",
                 "enum": [1],
                 "description": "Explicit read-only GitHub PR preview. Omitted when unavailable."
+              },
+              "githubPrPreviewCache": {
+                "type": "integer",
+                "enum": [1],
+                "description": "Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved."
               },
               "workspaceArtifactLibrary": {
                 "type": "boolean",
