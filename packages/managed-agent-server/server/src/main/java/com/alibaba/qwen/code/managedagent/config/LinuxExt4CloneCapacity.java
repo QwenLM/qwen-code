@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -137,15 +138,15 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
         }
     }
 
-    private static Evidence inspect(Expected pin) throws IOException {
-        Path root = pin.root();
-        if (!"Linux".equals(System.getProperty("os.name")) || !root.toString().matches("/[a-zA-Z0-9._/-]+")
-                || !root.equals(root.toRealPath()) || !pin.device().matches("[1-9][0-9]{0,3}:(0|[1-9][0-9]{0,6})")) {
-            throw new IOException("Invalid Clone partition binding");
+    static Map<String, Object> rootAttributes(Path root, int uid) throws IOException {
+        if (!root.equals(root.toRealPath())) {
+            throw new IOException("Noncanonical Clone root");
+        }
+        if (uid <= 0) {
+            throw new IOException("Invalid Clone service UID");
         }
         var stat = Files.readAttributes(root, "unix:mode,uid,dev,ino", LinkOption.NOFOLLOW_LINKS);
-        int uid = (int) Files.getAttribute(Path.of("/proc/thread-self"), "unix:uid");
-        if (uid <= 0 || (int) stat.get("uid") != uid || (int) stat.get("mode") != 040700) {
+        if ((int) stat.get("uid") != uid || (int) stat.get("mode") != 040700) {
             throw new IOException("Invalid Clone root");
         }
         for (Path parent = root.getParent(); parent != null; parent = parent.getParent()) {
@@ -155,6 +156,16 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
                 throw new IOException("Unprotected Clone ancestor");
             }
         }
+        return stat;
+    }
+
+    private static Evidence inspect(Expected pin) throws IOException {
+        Path root = pin.root();
+        if (!"Linux".equals(System.getProperty("os.name")) || !root.toString().matches("/[a-zA-Z0-9._/-]+")
+                || !pin.device().matches("[1-9][0-9]{0,3}:(0|[1-9][0-9]{0,6})")) {
+            throw new IOException("Invalid Clone partition binding");
+        }
+        var stat = rootAttributes(root, (int) Files.getAttribute(Path.of("/proc/thread-self"), "unix:uid"));
         Path part = Path.of("/sys/dev/block", pin.device()).toRealPath();
         Path disk = part.getParent();
         String name = part.getFileName().toString();

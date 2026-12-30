@@ -6,10 +6,13 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSuper
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
@@ -19,13 +22,18 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIOException;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -155,13 +163,28 @@ class LinuxExt4CloneCapacityTest {
     }
 
     @Test
-    void rejectsEvidenceSampledAfterTheDeadline() throws Exception {
+    void rejectsEvidenceSampledAfterTheDeadline() {
+        assertThat(completedProbe(600_000_000L, false)).isFalse();
+    }
+
+    @Test
+    void rejectsCancellationAfterTimelySampling() {
+        assertThat(completedProbe(1L, false)).isTrue();
+        try {
+            assertThat(completedProbe(1L, true)).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    private static boolean completedProbe(long sampledAt, boolean cancel) {
         var probeThread = new AtomicReference<Thread>();
         var started = new CountDownLatch(1);
         var callerCalls = new AtomicLong();
         LongSupplier clock = () -> {
             if (Thread.currentThread() == probeThread.get()) {
-                return 600_000_000L;
+                return sampledAt;
             }
             if (callerCalls.getAndIncrement() == 0) {
                 return 0L;
@@ -171,31 +194,65 @@ class LinuxExt4CloneCapacityTest {
                 probeThread.get().join();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
             }
-            return 600_000_000L;
+            if (cancel) {
+                Thread.currentThread().interrupt();
+            }
+            return sampledAt;
         };
         var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
             probeThread.set(Thread.currentThread());
             started.countDown();
             return sample("2", MOUNT);
         }, clock);
-        assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+        return capacity.hardLimit(ROOT, 1024);
     }
 
     @Test
     void cancelledCallerSkipsTheProbe() {
-        var invoked = new AtomicBoolean();
-        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
-            invoked.set(true);
-            return sample("2", MOUNT);
-        });
+        var clockReads = new AtomicLong();
+        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> sample("2", MOUNT), clockReads::incrementAndGet);
         try {
             Thread.currentThread().interrupt();
             assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
         } finally {
             Thread.interrupted();
         }
-        assertThat(invoked).isFalse();
+        // The caller sets the deadline synchronously before scheduling the probe.
+        assertThat(clockReads.get()).isZero();
+    }
+
+    @Test
+    void limitsRepeatedWarningsWithoutHidingOtherCauses() {
+        var logger = Logger.getLogger(LinuxExt4CloneCapacity.class.getName());
+        var handler = mock(Handler.class);
+        var evidence = new AtomicReference<>(sample("1", MOUNT));
+        var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
+            if (evidence.get() == null) {
+                throw new IOException("unavailable");
+            }
+            return evidence.get();
+        });
+        logger.addHandler(handler);
+        try {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThat(capacity.hardLimit(ROOT, 512)).isFalse();
+                assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+            }
+            evidence.set(null);
+            assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
+        } finally {
+            logger.removeHandler(handler);
+        }
+        var records = ArgumentCaptor.forClass(LogRecord.class);
+        verify(handler, times(3)).publish(records.capture());
+        assertThat(records.getAllValues()).extracting(LogRecord::getMessage).containsExactly(
+                "Clone capacity check skipped: request does not match the pinned partition.",
+                "Clone capacity denied: evidence does not match the pinned identity.",
+                "Clone capacity probe failed.");
+        assertThat(records.getValue().getThrown()).hasCauseInstanceOf(IOException.class);
     }
 
     @Test
@@ -227,6 +284,26 @@ class LinuxExt4CloneCapacityTest {
         }
         assertThat(capacity.hardLimit(ROOT, 1024)).isTrue();
         assertThat(probes).hasSize(5);
+    }
+
+    @Test
+    void distinguishesNoncanonicalRootAndRootService(@TempDir Path temp) throws IOException {
+        Path root = temp.toRealPath();
+        assertThatIOException().isThrownBy(() -> LinuxExt4CloneCapacity.rootAttributes(root.resolve("."), 1000))
+                .withMessage("Noncanonical Clone root");
+        assertThatIOException().isThrownBy(() -> LinuxExt4CloneCapacity.rootAttributes(root, 0))
+                .withMessage("Invalid Clone service UID");
+    }
+
+    @Test
+    void rejectsUnprotectedAncestorOfPrivateRoot(@TempDir Path temp) throws IOException {
+        Assumptions.assumeTrue(temp.getFileSystem().supportedFileAttributeViews().contains("unix"));
+        Path root = temp.toRealPath();
+        int uid = (int) Files.getAttribute(root, "unix:uid");
+        Assumptions.assumeTrue(uid > 0);
+        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
+        assertThatIOException().isThrownBy(() -> LinuxExt4CloneCapacity.rootAttributes(root, uid))
+                .withMessage("Unprotected Clone ancestor");
     }
 
     @Test
