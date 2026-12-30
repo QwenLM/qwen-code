@@ -1026,6 +1026,7 @@ export class ShellExecutionService {
     observeShell?: ShellExecutionConfig['observeShell'],
     executionPolicy?: CommandExecutionPolicy,
   ): ShellExecutionHandle {
+    let wrapped: ReturnType<typeof wrapCommandWithExecutionPolicy> | undefined;
     try {
       const isWindows = os.platform() === 'win32';
       const launch =
@@ -1050,7 +1051,7 @@ export class ShellExecutionService {
             }),
             ...getShellContextEnvVars(),
           };
-      const wrapped = wrapCommandWithExecutionPolicy(
+      wrapped = wrapCommandWithExecutionPolicy(
         {
           executable,
           args: shellArgs,
@@ -2058,6 +2059,8 @@ export class ShellExecutionService {
 
       return { pid: child.pid, result };
     } catch (e) {
+      // A denied launch has no process for a background task to register.
+      if (executionPolicy && !wrapped) throw e;
       const error = e as Error;
       return {
         pid: undefined,

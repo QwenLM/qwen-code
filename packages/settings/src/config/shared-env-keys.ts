@@ -45,6 +45,24 @@ const RETIRED_ENV_KEYS = [
   'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
 ];
 
+// Only the launch environment may supply execution policy, including optional
+// fields the operator left unset.
+const EXECUTION_POLICY_ENV_KEYS: ReadonlySet<string> = new Set([
+  'QWEN_CODE_EXECUTION_POLICY_ENABLED',
+  'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM',
+  'QWEN_CODE_EXECUTION_POLICY_SESSION_ROOT',
+  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS',
+  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS',
+  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_ROOTS',
+  'QWEN_CODE_EXECUTION_POLICY_TEMP_DIR',
+  'QWEN_CODE_EXECUTION_POLICY_TEMP_CWD_SUBDIR',
+  'QWEN_CODE_EXECUTION_POLICY_BWRAP_PATH',
+]);
+
+export function isExecutionPolicyEnvKey(key: string): boolean {
+  return EXECUTION_POLICY_ENV_KEYS.has(key.toUpperCase());
+}
+
 // QWEN_HOME and QWEN_RUNTIME_DIR control where global state (settings, OAuth
 // credentials, installation IDs, etc.) is written. A project `.env` must never
 // redirect these — that would split global state between the real home and a
@@ -68,17 +86,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // settings that read only the operator scopes.
   'QWEN_CODE_SYSTEM_SETTINGS_PATH',
   'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
-  // Operator-controlled command execution isolation policy. A project `.env`
-  // must never disable, relax writable paths, or redirect the bwrap binary.
-  'QWEN_CODE_EXECUTION_POLICY_ENABLED',
-  'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM',
-  'QWEN_CODE_EXECUTION_POLICY_SESSION_ROOT',
-  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS',
-  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS',
-  'QWEN_CODE_EXECUTION_POLICY_WRITABLE_ROOTS',
-  'QWEN_CODE_EXECUTION_POLICY_TEMP_DIR',
-  'QWEN_CODE_EXECUTION_POLICY_TEMP_CWD_SUBDIR',
-  'QWEN_CODE_EXECUTION_POLICY_BWRAP_PATH',
+  ...EXECUTION_POLICY_ENV_KEYS,
   // Downloaded updates execute as the user; a project must not select them.
   'QWEN_UPDATE_BASE_URL',
   // The model catalog is written to the global cache that every project
@@ -315,7 +323,10 @@ const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export function isPrivateProvenanceEnvKey(key: string): boolean {
-  return PRIVATE_PROVENANCE_ENV_KEYS.has(key.toLowerCase());
+  return (
+    PRIVATE_PROVENANCE_ENV_KEYS.has(key.toLowerCase()) ||
+    isExecutionPolicyEnvKey(key)
+  );
 }
 
 export const HOME_ENV_BOOTSTRAP_KEYS = [

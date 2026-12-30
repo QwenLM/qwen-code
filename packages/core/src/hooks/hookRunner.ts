@@ -1669,16 +1669,16 @@ export class HookRunner {
       // never leaks a cgroup or leaves `processTreeDrained` indeterminate.
       let wrappedCommand: ReturnType<typeof wrapCommandWithExecutionPolicy>;
       try {
+        const shellConfig = this.config?.getShellExecutionConfig?.();
         const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
-          options?.executionPolicy ??
-            this.config?.getShellExecutionConfig?.()?.executionPolicy,
-          this.config?.getTargetDir?.(),
+          options?.executionPolicy ?? shellConfig?.executionPolicy,
+          shellConfig?.sessionRoot ?? this.config?.getTargetDir?.(),
         );
         wrappedCommand = wrapCommandWithExecutionPolicy(
           {
             executable,
             args,
-            cwd: survivesParentExit ? input.cwd : cwd,
+            cwd,
             env,
           },
           effectiveExecutionPolicy,
@@ -1755,7 +1755,7 @@ export class HookRunner {
             ],
             {
               env: supervisorEnv,
-              cwd: input.cwd,
+              cwd,
               stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
               shell: false,
               detached: true,

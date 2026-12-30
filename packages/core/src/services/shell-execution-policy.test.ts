@@ -91,7 +91,7 @@ describe('shell-execution-policy', () => {
       const policy = resolveCommandExecutionPolicyFromEnv({
         [EXECUTION_POLICY_ENABLED_ENV]: '1',
         [EXECUTION_POLICY_WRITABLE_PATHS_ENV]: [
-          '/workspace/sessions/s1',
+          '/workspace/sessions/s1/data',
           ' /workspace/sessions/s1/artifacts ',
         ].join(path.delimiter),
         [EXECUTION_POLICY_TEMP_DIR_ENV]: '/workspace/sessions/s1/.tmp',
@@ -102,7 +102,7 @@ describe('shell-execution-policy', () => {
         enabled: true,
         filesystem: 'read-only',
         writablePaths: [
-          '/workspace/sessions/s1',
+          '/workspace/sessions/s1/data',
           '/workspace/sessions/s1/artifacts',
         ],
         tempDir: '/workspace/sessions/s1/.tmp',
@@ -146,19 +146,32 @@ describe('shell-execution-policy', () => {
         enabled: true,
         filesystem: 'read-only',
         writablePaths: [
-          '/workspace/sessions/s1',
-          '/workspace/sessions/s1', // duplicate should be deduplicated
+          '/workspace/sessions/s1/artifacts',
+          '/workspace/sessions/s1/artifacts', // duplicate should be deduplicated
         ],
         tempDir: '/workspace/sessions/s1/.tmp',
         failClosed: true,
       };
 
       const wrapped = wrapCommandWithExecutionPolicy(
-        baseLaunch,
+        {
+          ...baseLaunch,
+          env: {
+            ...baseLaunch.env,
+            TMPDIR: '/worker/tmp',
+            TEMP: '/hidden',
+            TMP: '/old',
+          },
+        },
         policy,
         linuxDeps(),
       );
 
+      expect(wrapped.env).toMatchObject({
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+      });
       expect(wrapped.isolated).toBe(true);
       expect(wrapped.executable).toBe('/usr/bin/bwrap');
       expect(wrapped.args).toEqual([
@@ -178,8 +191,8 @@ describe('shell-execution-policy', () => {
         '/workspace/sessions/s1/.tmp',
         '/tmp',
         '--bind',
-        '/workspace/sessions/s1',
-        '/workspace/sessions/s1',
+        '/workspace/sessions/s1/artifacts',
+        '/workspace/sessions/s1/artifacts',
         '--chdir',
         '/workspace/sessions/s1',
         '--',
@@ -518,6 +531,126 @@ describe('shell-execution-policy', () => {
 
       expect(mkdirSpy).not.toHaveBeenCalled();
     });
+    it.each([
+      { writablePaths: ['/workspace/out', '/workspace/out/data'] },
+      { writablePaths: ['/workspace/out'], tempDir: '/workspace/out/scratch' },
+      { writableCwdSubdirs: ['out/data', 'out'] },
+      { writableCwdSubdirs: ['out'], tempCwdSubdir: 'out' },
+      { writableCwdSubdirs: ['out'], tempCwdSubdir: 'out/tmp' },
+      { writablePaths: ['/workspace'], writableCwdSubdirs: ['out'] },
+    ])(
+      'rejects overlapping mount sources before creating directories: %j',
+      (grants) => {
+        const deps = linuxDeps();
+        expect(() =>
+          wrapCommandWithExecutionPolicy(
+            baseLaunch,
+            {
+              enabled: true,
+              filesystem: 'read-only',
+              failClosed: true,
+              writablePaths: [],
+              ...grants,
+            },
+            deps,
+          ),
+        ).toThrow(/overlap/);
+        expect(deps.mkdirSync).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { writablePaths: ['/workspace/link'] },
+      { tempDir: '/workspace/link' },
+      { writableCwdSubdirs: ['link'] },
+      { tempCwdSubdir: 'link' },
+      { sessionRoot: '/workspace/link' },
+    ])(
+      'rejects symbolic links even when the target stays inside a prefix: %j',
+      (grants) => {
+        const deps = linuxDeps({
+          canonicalizePath: (file) => file.replace(/[/]link$/, '/other'),
+        });
+        expect(() =>
+          wrapCommandWithExecutionPolicy(
+            baseLaunch,
+            {
+              enabled: true,
+              filesystem: 'read-only',
+              failClosed: true,
+              writablePaths: [],
+              writableRootPrefixes: ['/workspace'],
+              ...grants,
+            },
+            deps,
+          ),
+        ).toThrow(/symbolic links/);
+        expect(deps.mkdirSync).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { writablePaths: ['/different/out'] },
+      { tempDir: '/different/scratch' },
+    ])('applies prefixes to absolute mounts: %j', (grants) => {
+      const deps = linuxDeps();
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            failClosed: true,
+            writablePaths: [],
+            writableRootPrefixes: ['/workspace'],
+            ...grants,
+          },
+          deps,
+        ),
+      ).toThrow(/writableRootPrefixes/);
+      expect(deps.mkdirSync).not.toHaveBeenCalled();
+    });
+
+    it('refuses to shadow the working directory with the temporary mount', () => {
+      const deps = linuxDeps();
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          { ...baseLaunch, cwd: '/tmp/session' },
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            failClosed: true,
+            writablePaths: [],
+            tempCwdSubdir: 'scratch',
+          },
+          deps,
+        ),
+      ).toThrow(/under \/tmp/);
+      expect(deps.mkdirSync).not.toHaveBeenCalled();
+    });
+
+    it('requires static grants to exist before creating the session directories', () => {
+      const deps = linuxDeps({
+        statSync: vi.fn((entry) => {
+          if (entry === '/work/missing') throw new Error('ENOENT');
+          return fakeStat();
+        }) as unknown as typeof import('node:fs').statSync,
+      });
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          baseLaunch,
+          {
+            enabled: true,
+            filesystem: 'read-only',
+            failClosed: true,
+            writablePaths: ['/work/missing'],
+            tempCwdSubdir: 'scratch',
+          },
+          deps,
+        ),
+      ).toThrow(/ENOENT/);
+      expect(deps.mkdirSync).not.toHaveBeenCalled();
+    });
   });
 
   describe('resolveSessionExecutionPolicy', () => {
@@ -619,6 +752,9 @@ describe('shell-execution-policy', () => {
       const envWithAllSecrets: Record<string, string> = {
         PATH: '/usr/bin:/bin',
         QWEN_SERVER_TOKEN: 'srv-secret',
+        QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN: 'guard',
+        qwen_code_private_acp_capability: 'internal',
+        qwen_code_execution_policy_bwrap_path: '/override',
         QWEN_DAEMON_TOKEN: 'daemon-secret',
         QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'broker-secret',
       };
@@ -650,6 +786,13 @@ describe('shell-execution-policy', () => {
       expect(wrapped.env['PATH']).toBe('/usr/bin:/bin');
       expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
       expect(wrapped.env['QWEN_DAEMON_TOKEN']).toBeUndefined();
+      expect(
+        wrapped.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
+      ).toBeUndefined();
+      expect(wrapped.env['qwen_code_private_acp_capability']).toBeUndefined();
+      expect(
+        wrapped.env['qwen_code_execution_policy_bwrap_path'],
+      ).toBeUndefined();
       expect(wrapped.env['QWEN_MANAGED_RUNTIME_BROKER_TOKEN']).toBeUndefined();
       for (const key of EXECUTION_POLICY_OPERATOR_ENV_KEYS) {
         expect(wrapped.env[key]).toBeUndefined();

@@ -7,6 +7,7 @@
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { realpathNearestExisting } from '../utils/paths.js';
 
 export const EXECUTION_POLICY_ENABLED_ENV =
@@ -40,13 +41,7 @@ export const EXECUTION_POLICY_OPERATOR_ENV_KEYS = Object.freeze([
   EXECUTION_POLICY_BWRAP_PATH_ENV,
 ] as const);
 
-const SCRUBBED_CONTROL_PLANE_ENV_KEYS = Object.freeze([
-  ...EXECUTION_POLICY_OPERATOR_ENV_KEYS,
-  'QWEN_SERVER_TOKEN',
-  'QWEN_DAEMON_TOKEN',
-  'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
-] as const);
-
+const OPERATOR_KEYS = new Set<string>(EXECUTION_POLICY_OPERATOR_ENV_KEYS);
 const DEFAULT_BWRAP_PATH = '/usr/bin/bwrap';
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['', '0', 'false', 'no', 'off']);
@@ -71,12 +66,13 @@ export interface CommandExecutionPolicy {
    * does not shift or expand writable directories.
    */
   readonly sessionRoot?: string;
+  /** Existing absolute files or directories, disjoint from other mounts. */
   readonly writablePaths: readonly string[];
   /** Relative subdirectories under `sessionRoot` (or `cwd`) granted write access. */
   readonly writableCwdSubdirs?: readonly string[];
   /**
-   * Optional root prefixes that `sessionRoot` (or `cwd`) and resolved writable
-   * subdirectories must remain within.
+   * Allowed prefixes for all writable mounts, including temporary storage.
+   * Relative grants also require their session root to be inside a prefix.
    */
   readonly writableRootPrefixes?: readonly string[];
   readonly tempDir?: string;
@@ -195,11 +191,17 @@ function normalizePosixWritablePath(
   canonicalize: (filePath: string) => string,
 ): string {
   assertValidPosixAbsolutePath(rawPath, label);
-  const canonical = path.posix.normalize(canonicalize(rawPath));
+  const requested = path.posix.resolve(rawPath);
+  const canonical = path.posix.normalize(canonicalize(requested));
   assertValidPosixAbsolutePath(canonical, label);
   if (isPosixRootPath(canonical)) {
     throw new Error(
       `Invalid ${label} "${rawPath}": filesystem root cannot be writable under read-only execution policy.`,
+    );
+  }
+  if (canonical !== requested) {
+    throw new Error(
+      `Invalid ${label} "${rawPath}": writable paths must not traverse symbolic links.`,
     );
   }
   return canonical;
@@ -234,12 +236,9 @@ function resolveStrictContainedSubdir(
       `Invalid ${label} "${subdir}": resolved path "${canonical}" must be a strict subdirectory of "${canonicalBaseDir}".`,
     );
   }
-  if (
-    canonicalRoots.length > 0 &&
-    !canonicalRoots.some((root) => isPosixContainedPath(root, canonical, true))
-  ) {
+  if (candidate !== canonical) {
     throw new Error(
-      `Invalid ${label} "${subdir}": resolved path "${canonical}" must be strictly inside writableRootPrefixes.`,
+      `Invalid ${label} "${subdir}": writable paths must not traverse symbolic links.`,
     );
   }
   return canonical;
@@ -336,48 +335,21 @@ export function resolveSessionExecutionPolicy(
   if (!active) {
     return undefined;
   }
-  const trimmedRoot = sessionRoot?.trim();
-  if (!trimmedRoot || active.sessionRoot) {
+  if (sessionRoot === undefined || active.sessionRoot !== undefined) {
     return active;
   }
   return Object.freeze({
     ...active,
-    sessionRoot: trimmedRoot,
+    sessionRoot,
   });
-}
-
-/**
- * Update a config's `sessionRoot` and anchored `executionPolicy.sessionRoot`
- * when a session's working directory relocates from `oldDir` to `newDir`.
- */
-export function relocateShellExecutionPolicy<
-  T extends { sessionRoot?: string; executionPolicy?: CommandExecutionPolicy },
->(current: T, oldDir: string, newDir: string): T {
-  const moveRoot = current.sessionRoot === oldDir;
-  const movePolicyRoot = current.executionPolicy?.sessionRoot === oldDir;
-  if (!moveRoot && !movePolicyRoot) {
-    return current;
-  }
-  return {
-    ...current,
-    ...(moveRoot ? { sessionRoot: newDir } : {}),
-    ...(movePolicyRoot && current.executionPolicy
-      ? {
-          executionPolicy: Object.freeze({
-            ...current.executionPolicy,
-            sessionRoot: newDir,
-          }),
-        }
-      : {}),
-  };
 }
 
 function scrubChildEnv(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
-  const next: Record<string, string | undefined> = { ...env };
-  for (const key of SCRUBBED_CONTROL_PLANE_ENV_KEYS) {
-    delete next[key];
+  const next = sanitizeChildEnv(env);
+  for (const key of Object.keys(next)) {
+    if (OPERATOR_KEYS.has(key.toUpperCase())) delete next[key];
   }
   return next;
 }
@@ -507,7 +479,7 @@ export function wrapCommandWithExecutionPolicy(
   // configured so changing command `cwd` (e.g. into a subdirectory) neither
   // shifts output directories nor grants write access to unintended paths.
   let canonicalBaseDir = canonicalCwd;
-  if (policy.sessionRoot) {
+  if (policy.sessionRoot !== undefined) {
     canonicalBaseDir = normalizePosixWritablePath(
       policy.sessionRoot,
       'sessionRoot',
@@ -517,7 +489,7 @@ export function wrapCommandWithExecutionPolicy(
 
   const uniqueWritablePaths: string[] = [];
   const seenWritable = new Set<string>();
-  const dirsToCreate: string[] = [];
+  const dirsToCreate = new Set<string>();
   const addWritable = (canonical: string): void => {
     if (!seenWritable.has(canonical)) {
       seenWritable.add(canonical);
@@ -545,7 +517,7 @@ export function wrapCommandWithExecutionPolicy(
       canonicalRoots,
       deps.canonicalizePath,
     );
-    dirsToCreate.push(resolved);
+    dirsToCreate.add(resolved);
     addWritable(resolved);
   }
 
@@ -558,22 +530,52 @@ export function wrapCommandWithExecutionPolicy(
       canonicalRoots,
       deps.canonicalizePath,
     );
-    dirsToCreate.push(canonicalTempDir);
+    dirsToCreate.add(canonicalTempDir);
   } else if (policy.tempDir) {
     canonicalTempDir = normalizePosixWritablePath(
       policy.tempDir,
       'tempDir',
       deps.canonicalizePath,
     );
-    dirsToCreate.push(canonicalTempDir);
+    dirsToCreate.add(canonicalTempDir);
   }
 
-  // Reject a bwrap binary placed inside any writable directory or temp dir so
-  // an isolated child cannot overwrite bwrap before the next invocation.
+  // The parent of each bind source must stay read-only between validation
+  // and mount, including while previously launched children are running.
   const allWritableDirs = canonicalTempDir
     ? [...uniqueWritablePaths, canonicalTempDir]
     : uniqueWritablePaths;
-  for (const writableDir of allWritableDirs) {
+  if (
+    canonicalTempDir &&
+    [canonicalCwd, canonicalBaseDir, ...uniqueWritablePaths].some((entry) =>
+      isPosixContainedPath('/tmp', entry, false),
+    )
+  ) {
+    throw new Error(
+      'Command execution policy cannot mount temporary storage over a workspace or writable path under /tmp.',
+    );
+  }
+  for (const [index, writableDir] of allWritableDirs.entries()) {
+    if (
+      canonicalRoots.length > 0 &&
+      !canonicalRoots.some((root) =>
+        isPosixContainedPath(root, writableDir, true),
+      )
+    ) {
+      throw new Error(
+        `Writable path "${writableDir}" is outside configured writableRootPrefixes.`,
+      );
+    }
+    for (const other of allWritableDirs.slice(index + 1)) {
+      if (
+        isPosixContainedPath(writableDir, other, false) ||
+        isPosixContainedPath(other, writableDir, false)
+      ) {
+        throw new Error(
+          `Writable mounts must not overlap: "${writableDir}" and "${other}".`,
+        );
+      }
+    }
     if (isPosixContainedPath(writableDir, bwrap, false)) {
       throw new Error(
         `Command execution policy rejected bwrap binary "${bwrap}": binary must not reside inside a writable directory ("${writableDir}").`,
@@ -581,6 +583,12 @@ export function wrapCommandWithExecutionPolicy(
     }
   }
 
+  // Static grants can be files. Do not guess their type by creating a directory.
+  for (const entry of uniqueWritablePaths) {
+    if (!dirsToCreate.has(entry)) {
+      deps.statSync(entry);
+    }
+  }
   for (const dirPath of dirsToCreate) {
     deps.mkdirSync(dirPath, { recursive: true });
   }
@@ -604,9 +612,9 @@ export function wrapCommandWithExecutionPolicy(
     '/dev/shm',
   ];
 
-  // Bind session tempDir onto /tmp before writablePaths so any writable path
-  // under /tmp is not shadowed by the /tmp mount.
+  const env = scrubChildEnv(launch.env);
   if (canonicalTempDir) {
+    env['TMPDIR'] = env['TMP'] = env['TEMP'] = '/tmp';
     bwrapArgs.push('--bind', canonicalTempDir, '/tmp');
   }
 
@@ -625,7 +633,7 @@ export function wrapCommandWithExecutionPolicy(
   return {
     executable: bwrap,
     args: bwrapArgs,
-    env: scrubChildEnv(launch.env),
+    env,
     isolated: true,
   };
 }

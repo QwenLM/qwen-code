@@ -38,7 +38,10 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { wrapCommandWithExecutionPolicy } from '../services/shell-execution-policy.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import { ToolErrorType } from '../utils/tool-error-type.js';
 import {
   buildOutsideWorkspaceWarning,
@@ -350,11 +353,12 @@ class MonitorToolInvocation extends BaseToolInvocation<
     let child: ChildProcess | undefined;
     try {
       if (!sandboxed) {
+        const shellConfig = this.config.getShellExecutionConfig();
         const monitorEnv = {
           ...sanitizeChildEnv(process.env),
           QWEN_CODE: '1',
           TERM: 'dumb', // no color codes for streaming
-          ...getShellPagerEnv(this.config.getShellExecutionConfig().pager, {
+          ...getShellPagerEnv(shellConfig.pager, {
             includeGitPager: false,
             platform: os.platform(),
           }),
@@ -367,7 +371,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
             cwd,
             env: monitorEnv,
           },
-          this.config.getShellExecutionConfig().executionPolicy,
+          resolveSessionExecutionPolicy(
+            shellConfig.executionPolicy,
+            shellConfig.sessionRoot ?? this.config.getTargetDir(),
+          ),
         );
         child = spawn(wrapped.executable, wrapped.args, {
           cwd,
