@@ -264,6 +264,8 @@ describe('App Plugins sidebar navigation', () => {
           await Promise.resolve();
         });
         expect(panel()?.getAttribute('aria-hidden')).toBeNull();
+        const active = document.activeElement;
+        expect(active === panel() || panel()!.contains(active)).toBe(true);
       } finally {
         unregister();
       }
