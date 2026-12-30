@@ -66,6 +66,17 @@ conformance.childToDaemonRequest(
     });
     expect(sent.told).toContain('task-1');
 
+    const notify = {
+      prompt,
+      completion: 'sent',
+      notifyOnCompletion: true,
+    } as const;
+    await take(callerSessionId, act('createSubSession', notify));
+    expect(await nextFrom(daemon, callerSessionId, createSubSession)).toEqual({
+      callerSessionId,
+      ...notify,
+    });
+
     daemon.answer(createSubSession, () => {
       throw new Error('No room for it');
     });

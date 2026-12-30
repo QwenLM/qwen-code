@@ -177,6 +177,34 @@ describe('DaemonSubSessionsPlugin', () => {
       expect(sent.returnDisplay).toContain('started');
     });
 
+    it('asks for a completion notice and tells the model not to wait', async () => {
+      const extMethod = vi.fn(async () => ({ sessionId: TARGET_ID }));
+      const { byName } = makePlugin({ extMethod });
+      const tool = byName.get(CREATE_SUB_SESSION_TOOL_NAME)!;
+      const run = (notifyOnCompletion: boolean) =>
+        tool.build({ prompt: 'Go', completion: 'sent', notifyOnCompletion })
+          .executeWithContext!(makeCtx());
+
+      const asked = await run(true);
+      expect(extMethod).toHaveBeenLastCalledWith(
+        SERVE_CONTROL_EXT_METHODS.createSubSession,
+        {
+          callerSessionId: CALLER_ID,
+          prompt: 'Go',
+          completion: 'sent',
+          notifyOnCompletion: true,
+        },
+      );
+      expect(asked.llmContent).toContain('You will be told when it ends');
+
+      const plain = await run(false);
+      expect(extMethod).toHaveBeenLastCalledWith(
+        SERVE_CONTROL_EXT_METHODS.createSubSession,
+        { callerSessionId: CALLER_ID, prompt: 'Go', completion: 'sent' },
+      );
+      expect(plain.llmContent).not.toContain('You will be told');
+    });
+
     it('resolves named workspace and forwards workspaceGeneration + requiresAutoMode/requiresYolo', async () => {
       const extMethod = vi.fn(async (method: string) => {
         if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
@@ -260,6 +288,9 @@ describe('DaemonSubSessionsPlugin', () => {
       const tool = byName.get(CREATE_SUB_SESSION_TOOL_NAME)!;
 
       expect(() => tool.build({ prompt: '   ' })).toThrow();
+      expect(() =>
+        tool.build({ prompt: 'hi', notifyOnCompletion: true }),
+      ).toThrow(/"notifyOnCompletion" requires completion: "sent"/);
       expect(() => tool.build({ prompt: 'hi', daemon: 'peer-a' })).toThrow(
         /requires "workspace"/,
       );

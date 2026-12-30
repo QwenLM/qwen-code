@@ -44,6 +44,7 @@ export interface Actions {
   createSubSession: {
     prompt: string;
     completion: 'sent' | 'first-turn';
+    notifyOnCompletion?: boolean;
     name?: string;
     workspace?: string;
     /** An existing session, to send the prompt to. */
