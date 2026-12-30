@@ -1798,7 +1798,21 @@ export function SessionDetailsTooltip({
           returnTarget.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
-          if (!sidebarRow || hasActiveSubOverlay()) return;
+          const target = event.target as Node | null;
+          const insideContent =
+            !!target && !!contentRef.current?.contains(target);
+          const active = document.activeElement;
+          const focusIsNeutral =
+            !active ||
+            active === document.body ||
+            active === document.documentElement;
+          if (
+            !sidebarRow ||
+            hasActiveSubOverlay() ||
+            (!insideContent && !isPrBadge(target) && !focusIsNeutral)
+          ) {
+            return;
+          }
           event.preventDefault();
           anchorRef.current
             ?.querySelector<HTMLElement>('[data-web-shell-pr-badge]')

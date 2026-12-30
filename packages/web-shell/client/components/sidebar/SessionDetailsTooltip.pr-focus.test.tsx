@@ -626,6 +626,30 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       const dialog = document.querySelector('[role="dialog"]');
       expect(dialog).not.toBeNull();
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      act(() => {
+        outside.focus();
+      });
+      expect(document.activeElement).toBe(outside);
+      act(() => {
+        outside.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(outside);
+
+      outside.remove();
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
       act(() => {
         document.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -658,6 +682,7 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(badge);
+      outside.remove();
     } finally {
       act(() => root.unmount());
       container.remove();
