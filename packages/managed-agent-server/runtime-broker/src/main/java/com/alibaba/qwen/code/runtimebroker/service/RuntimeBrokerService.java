@@ -1097,7 +1097,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
                                                 return RuntimeBrokerSupport.discardUnusedChannel(externalShell, context, record,
                                                         closed.get() ? RuntimeBrokerSupport.settleClosedPrepared(
-                                                                executionRepository, clock, executionId) : current,
+                                                                executionRepository, clock, executionState, executionId) : current,
                                                         grant, channel);
                                             }
                                             // The detached family holds its Runtime

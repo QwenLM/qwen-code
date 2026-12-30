@@ -381,7 +381,7 @@ final class RuntimeExecutionDispatcher {
                     }
                     if (Boolean.FALSE.equals(gate)) {
                         activationSkipped.set(true);
-                        return externalShellLane.skippedResult(executing);
+                        return CompletableFuture.completedFuture(RuntimeBrokerSupport.skippedDispatch(executing));
                     }
                     CompletionStage<Map<String, Object>> raw = started
                             ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))

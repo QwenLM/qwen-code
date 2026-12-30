@@ -321,10 +321,18 @@ class ExternalShellDispatchLaneTest {
             when(fenced.getDispatchGeneration()).thenReturn(7L);
             when(fixture.executions.findByExecutionCallId("execution")).thenReturn(fenced);
         }
-        fixture.channel.complete("channel");
         boolean preserved = "fenced".equals(reason) || "other-owner".equals(reason);
         boolean undecided = "transient".equals(reason) || "store".equals(reason);
-        if (preserved || undecided) {
+        if (preserved) {
+            when(fixture.state.settleExecution(any(), any())).thenReturn(false);
+        }
+        fixture.channel.complete("channel");
+        if (preserved) {
+            assertEquals(List.of("begin"), fixture.events);
+            verify(fixture.state, org.mockito.Mockito.timeout(2_000))
+                    .settleExecution(eq(fixture.executing), any());
+            verify(fixture.state, never()).markUnknown(any());
+        } else if (undecided) {
             assertEquals(List.of("begin"), fixture.events);
             verify(fixture.state, never()).settleExecution(any(), any());
             verify(fixture.state, never()).markUnknown(any());
@@ -338,6 +346,45 @@ class ExternalShellDispatchLaneTest {
         }
         verify(fixture.registry, never()).workerFailed(any());
         verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void settleClosedPreparedSettlesUnstartedBackgroundSibling() {
+        var records = mock(ToolExecutionRepository.class);
+        var state = mock(RuntimeExecutionState.class);
+        var latest = mock(ToolExecutionRecord.class);
+        when(latest.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(records.findByExecutionCallId("execution")).thenReturn(latest);
+        var settled = mock(ToolExecutionRecord.class);
+        when(records.settlePrepared(eq(latest), any(), any())).thenReturn(settled);
+        var result = RuntimeBrokerSupport.settleClosedPrepared(records,
+                Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                state, "execution");
+        assertSame(settled, result);
+        verify(state).settleUnstartedBackgroundSiblings(eq("execution"),
+                argThat(value -> "not_started".equals(value.get("executionStatus"))));
+    }
+
+    @Test
+    void discardUnusedChannelReturnsSettledRecordOnSynchronousDiscardThrow() {
+        var shell = mock(ExternalShellPublication.class);
+        var context = mock(SessionContext.class);
+        when(context.lease()).thenReturn(mock(RuntimeLease.class));
+        when(context.binding()).thenReturn(mock(RuntimeBindingRecord.class));
+        var record = mock(ToolExecutionRecord.class);
+        var current = mock(ToolExecutionRecord.class);
+        when(current.getState()).thenReturn(ToolExecutionRecord.State.SETTLED);
+        when(current.getDispatchOwner()).thenReturn(null);
+        when(current.isTerminal()).thenReturn(true);
+        when(current.isCancelRequested()).thenReturn(true);
+        var grant = mock(RuntimePublicationGrant.class);
+        when(shell.discard(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("discard failed"));
+        var result = RuntimeBrokerSupport.discardUnusedChannel(
+                shell, context, record, current, grant, "channel")
+                .toCompletableFuture().join();
+        assertSame(current, result);
+        verify(shell).discard(any(), any(), eq(record), eq(grant));
     }
 
     @Test
@@ -413,6 +460,7 @@ class ExternalShellDispatchLaneTest {
         when(other.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
         when(other.getDispatchOwner()).thenReturn("other-broker");
         when(other.getDispatchGeneration()).thenReturn(8L);
+        when(other.sameIdentity(any())).thenReturn(true);
         when(fixture.executions.findByExecutionCallId("execution")).thenReturn(other);
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,
                 fixture.grant,
@@ -486,8 +534,7 @@ class ExternalShellDispatchLaneTest {
         when(terminal.getDispatchGeneration()).thenReturn(7L);
         when(terminal.sameIdentity(any())).thenReturn(true);
         when(terminal.sameAuthorization(any())).thenReturn(true);
-        when(fixture.executions.findByExecutionCallId("execution"))
-                .thenReturn(fixture.executing, terminal);
+        when(fixture.executions.findByExecutionCallId("execution")).thenReturn(terminal);
         when(fixture.state.settleExecution(any(), any())).thenReturn(false);
         fixture.closed.set(true);
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,

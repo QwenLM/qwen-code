@@ -479,13 +479,14 @@ final class RuntimeBrokerSupport {
                 && channel instanceof String && shell != null) {
             return safeStage(() -> shell.discard(
                     context.lease(), context.binding(), record, grant))
+                    .whenComplete((ignored, error) -> RuntimeExecutionExternalShell.logDiscardFailure(record, error))
                     .handle((ignored, error) -> result);
         }
         return CompletableFuture.completedFuture(result);
     }
 
     static ToolExecutionRecord settleClosedPrepared(ToolExecutionRepository executionRepository,
-            Clock clock, String executionId) {
+            Clock clock, RuntimeExecutionState executionState, String executionId) {
         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
         if (latest == null) {
             return null;
@@ -494,6 +495,7 @@ final class RuntimeBrokerSupport {
             ToolExecutionRecord settled = executionRepository.settlePrepared(
                     latest, skippedDispatch(latest), clock.instant());
             if (settled != null) {
+                executionState.settleUnstartedBackgroundSiblings(executionId, skippedDispatch(latest));
                 return settled;
             }
             latest = executionRepository.findByExecutionCallId(executionId);

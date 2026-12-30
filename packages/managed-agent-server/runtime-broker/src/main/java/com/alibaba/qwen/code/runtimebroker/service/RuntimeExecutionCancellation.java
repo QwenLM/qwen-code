@@ -116,6 +116,7 @@ final class RuntimeExecutionCancellation {
                         boolean publicationV3;
                         boolean drainProofLane;
                         context.lock();
+                        boolean locked = true;
                         try {
                             bindingRegistry.requireReadySessionRecord(context);
                             ToolExecutionRecord current = executionState.requireExecution(
@@ -154,6 +155,8 @@ final class RuntimeExecutionCancellation {
                                     return CompletableFuture.completedFuture(
                                             requested);
                                 }
+                                context.unlock();
+                                locked = false;
                                 safeStage(() -> RuntimeExecutionExternalShell.discardUnused(
                                         publicationVerifier, executionRepository,
                                         context, requested, null))
@@ -161,7 +164,9 @@ final class RuntimeExecutionCancellation {
                                 return CompletableFuture.completedFuture(requested);
                             }
                         } finally {
-                            context.unlock();
+                            if (locked) {
+                                context.unlock();
+                            }
                         }
                         if (requested.getState()
                                 == ToolExecutionRecord.State.DISPATCHING) {

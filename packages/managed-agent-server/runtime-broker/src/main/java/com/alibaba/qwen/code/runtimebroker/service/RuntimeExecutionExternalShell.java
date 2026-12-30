@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Map;
@@ -30,6 +32,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.s
  * settle; only this lane's bytes and their proof live here.
  */
 final class RuntimeExecutionExternalShell {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeExecutionExternalShell.class);
     private final RuntimePublicationVerifier publicationVerifier;
     private final ToolExecutionRepository executionRepository;
     // The external channel's horizon renewal is a guarded repository read plus
@@ -143,18 +146,15 @@ final class RuntimeExecutionExternalShell {
         if (producer == null) {
             return CompletableFuture.completedFuture(null);
         }
-        return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant));
+        return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant))
+                .whenComplete((ignored, error) -> logDiscardFailure(executing, error));
     }
 
-    CompletionStage<Map<String, Object>> skippedResult(ToolExecutionRecord executing) {
-        ToolExecutionRecord latest = executionRepository.findByExecutionCallId(
-                executing.getExecutionCallId());
-        if (latest != null && (latest.getState() == ToolExecutionRecord.State.UNKNOWN
-                || latest.getDispatchOwner() != null && !ownsDispatch(latest, executing))) {
-            return CompletableFuture.completedFuture(null);
+    static void logDiscardFailure(ToolExecutionRecord execution, Throwable error) {
+        if (error != null) {
+            LOG.warn("Failed to discard unused external Shell channel for {}",
+                    execution.getExecutionCallId(), error);
         }
-        return CompletableFuture.completedFuture(
-                RuntimeBrokerSupport.skippedDispatch(executing));
     }
 
     CompletionStage<Void> discardSkippedAfterSettle(SessionContext context,
