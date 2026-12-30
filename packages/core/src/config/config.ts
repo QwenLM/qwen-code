@@ -3440,6 +3440,7 @@ export class Config {
       pager: params.shellExecutionConfig?.pager,
       maxBufferedOutputBytes:
         params.shellExecutionConfig?.maxBufferedOutputBytes,
+      executionPolicy: params.shellExecutionConfig?.executionPolicy,
     };
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??
@@ -12693,6 +12694,12 @@ export class Config {
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
+      executionPolicy: Object.prototype.hasOwnProperty.call(
+        config,
+        'executionPolicy',
+      )
+        ? config.executionPolicy
+        : this.shellExecutionConfig.executionPolicy,
     };
   }
   getScreenReader(): boolean {

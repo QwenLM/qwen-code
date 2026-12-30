@@ -38,7 +38,10 @@ import {
   HookCircuitBreaker,
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
-import { wrapCommandWithExecutionPolicy } from '../services/shell-execution-policy.js';
+import {
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import {
   canonicalizeLazyWorktreePath,
@@ -787,6 +790,7 @@ interface HookExecutionOptions {
   environment?: NodeJS.ProcessEnv;
   trackHttpRequest?: true;
   httpRequestSignal?: AbortSignal;
+  executionPolicy?: CommandExecutionPolicy;
 }
 
 /**
@@ -1650,6 +1654,37 @@ export class HookRunner {
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;
 
+      const survivesParentExit =
+        !options?.waitForProcessTree && canOutliveParent(eventName);
+
+      // Evaluate and apply executionPolicy BEFORE allocating a cgroup so a
+      // fail-closed policy error (e.g. missing bwrap or invalid config) never
+      // leaks a cgroup or leaves `processTreeDrained` indeterminate.
+      let wrappedCommand: ReturnType<typeof wrapCommandWithExecutionPolicy>;
+      try {
+        wrappedCommand = wrapCommandWithExecutionPolicy(
+          {
+            executable,
+            args,
+            cwd: survivesParentExit ? input.cwd : cwd,
+            env,
+          },
+          options?.executionPolicy,
+        );
+      } catch (error) {
+        resolveSupervisorStarted();
+        resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          processTreeDrained: true,
+          duration: Date.now() - startTime,
+        });
+        return;
+      }
+
       let processUnit: HookCommandCgroup | undefined;
       if (options?.waitForProcessTree) {
         try {
@@ -1669,8 +1704,6 @@ export class HookRunner {
       }
       let isolationUnavailable = false;
 
-      const survivesParentExit =
-        !options?.waitForProcessTree && canOutliveParent(eventName);
       let parentIndependentInputPath: string | undefined;
       let parentIndependentInvocationPath: string | undefined;
       const removeParentIndependentFiles = () => {
@@ -1685,22 +1718,16 @@ export class HookRunner {
       };
       let child: ChildProcess;
       if (survivesParentExit) {
-        const wrappedSurviving = wrapCommandWithExecutionPolicy({
-          executable,
-          args,
-          cwd: input.cwd,
-          env,
-        });
-        const supervisorEnv = { ...wrappedSurviving.env };
+        const supervisorEnv = { ...wrappedCommand.env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
           parentIndependentInputPath = createSurvivingHookFile('input', input);
           parentIndependentInvocationPath = createSurvivingHookFile(
             'invocation',
             {
-              executable: wrappedSurviving.executable,
-              args: wrappedSurviving.args,
-              originalNodeOptions: wrappedSurviving.env['NODE_OPTIONS'] ?? null,
+              executable: wrappedCommand.executable,
+              args: wrappedCommand.args,
+              originalNodeOptions: wrappedCommand.env['NODE_OPTIONS'] ?? null,
             },
           );
           child = spawn(
@@ -1740,25 +1767,19 @@ export class HookRunner {
         }
       } else {
         resolveSupervisorStarted();
-        const wrappedHook = wrapCommandWithExecutionPolicy({
-          executable,
-          args,
-          cwd,
-          env,
-        });
         const launch = processUnit?.launch(
-          wrappedHook.executable,
-          wrappedHook.args,
-          wrappedHook.env,
+          wrappedCommand.executable,
+          wrappedCommand.args,
+          wrappedCommand.env,
           {
             reapOnParentExit: true,
           },
         );
         child = spawn(
-          launch?.executable ?? wrappedHook.executable,
-          launch?.args ?? wrappedHook.args,
+          launch?.executable ?? wrappedCommand.executable,
+          launch?.args ?? wrappedCommand.args,
           {
-            env: launch?.env ?? wrappedHook.env,
+            env: launch?.env ?? wrappedCommand.env,
             cwd,
             stdio: processUnit
               ? ['pipe', 'pipe', 'pipe', 'pipe']

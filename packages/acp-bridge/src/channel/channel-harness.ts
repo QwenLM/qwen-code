@@ -739,6 +739,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       cwd: string,
       onOutput: (event: ShellOutputEvent) => void,
       signal: AbortSignal,
+      executionPolicy?: Parameters<
+        typeof ShellExecutionService.execute
+      >[5]['executionPolicy'],
     ) {
       return ShellExecutionService.execute(
         command,
@@ -746,7 +749,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         onOutput,
         signal,
         false,
-        { terminalWidth: 120, terminalHeight: 40 },
+        {
+          terminalWidth: 120,
+          terminalHeight: 40,
+          ...(executionPolicy ? { executionPolicy } : {}),
+        },
         { streamStdout: true },
       );
     },

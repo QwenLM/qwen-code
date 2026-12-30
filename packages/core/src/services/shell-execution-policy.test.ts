@@ -70,7 +70,9 @@ describe('shell-execution-policy', () => {
         resolveCommandExecutionPolicyFromEnv({
           [EXECUTION_POLICY_ENABLED_ENV]: 'maybe',
         }),
-      ).toThrow(/Invalid QWEN_CODE_EXECUTION_POLICY_ENABLED/);
+      ).toThrow(
+        /Invalid boolean value "maybe" for QWEN_CODE_EXECUTION_POLICY_ENABLED/,
+      );
     });
 
     it('throws on unsupported filesystem mode', () => {
@@ -246,7 +248,7 @@ describe('shell-execution-policy', () => {
           },
           linuxDeps(),
         ),
-      ).toThrow(/must be an absolute path/);
+      ).toThrow(/absolute POSIX path/);
 
       expect(() =>
         wrapCommandWithExecutionPolicy(
@@ -307,7 +309,7 @@ describe('shell-execution-policy', () => {
       ).toThrow(/requires an executable, non-setuid bwrap binary/);
     });
 
-    it('avoids double-wrapping when executable is already bwrap', () => {
+    it('always wraps even if launch.executable points to bwrap (no spoofable bypass)', () => {
       const policy: CommandExecutionPolicy = {
         enabled: true,
         filesystem: 'read-only',
@@ -319,7 +321,7 @@ describe('shell-execution-policy', () => {
         {
           ...baseLaunch,
           executable: '/usr/bin/bwrap',
-          args: ['--ro-bind', '/', '/', '--', '/bin/true'],
+          args: ['--bind', '/', '/', '--', '/bin/true'],
         },
         policy,
         linuxDeps(),
@@ -327,7 +329,23 @@ describe('shell-execution-policy', () => {
 
       expect(wrapped.isolated).toBe(true);
       expect(wrapped.executable).toBe('/usr/bin/bwrap');
-      expect(wrapped.args).toEqual(['--ro-bind', '/', '/', '--', '/bin/true']);
+      expect(wrapped.args.slice(0, 6)).toEqual([
+        '--unshare-user',
+        '--cap-drop',
+        'ALL',
+        '--die-with-parent',
+        '--ro-bind',
+        '/',
+      ]);
+      expect(wrapped.args.slice(-7)).toEqual([
+        '--',
+        '/usr/bin/bwrap',
+        '--bind',
+        '/',
+        '/',
+        '--',
+        '/bin/true',
+      ]);
       expect(wrapped.env['QWEN_SERVER_TOKEN']).toBeUndefined();
     });
 
@@ -383,7 +401,43 @@ describe('shell-execution-policy', () => {
       );
     });
 
-    it('rejects cwd outside writableRootPrefixes, .. traversal, and symlink escape', () => {
+    it('anchors writableCwdSubdirs and tempCwdSubdir to sessionRoot even when command cwd is a subdirectory', () => {
+      const mkdirSpy = vi.fn() as unknown as typeof import('node:fs').mkdirSync;
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        sessionRoot: '/mnt/workspace/sessions/sA',
+        writablePaths: [],
+        writableCwdSubdirs: ['artifacts', 'dataanalyze'],
+        tempCwdSubdir: '.tmp',
+        writableRootPrefixes: ['/mnt/workspace/sessions'],
+        failClosed: true,
+      };
+
+      const wrapped = wrapCommandWithExecutionPolicy(
+        { ...baseLaunch, cwd: '/mnt/workspace/sessions/sA/analysis' },
+        policy,
+        linuxDeps({ mkdirSync: mkdirSpy }),
+      );
+
+      expect(wrapped.args).toContain('/mnt/workspace/sessions/sA/artifacts');
+      expect(wrapped.args).toContain('/mnt/workspace/sessions/sA/dataanalyze');
+      expect(wrapped.args).toContain('/mnt/workspace/sessions/sA/.tmp');
+      expect(wrapped.args).not.toContain(
+        '/mnt/workspace/sessions/sA/analysis/artifacts',
+      );
+      const chdirIdx = wrapped.args.indexOf('--chdir');
+      expect(wrapped.args[chdirIdx + 1]).toBe(
+        '/mnt/workspace/sessions/sA/analysis',
+      );
+      expect(mkdirSpy).not.toHaveBeenCalledWith(
+        '/mnt/workspace/sessions/sA/analysis/artifacts',
+        expect.anything(),
+      );
+    });
+
+    it('rejects cwd outside writableRootPrefixes, .. traversal, symlink-to-baseDir, and creates no dirs on failure', () => {
+      const mkdirSpy = vi.fn() as unknown as typeof import('node:fs').mkdirSync;
       const policy: CommandExecutionPolicy = {
         enabled: true,
         filesystem: 'read-only',
@@ -397,7 +451,7 @@ describe('shell-execution-policy', () => {
         wrapCommandWithExecutionPolicy(
           { ...baseLaunch, cwd: '/root/.qwen' },
           policy,
-          linuxDeps(),
+          linuxDeps({ mkdirSync: mkdirSpy }),
         ),
       ).toThrow(/outside configured writableRootPrefixes/);
 
@@ -405,20 +459,37 @@ describe('shell-execution-policy', () => {
         wrapCommandWithExecutionPolicy(
           { ...baseLaunch, cwd: '/mnt/workspace/sessions/s1' },
           { ...policy, writableCwdSubdirs: ['../.data-agent'] },
-          linuxDeps(),
+          linuxDeps({ mkdirSync: mkdirSpy }),
         ),
-      ).toThrow(/without "\.\." traversal/);
+      ).toThrow(/stay strictly within/);
 
       expect(() =>
         wrapCommandWithExecutionPolicy(
           { ...baseLaunch, cwd: '/mnt/workspace/sessions/s1' },
           policy,
           linuxDeps({
+            mkdirSync: mkdirSpy,
             canonicalizePath: (p) =>
               p === '/mnt/workspace/sessions/s1/artifacts' ? '/root/.qwen' : p,
           }),
         ),
-      ).toThrow(/escapes cwd/);
+      ).toThrow(/strict subdirectory/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          { ...baseLaunch, cwd: '/mnt/workspace/sessions/s1' },
+          { ...policy, writableCwdSubdirs: ['valid_first', 'self_link'] },
+          linuxDeps({
+            mkdirSync: mkdirSpy,
+            canonicalizePath: (p) =>
+              p === '/mnt/workspace/sessions/s1/self_link'
+                ? '/mnt/workspace/sessions/s1'
+                : p,
+          }),
+        ),
+      ).toThrow(/strict subdirectory/);
+
+      expect(mkdirSpy).not.toHaveBeenCalled();
     });
   });
 });

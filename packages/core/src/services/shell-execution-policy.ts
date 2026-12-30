@@ -7,12 +7,14 @@
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
+import { realpathNearestExisting } from '../utils/paths.js';
 
 export const EXECUTION_POLICY_ENABLED_ENV =
   'QWEN_CODE_EXECUTION_POLICY_ENABLED';
 export const EXECUTION_POLICY_FILESYSTEM_ENV =
   'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM';
+export const EXECUTION_POLICY_SESSION_ROOT_ENV =
+  'QWEN_CODE_EXECUTION_POLICY_SESSION_ROOT';
 export const EXECUTION_POLICY_WRITABLE_PATHS_ENV =
   'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS';
 export const EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV =
@@ -29,6 +31,7 @@ export const EXECUTION_POLICY_BWRAP_PATH_ENV =
 export const EXECUTION_POLICY_OPERATOR_ENV_KEYS = Object.freeze([
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_SESSION_ROOT_ENV,
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
   EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
   EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
@@ -53,24 +56,31 @@ export type ExecutionPolicyFilesystem = 'read-only';
 /**
  * Generic, OS-agnostic declarative command execution policy.
  *
- * Supports both static absolute writable paths and session-relative `cwd`
- * subdirectories so a single multi-session host process can isolate each
- * session's writable directories without coupling the engine to any specific
- * deployment layout.
+ * Supports static absolute writable paths as well as session-scoped relative
+ * subdirectories anchored at a trusted `sessionRoot` (falling back to command
+ * `cwd` only when `sessionRoot` is omitted), so a multi-session host process
+ * can keep writable output directories fixed even when commands execute inside
+ * subdirectories.
  */
 export interface CommandExecutionPolicy {
   readonly enabled: boolean;
   readonly filesystem: ExecutionPolicyFilesystem;
+  /**
+   * Trusted session base directory used to resolve `writableCwdSubdirs` and
+   * `tempCwdSubdir`. When set, changing command `cwd` (e.g. into a subdir)
+   * does not shift or expand writable directories.
+   */
+  readonly sessionRoot?: string;
   readonly writablePaths: readonly string[];
-  /** Relative subdirectories under each command's `cwd` granted write access. */
+  /** Relative subdirectories under `sessionRoot` (or `cwd`) granted write access. */
   readonly writableCwdSubdirs?: readonly string[];
   /**
-   * Optional root prefixes that `cwd` must remain within when expanding
-   * `writableCwdSubdirs` or `tempCwdSubdir`.
+   * Optional root prefixes that `sessionRoot` (or `cwd`) and resolved writable
+   * subdirectories must remain within.
    */
   readonly writableRootPrefixes?: readonly string[];
   readonly tempDir?: string;
-  /** Relative subdirectory under `cwd` bind-mounted onto `/tmp`. */
+  /** Relative subdirectory under `sessionRoot` (or `cwd`) bind-mounted onto `/tmp`. */
   readonly tempCwdSubdir?: string;
   readonly bwrapPath?: string;
   readonly failClosed: boolean;
@@ -99,19 +109,19 @@ export interface ExecutionPolicyRuntimeDeps {
   readonly canonicalizePath?: (filePath: string) => string;
 }
 
-function parseBooleanSwitch(raw: string | undefined, envKey: string): boolean {
+function parseBooleanSwitch(raw: string | undefined, envName: string): boolean {
   if (raw === undefined) {
     return false;
   }
   const normalized = raw.trim().toLowerCase();
-  if (FALSE_VALUES.has(normalized)) {
-    return false;
-  }
   if (TRUE_VALUES.has(normalized)) {
     return true;
   }
+  if (FALSE_VALUES.has(normalized)) {
+    return false;
+  }
   throw new Error(
-    `Invalid ${envKey} value "${raw}". Expected a boolean (0/1/true/false).`,
+    `Invalid boolean value "${raw}" for ${envName}. Expected one of 1/true/yes/on or 0/false/no/off.`,
   );
 }
 
@@ -120,51 +130,74 @@ function splitDelimitedList(raw: string | undefined): string[] {
     return [];
   }
   return raw
-    .split(path.delimiter)
+    .split(new RegExp(`[${path.delimiter},]`))
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 }
 
-function assertValidAbsolutePath(value: string, label: string): void {
-  if (!value || value.includes('\0') || !path.isAbsolute(value)) {
+function isPosixRootPath(filePath: string): boolean {
+  return path.posix.normalize(filePath) === '/';
+}
+
+/**
+ * Check whether `candidate` is inside `parent` using POSIX path semantics.
+ * When `strict` is true, `candidate === parent` is rejected.
+ */
+function isPosixContainedPath(
+  parent: string,
+  candidate: string,
+  strict: boolean,
+): boolean {
+  const normParent = path.posix.normalize(parent);
+  const normCandidate = path.posix.normalize(candidate);
+  const rel = path.posix.relative(normParent, normCandidate);
+  if (rel === '') {
+    return !strict;
+  }
+  return rel !== '..' && !rel.startsWith('../') && !path.posix.isAbsolute(rel);
+}
+
+function assertValidPosixAbsolutePath(rawPath: string, label: string): void {
+  if (!rawPath || rawPath.includes('\0') || !path.posix.isAbsolute(rawPath)) {
     throw new Error(
-      `Invalid ${label} "${value}": must be an absolute path without NUL bytes.`,
+      `Invalid ${label} "${rawPath}": expected a non-empty absolute POSIX path without NUL bytes.`,
     );
   }
 }
 
-function assertValidRelativeSubdir(value: string, label: string): void {
-  if (!value || value.includes('\0') || path.isAbsolute(value)) {
+function assertValidRelativeSubdir(subdir: string, label: string): void {
+  if (
+    !subdir ||
+    subdir.includes('\0') ||
+    path.posix.isAbsolute(subdir) ||
+    subdir.includes('\\')
+  ) {
     throw new Error(
-      `Invalid ${label} "${value}": must be a relative subdirectory without NUL bytes.`,
+      `Invalid ${label} "${subdir}": expected a non-empty relative subdirectory name.`,
     );
   }
-  const normalized = path.posix.normalize(value.replaceAll('\\', '/'));
+  const normalized = path.posix.normalize(subdir);
   if (
     normalized === '.' ||
     normalized === '..' ||
     normalized.startsWith('../') ||
-    normalized.startsWith('/')
+    path.posix.isAbsolute(normalized)
   ) {
     throw new Error(
-      `Invalid ${label} "${value}": must stay strictly beneath cwd without ".." traversal.`,
+      `Invalid ${label} "${subdir}": subdirectory must stay strictly within its base directory.`,
     );
   }
 }
 
-function isRootPath(target: string): boolean {
-  const parsed = path.parse(target);
-  return parsed.root === target;
-}
-
-function normalizeWritablePath(
+function normalizePosixWritablePath(
   rawPath: string,
   label: string,
   canonicalize: (filePath: string) => string,
 ): string {
-  assertValidAbsolutePath(rawPath, label);
-  const canonical = canonicalize(rawPath);
-  if (isRootPath(canonical)) {
+  assertValidPosixAbsolutePath(rawPath, label);
+  const canonical = path.posix.normalize(canonicalize(rawPath));
+  assertValidPosixAbsolutePath(canonical, label);
+  if (isPosixRootPath(canonical)) {
     throw new Error(
       `Invalid ${label} "${rawPath}": filesystem root cannot be writable under read-only execution policy.`,
     );
@@ -172,8 +205,8 @@ function normalizeWritablePath(
   return canonical;
 }
 
-function resolveContainedSubdir(
-  canonicalCwd: string,
+function resolveStrictContainedSubdir(
+  canonicalBaseDir: string,
   subdir: string,
   label: string,
   canonicalRoots: readonly string[],
@@ -182,25 +215,31 @@ function resolveContainedSubdir(
   assertValidRelativeSubdir(subdir, label);
   if (
     canonicalRoots.length > 0 &&
-    !canonicalRoots.some((root) => isSubpath(root, canonicalCwd))
+    !canonicalRoots.some((root) =>
+      isPosixContainedPath(root, canonicalBaseDir, false),
+    )
   ) {
     throw new Error(
-      `Command execution policy rejected ${label} for cwd "${canonicalCwd}": cwd is outside configured writableRootPrefixes.`,
+      `Command execution policy rejected ${label} for base directory "${canonicalBaseDir}": directory is outside configured writableRootPrefixes.`,
     );
   }
-  const candidate = path.resolve(canonicalCwd, subdir);
-  const canonical = canonicalize(candidate);
-  if (isRootPath(canonical) || !isSubpath(canonicalCwd, canonical)) {
+  const candidate = path.posix.resolve(canonicalBaseDir, subdir);
+  const canonical = path.posix.normalize(canonicalize(candidate));
+  assertValidPosixAbsolutePath(canonical, label);
+  if (
+    isPosixRootPath(canonical) ||
+    !isPosixContainedPath(canonicalBaseDir, canonical, true)
+  ) {
     throw new Error(
-      `Invalid ${label} "${subdir}": resolved path "${canonical}" escapes cwd "${canonicalCwd}".`,
+      `Invalid ${label} "${subdir}": resolved path "${canonical}" must be a strict subdirectory of "${canonicalBaseDir}".`,
     );
   }
   if (
     canonicalRoots.length > 0 &&
-    !canonicalRoots.some((root) => isSubpath(root, canonical))
+    !canonicalRoots.some((root) => isPosixContainedPath(root, canonical, true))
   ) {
     throw new Error(
-      `Invalid ${label} "${subdir}": resolved path "${canonical}" escapes writableRootPrefixes.`,
+      `Invalid ${label} "${subdir}": resolved path "${canonical}" must be strictly inside writableRootPrefixes.`,
     );
   }
   return canonical;
@@ -230,6 +269,7 @@ export function resolveCommandExecutionPolicyFromEnv(
     );
   }
 
+  const rawSessionRoot = env[EXECUTION_POLICY_SESSION_ROOT_ENV]?.trim();
   const writablePaths = splitDelimitedList(
     env[EXECUTION_POLICY_WRITABLE_PATHS_ENV],
   );
@@ -246,6 +286,7 @@ export function resolveCommandExecutionPolicyFromEnv(
   return Object.freeze({
     enabled: true,
     filesystem: 'read-only',
+    ...(rawSessionRoot ? { sessionRoot: rawSessionRoot } : {}),
     writablePaths: Object.freeze(writablePaths),
     ...(writableCwdSubdirs.length > 0
       ? { writableCwdSubdirs: Object.freeze(writableCwdSubdirs) }
@@ -258,6 +299,18 @@ export function resolveCommandExecutionPolicyFromEnv(
     ...(rawBwrapPath ? { bwrapPath: rawBwrapPath } : {}),
     failClosed: true,
   });
+}
+
+/**
+ * Resolve the effective active execution policy from an explicit session policy
+ * or the operator environment. Returns `undefined` when disabled.
+ */
+export function resolveActiveExecutionPolicy(
+  explicitPolicy?: CommandExecutionPolicy,
+  env: NodeJS.ProcessEnv = process.env,
+): CommandExecutionPolicy | undefined {
+  const policy = explicitPolicy ?? resolveCommandExecutionPolicyFromEnv(env);
+  return policy?.enabled ? policy : undefined;
 }
 
 function scrubChildEnv(
@@ -280,11 +333,12 @@ function resolveVerifiedBwrapPath(
   >,
 ): string {
   const requested = configuredPath?.trim() || DEFAULT_BWRAP_PATH;
-  assertValidAbsolutePath(requested, 'bwrapPath');
+  assertValidPosixAbsolutePath(requested, 'bwrapPath');
 
   let canonical: string;
   try {
-    canonical = deps.canonicalizePath(requested);
+    canonical = path.posix.normalize(deps.canonicalizePath(requested));
+    assertValidPosixAbsolutePath(canonical, 'bwrapPath');
     const stat = deps.statSync(canonical);
     if (!stat.isFile()) {
       throw new Error(`"${canonical}" is not a regular file.`);
@@ -305,10 +359,6 @@ function resolveVerifiedBwrapPath(
   return canonical;
 }
 
-function ensureDirectoryExists(dirPath: string, mkdir: typeof mkdirSync): void {
-  mkdir(dirPath, { recursive: true });
-}
-
 /**
  * Wrap a child command launch with the active command execution policy.
  *
@@ -327,10 +377,9 @@ export function wrapCommandWithExecutionPolicy(
   runtimeDeps: ExecutionPolicyRuntimeDeps = {},
 ): WrappedCommandLaunch {
   const processEnv = runtimeDeps.processEnv ?? process.env;
-  const policy =
-    explicitPolicy ?? resolveCommandExecutionPolicyFromEnv(processEnv);
+  const policy = resolveActiveExecutionPolicy(explicitPolicy, processEnv);
 
-  if (!policy || !policy.enabled) {
+  if (!policy) {
     return {
       executable: launch.executable,
       args: [...launch.args],
@@ -369,29 +418,33 @@ export function wrapCommandWithExecutionPolicy(
 
   const bwrap = resolveVerifiedBwrapPath(policy.bwrapPath, deps);
 
-  // Avoid double-wrapping if the caller is already launching the bwrap binary directly.
-  if (launch.executable === bwrap) {
-    return {
-      executable: launch.executable,
-      args: [...launch.args],
-      env: scrubChildEnv(launch.env),
-      isolated: true,
-    };
-  }
-
-  assertValidAbsolutePath(launch.cwd, 'cwd');
-  const canonicalCwd = deps.canonicalizePath(launch.cwd);
+  assertValidPosixAbsolutePath(launch.cwd, 'cwd');
+  const canonicalCwd = path.posix.normalize(deps.canonicalizePath(launch.cwd));
+  assertValidPosixAbsolutePath(canonicalCwd, 'cwd');
 
   const canonicalRoots = (policy.writableRootPrefixes ?? []).map((root) =>
-    normalizeWritablePath(
+    normalizePosixWritablePath(
       root,
       'writableRootPrefixes entry',
       deps.canonicalizePath,
     ),
   );
 
+  // Anchor relative writable subdirectories to trusted `sessionRoot` when
+  // configured so changing command `cwd` (e.g. into a subdirectory) neither
+  // shifts output directories nor grants write access to unintended paths.
+  let canonicalBaseDir = canonicalCwd;
+  if (policy.sessionRoot) {
+    canonicalBaseDir = normalizePosixWritablePath(
+      policy.sessionRoot,
+      'sessionRoot',
+      deps.canonicalizePath,
+    );
+  }
+
   const uniqueWritablePaths: string[] = [];
   const seenWritable = new Set<string>();
+  const dirsToCreate: string[] = [];
   const addWritable = (canonical: string): void => {
     if (!seenWritable.has(canonical)) {
       seenWritable.add(canonical);
@@ -399,9 +452,11 @@ export function wrapCommandWithExecutionPolicy(
     }
   };
 
+  // Validate ALL writable paths, subdirectories, and temp dir BEFORE creating
+  // any host directories so invalid policies never leave stray side effects.
   for (const rawWritable of policy.writablePaths) {
     addWritable(
-      normalizeWritablePath(
+      normalizePosixWritablePath(
         rawWritable,
         'writablePaths entry',
         deps.canonicalizePath,
@@ -410,34 +465,38 @@ export function wrapCommandWithExecutionPolicy(
   }
 
   for (const subdir of policy.writableCwdSubdirs ?? []) {
-    const resolved = resolveContainedSubdir(
-      canonicalCwd,
+    const resolved = resolveStrictContainedSubdir(
+      canonicalBaseDir,
       subdir,
       'writableCwdSubdirs entry',
       canonicalRoots,
       deps.canonicalizePath,
     );
-    ensureDirectoryExists(resolved, deps.mkdirSync);
+    dirsToCreate.push(resolved);
     addWritable(resolved);
   }
 
   let canonicalTempDir: string | undefined;
   if (policy.tempCwdSubdir) {
-    canonicalTempDir = resolveContainedSubdir(
-      canonicalCwd,
+    canonicalTempDir = resolveStrictContainedSubdir(
+      canonicalBaseDir,
       policy.tempCwdSubdir,
       'tempCwdSubdir',
       canonicalRoots,
       deps.canonicalizePath,
     );
-    ensureDirectoryExists(canonicalTempDir, deps.mkdirSync);
+    dirsToCreate.push(canonicalTempDir);
   } else if (policy.tempDir) {
-    canonicalTempDir = normalizeWritablePath(
+    canonicalTempDir = normalizePosixWritablePath(
       policy.tempDir,
       'tempDir',
       deps.canonicalizePath,
     );
-    ensureDirectoryExists(canonicalTempDir, deps.mkdirSync);
+    dirsToCreate.push(canonicalTempDir);
+  }
+
+  for (const dirPath of dirsToCreate) {
+    deps.mkdirSync(dirPath, { recursive: true });
   }
 
   // Omit `--unshare-pid --proc /proc` so bwrap works inside K8s/OCI containers

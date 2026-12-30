@@ -31,7 +31,10 @@ import {
   noteConPtyHostReleased,
   releaseConPtyHost,
 } from './conpty-host.js';
-import { wrapCommandWithExecutionPolicy } from './shell-execution-policy.js';
+import {
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from './shell-execution-policy.js';
 
 /**
  * Minimal PTY surface used by the web terminal registry. Backed by node-pty.
@@ -74,6 +77,7 @@ export interface CreateWebTerminalOptions {
   workspaceCwd: string;
   env?: Readonly<NodeJS.ProcessEnv>;
   command?: { file: string; args: string[] };
+  executionPolicy?: CommandExecutionPolicy;
 }
 
 export interface CreateWebTerminalResult {
@@ -478,12 +482,15 @@ export class WebTerminalRegistry {
         CLICOLOR: '1',
         PROMPT_EOL_MARK: '',
       };
-      const wrapped = wrapCommandWithExecutionPolicy({
-        executable: file,
-        args,
-        cwd: options.workspaceCwd,
-        env: terminalEnv,
-      });
+      const wrapped = wrapCommandWithExecutionPolicy(
+        {
+          executable: file,
+          args,
+          cwd: options.workspaceCwd,
+          env: terminalEnv,
+        },
+        options.executionPolicy,
+      );
       return ptyImpl.module.spawn(wrapped.executable, wrapped.args, {
         name: 'xterm-256color',
         cols: 80,
