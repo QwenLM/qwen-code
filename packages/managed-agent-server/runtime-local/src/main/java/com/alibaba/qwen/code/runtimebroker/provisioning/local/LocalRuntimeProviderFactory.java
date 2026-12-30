@@ -55,7 +55,9 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
         }
-        maxIdle(settings);
+        if (broker.isPhysicalWorkerPoolEnabled()) {
+            maxIdle(settings);
+        }
         int warmPoolSize = broker.getLocalWarmPoolSize();
         if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
             throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "

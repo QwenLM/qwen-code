@@ -341,11 +341,17 @@ final class LocalPhysicalWorkerPool {
     }
 
     void trimIdleWorker(URI endpoint) {
+        trimIdleWorker(endpoint, null);
+    }
+
+    void trimIdleWorker(URI endpoint, LocalRuntimeStore.Registration registration) {
         ActiveWorker removed = null;
         lock.lock();
         try {
             for (ActiveWorker worker : workers) {
                 if (worker.reservedSlots == 0 && worker.url().equals(endpoint)
+                        && (registration == null || worker.matches(
+                                registration.pid(), registration.started(), endpoint))
                         && (maxIdle == null || worker.idle()) && workers.remove(worker)) {
                     removed = worker;
                     break;

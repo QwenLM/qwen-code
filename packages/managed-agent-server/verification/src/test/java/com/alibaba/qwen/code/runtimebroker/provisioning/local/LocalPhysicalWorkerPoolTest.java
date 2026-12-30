@@ -233,6 +233,62 @@ class LocalPhysicalWorkerPoolTest {
     }
 
     @Test
+    void trimIdleWorkerRejectsStaleEndpointIdentity() throws Exception {
+        Path root = temporary.toRealPath();
+        Path stateDir = root.resolve("state-trim");
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        LocalRuntimeStore store = new LocalRuntimeStore(stateDir, DurableLocalProcessRuntimeProvisionerTest.HOST);
+        RuntimeProvisionRequest reqA = managedRequest("ws-trim-a", Files.createDirectory(root.resolve("ws-trim-a")), "storage:trim-a");
+        RuntimeProvisionRequest reqB = managedRequest("ws-trim-b", Files.createDirectory(root.resolve("ws-trim-b")), "storage:trim-b");
+        RuntimeProvisionRequest reqC = managedRequest("ws-trim-c", Files.createDirectory(root.resolve("ws-trim-c")), "storage:trim-c");
+        RuntimeProvisionSeed seedA = RuntimeProvisionSeed.create("binding-trim-a", 1);
+        RuntimeProvisionSeed seedB = RuntimeProvisionSeed.create("binding-trim-b", 1);
+        RuntimeProvisionSeed seedC = RuntimeProvisionSeed.create("binding-trim-c", 1);
+        try (var provisioner = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), stateDir,
+                TRANSPORT, null, store).withPhysicalWorkerPool(true, 1)) {
+            var handleA = join(provisioner.ensureResource(reqA, seedA, null));
+            var leaseA = join(provisioner.provision(reqA, seedA));
+            var recordA = store.locked(reqA, seedA, handleA, false, (resource, reg) -> reg);
+            spawnedWorkers.add(recordA.process());
+            var drainingA = new RuntimeBindingRecord("binding-trim-a", reqA, seedA, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseA, handleA, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingA)).matches(drainingA));
+            assertTrue(recordA.process().isAlive());
+
+            var handleB = join(provisioner.ensureResource(reqB, seedB, null));
+            String staleStarted = recordA.started().startsWith("ticks:")
+                    ? "ticks:" + (Long.parseLong(recordA.started().substring("ticks:".length())) + 1)
+                    : "instant:" + Instant.parse(recordA.started().substring("instant:".length())).plusMillis(1);
+            store.locked(reqB, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.RETIRED,
+                        recordA.pid() + 1, staleStarted, recordA.endpoint(), true));
+                return null;
+            });
+            var staleLease = new RuntimeLease(seedB.getProvisionalRuntimeId(), recordA.endpoint(),
+                    seedB.getToken(), seedB.getLeaseId(), seedB.getEpoch());
+            var staleB = new RuntimeBindingRecord("binding-trim-b", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, staleLease, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            provisioner.trimIdleWorker(staleB);
+            assertTrue(recordA.process().isAlive());
+
+            var handleC = join(provisioner.ensureResource(reqC, seedC, null));
+            var leaseC = join(provisioner.provision(reqC, seedC));
+            var recordC = store.locked(reqC, seedC, handleC, false, (resource, reg) -> reg);
+            assertEquals(recordA.pid(), recordC.pid());
+            assertEquals(recordA.endpoint(), leaseC.getEndpoint());
+            var drainingC = new RuntimeBindingRecord("binding-trim-c", reqC, seedC, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseC, handleC, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingC)).matches(drainingC));
+            provisioner.trimIdleWorker(drainingC);
+            recordA.process().onExit().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void realCliPoolWorkerIsolatesTwoWorkspacesInOneProcessAndRecoversAfterCrash() throws Exception {
         Path cliEntry = Path.of("../../cli/dist/index.js").toAbsolutePath().normalize();
         assumeTrue(Files.isRegularFile(cliEntry), "Built CLI dist/index.js required for real worker interop test");

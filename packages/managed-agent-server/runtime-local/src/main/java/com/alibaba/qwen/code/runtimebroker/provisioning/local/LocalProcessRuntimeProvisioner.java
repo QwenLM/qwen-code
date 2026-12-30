@@ -607,9 +607,25 @@ public final class LocalProcessRuntimeProvisioner
 
     @Override
     public void trimIdleWorker(RuntimeBindingRecord released) {
-        if (physicalWorkerPool != null && released.getLease() != null) {
-            physicalWorkerPool.trimIdleWorker(released.getLease().getEndpoint());
+        if (physicalWorkerPool == null || released.getLease() == null) {
+            return;
         }
+        URI endpoint = released.getLease().getEndpoint();
+        if (store == null) {
+            physicalWorkerPool.trimIdleWorker(endpoint);
+            return;
+        }
+        if (released.getProvisionSeed() == null || released.getResourceHandle() == null) {
+            return;
+        }
+        LocalRuntimeStore.Registration registration;
+        try {
+            registration = store.locked(released.getRequest(), released.getProvisionSeed(),
+                    released.getResourceHandle(), false, (resource, saved) -> saved);
+        } catch (RuntimeException unavailable) {
+            return;
+        }
+        physicalWorkerPool.trimIdleWorker(endpoint, registration);
     }
 
     @Override
