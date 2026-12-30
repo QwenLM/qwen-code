@@ -319,6 +319,32 @@ describe('App session artifact list wiring', () => {
     expect(
       container.querySelectorAll('[data-testid="artifacts-list"] li'),
     ).toHaveLength(1);
+
+    // Switching back to the first session must not resurrect its old filters.
+    mockConnection.sessionId = 'session-1';
+    mockSessionActions.loadArtifacts.mockResolvedValue({
+      artifacts: artifactsForSession1,
+    });
+    rerender();
+    await flush();
+    if (!container.querySelector('input[type="search"]')) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-web-shell-artifacts-entry]')!
+          .click();
+      });
+      await flush();
+    }
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[aria-pressed="true"]',
+        ),
+      ).some((btn) => btn.textContent === 'All'),
+    ).toBe(true);
   });
 
   it('keeps the floating drawer open and clears the query on Escape in the search field', async () => {
@@ -376,5 +402,21 @@ describe('App session artifact list wiring', () => {
     );
     expect(stillInput).toBe(input);
     expect(stillInput?.value).toBe('');
+
+    // With an empty query, Escape falls through and dismisses the drawer.
+    await act(async () => {
+      stillInput!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
   });
 });

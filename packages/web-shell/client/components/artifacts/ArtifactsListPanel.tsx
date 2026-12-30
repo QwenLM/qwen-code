@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useWebShellCustomization } from '../../customization';
 import { useFilterInput } from '../../hooks/useFilterInput';
 import { useI18n } from '../../i18n';
@@ -28,16 +28,24 @@ interface ArtifactsListPanelProps {
   onOpenArtifact?: (artifactId: string) => void;
 }
 
-export function useArtifactsListFilter(scopeKey: string) {
+export function useArtifactsListFilter(scopeKey: string, sessionKey = '') {
   const [stored, setStored] = useState<
-    ArtifactsListFilterState & { key: string }
-  >({ key: '', search: '', role: 'all' });
+    ArtifactsListFilterState & { key: string; sessionKey: string }
+  >({ key: '', sessionKey: '', search: '', role: 'all' });
+  useEffect(() => {
+    if (!sessionKey) return;
+    setStored((previous) =>
+      previous.sessionKey === sessionKey
+        ? previous
+        : { key: '', sessionKey, search: '', role: 'all' },
+    );
+  }, [sessionKey]);
   const filterState: ArtifactsListFilterState =
-    stored.key === scopeKey
+    stored.key === scopeKey && stored.sessionKey === sessionKey
       ? { search: stored.search, role: stored.role }
       : { search: '', role: 'all' };
   const onFilterStateChange = (next: ArtifactsListFilterState) =>
-    setStored({ key: scopeKey, ...next });
+    setStored({ key: scopeKey, sessionKey, ...next });
   return { filterState, onFilterStateChange };
 }
 
