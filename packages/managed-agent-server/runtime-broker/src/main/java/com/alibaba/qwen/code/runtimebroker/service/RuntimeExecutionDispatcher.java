@@ -342,8 +342,8 @@ final class RuntimeExecutionDispatcher {
             renewal.start();
             Supplier<CompletionStage<Map<String, Object>>> activate = () -> {
                 if (evidence != null) {
-                    if (!ownsCurrentDispatch(executionRepository, brokerOwnerId,
-                            dispatchLeaseDuration, executing) || closed.get()) {
+                    if (closed.get() || !ownsCurrentDispatch(executionRepository, brokerOwnerId,
+                            dispatchLeaseDuration, executing)) {
                         activationSkipped.set(true);
                         channelRef.set(CompletableFuture.completedFuture(null));
                         return CompletableFuture.completedFuture(skippedDispatch(executing));

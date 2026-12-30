@@ -332,6 +332,30 @@ final class RuntimeExecutionState {
      * reconcile resume — calls it, so no path back to SETTLED keeps the
      * sibling PREPARED.
      */
+    ToolExecutionRecord settleStrandedPrepared(ToolExecutionRecord invocation) {
+        if (invocation == null || invocation.getState() != ToolExecutionRecord.State.PREPARED
+                || invocation.getDispatchOwner() != null) {
+            return invocation;
+        }
+        try {
+            ToolExecutionRecord settled = executionRepository.settlePrepared(
+                    invocation, RuntimeBrokerSupport.skippedDispatch(invocation),
+                    clock.instant());
+            ToolExecutionRecord current = settled != null ? settled
+                    : executionRepository.findByExecutionCallId(
+                            invocation.getExecutionCallId());
+            if (current != null) {
+                settleUnstartedBackgroundSiblings(
+                        invocation.getExecutionCallId(), current.getResult());
+            }
+            return current;
+        } catch (RuntimeException failure) {
+            LOG.warn("Failed to settle stranded PREPARED execution {}",
+                    invocation.getExecutionCallId(), failure);
+            return invocation;
+        }
+    }
+
     void settleUnstartedBackgroundSiblings(String executionCallId,
             Map<String, Object> result) {
         if (result == null || !"not_started".equals(result.get("executionStatus"))) {

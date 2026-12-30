@@ -273,15 +273,22 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       captureId,
     });
     expect(typeof began.channelId).toBe('string');
+    const publicationDirectory = path.join(
+      root,
+      (await fs.readdir(root)).find((name) => name.startsWith('publication-'))!,
+    );
+    const channels = async () =>
+      (await fs.readdir(publicationDirectory)).filter((name) =>
+        name.startsWith('channel-'),
+      );
+    expect(await channels()).toHaveLength(1);
     expect(
       await post('/internal/managed-runtime/v2/publication:discard', {
         protocolVersion: 2,
         executionCallId: request.capture.executionCallId,
       }),
     ).toEqual({ protocolVersion: 2, discarded: true });
-    expect(
-      (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
-    ).toHaveLength(0);
+    expect(await channels()).toHaveLength(0);
     expect(
       await post('/internal/managed-runtime/v2/publication:stop-drained', {
         protocolVersion: 2,
