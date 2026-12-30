@@ -23,6 +23,7 @@ import {
   ComposerTaskChips,
   type ComposerSubSessionFleetProps,
 } from './ComposerTaskChips';
+import { subSessionSummaryKey } from './panels/sub-session-fleet-model';
 
 function makeSubSession(
   overrides: Partial<DaemonSessionSubSessionTaskStatus> = {},
@@ -490,7 +491,8 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(rowText(interrupted)).not.toContain('Status unknown');
     expect(rowText(tasks[4]!)).toContain('Status unknown');
     expect(rowText(tasks[4]!)).not.toContain('Interrupted');
-    expect(rowText(tasks[2]!)).toContain('Needs your answer');
+    expect(rowText(tasks[2]!)).toContain('Input');
+    expect(rowText(tasks[2]!)).not.toContain('Needs your answer');
     expect(rowText(tasks[3]!)).toContain('reconnecting to task stream');
     expect(onAcknowledge).not.toHaveBeenCalled();
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -618,7 +620,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
 
     const summaries = new Map<string, DaemonSessionSummary>([
       [
-        'sess-local',
+        subSessionSummaryKey('sess-local', '/work/other-repo'),
         {
           sessionId: 'sess-local',
           workspaceCwd: '/work/other-repo',

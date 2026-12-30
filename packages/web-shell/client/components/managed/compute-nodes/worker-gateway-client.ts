@@ -32,6 +32,15 @@ export interface WorkerGatewayNodeCapacity {
   readonly reportedAt?: number | null;
 }
 
+const cleanupIssues = [
+  'identity',
+  'access',
+  'timeout',
+  'local',
+  'remote',
+] as const;
+export type CleanupIssue = (typeof cleanupIssues)[number];
+
 export interface FleetStorage {
   mode: 'observe' | 'soft' | 'hard';
   quota: 'unknown' | 'unsupported' | 'configured';
@@ -85,6 +94,8 @@ export interface WorkerGatewayNode {
           reset?: boolean;
           cooldownMs?: number;
           cleanupFailed?: boolean;
+          pendingCleanup?: number;
+          cleanupIssue?: CleanupIssue;
         };
         slotUsage?: {
           busy: number;
@@ -628,6 +639,12 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   ) {
     delete resources.busyRunners;
   }
+  const { budget } = resources;
+  if (budget) {
+    const { pendingCleanup, cleanupIssue } = cleanupStatus(fleet.report!);
+    if (!pendingCleanup) delete budget.pendingCleanup;
+    if (!cleanupIssue) delete budget.cleanupIssue;
+  }
   return {
     enabled: fleet.enabled,
     revision: fleet.revision,
@@ -668,6 +685,26 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
         ...(resources.budget !== undefined ? { budget: resources.budget } : {}),
       },
     },
+  };
+}
+
+export function cleanupStatus(
+  report: NonNullable<NonNullable<WorkerGatewayNode['fleet']>['report']>,
+) {
+  const { pendingCleanup, cleanupIssue } = report.resources.budget ?? {};
+  if (report.runner.state === 'stopped') return {};
+  return {
+    pendingCleanup:
+      pendingCleanup &&
+      Number.isSafeInteger(pendingCleanup) &&
+      pendingCleanup > 0 &&
+      pendingCleanup <= 64
+        ? pendingCleanup
+        : undefined,
+    cleanupIssue:
+      cleanupIssue && cleanupIssues.includes(cleanupIssue)
+        ? cleanupIssue
+        : undefined,
   };
 }
 
