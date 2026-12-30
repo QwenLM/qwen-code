@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Pending;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
@@ -30,15 +31,18 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -132,9 +136,9 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
             ends(row, "COMPLETED");
             grant("ws-b", person, null);
             step(session);
-            assertFailed(session, "target_failed", true);
             verify(harness, never()).runChildOperation(anyString(), anyString(),
                     argThat(operation -> "commit_result".equals(operation.get("kind"))));
+            assertFailed(session, "target_failed", true);
             assertThat(jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id = ? AND"
                     + " session_id = ? AND kind = ?", tenant, session,
                     "managed-child-result".getBytes(StandardCharsets.UTF_8))).isEmpty();
@@ -335,6 +339,52 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         step(attached);
         assertFailed(attached, "target_failed", true);
         assertThat(ledger(attached).state()).isEqualTo("unknown");
+    }
+
+    @Test
+    void keepsCancellingATargetTurnThatOutlastsItsRetries() {
+        String session = delegating();
+        Row row = dispatches.settle(tenant, session, RUN);
+        jdbc.update("UPDATE ma_turn SET status = 'RUNNING' WHERE tenant_id = ? AND session_id = ?", tenant,
+                row.targetSessionId());
+        step(session);
+        apply(session, DelegationOperations.of("cancel", RUN));
+        ManagedAgentService refusing = spy(sessions);
+        doThrow(new IllegalStateException("down")).when(refusing).cancelChildTurn(anyString(), anyString(),
+                anyString(), anyString(), anyString());
+        relay.stopRenewals();
+        relay = new SessionDelegationRelay(delegations, dispatches, records, refusing, registry, harness, properties,
+                json, pool);
+        jdbc.update("UPDATE ma_operation SET attempt_count = 63 WHERE tenant_id = ? AND session_id = ?"
+                + " AND operation_id = ?", tenant, session, RUN);
+        step(session);
+        assertThat(state(session)).isEqualTo("running");
+        assertThat(ledger(session).state()).isEqualTo("watching");
+
+        relay.stopRenewals();
+        relay = relay();
+        step(session);
+        assertThat(turnStatus(row.targetSessionId())).isEqualTo("CANCELLING");
+        ends(row, "CANCELLED");
+        step(session);
+        assertThat(state(session)).isEqualTo("cancelled");
+        assertThat(ledger(session).state()).isEqualTo("done");
+        assertThat(records.sessionStatus(tenant, row.targetSessionId())).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void retriesARecordItCouldNotRead() {
+        String session = delegating();
+        dispatches.settle(tenant, session, RUN);
+        step(session);
+        ChildResultRelayStore unreadable = mock(ChildResultRelayStore.class, delegatesTo(records));
+        doReturn(null).when(unreadable).childRunBody(tenant, session, RUN);
+        relay.stopRenewals();
+        relay = new SessionDelegationRelay(delegations, dispatches, unreadable, sessions, registry, harness,
+                properties, json, pool);
+        step(session);
+        assertThat(ledger(session).state()).isEqualTo("watching");
+        assertThat(ledger(session).attempts()).isEqualTo(1);
     }
 
     @Test
