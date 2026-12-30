@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Binding;
 import com.alibaba.qwen.code.managedagent.config.CloneEgressLease.Proof;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitCloneChannel;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import org.junit.jupiter.api.Test;
@@ -14,12 +15,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class CloneEgressLeaseTest {
@@ -49,7 +53,7 @@ class CloneEgressLeaseTest {
     }
 
     @Test
-    void startupRequiresIndependentProofBeforeCreatingSupervisor() throws IOException {
+    void startupCheckWithoutProofLatchesTheLease() throws IOException {
         var missing = new CloneEgressLease(BASE, settings, () -> now);
         assertThat(grant(missing)).isNull();
         missing.renew(new Proof(BASE, 1, now, 10));
@@ -77,7 +81,7 @@ class CloneEgressLeaseTest {
     }
 
     @Test
-    void liveGrantAndQueuedScanRecheckAfterRenewalAndRevocation() throws IOException {
+    void liveGrantDispatchesQueuedJobAndStopsAfterRevocation() throws IOException {
         var supervisor = mock(LocalGitCloneSupervisor.class);
         when(factory.createCloneSupervisor(settings)).thenReturn(supervisor);
         when(supervisor.available()).thenReturn(true);
@@ -85,27 +89,97 @@ class CloneEgressLeaseTest {
         lease.renew(new Proof(BASE, 1, now, 10));
         var grant = grant(lease);
         assertThat(grant).isNotNull();
+        verify(factory).createCloneSupervisor(settings);
         var config = new ManagedGitCloneConfiguration();
         var store = mock(WorkspaceCreationStore.class);
         when(store.enabled()).thenReturn(true);
-        var channel = spy(config.workspaceGitCloneChannel(grant, store));
-        assertThat(channel).isNotNull();
+        assertThat(config.workspaceGitCloneChannel(grant, store)).isNotNull();
+        var dispatcher = mock(WorkspaceGitCloneChannel.class);
         var journal = mock(WorkspaceGitJournal.class);
         when(journal.pending(32)).thenReturn(List.of(new WorkspaceGitJournal.Entry("t", "a", "job", 0,
                 "queued", Map.of(), "cloneStart")));
-        var jobs = config.workspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), channel, journal);
+        var jobs = config.workspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), dispatcher, journal);
+        var owner = mock(ScheduledExecutorService.class);
         now = 109;
         lease.renew(new Proof(BASE, 2, now, 10));
         now = 110;
         assertThat(grant.allows("t", "a")).isTrue();
+        jobs.scan(owner);
+        verify(dispatcher).execute(any(), eq(journal), eq("t"), eq("a"), eq("job"));
         lease.revoke();
         now++;
         lease.renew(new Proof(BASE, 3, now, 10));
         assertThat(grant.allows("t", "a")).isFalse();
         assertThat(config.workspaceGitCloneChannel(grant, store)).isNull();
-        jobs.scan(mock(ScheduledExecutorService.class));
-        verify(journal).pending(32);
-        verifyNoInteractions(channel);
+        jobs.scan(owner);
+        verifyNoMoreInteractions(dispatcher);
+    }
+
+    @Test
+    void firstProofMustMatchOrTheInstanceCloses() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        var other = new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "x", POLICY, 3);
+        lease.renew(new Proof(other, 1, now, 10));
+        now++;
+        lease.renew(new Proof(BASE, 2, now, 10));
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void nullProofClosesTheInstance() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        lease.renew(null);
+        lease.renew(new Proof(BASE, 1, now, 10));
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void renewalClockFailureClosesTheInstance() {
+        var failing = new AtomicBoolean(true);
+        var lease = new CloneEgressLease(BASE, settings, () -> {
+            if (failing.get()) {
+                throw new IllegalStateException();
+            }
+            return now;
+        });
+        lease.renew(new Proof(BASE, 1, now, 10));
+        failing.set(false);
+        lease.renew(new Proof(BASE, 2, now + 1, 10));
+        now++;
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void malformedBaselineCannotArm() {
+        for (var binding : List.of(
+                new Binding("", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, Path.of("relay"), "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, Path.of("/relay/../relay"), "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:x", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", "A".repeat(64), SOCKET, "1:2", "h", "b", "i", POLICY, 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", "x", 3),
+                new Binding("t", "a", "v", WORKER, SOCKET, "1:2", "h", "b", "i", POLICY, 0))) {
+            var lease = new CloneEgressLease(binding, settings, () -> now);
+            lease.renew(new Proof(binding, 1, now, 10));
+            assertThat(binding.valid()).as(binding.toString()).isFalse();
+            assertThat(allowed(lease)).as(binding.toString()).isFalse();
+        }
+    }
+
+    @Test
+    void nonPositiveSequenceCannotArm() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        lease.renew(new Proof(BASE, 0, now, 10));
+        lease.renew(new Proof(BASE, 1, now + 1, 10));
+        now++;
+        assertThat(allowed(lease)).isFalse();
+    }
+
+    @Test
+    void acceptsThirtySecondCeiling() {
+        var lease = new CloneEgressLease(BASE, settings, () -> now);
+        lease.renew(new Proof(BASE, 1, now, TimeUnit.SECONDS.toNanos(30)));
+        assertThat(allowed(lease)).isTrue();
     }
 
     @Test
