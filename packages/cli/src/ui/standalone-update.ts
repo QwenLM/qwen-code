@@ -36,7 +36,6 @@ import {
 import {
   managedBundleIdentity,
   stageManagedBundle,
-  validateManagedBackup,
 } from './standalone-managed-bundle.js';
 import {
   readManagedRuntimeTarget,
@@ -114,15 +113,9 @@ function pathContainsForOverlap(parent: string, child: string): boolean {
 
 function containsManagedStateOrRuntime(
   directory: string,
-  depth: number,
   runtimeLayoutDir: string,
 ): boolean {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(directory, { withFileTypes: true });
-  } catch {
-    return false;
-  }
+  const entries = fs.readdirSync(directory, { withFileTypes: true });
   if (entries.some((entry) => entry.name === 'state.json' && entry.isFile()))
     return true;
   if (
@@ -135,14 +128,12 @@ function containsManagedStateOrRuntime(
     )
   )
     return true;
-  if (depth <= 0) return false;
   return entries.some(
     (entry) =>
       entry.isDirectory() &&
       !entry.isSymbolicLink() &&
       containsManagedStateOrRuntime(
         path.join(directory, entry.name),
-        depth - 1,
         runtimeLayoutDir,
       ),
   );
@@ -196,33 +187,10 @@ function assertManagedStandaloneNoOverlap(standaloneDir: string) {
     for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       const child = path.join(rootDir, entry.name);
-      if (
-        containsManagedStateOrRuntime(
-          child,
-          Number.POSITIVE_INFINITY,
-          runtimeLayoutDir,
-        )
-      ) {
+      if (containsManagedStateOrRuntime(child, runtimeLayoutDir)) {
         throw new Error(overlapError);
       }
     }
-  }
-}
-
-function hasManagedRuntimeMetadata(standaloneDir: string): boolean {
-  try {
-    const pkg: unknown = JSON.parse(
-      fs.readFileSync(path.join(standaloneDir, 'lib', 'package.json'), 'utf8'),
-    );
-    return Boolean(
-      pkg &&
-        typeof pkg === 'object' &&
-        !Array.isArray(pkg) &&
-        typeof (pkg as Record<string, unknown>)['managedRuntimeVersion'] ===
-          'string',
-    );
-  } catch {
-    return false;
   }
 }
 
@@ -1304,11 +1272,27 @@ function atomicReplace(
   standaloneDir: string,
   newDir: string,
   lockPath: string,
+  installation: ReturnType<typeof standaloneUpdateTarget>,
 ): 'done' | 'deferred' {
   const oldDir = `${standaloneDir}.old`;
   const pendingDir = `${standaloneDir}.new`;
 
-  if (fs.existsSync(oldDir)) {
+  // Managed state can appear after preparation, including during activation.
+  assertManagedStandaloneNoOverlap(standaloneDir);
+  if (fs.lstatSync(oldDir, { throwIfNoEntry: false })) {
+    const { target, runtime, aot, managedLocal } = installation;
+    if (managedLocal) {
+      managedBundleIdentity(oldDir, target);
+    } else {
+      const previous = readStandaloneBackupManifest(oldDir);
+      if (
+        previous?.target !== target ||
+        previous.runtime !== runtime ||
+        previous.aot !== aot ||
+        !hasStandaloneArchiveLayout(oldDir, target, runtime, aot)
+      )
+        throw new Error('Invalid standalone backup');
+    }
     removeTreeSync(oldDir);
   }
 
@@ -2041,22 +2025,16 @@ function recoveryStamp(current: string, previous: string) {
     .digest('hex');
 }
 
-function isReplaceableFailedBundle(directory: string): boolean {
+function readStandaloneBackupManifest(directory: string) {
   try {
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    const data: unknown = JSON.parse(
-      fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'),
-    );
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-    const record = data as Record<string, unknown>;
-    return (
-      record['name'] === '@qwen-code/qwen-code' &&
-      typeof record['version'] === 'string' &&
-      semver.valid(record['version']) !== null
-    );
+    if (
+      !fs.lstatSync(directory).isDirectory() ||
+      !fs.lstatSync(path.join(directory, 'manifest.json')).isFile()
+    )
+      return undefined;
+    return downloadedStandaloneManifest(directory);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -2072,14 +2050,10 @@ function restoreManagedPair(
     const backup = `${root}.old`;
     if (recoveryStamp(identify(root), identify(backup)) !== stamp)
       throw new Error('Managed installation changed before rollback');
+    assertManagedStandaloneNoOverlap(root);
     let failed = `${root}.failed`;
     if (fs.existsSync(failed)) {
-      const stat = fs.lstatSync(failed);
-      if (
-        stat.isDirectory() &&
-        !stat.isSymbolicLink() &&
-        isReplaceableFailedBundle(failed)
-      ) {
+      if (readStandaloneBackupManifest(failed)) {
         removeTreeSync(failed);
       } else {
         failed = path.join(
@@ -2281,8 +2255,8 @@ export async function prepareStandaloneUpdate(
 }> {
   normalizeVersion(newVersion);
   assertManagedStandaloneNoOverlap(standaloneDir);
-  const { target, runtime, version, aot, managedLocal } =
-    standaloneUpdateTarget(standaloneDir);
+  const installation = standaloneUpdateTarget(standaloneDir);
+  const { target, runtime, version, aot, managedLocal } = installation;
   const packageVersion = aot
     ? newVersion.replace(/-r[1-9]\d*$/, '')
     : newVersion;
@@ -2404,6 +2378,19 @@ export async function prepareStandaloneUpdate(
           : JSON.stringify(standaloneDirectoryIdentity(dir));
       const originalIdentity = installed ?? JSON.stringify(identity);
       const stagedIdentity = identify(staged);
+      const checkPreparedInstallation = () => {
+        if (
+          identify(standaloneDir) !== originalIdentity ||
+          identify(staged) !== stagedIdentity ||
+          standaloneUpdateTarget(standaloneDir).version !== version
+        ) {
+          throw new Error(
+            'The standalone installation changed during download',
+          );
+        }
+        checkAdoption();
+        checkTargetMetadata();
+      };
       const lock = path.join(parent, '.qwen-update.lock');
       const stamp = recoveryStamp(stagedIdentity, originalIdentity);
       return {
@@ -2419,17 +2406,7 @@ export async function prepareStandaloneUpdate(
             if (!acquireLock(lock))
               throw new Error('Another update is already in progress');
             try {
-              if (
-                identify(standaloneDir) !== originalIdentity ||
-                identify(staged) !== stagedIdentity ||
-                standaloneUpdateTarget(standaloneDir).version !== version
-              ) {
-                throw new Error(
-                  'The standalone installation changed during download',
-                );
-              }
-              checkAdoption();
-              checkTargetMetadata();
+              checkPreparedInstallation();
               if (managedLocal) {
                 const { verifyBundledRuntime } = await import(
                   '@qwen-code/serve/managed-local-update.js'
@@ -2438,25 +2415,15 @@ export async function prepareStandaloneUpdate(
                   path.join(staged, 'lib', 'managed-runtime'),
                   runtimeTarget,
                 );
-                validateManagedBackup(standaloneDir, target);
-              } else {
-                const backup = `${standaloneDir}.old`;
-                const stat = fs.lstatSync(backup, { throwIfNoEntry: false });
-                if (stat) {
-                  if (!stat.isDirectory())
-                    throw new Error('Invalid standalone backup');
-                  const previous = standaloneUpdateTarget(backup);
-                  if (
-                    previous.target !== target ||
-                    previous.runtime !== runtime ||
-                    previous.isFirstTimeMigration ||
-                    !hasStandaloneArchiveLayout(backup, target, runtime, aot)
-                  )
-                    throw new Error('Invalid standalone backup');
-                }
               }
               activationRollback = await beforeActivate?.();
-              const result = atomicReplace(standaloneDir, staged, lock);
+              checkPreparedInstallation();
+              const result = atomicReplace(
+                standaloneDir,
+                staged,
+                lock,
+                installation,
+              );
               writeStandaloneRollbackInfo(standaloneDir, newVersion, false);
               refreshStandaloneBinWrapper(
                 standaloneDir,
@@ -2539,6 +2506,7 @@ async function applyStandaloneUpdate(
 ): Promise<'done' | 'deferred'> {
   normalizeVersion(newVersion);
   assertManagedStandaloneNoOverlap(standaloneDir);
+  const installation = standaloneUpdateTarget(standaloneDir);
   const {
     target,
     runtime,
@@ -2546,7 +2514,7 @@ async function applyStandaloneUpdate(
     isFirstTimeMigration,
     managedLocal,
     version: installedVersion,
-  } = standaloneUpdateTarget(standaloneDir);
+  } = installation;
   const packageVersion = aot
     ? newVersion.replace(/-r[1-9]\d*$/, '')
     : newVersion;
@@ -2561,10 +2529,7 @@ async function applyStandaloneUpdate(
       (!options?.releaseTag && runtime === 'node'
         ? await detectManagedRuntimeMode(standaloneDir, managedLocal)
         : undefined));
-  if (
-    isDowngrade &&
-    (managedLocal || runtimeMode || hasManagedRuntimeMetadata(standaloneDir))
-  ) {
+  if (isDowngrade && (managedLocal || runtimeMode)) {
     throw new Error(
       'Installing an older version over a newer standalone installation is not allowed.',
     );
@@ -2709,7 +2674,12 @@ async function applyStandaloneUpdate(
     await smokeTest(newInstallDir, target, runtime, packageVersion, aot);
 
     debugLogger.info('Replacing installation...');
-    updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
+    updateResult = atomicReplace(
+      standaloneDir,
+      newInstallDir,
+      lockPath,
+      installation,
+    );
 
     writeStandaloneRollbackInfo(
       standaloneDir,

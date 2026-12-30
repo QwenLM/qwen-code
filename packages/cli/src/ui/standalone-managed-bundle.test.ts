@@ -312,6 +312,111 @@ esac
       expect(fs.readFileSync(`${installed}.old`, 'utf8')).toBe('unrelated');
     });
 
+    async function publishWithBackup(
+      full: boolean,
+      name = manifest.name,
+      version = '0.9.0',
+    ) {
+      const current = { ...manifest, managedLocal: full || undefined };
+      fs.writeFileSync(
+        path.join(installed, 'manifest.json'),
+        JSON.stringify(current),
+      );
+      await publish(full);
+      const backup = `${installed}.old`;
+      fs.cpSync(bundle, backup, { recursive: true });
+      fs.writeFileSync(
+        path.join(backup, 'manifest.json'),
+        JSON.stringify({ ...current, name, version }),
+      );
+      return backup;
+    }
+
+    it.each([true, false])(
+      'preserves Managed state created during the activation hook (full=%s)',
+      async (full) => {
+        const backup = await publishWithBackup(full);
+        const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+          managedRuntime: 'installed',
+        });
+        const state = path.join(backup, 'data', 'state.json');
+        const rollback = vi.fn();
+        await expect(
+          update.activate(async () => {
+            fs.mkdirSync(path.dirname(state));
+            fs.writeFileSync(state, '{}');
+            return { rollback };
+          }),
+        ).rejects.toThrow('overlaps the standalone installation');
+        expect(rollback).toHaveBeenCalledOnce();
+        expect(fs.readFileSync(state, 'utf8')).toBe('{}');
+        expect(jar(installed)).toBe('old');
+        expect(fs.readdirSync(path.dirname(installed)).sort()).toEqual([
+          'installed',
+          'installed.old',
+        ]);
+      },
+    );
+
+    it('keeps both installations if the live directory changes during activation', async () => {
+      const backup = await publishWithBackup(false);
+      const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+        managedRuntime: 'installed',
+      });
+      const rollback = vi.fn();
+      const sentinel = path.join(installed, 'keep.txt');
+      await expect(
+        update.activate(async () => {
+          const moved = `${installed}.moved`;
+          fs.renameSync(installed, moved);
+          fs.cpSync(moved, installed, { recursive: true });
+          fs.writeFileSync(sentinel, 'keep');
+          return { rollback };
+        }),
+      ).rejects.toThrow('changed during download');
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+      expect(
+        JSON.parse(fs.readFileSync(path.join(backup, 'manifest.json'), 'utf8'))
+          .version,
+      ).toBe('0.9.0');
+    });
+
+    it.each([
+      { managed: true, name: '@other/unrelated', version: '0.9.0' },
+      { managed: true, name: manifest.name, version: 'invalid' },
+      { managed: false, name: '@other/unrelated', version: '0.9.0' },
+    ])(
+      'rejects a Node backup with invalid package identity %j',
+      async ({ managed, name, version }) => {
+        const backup = await publishWithBackup(false, name, version);
+        const sentinel = path.join(backup, 'keep.txt');
+        fs.writeFileSync(sentinel, 'keep');
+        const update = await prepareStandaloneUpdate(
+          installed,
+          '2.0.0',
+          managed ? { managedRuntime: 'installed' } : undefined,
+        );
+        await expect(update.activate()).rejects.toThrow(
+          'Invalid standalone backup',
+        );
+        expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+        expect(jar(installed)).toBe('old');
+      },
+    );
+
+    it.each([true, false])(
+      'rotates a valid previous backup on activation (full=%s)',
+      async (full) => {
+        const backup = await publishWithBackup(full);
+        const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+          managedRuntime: 'installed',
+        });
+        await expect(update.activate()).resolves.toBe('done');
+        expect(jar(backup)).toBe('old');
+      },
+    );
+
     it('prepares the runtime cache for a CLI update before activating', async () => {
       fs.writeFileSync(
         path.join(installed, 'lib', 'package.json'),

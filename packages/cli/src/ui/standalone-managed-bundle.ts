@@ -44,13 +44,6 @@ export function managedBundleIdentity(root: string, target: string) {
   return JSON.stringify([directories, text, jar.dev, jar.ino, jar.ctimeMs]);
 }
 
-export function validateManagedBackup(root: string, target: string) {
-  const backup = `${root}.old`;
-  if (fs.lstatSync(backup, { throwIfNoEntry: false })) {
-    managedBundleIdentity(backup, target);
-  }
-}
-
 export async function stageManagedBundle(
   source: string,
   staged: string,

@@ -104,6 +104,19 @@ describe.skipIf(process.platform === 'win32')('recoverManagedUpdate', () => {
     ).toBe('0.35.0');
   });
 
+  it('preserves Managed state added to the failed bundle after activation', () => {
+    const failed = `${root}.failed`;
+    writeInstall(failed, '0.33.0');
+    const state = path.join(failed, 'data', 'state.json');
+    fs.mkdirSync(path.dirname(state));
+    fs.writeFileSync(state, '{}');
+    expect(() => recoverManagedUpdate(stamp)).toThrow(
+      'overlaps the standalone installation',
+    );
+    expect(fs.readFileSync(state, 'utf8')).toBe('{}');
+    expect(fs.existsSync(previous)).toBe(true);
+  });
+
   it('rejects an adoption marker outside the versioned runtime cache before restoring', () => {
     const outside = path.join(temp, 'outside', '.adopted-runtime');
     fs.mkdirSync(path.dirname(outside), { recursive: true });
