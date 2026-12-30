@@ -499,7 +499,7 @@ function ToolExpandedCard({
   status,
   children,
 }: {
-  title: string;
+  title?: string;
   action?: ReactNode;
   detail?: ReactNode;
   status?: ACPToolCall['status'];
@@ -507,18 +507,20 @@ function ToolExpandedCard({
 }) {
   return (
     <div className={styles.expandedCard}>
-      <div className={styles.expandedCardHeader}>
-        <span className={styles.expandedCardTitleRow}>
-          {status && <StatusIcon status={status} />}
-          <span className={styles.expandedCardTitle}>{title}</span>
-          {action}
-        </span>
-        {detail && (
-          <span className={styles.expandedCardDetail} dir="auto">
-            {detail}
+      {title !== undefined && (
+        <div className={styles.expandedCardHeader}>
+          <span className={styles.expandedCardTitleRow}>
+            {status && <StatusIcon status={status} />}
+            <span className={styles.expandedCardTitle}>{title}</span>
+            {action}
           </span>
-        )}
-      </div>
+          {detail && (
+            <span className={styles.expandedCardDetail} dir="auto">
+              {detail}
+            </span>
+          )}
+        </div>
+      )}
       {children && <div className={styles.expandedCardBody}>{children}</div>}
     </div>
   );
@@ -617,7 +619,7 @@ function GenericToolDetails({
   const argumentsText = useMemo(
     () =>
       skill
-        ? getToolDescription(tool) || '—'
+        ? getToolDescription(tool)
         : (execSource ??
           (tool.args && Object.keys(tool.args).length > 0
             ? stringifyValue(tool.args)
@@ -627,13 +629,14 @@ function GenericToolDetails({
   const resultText = useMemo(
     () =>
       skill
-        ? getToolResultSummary(tool) || (pending || cancelled ? '' : '—')
+        ? getToolResultSummary(tool) ||
+          (argumentsText || pending || cancelled ? '' : '—')
         : toolResultText(tool, !tool.wasCancelled) ||
           (tool.wasCancelled
             ? cancelledOutputText(tool.rawOutput)
             : stringifyValue(tool.rawOutput)) ||
           '',
-    [tool, skill, pending, cancelled],
+    [tool, skill, pending, cancelled, argumentsText],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
@@ -2009,7 +2012,10 @@ export const ToolLine = memo(function ToolLine({
     expanded && !detailView && (!isTodo || (!hasTodoList && !result));
 
   return (
-    <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
+    <div
+      className={`${styles.line} ${skill ? styles.skillLine : ''}`}
+      data-transcript-tool-call-id={tool.callId}
+    >
       {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
         <TrajectoryLink
           target={{
@@ -2173,7 +2179,7 @@ export const ToolLine = memo(function ToolLine({
             const hasPayload = skill || hasGenericPayload(tool);
             return (
               <ToolExpandedCard
-                title={displayName}
+                title={skill ? undefined : displayName}
                 detail={
                   omitAutoMcpDetail ||
                   (hasPayload &&
@@ -2550,8 +2556,14 @@ export const ToolGroup = memo(function ToolGroup({
   const singleMcpSummary = singleTool
     ? formatMcpToolSummary(singleTool, t)
     : null;
-  const showCollapsedMcpFailure =
-    !streamingThought && !commands && singleMcpSummary?.phase === 'failed';
+  const singleSkill = singleTool && isSkillToolName(singleTool.toolName);
+  const showSummaryFailure =
+    !streamingThought &&
+    !commands &&
+    (singleMcpSummary?.phase === 'failed' ||
+      (singleSkill &&
+        singleTool.status === 'failed' &&
+        !singleTool.wasCancelled));
   const hasApprovalTool =
     pendingApproval?.toolCallId &&
     tools.some((t) => toolContainsCallId(t, pendingApproval.toolCallId!));
@@ -2680,7 +2692,7 @@ export const ToolGroup = memo(function ToolGroup({
           disabled={documentMode}
           aria-disabled={!!unavailableReason || undefined}
           tabIndex={documentMode ? -1 : undefined}
-          className={styles.chatSummary}
+          className={`${styles.chatSummary} ${singleSkill ? styles.skillLine : ''}`}
           onClick={() => {
             if (documentMode || unavailableReason) return;
             if (opensSubagentDetails && singleSubagent && subagentDetails) {
@@ -2724,7 +2736,7 @@ export const ToolGroup = memo(function ToolGroup({
               <ToolGroupIcon />
             )}
           </span>
-          {showCollapsedMcpFailure && <StatusIcon status="failed" />}
+          {showSummaryFailure && <StatusIcon status="failed" />}
           {singleTool &&
             !streamingThought &&
             !(compactToolLines && showGroupContent) &&
@@ -2736,7 +2748,7 @@ export const ToolGroup = memo(function ToolGroup({
               animateSummary && !(commands && !streamingThought)
                 ? styles.chatSummaryTextActive
                 : '',
-              showCollapsedMcpFailure ? styles.chatSummaryTextFailed : '',
+              showSummaryFailure ? styles.chatSummaryTextFailed : '',
             ]
               .filter(Boolean)
               .join(' ')}

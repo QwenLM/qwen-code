@@ -180,6 +180,13 @@ it('matches core identifiers and bounds display rather than rejecting long names
     expect(name(value)).toBe('');
 });
 
+it('lets the message width determine when the bounded identifier clips', () => {
+  const skill = 'review-'.repeat(10);
+  expect(getToolSummaryDescription({ ...call, args: { skill } })).toBe(
+    `${skill} · Review changes`,
+  );
+});
+
 it('only displays successful results', () => {
   for (const status of ['failed', 'pending', 'in_progress'] as const)
     expect(getToolResultSummary({ ...call, status })).toBe('');
