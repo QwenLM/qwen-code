@@ -378,7 +378,12 @@ export async function runFleet(
       try {
         await manager.start({ cleanupOnly: true });
       } catch (error) {
-        if (!error?.pending) shutdownError = error;
+        if (error?.pending)
+          console.error(
+            'fleet: shutdown cleanup deferred; record retained',
+            error?.message,
+          );
+        else shutdownError = error;
       }
     }
   }

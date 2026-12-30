@@ -285,7 +285,10 @@ test('new slot records are scoped before the JIT request', async (t) => {
   let written;
   await createManager(f.config, {
     async command(program, args, options) {
-      if (program === 'docker' && args[0] === 'create')
+      if (
+        program === 'gh' &&
+        args.some((arg) => String(arg).includes('generate-jitconfig'))
+      )
         written = JSON.parse(await readFile(path, 'utf8'));
       return f.command(program, args, options);
     },
@@ -294,6 +297,68 @@ test('new slot records are scoped before the JIT request', async (t) => {
     { repo: written.repo, poolId: written.poolId, slot: written.slot },
     { repo: f.config.repo, poolId: f.config.poolId, slot: 1 },
   );
+});
+
+test('rejects malformed repository and pool identifiers', async (t) => {
+  const f = await managerFixture(t);
+  for (const repo of ['owner/..', '../repo', './repo'])
+    assert.throws(
+      () => createManager({ ...f.config, repo }),
+      /Invalid manager configuration/,
+    );
+  for (const poolId of [1, null, '', '-pool', 'a'.repeat(41)])
+    assert.throws(
+      () => createManager({ ...f.config, poolId }),
+      /Invalid manager configuration/,
+    );
+});
+
+test('mixed UUID and legacy container labels fail closed as disagreeing', async (t) => {
+  const f = await managerFixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+  });
+  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+  await assert.rejects(
+    createManager(f.config, { command: f.command }).cycle(1),
+    /Orphaned resources carry no unambiguous slot identity/,
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length,
+    0,
+  );
+});
+
+test('identity and timeout cleanup diagnoses come from the real manager', async (t) => {
+  const { f, path, record } = await setup(t);
+  await writeFile(path, JSON.stringify({ ...record, repo: 'other/repo' }));
+  const identity = createManager(f.config, { command: f.command });
+  await assert.rejects(
+    identity.start({ cleanupOnly: true }),
+    /Invalid slot state/,
+  );
+  assert.deepEqual(identity.cleanupStatus(), {
+    pendingCleanup: 1,
+    cleanupIssue: 'identity',
+  });
+  await writeFile(path, JSON.stringify(record));
+  t.mock.timers.tick(600000);
+  const timeout = createManager(f.config, { command: f.command });
+  await assert.rejects(timeout.start({ cleanupOnly: true }), {
+    issue: 'timeout',
+    retryAt: 1660000,
+  });
+  assert.deepEqual(timeout.cleanupStatus(), {
+    pendingCleanup: 1,
+    cleanupIssue: 'timeout',
+  });
 });
 
 test('pending settlement wait does not report the slot as failed', async (t) => {
@@ -474,6 +539,8 @@ exit 1\n`,
 test('shutdown during a pending settlement resolves without losing the record', async (t) => {
   const f = await managerFixture(t);
   const shutdown = new AbortController();
+  const log = [];
+  t.mock.method(console, 'error', (...args) => log.push(args.join(' ')));
   let starts = 0;
   await runFleet(
     f.config,
@@ -505,12 +572,18 @@ test('shutdown during a pending settlement resolves without losing the record', 
     },
   );
   assert.equal(starts, 2);
+  assert.ok(
+    log.some((line) =>
+      line.includes('shutdown cleanup deferred; record retained'),
+    ),
+  );
 });
 
 test('cleanup failure logs the concrete error without leaking it into budget', async (t) => {
   const f = await managerFixture(t);
   const shutdown = new AbortController();
   const log = [];
+  const bodies = [];
   t.mock.method(console, 'error', (...args) => log.push(args.join(' ')));
   const message =
     'Pool contains resources outside configured slots; reconcile before starting';
@@ -534,9 +607,7 @@ test('cleanup failure logs the concrete error without leaking it into budget', a
         cleanupStatus: () => ({}),
       }),
       async request(_, options) {
-        const body = JSON.parse(options.body);
-        assert.equal(body.resources.budget.cleanupFailed, true);
-        assert.equal(body.resources.budget.cleanupIssue, undefined);
+        bodies.push(JSON.parse(options.body));
         return Response.json({ enabled: false });
       },
       async wait() {
@@ -544,6 +615,8 @@ test('cleanup failure logs the concrete error without leaking it into budget', a
       },
     },
   );
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(bodies[0].resources.budget, { cleanupFailed: true });
   assert.ok(log.some((line) => line.includes(message)));
 });
 

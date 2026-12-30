@@ -474,9 +474,11 @@ plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
 SIGTERM or
-SIGINT drains and exits without changing the saved enablement. If cleanup
-verification fails during shutdown, fleet retries once and exits nonzero if
-resources still cannot be verified clean. Restart after changing either
+SIGINT drains and exits without changing the saved enablement. If a runner
+settlement is still pending during shutdown, fleet logs that cleanup is
+deferred, retains the slot record, and exits zero; non-deferred cleanup
+failures are retried once and exit nonzero if resources still cannot be
+verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
 the host again. Label order and repository or pool ID casing do not affect approval.

@@ -1298,6 +1298,76 @@ export function createManager(config, dependencies = {}) {
   async function cleanResources(slot, state, progress) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
+    // A container whose storage layer is gone (dockerd restart left
+    // `RWLayer ... is unexpectedly nil`) can never yield logs or a `_diag`
+    // archive, and it may vanish from under us mid-cleanup. Detect that
+    // from stderr instead of retrying every diagnostic call each cycle.
+    const layerless = (error) =>
+      /RWLayer of container .* is unexpectedly nil/.test(error?.stderr || '');
+    const alreadyGone = (error) =>
+      /No such container/i.test(error?.stderr || '');
+    // Diagnostics run before any reconciliation refusal so a wedged slot
+    // still exports the one container an operator must inspect.
+    const captureDiagnostics = async (id) => {
+      try {
+        const logs = await run('docker', ['logs', '--tail', '10000', id]);
+        await writeFile(
+          join(
+            logDir,
+            `${state?.name || `qwen-${config.poolId}-${slot}-orphan`}-${id.slice(0, 12)}.log`,
+          ),
+          logs.slice(-1024 * 1024),
+          { mode: 0o600 },
+        );
+        await pruneLogs();
+      } catch (error) {
+        if (layerless(error) || alreadyGone(error)) {
+          log(
+            `slot ${slot}: container ${id.slice(0, 12)} lost its storage layer or is already gone; skipping diagnostics`,
+          );
+          return;
+        } else log(`slot ${slot}: container logs unavailable`);
+      }
+      try {
+        const archive = await run(
+          'docker',
+          ['cp', `${id}:/home/node/actions-runner/_diag`, '-'],
+          { binary: true },
+        );
+        await writeFile(
+          join(
+            logDir,
+            `${state?.name || `qwen-${config.poolId}-${slot}-orphan`}-${id.slice(0, 12)}.tar`,
+          ),
+          archive,
+          { mode: 0o600 },
+        );
+        await pruneLogs();
+      } catch (error) {
+        if (layerless(error) || alreadyGone(error))
+          log(
+            `slot ${slot}: container ${id.slice(0, 12)} lost its storage layer or is already gone; skipping diagnostics`,
+          );
+        else
+          log(
+            `slot ${slot}: runner diagnostics unavailable or larger than 4 MiB`,
+          );
+      }
+    };
+    const removeContainer = async (id) => {
+      await assertStillOwner();
+      try {
+        await run('docker', ['rm', '-f', '-v', id]);
+      } catch (error) {
+        if (alreadyGone(error)) return;
+        if (layerless(error))
+          throw new Error(
+            `container ${id.slice(0, 12)} has no storage layer; removal deferred until Docker drops the record`,
+            { cause: error },
+          );
+        throw error;
+      }
+    };
     if (state?.repo && (containers.length || networks.length)) {
       const labels = await collectIdentities(containers, networks);
       if (labels.some((name) => name !== state.name)) {
@@ -1365,8 +1435,18 @@ export function createManager(config, dependencies = {}) {
         );
         if (matching.some((runner) => runner.status !== 'offline')) {
           progress.phase = 'identity';
+          // No refusal keeps the containers: a surviving container keeps the
+          // runner heartbeating, so it would re-enter this same gate forever.
+          // Keep a labelled network as the retry anchor, then release compute.
+          if (!networks.length) await createNetwork(slot, orphanLabels[0]);
+          for (const id of containers) {
+            await captureDiagnostics(id);
+            await removeContainer(id);
+          }
+          if ((await listContainers(slot)).length)
+            throw new Error('Container cleanup failed');
           throw new Error(
-            'Runner status unconfirmed; keeping orphaned resources to retry',
+            'Runner status unconfirmed; keeping a network anchor to retry',
           );
         }
         const owned = matching;
@@ -1573,76 +1653,6 @@ export function createManager(config, dependencies = {}) {
           if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
-      }
-    };
-    // A container whose storage layer is gone (dockerd restart left
-    // `RWLayer ... is unexpectedly nil`) can never yield logs or a `_diag`
-    // archive, and it may vanish from under us mid-cleanup. Detect that
-    // from stderr instead of retrying every diagnostic call each cycle.
-    const layerless = (error) =>
-      /RWLayer of container .* is unexpectedly nil/.test(error?.stderr || '');
-    const alreadyGone = (error) =>
-      /No such container/i.test(error?.stderr || '');
-    // Diagnostics run before any reconciliation refusal so a wedged slot
-    // still exports the one container an operator must inspect.
-    const captureDiagnostics = async (id) => {
-      try {
-        const logs = await run('docker', ['logs', '--tail', '10000', id]);
-        await writeFile(
-          join(
-            logDir,
-            `${state?.name || `qwen-${config.poolId}-${slot}-orphan`}-${id.slice(0, 12)}.log`,
-          ),
-          logs.slice(-1024 * 1024),
-          { mode: 0o600 },
-        );
-        await pruneLogs();
-      } catch (error) {
-        if (layerless(error) || alreadyGone(error)) {
-          log(
-            `slot ${slot}: container ${id.slice(0, 12)} lost its storage layer or is already gone; skipping diagnostics`,
-          );
-          return;
-        } else log(`slot ${slot}: container logs unavailable`);
-      }
-      try {
-        const archive = await run(
-          'docker',
-          ['cp', `${id}:/home/node/actions-runner/_diag`, '-'],
-          { binary: true },
-        );
-        await writeFile(
-          join(
-            logDir,
-            `${state?.name || `qwen-${config.poolId}-${slot}-orphan`}-${id.slice(0, 12)}.tar`,
-          ),
-          archive,
-          { mode: 0o600 },
-        );
-        await pruneLogs();
-      } catch (error) {
-        if (layerless(error) || alreadyGone(error))
-          log(
-            `slot ${slot}: container ${id.slice(0, 12)} lost its storage layer or is already gone; skipping diagnostics`,
-          );
-        else
-          log(
-            `slot ${slot}: runner diagnostics unavailable or larger than 4 MiB`,
-          );
-      }
-    };
-    const removeContainer = async (id) => {
-      await assertStillOwner();
-      try {
-        await run('docker', ['rm', '-f', '-v', id]);
-      } catch (error) {
-        if (alreadyGone(error)) return;
-        if (layerless(error))
-          throw new Error(
-            `container ${id.slice(0, 12)} has no storage layer; removal deferred until Docker drops the record`,
-            { cause: error },
-          );
-        throw error;
       }
     };
     // A label-recovered identity lives only in the resource labels, never in a

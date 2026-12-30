@@ -597,10 +597,8 @@ test('the identity-less sweep never deletes an online registration', async (t) =
     status: 'online',
     busy: true,
   });
-  await assert.rejects(
-    createManager(f.config, { command: f.command }).cycle(1),
-    /Runner status unconfirmed/,
-  );
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.cycle(1), /Runner status unconfirmed/);
   assert.ok(
     !f.calls.some(
       (c) =>
@@ -615,6 +613,42 @@ test('the identity-less sweep never deletes an online registration', async (t) =
       .length,
     0,
     'the slot stays blocked while the online registration is unconfirmed',
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
+    2,
+    'the leftover containers are removed so the runner can settle offline',
+  );
+  assert.equal(
+    f.networkIds().length,
+    1,
+    'a surviving labelled network anchors the next reconciliation',
+  );
+  await assert.rejects(manager.cycle(1), /not reported offline/);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length,
+    0,
+    'the online registration is still not deleted',
+  );
+  f.setRunner({ ...f.runnerList()[0], status: 'offline', busy: false });
+  await manager.cycle(1);
+  assert.ok(!f.runnerList().some((entry) => entry.id === 77));
+  assert.ok(
+    f.calls.some(
+      (c) =>
+        c.program === 'gh' &&
+        c.args.includes('DELETE') &&
+        c.args.includes('/repos/owner/repo/actions/runners/77'),
+    ),
+    'the online registration is retired once it becomes offline',
+  );
+  assert.ok(
+    f.calls.some(
+      (c) =>
+        c.program === 'docker' && c.args[0] === 'network' && c.args[1] === 'rm',
+    ),
+    'the retry anchor is removed after the offline registration is retired',
   );
 });
 
@@ -871,9 +905,16 @@ test('the identity-less sweep blocks while a matching registration has no confir
       0,
       'the slot stays blocked while the registration is unconfirmed',
     );
-    assert.ok(
-      !f.calls.some((c) => c.program === 'docker' && c.args[0] === 'rm'),
-      'the orphan resources remain as the retry anchor',
+    assert.equal(
+      f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm')
+        .length,
+      2,
+      'each leftover container is removed',
+    );
+    assert.equal(
+      f.networkIds().length,
+      1,
+      'a slot-labelled network remains as the retry anchor',
     );
   }
 });
