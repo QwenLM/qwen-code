@@ -797,6 +797,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.run_shell_command': '執行命令',
   'toolName.todo_write': '任務清單',
   'toolName.get_goal': '目標',
+  'toolName.get_worker_info': 'Worker 資訊',
   'toolName.update_goal': '更新目標',
   'toolName.propose_goal': '提議目標',
   'toolName.save_memory': '儲存記憶',

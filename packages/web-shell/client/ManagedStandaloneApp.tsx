@@ -21,6 +21,7 @@ import {
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
 import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
+import { LocalWorkersContext } from './components/managed/LocalWorkersPage';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
@@ -472,15 +473,23 @@ export function ManagedStandaloneApp({
                 value={localUpdateEnabled ? renderLocalUpdate : undefined}
               >
                 <ImageProxyContext.Provider value={gatewayImageProxyConfig}>
-                  <ManagedGatewaySurface
-                    options={state.gatewayOptions}
-                    enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-                    language={language}
-                    canReload={!daemonToken || hasReloadSurvivableDaemonToken()}
-                    personalWorkerRequester={
+                  <LocalWorkersContext.Provider
+                    value={
                       state.localOpsAvailable ? localOpsRequest : undefined
                     }
-                  />
+                  >
+                    <ManagedGatewaySurface
+                      options={state.gatewayOptions}
+                      enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                      language={language}
+                      canReload={
+                        !daemonToken || hasReloadSurvivableDaemonToken()
+                      }
+                      personalWorkerRequester={
+                        state.localOpsAvailable ? localOpsRequest : undefined
+                      }
+                    />
+                  </LocalWorkersContext.Provider>
                 </ImageProxyContext.Provider>
               </ManagedLocalUpdateContext.Provider>
             </ManagedLocalOpsContext.Provider>
@@ -513,7 +522,11 @@ export function ManagedStandaloneApp({
   }
   return (
     <FontScaleProvider standalone>
-      {children(state.provider, state.enableDeploymentUpgrade === true)}
+      <LocalWorkersContext.Provider
+        value={state.localOpsAvailable ? localOpsRequest : undefined}
+      >
+        {children(state.provider, state.enableDeploymentUpgrade === true)}
+      </LocalWorkersContext.Provider>
     </FontScaleProvider>
   );
 }

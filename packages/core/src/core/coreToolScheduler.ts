@@ -39,6 +39,7 @@ import {
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
+  recordShellFailure,
   type ToolOutputBudgetSource,
 } from '../tools/tool-output-size.js';
 import {
@@ -8528,6 +8529,13 @@ export class CoreToolScheduler {
           errorResponse.projectCodeModeResult = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
+        if (executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR) {
+          recordShellFailure(
+            errorResponse.responseParts,
+            invocation.params,
+            toolResult.returnDisplay,
+          );
+        }
         this.setStatusInternal(callId, 'error', errorResponse);
         setToolSpanFailure(
           span,
