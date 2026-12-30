@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -140,6 +141,32 @@ class WorkspaceGitCloneJobsTest {
     }
 
     @Test
+    void stoppingDuringAuthorizationPreventsDispatchEvenIfInterruptIsCleared() throws Exception {
+        var checking = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var channel = mock(WorkspaceGitCloneChannel.class);
+        when(journal.pending(32)).thenReturn(List.of(new Entry("t", "a", "job", 0, "queued", Map.of(), "cloneStart")));
+        when(supervisor.available()).thenAnswer(invocation -> {
+            checking.countDown();
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException expected) {
+                interrupted.countDown();
+            }
+            return true;
+        });
+        var jobs = new WorkspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), channel, journal);
+        jobs.start();
+        try {
+            assertThat(checking.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            jobs.stop();
+        }
+        assertThat(interrupted.getCount()).isZero();
+        verifyNoMoreInteractions(channel);
+    }
+
+    @Test
     void springContextRoutesCloneJobsAndStartsAndStopsLifecycle() {
         when(supervisor.available()).thenReturn(true);
         when(supervisor.hostId()).thenReturn("host");
@@ -206,7 +233,7 @@ class WorkspaceGitCloneJobsTest {
                 new Entry("t", "a", "2", 0, "pending", Map.of(), "stage"),
                 new Entry("other", "a", "3", 0, "queued", Map.of(), "cloneStart"),
                 new Entry("t", "a", "4", 0, "queued", Map.of(), "cloneRetry")));
-        jobs.scan();
+        jobs.scan(mock(ScheduledExecutorService.class));
         verify(channel).execute(any(), eq(journal), eq("t"), eq("a"), eq("4"));
         verifyNoMoreInteractions(channel);
     }

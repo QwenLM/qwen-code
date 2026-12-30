@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 
 final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
@@ -31,7 +32,8 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
 
     private static final System.Logger LOG = System.getLogger(WorkspaceGitCloneJobs.class.getName());
     private final Grant grant;
-    private final WorkspaceGitClone service;
+    private final WorkspaceCreationStore creation;
+    private final WorkspaceStorageGuard guard;
     private final WorkspaceGitCloneChannel channel;
     private final WorkspaceGitJournal journal;
     private ScheduledExecutorService scheduler;
@@ -39,19 +41,21 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
     WorkspaceGitCloneJobs(Grant grant, WorkspaceCreationStore creation, WorkspaceStorageGuard guard,
             WorkspaceGitCloneChannel channel, WorkspaceGitJournal journal) {
         this.grant = grant;
-        this.service = new WorkspaceGitClone(creation, guard, grant::allows);
+        this.creation = creation;
+        this.guard = guard;
         this.channel = channel;
         this.journal = journal;
     }
 
     @Override
     public Map<String, Object> handle(String tenant, String actor, Map<String, Object> request) {
+        var service = new WorkspaceGitClone(creation, guard, grant::allows);
         var data = new HashMap<>(service.handle(tenant, actor, request, channel.ledger(journal)));
         data.put("v", 1);
         return Map.of("operation", request.get("operation"), "data", data);
     }
 
-    void scan() {
+    void scan(ScheduledExecutorService owner) {
         List<WorkspaceGitJournal.Entry> page;
         try {
             page = journal.pending(32);
@@ -59,12 +63,15 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
             LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone queue unavailable.", unavailable);
             return;
         }
+        // An attestation can outlive stop() and even a subsequent start().
+        BiPredicate<String, String> allowed = (tenant, actor) -> grant.allows(tenant, actor) && !owner.isShutdown();
+        var service = new WorkspaceGitClone(creation, guard, allowed);
         for (var job : page) {
-            if (Thread.currentThread().isInterrupted()) {
+            if (owner.isShutdown() || Thread.currentThread().isInterrupted()) {
                 return;
             }
             try {
-                if (job.cloneJob() && "queued".equals(job.state()) && grant.allows(job.tenant(), job.actor())) {
+                if (job.cloneJob() && "queued".equals(job.state()) && allowed.test(job.tenant(), job.actor())) {
                     channel.execute(service, journal, job.tenant(), job.actor(), job.operationId());
                 }
             } catch (RuntimeException unavailable) {
@@ -73,9 +80,9 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
         }
     }
 
-    private void scanSafely() {
+    private void scanSafely(ScheduledExecutorService owner) {
         try {
-            scan();
+            scan(owner);
         } catch (RuntimeException | AssertionError | LinkageError unavailable) {
             LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone scan interrupted by an unexpected failure.", unavailable);
         }
@@ -84,8 +91,9 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
     @Override
     public synchronized void start() {
         if (scheduler == null) {
-            scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("workspace-git-clone").factory());
-            scheduler.scheduleWithFixedDelay(this::scanSafely, 1, 2, TimeUnit.SECONDS);
+            var owner = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("workspace-git-clone").factory());
+            scheduler = owner;
+            owner.scheduleWithFixedDelay(() -> scanSafely(owner), 1, 2, TimeUnit.SECONDS);
         }
     }
 
