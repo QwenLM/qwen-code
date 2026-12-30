@@ -9,6 +9,7 @@ import type {
   EffectiveAutomaticMemoryPolicy,
   SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import type { PrAttention } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type {
@@ -118,6 +119,13 @@ import type {
   WorkspaceMcpReloadParams,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
+import type {
   BridgeSessionFeedbackRequest,
   BridgeSessionFeedbackResult,
   BridgeSessionRecapResult,
@@ -210,6 +218,18 @@ export {
   type RuntimeMcpServerAddResult,
   type RuntimeMcpServerRemoveResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+
+export type {
+  BridgeAutoMemoryTopic,
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetMatch,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberContextMode,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+  BridgeWorkspaceMemoryRememberTargetScope,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 
 export type {
   BridgeGenerationModelSource,
@@ -1055,50 +1075,6 @@ export interface ChangeSessionCwdResult {
   warnings: string[];
 }
 
-export type BridgeWorkspaceMemoryRememberContextMode = 'workspace' | 'clean';
-export type BridgeWorkspaceMemoryRememberTargetScope = 'project' | 'user';
-export type BridgeAutoMemoryTopic =
-  | 'user'
-  | 'feedback'
-  | 'project'
-  | 'reference';
-
-export interface BridgeWorkspaceMemoryRememberRequest {
-  content: string;
-  contextMode: BridgeWorkspaceMemoryRememberContextMode;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryRememberResult {
-  summary?: string;
-  filesTouched: string[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryForgetRequest {
-  query: string;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryForgetMatch {
-  topic: BridgeAutoMemoryTopic;
-  summary: string;
-  filePath: string;
-}
-
-export interface BridgeWorkspaceMemoryForgetResult {
-  summary?: string;
-  removedEntries: BridgeWorkspaceMemoryForgetMatch[];
-  touchedTopics: BridgeAutoMemoryTopic[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryDreamResult {
-  summary?: string;
-  touchedTopics: BridgeAutoMemoryTopic[];
-  dedupedEntries: number;
-}
-
 /**
  * Wire-format mirror of `DaemonPendingInteraction*` in
  * `packages/sdk-typescript/src/daemon/types.ts`; keep fields synchronized.
@@ -1476,6 +1452,7 @@ export type SessionPrMergeStateStatusInfo =
 
 export interface SessionPrActivityInfo {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
@@ -1500,6 +1477,9 @@ export interface SessionPrActivityInfo {
 }
 
 export interface SessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -1547,7 +1527,10 @@ export interface SessionMetadataUpdate {
    */
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<
+    SessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */

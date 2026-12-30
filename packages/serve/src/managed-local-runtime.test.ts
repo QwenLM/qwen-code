@@ -561,5 +561,12 @@ describe.skipIf(process.platform === 'win32')(
         await expect(resolve()).rejects.toThrow('requires Node.js 22 or newer');
       },
     );
+    it('refuses a TypeScript source CLI entry with an actionable dev command', async () => {
+      const tsEntry = path.join(directory, 'index.ts');
+      await writeFile(tsEntry, 'export {};\n');
+      await expect(
+        resolveManagedLocalRuntime(tsEntry, directory),
+      ).rejects.toThrow('npm run dev:managed-local');
+    });
   },
 );
