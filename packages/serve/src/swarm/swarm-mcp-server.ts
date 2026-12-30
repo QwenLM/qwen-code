@@ -13,7 +13,9 @@ import {
   type SwarmApplyWorkerPatchParams,
   type SwarmBoardMessage,
   type SwarmBoardMessageType,
+  type SwarmForkResetParams,
   type SwarmInspectWorkerDiffParams,
+  type SwarmKvCacheWarmingStatus,
   type SwarmMemberRole,
   type SwarmMemberStatusEntry,
   type SwarmOpenFailEntry,
@@ -67,10 +69,28 @@ export interface SwarmMcpToolBackend {
     swarmId: string;
     title: string;
     head: number;
-    added: Array<{ name: string; sessionId?: string; worktreeBranch?: string }>;
+    added: Array<{
+      name: string;
+      sessionId?: string;
+      worktreeBranch?: string;
+      forkedFrom?: string;
+    }>;
     briefPosts: SwarmBoardMessage[];
     failed?: Array<{ name: string; error: string }>;
     resumed?: boolean;
+  }>;
+  forkResetWorker(
+    swarmId: string,
+    callerName: string,
+    params: SwarmForkResetParams,
+  ): Promise<{
+    name: string;
+    previousSessionId?: string;
+    sessionId: string;
+    resetCount: number;
+    auditPostSeq: number;
+    head: number;
+    worktreeBranch?: string;
   }>;
   getStatus(
     swarmId: string,
@@ -84,6 +104,7 @@ export interface SwarmMcpToolBackend {
     budgetSummary?: SwarmBudgetSummary;
     kpiLines?: string[];
     usage?: SwarmUsageLedger;
+    kvCacheWarming?: SwarmKvCacheWarmingStatus;
   }>;
   listModels(
     swarmId: string,
@@ -221,24 +242,42 @@ export interface SwarmMcpToolBackend {
 
 const SWARM_TOOL_DEF = {
   name: 'swarm',
-  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s) or re-attach a stopped worker with resume: true, max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"branch", n, tasks, model, reasoning_effort), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
+  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), optionally with fork: "coordinator"|"<member>" for warm context inheritance, or re-attach a stopped worker with resume: true, max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"branch", n, tasks, model, reasoning_effort), fork_reset (flush a worker's decayed trajectory into a fresh context seeded with a compact verified summary while preserving roster slot, worktree, and board history), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
   inputSchema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['add', 'status', 'models', 'model', 'kill', 'title'],
+        enum: [
+          'add',
+          'fork_reset',
+          'status',
+          'models',
+          'model',
+          'kill',
+          'title',
+        ],
         description: 'Lifecycle action to perform.',
       },
       name: {
         type: 'string',
         description:
-          'Canonical worker roster name (lowercase [a-z0-9][a-z0-9-_]{0,23}) for add, model, or kill.',
+          'Canonical worker roster name (lowercase [a-z0-9][a-z0-9-_]{0,23}) for add, fork_reset, model, or kill.',
       },
       brief: {
         type: 'string',
         description:
           'Public assignment brief for add (owned files, off-limits, done criteria). Optional when resume is true.',
+      },
+      fork: {
+        type: 'string',
+        description:
+          'Optional roster member name (e.g. "coordinator" or an active worker name) to fork a warm conversation snapshot from during add for prefix-cache reuse. Cannot be combined with resume: true.',
+      },
+      summary: {
+        type: 'string',
+        description:
+          'Compact verified summary of progress, decisions, and next steps to seed the reset context for fork_reset.',
       },
       n: {
         type: 'integer',
@@ -750,6 +789,7 @@ function formatStatusLines(
   head: number,
   members: readonly SwarmMemberStatusEntry[],
   usage?: SwarmUsageLedger,
+  kvCacheWarming?: SwarmKvCacheWarmingStatus,
 ): string {
   const lines: string[] = [`Swarm "${title}" (head: #${head})`];
   if (
@@ -766,10 +806,17 @@ function formatStatusLines(
       `Usage: ${budgetPart} (workflows: ${usage.workflowOutputTokens}, peers: ${usage.memberOutputTokens}, runs: ${usage.workflowRuns.length})`,
     );
   }
+  if (kvCacheWarming?.enabled) {
+    lines.push(
+      `KV warming: ${kvCacheWarming.warmingActive ? 'active' : 'idle'} (interval=${kvCacheWarming.intervalMs}ms, threshold=${kvCacheWarming.minContextTokens} tokens, warms=${kvCacheWarming.warmCount})`,
+    );
+  }
   for (const m of members) {
     const flags: string[] = [m.state];
     if (m.awaitingApproval) flags.push('awaiting_approval');
     if (m.model) flags.push(`model=${m.model}`);
+    if (m.forkedFrom) flags.push(`fork=${m.forkedFrom}`);
+    if (m.resetCount && m.resetCount > 0) flags.push(`resets=${m.resetCount}`);
     if (m.workspaceMode !== 'inherit') {
       flags.push(
         m.worktreeBranch
@@ -971,8 +1018,28 @@ export class SwarmMcpServer {
         if (!resume && !brief.trim()) {
           return toolError('`brief` is required for swarm action "add".');
         }
+        let forkFrom: string | undefined;
         if (args['fork'] !== undefined) {
-          return toolError('Forking Swarm conversations is unsupported.');
+          if (typeof args['fork'] !== 'string') {
+            return toolError(
+              '`fork` must be a non-empty roster member name (e.g. "coordinator").',
+            );
+          }
+          const normalizedFork = args['fork'].trim().replace(/^@/, '').trim();
+          if (!normalizedFork) {
+            return toolError(
+              '`fork` must be a non-empty roster member name (e.g. "coordinator").',
+            );
+          }
+          if (isPrototypeKey(normalizedFork)) {
+            return toolError(
+              `Invalid swarm member name "${normalizedFork}". Reserved prototype key.`,
+            );
+          }
+          if (resume) {
+            return toolError('Cannot combine `fork` with `resume: true`.');
+          }
+          forkFrom = normalizedFork;
         }
         const workspace = args['workspace'];
         if (
@@ -1004,6 +1071,7 @@ export class SwarmMcpServer {
             name: trimmedName,
             ...(brief.trim() ? { brief } : {}),
             ...(resume ? { resume: true } : {}),
+            ...(forkFrom ? { fork: forkFrom } : {}),
             ...(typeof args['n'] === 'number' ? { n: args['n'] } : {}),
             ...(Array.isArray(args['tasks'])
               ? {
@@ -1028,7 +1096,9 @@ export class SwarmMcpServer {
         const seqs = res.briefPosts.map((p) => `#${p.seq}`).join(', ');
         const verb = res.resumed
           ? `Resumed worker ${names}`
-          : `Added ${res.added.length} worker(s): ${names}`;
+          : forkFrom
+            ? `Added ${res.added.length} warm-forked worker(s) from @${forkFrom}: ${names}`
+            : `Added ${res.added.length} worker(s): ${names}`;
         const briefNote = seqs ? `brief ${seqs}, ` : '';
         const failedNote =
           res.failed && res.failed.length > 0
@@ -1041,6 +1111,56 @@ export class SwarmMcpServer {
             action: 'add',
             swarmId: res.swarmId,
             title: res.title,
+            head: res.head,
+            ...(forkFrom ? { forkedFrom: forkFrom } : {}),
+          },
+        );
+      }
+
+      case 'fork_reset': {
+        const rawName =
+          typeof args['name'] === 'string' ? args['name'].trim() : '';
+        const targetName = rawName.startsWith('@')
+          ? rawName.slice(1).trim()
+          : rawName;
+        if (!targetName) {
+          return toolError('`name` is required for swarm action "fork_reset".');
+        }
+        if (isPrototypeKey(targetName)) {
+          return toolError(
+            `Invalid swarm member name "${targetName}". Reserved prototype key.`,
+          );
+        }
+        if (targetName === SWARM_COORDINATOR_NAME) {
+          return toolError(
+            'Resetting the coordinator session via `swarm(action: "fork_reset")` is not supported because the coordinator is bound to the host conversation; pass a worker roster name.',
+          );
+        }
+        const summary =
+          typeof args['summary'] === 'string' ? args['summary'].trim() : '';
+        if (!summary) {
+          return toolError(
+            '`summary` is required for swarm action "fork_reset".',
+          );
+        }
+        const res = await this.backend.forkResetWorker(
+          context.swarmId,
+          context.memberName,
+          { name: targetName, summary },
+        );
+        const branchNote = res.worktreeBranch
+          ? `, worktree ${res.worktreeBranch} preserved`
+          : '';
+        return toolSuccess(
+          `Reset context for worker "${res.name}" (reset #${res.resetCount}, audit post #${res.auditPostSeq}, head #${res.head}${branchNote}).`,
+          {
+            type: 'swarm_result',
+            action: 'fork_reset',
+            swarmId: context.swarmId,
+            name: res.name,
+            sessionId: res.sessionId,
+            resetCount: res.resetCount,
+            auditPostSeq: res.auditPostSeq,
             head: res.head,
           },
         );
@@ -1057,6 +1177,7 @@ export class SwarmMcpServer {
             status.head,
             status.members,
             status.usage,
+            status.kvCacheWarming,
           ),
           formatOpenFailsLine(status.openFails ?? []),
           ...(status.kpiLines ?? []),
@@ -1071,6 +1192,9 @@ export class SwarmMcpServer {
           ...(status.openFails ? { openFails: status.openFails } : {}),
           ...(status.budgetSummary ? { budget: status.budgetSummary } : {}),
           ...(status.usage ? { usage: status.usage } : {}),
+          ...(status.kvCacheWarming
+            ? { kvCacheWarming: status.kvCacheWarming }
+            : {}),
         });
       }
 
