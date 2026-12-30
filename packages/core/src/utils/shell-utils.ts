@@ -11,7 +11,11 @@ import path from 'node:path';
 import { parse, quote } from 'shell-quote';
 import { isTool } from './is-tool.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
-import { getShellReadContextChange } from './shellAstParser.js';
+import {
+  getShellReadContextChange,
+  isLiteralShellDirectoryContext,
+  isLiteralShellOutput,
+} from './shellAstParser.js';
 import {
   execFile,
   execFileSync,
@@ -580,7 +584,7 @@ export function getCommandRoots(command: string): string[] {
  * the regex is quadratic there (~1.4 s at a 40 k run, ~3.2 s at 64 k) —
  * synchronously, on model-controlled input, inside the permission gate.
  */
-function trimBashEdgeSeparators(command: string): string {
+export function trimBashEdgeSeparators(command: string): string {
   let start = 0;
   let end = command.length;
   while (start < end) {
@@ -2935,18 +2939,27 @@ export async function checkCommandPermissions(
       // Carry the shell state without reclassifying independent steps.
       let readCommand = originalPart;
       if (usesPreviousContext) {
-        // A bare pwd only reports the working directory. Keep the original
-        // directory commands when a later fragment can open files.
-        const preceding =
-          useBashReadContext && /^pwd(?:[ \t]+-[LP]+)*$/.test(originalPart)
-            ? readContext.map((part) =>
-                part.replace(
-                  /^(?:command(?:[ \t]+-p)?|builtin)(?:[ \t]+--)?[ \t]+(?=cd(?:[ \t]|$))/,
-                  '',
-                ),
-              )
-            : readContext;
-        readCommand = [...preceding, originalPart].join('\n');
+        // Literal output opens no paths. A prior directory change that
+        // already passed permission checks does not need to be checked again.
+        const outputAfterApprovedCd =
+          useBashReadContext &&
+          disallowedCommands.length === 0 &&
+          (await isLiteralShellOutput(originalPart)) &&
+          (await isLiteralShellDirectoryContext(readContext.join('\n')));
+        if (!outputAfterApprovedCd) {
+          // Keep the existing pwd check for directory commands with
+          // additional shell syntax, such as an input redirection.
+          const preceding =
+            useBashReadContext && /^pwd(?:[ \t]+-[LP]+)*$/.test(originalPart)
+              ? readContext.map((part) =>
+                  part.replace(
+                    /^(?:command(?:[ \t]+-p)?|builtin)(?:[ \t]+--)?[ \t]+(?=cd(?:[ \t]|$))/,
+                    '',
+                  ),
+                )
+              : readContext;
+          readCommand = [...preceding, originalPart].join('\n');
+        }
       }
       if (contextChange) readContext.push(originalPart);
 

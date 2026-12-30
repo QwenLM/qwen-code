@@ -988,6 +988,33 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       },
     );
 
+    it('offers one-time approval for an unmatched read after an allowed build', async () => {
+      const command = 'npm test && ! grep -q ready ../notes.txt';
+      const allow = [rule('npm test')];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      expect(
+        await invocation.getConfirmationDetails(new AbortController().signal),
+      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+    });
+
+    it('offers approval rules for a build when the read is already allowed', async () => {
+      const read = '! grep -q ready ../notes.txt';
+      const command = `${read}; npm test`;
+      const allow = [rule(read)];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      const details = await invocation.getConfirmationDetails(
+        new AbortController().signal,
+      );
+      expect(details).not.toHaveProperty('hideAlwaysAllow', true);
+      const { permissionRules } = details as { permissionRules: string[] };
+      expect(permissionRules).toHaveLength(1);
+      expect(await decide(command, [...allow, ...permissionRules])).toBe(
+        'allow',
+      );
+    });
+
     it('does not take a Read rule for permission to run a command', async () => {
       const allow = ['Read(//other/**)'];
       expect(await decide('cat /other/notes.txt', allow)).toBe('ask');

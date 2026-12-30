@@ -917,6 +917,56 @@ export function hasShellExpansion(node: SyntaxNode): boolean {
   );
 }
 
+async function hasOnlyLiteralShellCommands(
+  command: string,
+  matches: (node: SyntaxNode) => boolean,
+): Promise<boolean> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      const { rootNode } = tree;
+      const commands = rootNode.namedChildren.filter(
+        (node) => node.type !== 'comment',
+      );
+      return (
+        !rootNode.hasError &&
+        getShellTreeMismatch(rootNode, command) === undefined &&
+        commands.length > 0 &&
+        commands.every((node) => {
+          if (node.type !== 'command' || !matches(node)) return false;
+          const args = getArgumentNodes(node);
+          return (
+            node.namedChildCount === args.length + 1 &&
+            !hasUnreadQuoting(node, args) &&
+            !args.some(hasShellExpansion)
+          );
+        })
+      );
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function isLiteralShellOutput(command: string): Promise<boolean> {
+  if (!/^(?:echo|pwd)(?:[ \t]|$)/.test(command)) return false;
+  return hasOnlyLiteralShellCommands(command, (node) => {
+    const name = node.childForFieldName('name')?.text;
+    return name === 'echo' || name === 'pwd';
+  });
+}
+
+export function isLiteralShellDirectoryContext(
+  command: string,
+): Promise<boolean> {
+  return hasOnlyLiteralShellCommands(command, (node) => {
+    const word = readContextCommandWord(node);
+    return word !== null && getWordValue(word) === 'cd';
+  });
+}
+
 function mergeSafety(...results: ShellCommandSafety[]): ShellCommandSafety {
   if (results.includes('write')) return 'write';
   if (results.includes('unknown')) return 'unknown';

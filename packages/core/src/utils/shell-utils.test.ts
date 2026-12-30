@@ -374,6 +374,9 @@ describe('checkCommandPermissions', () => {
             'Bash(npm test)',
             'Bash(command npm test)',
             'Bash(command cd example)',
+            'Bash(command cd -- example)',
+            'Bash(command cd -P example/..)',
+            'Bash(command cd . < /dev/null)',
           ],
           getPermissionsAsk: () => [],
           getPermissionsDeny: () => [],
@@ -393,22 +396,34 @@ describe('checkCommandPermissions', () => {
       expect(canRead).toHaveBeenCalledWith(
         path.join(cwd, 'example', 'sample  report.txt'),
       );
-      for (const changeDirectory of ['cd example', 'command cd example']) {
+      for (const [changeDirectory, output] of [
+        ['cd example', 'pwd'],
+        ['command cd example', 'pwd'],
+        ['command cd example', 'echo "build ready"'],
+        ['command cd -- example', 'pwd'],
+        ['command cd -P example/..', 'echo ready'],
+        ['command cd . < /dev/null', 'pwd'],
+      ]) {
         expect(
           await checkCommandPermissions(
-            `${changeDirectory} && npm test && pwd`,
+            `${changeDirectory} && npm test && ${output}`,
             config,
             new Set(),
           ),
         ).toMatchObject({ allAllowed: true });
       }
-      expect(
-        await checkCommandPermissions(
-          'command cd example && cat "sample  report.txt"',
-          config,
-          new Set(),
-        ),
-      ).toMatchObject({ allAllowed: false });
+      for (const read of [
+        'cat "sample  report.txt"',
+        'echo ready < "sample  report.txt"',
+      ]) {
+        expect(
+          await checkCommandPermissions(
+            `command cd example && ${read}`,
+            config,
+            new Set(),
+          ),
+        ).toMatchObject({ allAllowed: false });
+      }
 
       canRead.mockImplementation(
         (file) =>

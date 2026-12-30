@@ -36,7 +36,6 @@ import type {
   ToolConfirmationPayload,
 } from './tools.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import { matchesCommandPattern } from '../permissions/rule-parser.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { ToolErrorType } from '../utils/tool-error-type.js';
@@ -58,13 +57,13 @@ import {
   type MonitorTaskRegistration,
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
+import { isShellCommandReadOnlyASTInDirectory } from '../utils/shellAstParser.js';
 import {
-  extractCommandRules,
-  isShellCommandReadOnlyASTInDirectory,
-} from '../utils/shellAstParser.js';
-import {
+  extractShellRules,
+  hasReadOnlyShellPart,
   isUnpromptedShellRead,
   needsRuleForEveryPart,
+  unmatchedShellParts,
 } from '../permissions/shell-read-scope.js';
 import { canReadWithoutApproval } from './file-read-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -188,6 +187,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
     const canRead = canReadWithoutApproval(this.config);
+    const pm = this.config.getPermissionManager?.();
     const shellSandbox = this.config.getShellExecutionSandbox?.();
     const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
     const listsEveryPart =
@@ -196,17 +196,25 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const confirmableSubCommands: string[] = [];
 
     for (const sub of subCommands) {
-      // Only filter out read-only commands via AST analysis.
-      // We intentionally do NOT consult pm.isCommandAllowed() here because
-      // that evaluates under 'run_shell_command' context, which would let
-      // existing Bash(...) allow rules shrink the monitor confirmation scope.
-      // Monitor is a long-running background process with a different risk
-      // profile than one-shot shell execution and should maintain its own
-      // permission boundary.
-      let isReadOnly = false;
+      // Check existing read approvals in Monitor's permission context.
+      let isAllowed = false;
       try {
-        if (!listsEveryPart && !shellSandbox)
-          isReadOnly = await isUnpromptedShellRead(sub, cwd, canRead);
+        if (!listsEveryPart && !shellSandbox) {
+          isAllowed = await isUnpromptedShellRead(sub, cwd, canRead);
+          if (
+            !isAllowed &&
+            subCommands.length > 1 &&
+            pm &&
+            (await isShellCommandReadOnlyASTInDirectory(sub, cwd))
+          ) {
+            isAllowed =
+              (await pm.evaluate({
+                toolName: ToolNames.MONITOR,
+                command: sub,
+                cwd,
+              })) === 'allow';
+          }
+        }
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
         // in the confirmation scope instead of accidentally dropping it.
@@ -216,7 +224,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         );
       }
 
-      if (isReadOnly) {
+      if (isAllowed) {
         continue;
       }
 
@@ -240,22 +248,22 @@ class MonitorToolInvocation extends BaseToolInvocation<
           normalized.safetyCommand,
           cwd,
         )));
-    let allRules: string[] = [];
+    let allRules: string[];
     try {
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
-      }
+      allRules = await extractShellRules(effectiveSubCommands);
     } catch (e) {
       debugLogger.warn('Failed to extract monitor command rules:', e);
       allRules =
         listsEveryPart && !nonPlainWrapper ? [] : [normalized.safetyCommand];
     }
+    const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
     const hideAlwaysAllow =
-      isReadOnlyCommand &&
-      effectiveSubCommands.some(
-        (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
-      );
+      unmatched.length > 0 &&
+      (isReadOnlyCommand ||
+        (!shellSandbox &&
+          !nonPlainWrapper &&
+          confirmableSubCommands.length > 0 &&
+          (await hasReadOnlyShellPart(unmatched, cwd))));
     const permissionRules = hideAlwaysAllow
       ? []
       : [...new Set(allRules)].map((rule) => `Monitor(${rule})`);

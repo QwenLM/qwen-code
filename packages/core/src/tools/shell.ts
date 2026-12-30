@@ -111,6 +111,7 @@ import {
   type ShellType,
   splitCommands,
   stripShellWrapper,
+  trimBashEdgeSeparators,
   unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { parse, type ControlOperator } from 'shell-quote';
@@ -118,14 +119,15 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import {
   isShellCommandReadOnlyASTInDirectory,
-  extractCommandRules,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import {
+  extractShellRules,
+  hasReadOnlyShellPart,
   isUnpromptedShellRead,
   needsRuleForEveryPart,
+  unmatchedShellParts,
 } from '../permissions/shell-read-scope.js';
-import { matchesCommandPattern } from '../permissions/rule-parser.js';
 import { canReadWithoutApproval } from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
@@ -3477,16 +3479,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
       try {
-        const allRules: string[] = [];
-        for (const sub of effectiveSubCommands) {
-          const rules = await extractCommandRules(sub);
-          allRules.push(...rules);
-        }
+        const allRules = await extractShellRules(effectiveSubCommands);
+        const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
         hideAlwaysAllow =
-          isReadOnlyCommand &&
-          effectiveSubCommands.some(
-            (sub) => !allRules.some((rule) => matchesCommandPattern(rule, sub)),
-          );
+          unmatched.length > 0 &&
+          (isReadOnlyCommand ||
+            (!shellSandbox &&
+              confirmableSubCommands.length > 0 &&
+              command === trimBashEdgeSeparators(this.params.command) &&
+              (await hasReadOnlyShellPart(unmatched, cwd))));
         if (!hideAlwaysAllow) {
           permissionRules = [...new Set(allRules)].map(
             (rule) => `Bash(${rule})`,

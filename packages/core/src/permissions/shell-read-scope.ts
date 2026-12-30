@@ -10,8 +10,10 @@ import path from 'node:path';
 import { realpathNearestExisting } from '../utils/paths.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
 import { getShellConfiguration, isWindows } from '../utils/shell-utils.js';
+import { matchesCommandPattern } from './rule-parser.js';
 import {
   collectDescendants,
+  extractCommandRules,
   getArgumentNodes,
   getCommandName,
   getShellReadContextChange,
@@ -578,5 +580,34 @@ export async function needsRuleForEveryPart(
     (await getShellReadContextChange(command)) === 'directory' &&
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&
     !(await isUnpromptedShellRead(command, cwd, canRead).catch(() => false))
+  );
+}
+
+export async function hasReadOnlyShellPart(
+  commands: readonly string[],
+  cwd: string,
+): Promise<boolean> {
+  for (const command of commands) {
+    if (await isShellCommandReadOnlyASTInDirectory(command, cwd)) return true;
+  }
+  return false;
+}
+
+export async function extractShellRules(
+  commands: readonly string[],
+): Promise<string[]> {
+  const rules: string[] = [];
+  for (const command of commands) {
+    rules.push(...(await extractCommandRules(command)));
+  }
+  return rules;
+}
+
+export function unmatchedShellParts(
+  commands: readonly string[],
+  rules: readonly string[],
+): string[] {
+  return commands.filter(
+    (command) => !rules.some((rule) => matchesCommandPattern(rule, command)),
   );
 }
