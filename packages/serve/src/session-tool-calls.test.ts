@@ -12,6 +12,7 @@ import {
   SessionTranscriptCursorCodec,
   SessionTranscriptReader,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { sessionTelemetrySidecarPathForTranscript } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import * as historyReplay from './support/acp-integration/session/history-replay-page.js';
 import {
@@ -99,6 +100,56 @@ const read = () =>
     codec,
     hasActivePrompt: () => false,
   });
+
+it('replays skill duration once from the telemetry sidecar before the result', async () => {
+  await write([
+    record('turn-1'),
+    call('call-record', 'skill-1', 'skill'),
+    result('result-record', 'skill-1', 'skill', 'loaded'),
+  ]);
+  const timing = record('timing', {
+    parentUuid: 'call-record',
+    type: 'system',
+    subtype: 'ui_telemetry',
+    systemPayload: {
+      uiEvent: {
+        'event.name': 'qwen-code.tool_call',
+        call_id: 'skill-1',
+        function_name: 'skill',
+        started_at_ms: 1000,
+        duration_ms: 37,
+        status: 'success',
+      },
+    },
+  });
+  await fs.writeFile(
+    sessionTelemetrySidecarPathForTranscript(
+      reader.getSessionFilePath(sessionId),
+    ),
+    `${JSON.stringify(timing)}\n`,
+  );
+
+  expect((await read()).map((event) => event.data)).toMatchObject([
+    { sessionUpdate: 'user_message_chunk' },
+    { sessionUpdate: 'tool_call', toolCallId: 'skill-1' },
+    {
+      sessionUpdate: 'agent_message_chunk',
+      _meta: {
+        timing: {
+          kind: 'tool',
+          callId: 'skill-1',
+          startedAt: 1000,
+          durationMs: 37,
+        },
+      },
+    },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'skill-1',
+      status: 'completed',
+    },
+  ]);
+});
 
 it('keeps wrapped tool timings across real pages, ignores injections, and stops before the next prompt', async () => {
   await write([
