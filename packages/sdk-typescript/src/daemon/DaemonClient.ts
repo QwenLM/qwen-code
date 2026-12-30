@@ -276,7 +276,7 @@ import type {
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeArtifactReleasePreviewResult,
-  DaemonGitWorktreeArtifactReleaseResult
+  DaemonGitWorktreeArtifactReleaseResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,

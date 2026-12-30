@@ -17,7 +17,7 @@ const previewPayload: DaemonGitWorktreeArtifactReleasePreviewResult = {
   planId: 'release-plan-1',
   releasableBytes: 8192,
   paths: ['dist', 'packages/app/dist'],
-  skippedPaths: ['node_modules'],
+  skipped: [{ path: 'node_modules', reason: 'not_ignored' }],
   blocked: false,
   beforeBytes: 12288,
   afterBytes: 4096,
@@ -78,11 +78,11 @@ describe('DaemonClient worktree artifact release contract', () => {
   it('preserves blocked preview fields through the response type', async () => {
     const blockedPayload: DaemonGitWorktreeArtifactReleasePreviewResult = {
       ...previewPayload,
-      planId: undefined,
+      planId: 'blocked-plan',
       blocked: true,
       blockReason: 'active_session',
       paths: [],
-      skippedPaths: ['dist'],
+      skipped: [{ path: 'dist', reason: 'tracked' }],
       releasableBytes: 0,
       afterBytes: previewPayload.beforeBytes,
     };

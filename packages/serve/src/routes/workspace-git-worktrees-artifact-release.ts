@@ -22,10 +22,9 @@ import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import {
-  resolveGitOwnershipPath,
   resolveTrustedRuntime,
   sendGenerationClosedError,
-  verifyWorktreeBackpointer,
+  verifiedWorktreeGitDir,
 } from '../workspace-route-runtime.js';
 import type {
   WorkspaceRegistry,
@@ -620,33 +619,18 @@ async function inspectTarget(options: {
     };
   }
 
-  const commonDir = await resolveGitOwnershipPath(
+  const gitDir = await verifiedWorktreeGitDir(
     runtime,
     runtime.workspaceCwd,
-    '--git-common-dir',
-  );
-  const candidateCommonDir = await resolveGitOwnershipPath(
-    runtime,
     realPath,
-    '--git-common-dir',
   );
-  const gitDir = await resolveGitOwnershipPath(
-    runtime,
-    realPath,
-    '--absolute-git-dir',
-  );
-  if (
-    commonDir === null ||
-    candidateCommonDir === null ||
-    gitDir === null ||
-    candidateCommonDir !== commonDir ||
-    !(await verifyWorktreeBackpointer(commonDir, gitDir, realPath))
-  ) {
+  if (gitDir === null) {
     return {
       code: 'worktree_git_identity_unknown',
       error: 'The worktree Git identity could not be verified',
     };
   }
+  const commonDir = path.dirname(path.dirname(gitDir));
 
   const indexLock = await probeExistingGitIndexLock(realPath, {
     knownGitDir: gitDir,

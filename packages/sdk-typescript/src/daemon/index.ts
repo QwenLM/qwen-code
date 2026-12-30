@@ -857,7 +857,7 @@ export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeArtifactReleasePreviewResult,
-  DaemonGitWorktreeArtifactReleaseResult
+  DaemonGitWorktreeArtifactReleaseResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,

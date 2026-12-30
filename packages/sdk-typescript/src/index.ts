@@ -166,7 +166,7 @@ export {
   type DaemonWorkspaceGitDiffHunks,
   type DaemonDiffHunk,
   type DaemonGitWorktreeArtifactReleasePreviewResult,
-  type DaemonGitWorktreeArtifactReleaseResult
+  type DaemonGitWorktreeArtifactReleaseResult,
   type DaemonGitWorktreeStatus,
   type DaemonGitWorktreeStatusesResult,
   type DaemonGitWorktreeStatusBatchAvailable,

@@ -20,10 +20,10 @@ export type {
 export interface DaemonGitWorktreeArtifactReleasePreviewResult {
   v: 1;
   path: string;
-  planId?: string;
+  planId: string;
   releasableBytes: number;
   paths: string[];
-  skippedPaths: string[];
+  skipped: Array<{ path: string; reason: string }>;
   blocked: boolean;
   blockReason?: string;
   beforeBytes: number;
@@ -37,7 +37,7 @@ export interface DaemonGitWorktreeArtifactReleaseResult {
   planId: string;
   releasableBytes: number;
   paths: string[];
-  skippedPaths: string[];
+  skipped: Array<{ path: string; reason: string }>;
   blocked: boolean;
   blockReason?: string;
   beforeBytes: number;

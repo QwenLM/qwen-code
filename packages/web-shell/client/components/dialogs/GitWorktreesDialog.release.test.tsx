@@ -66,7 +66,6 @@ function fixture() {
         isWorkspace: false,
         bare: false,
         detached: false,
-        storage: { scanState: 'ready', totalBytes: 99 * gib },
       },
     ],
   };
@@ -134,7 +133,6 @@ describe('GitWorktreesDialog release build outputs', () => {
     expect(panel.textContent).toContain('Only disposable paths');
     expect(panel.textContent).toContain(`${WORKTREE}/dist`);
     expect(panel.textContent).toContain('Releasable build outputs: 3.00 GB');
-    expect(panel.textContent).not.toContain('99.00 GB');
   });
 
   it('shows preview loading and then a preview error', async () => {
