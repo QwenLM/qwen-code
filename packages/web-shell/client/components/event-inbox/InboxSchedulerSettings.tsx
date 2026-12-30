@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   INBOX_AGENT_EVENT_KINDS,
@@ -45,6 +45,7 @@ type Props = {
   currentCwd?: string;
   busy: boolean;
   refs: Ref[];
+  onReveal?: (target: HTMLElement) => void;
   onSave: (settings: Settings) => void;
   onPreview: (
     settings: Settings,
@@ -148,6 +149,7 @@ function Editor({
   currentCwd,
   busy,
   refs,
+  onReveal,
   onEdit,
   onDirtyChange,
   onRefreshModels,
@@ -172,6 +174,13 @@ function Editor({
     return settings;
   });
   const form = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    // Validation, policy summaries and the sticky actions can resize after focus.
+    const focused = form.current?.querySelector<HTMLElement>(
+      '[role="radio"]:focus, [role="checkbox"]:focus',
+    );
+    if (focused) onReveal?.(focused);
+  }, [draft, onReveal]);
   const setSection = onSectionChange;
   const prefill = useRef<HTMLFieldSetElement>(null);
   const discardFocus = useRef(false);
@@ -471,6 +480,11 @@ function Editor({
       )
     );
   }
+  function focusControl(target: HTMLElement | null | undefined) {
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    onReveal?.(target);
+  }
   function focusError() {
     const target = form.current?.querySelector<HTMLElement>(
       '[aria-invalid="true"]',
@@ -486,8 +500,7 @@ function Editor({
     ) {
       details.open = true;
     }
-    target.focus();
-    target.scrollIntoView?.({ block: 'center' });
+    focusControl(target);
   }
   function normalized() {
     if (!valid || busy) return;
@@ -523,11 +536,11 @@ function Editor({
                   setProjectSearch('');
                   setSection('projects');
                 });
-                form.current
-                  ?.querySelector<HTMLElement>(
+                focusControl(
+                  form.current?.querySelector<HTMLElement>(
                     '[data-settings-section="projects"] [role="checkbox"]',
-                  )
-                  ?.focus();
+                  ),
+                );
               }}
             >
               {schedulerLabel('chooseProjects')}
@@ -682,6 +695,20 @@ function Editor({
               placeholder={schedulerLabel('searchProjects')}
               value={projectSearch}
               onChange={(event) => setProjectSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                if (
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                ) {
+                  event.stopPropagation();
+                  return;
+                }
+                if (!projectSearch) return;
+                event.stopPropagation();
+                event.preventDefault();
+                setProjectSearch('');
+              }}
               className="h-8 min-w-0 max-w-sm"
             />
           )}
@@ -996,10 +1023,9 @@ function Editor({
     const group = form.current?.querySelector<HTMLElement>(
       `[data-policy-field="policy:${nextIndex}:workspaceIds"]`,
     );
-    const target =
-      group?.querySelector<HTMLElement>('[role="checkbox"]') ?? group;
-    target?.focus();
-    target?.scrollIntoView?.({ block: 'center' });
+    focusControl(
+      group?.querySelector<HTMLElement>('[role="checkbox"]') ?? group,
+    );
   }
   const policyPanel = (
     <>

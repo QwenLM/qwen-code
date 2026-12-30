@@ -904,6 +904,25 @@ export function InboxScheduler({
     }, 0);
   }
 
+  const revealSettingsControl = useCallback((target: HTMLElement) => {
+    const viewport = settingsPanel.current;
+    if (!viewport?.contains(target) || target === viewport) return;
+    const actions = viewport.querySelector('[data-inbox-settings-actions]');
+    if (!actions || actions.contains(target)) return;
+    const top = viewport.getBoundingClientRect().top;
+    const bottom = actions.getBoundingClientRect().top;
+    const label = target.closest('label')?.getBoundingClientRect();
+    const rect =
+      label && label.height <= bottom - top - 8
+        ? label
+        : target.getBoundingClientRect();
+    if (rect.top < top || rect.height > bottom - top) {
+      viewport.scrollTop += rect.top - top - 4;
+    } else if (rect.bottom > bottom) {
+      viewport.scrollTop += rect.bottom - bottom + 4;
+    }
+  }, []);
+
   function save(settings: DaemonInboxAgentSettings) {
     if (!view) return;
     void run(
@@ -1557,19 +1576,8 @@ export function InboxScheduler({
                   if (event.nativeEvent.detail > 0) markPointerFocus();
                 }}
                 onFocus={(event) => {
-                  const viewport = event.currentTarget;
-                  if (event.target === viewport || pointerFocus.current) return;
-                  const actions = viewport.querySelector(
-                    '[data-inbox-settings-actions]',
-                  );
-                  if (!actions || actions.contains(event.target)) return;
-                  const rect = event.target.getBoundingClientRect();
-                  const actionsRect = actions.getBoundingClientRect();
-                  const viewportRect = viewport.getBoundingClientRect();
-                  if (rect.bottom > actionsRect.top - 4) {
-                    viewport.scrollTop += rect.bottom - actionsRect.top + 4;
-                  } else if (rect.top < viewportRect.top + 4) {
-                    viewport.scrollTop -= viewportRect.top - rect.top + 4;
+                  if (!pointerFocus.current) {
+                    revealSettingsControl(event.target);
                   }
                 }}
               >
@@ -1582,6 +1590,7 @@ export function InboxScheduler({
                   busy={busy}
                   draftPolicy={pendingDraftPolicy}
                   refs={refs}
+                  onReveal={revealSettingsControl}
                   onSave={save}
                   onDirtyChange={setDirty}
                   onDiscard={() => setPendingDraftPolicy(undefined)}

@@ -612,6 +612,7 @@ for (const width of [390, 1360]) {
     await button('New session model').click();
     await expect(options).toHaveText(['Use default session model', 'model']);
     await search.press('Escape');
+    await expect(page.getByRole('listbox')).toHaveCount(0);
     await expect(models).toHaveAttribute('aria-selected', 'true');
     expect(
       await agent
@@ -627,7 +628,9 @@ for (const width of [390, 1360]) {
     await expect(agent.getByLabel('project · Current project')).toHaveCount(0);
     await agent.getByLabel('extra').click();
     await expect(agent.getByText('Selected: 2')).toBeVisible();
-    await projectSearch.fill('');
+    await projectSearch.press('Escape');
+    await expect(projectSearch).toBeFocused();
+    await expect(projectSearch).toHaveValue('');
     await expect(agent.getByLabel('project · Current project')).toBeChecked();
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),

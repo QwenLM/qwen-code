@@ -433,6 +433,13 @@ describe('InboxSchedulerSettings review fixes', () => {
     }
     change('Search projects', 'private');
     expect(screen.getByText('No matching projects')).toBeTruthy();
+    const search = screen.getByRole<HTMLInputElement>('searchbox');
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+    expect(search.value).toBe('private');
+    expect(fireEvent.keyDown(search, { key: 'Escape' })).toBe(false);
+    expect(search.value).toBe('');
+    expect(screen.getByRole('checkbox', { name: 'beta' })).toBeTruthy();
+    expect(fireEvent.keyDown(search, { key: 'Escape' })).toBe(true);
     expect(screen.getByText('Selected: 1')).toBeTruthy();
     expect(onEdit).not.toHaveBeenCalled();
     expect(save().disabled).toBe(true);

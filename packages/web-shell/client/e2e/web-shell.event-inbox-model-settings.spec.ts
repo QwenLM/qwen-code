@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -56,11 +56,13 @@ async function setupInbox(
   {
     width,
     height,
+    displayName,
     failCasesAfterSave = false,
     holdSave,
   }: {
     width: number;
     height: number;
+    displayName?: string;
     failCasesAfterSave?: boolean;
     holdSave?: Promise<void>;
   },
@@ -81,7 +83,13 @@ async function setupInbox(
           'workspace_session_metadata',
         ],
         workspaces: [
-          { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          {
+            id: 'project',
+            cwd: workspaceCwd,
+            displayName,
+            trusted: true,
+            primary: true,
+          },
         ],
       },
     }),
@@ -196,6 +204,63 @@ async function chooseModel(page: Page, label: string, option: string) {
   await page.getByRole('option').filter({ hasText: option }).click();
   await expect(page.getByRole('listbox')).toHaveCount(0);
 }
+
+async function expectFocusAboveActions(control: Locator) {
+  await expect(control).toBeFocused();
+  const { bottom, actionsTop, hit } = await control.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const actions = document.querySelector('[data-inbox-settings-actions]')!;
+    return {
+      bottom: el.closest('label')!.getBoundingClientRect().bottom,
+      actionsTop: actions.getBoundingClientRect().top,
+      hit: el.contains(
+        document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        ),
+      ),
+    };
+  });
+  expect(bottom).toBeLessThanOrEqual(actionsTop);
+  expect(hit).toBe(true);
+}
+
+test('keeps the selected mode visible when model validation grows the action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, { width: 320, height: 700 });
+  await openModelSettings(page);
+  const observe = page.getByRole('radio', { name: 'Simulate only' });
+  await observe.click();
+  await expect(observe).toBeChecked();
+  await expect(
+    page.getByRole('button', { name: /Go to first error/ }),
+  ).toBeVisible();
+  await expectFocusAboveActions(observe);
+});
+
+test('keeps the template project above a wrapped action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, {
+    width: 320,
+    height: 600,
+    displayName: 'project-'.repeat(23),
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-language', 'ru'),
+  );
+  await page.goto('/event-inbox');
+  await page.getByRole('button', { name: 'Настройки умной обработки' }).click();
+  await page.getByRole('tab', { name: 'Политики' }).click();
+  await page.getByRole('button', { name: 'Проверить сбой CI в PR' }).click();
+  const project = page.getByRole('checkbox', { name: /project/ });
+  await expect(project).not.toBeChecked();
+  await expectFocusAboveActions(project);
+  await project.press('Space');
+  await expect(project).toBeChecked();
+  await expectFocusAboveActions(project);
+});
 
 test('Smart processing settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
   page,
