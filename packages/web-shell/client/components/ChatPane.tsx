@@ -122,6 +122,10 @@ import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import {
+  useSideTaskFirstSubmit,
+  type SideTaskDraftState,
+} from './artifacts/side-task-first-submit';
+import {
   modelRouteKeys,
   modelShortcutKey,
   recordModelSwitch,
@@ -300,6 +304,7 @@ interface PaneFailedPrompt {
   inputAnnotations?: DaemonInputAnnotation[];
   idempotencyKey: string;
   reason: 'failed' | 'uncertain';
+  onAdmitted?: () => void;
 }
 
 function getLatestPaneUserBlock(
@@ -419,6 +424,7 @@ export interface ChatPaneProps {
   /** Show the session without a composer; approvals still render. */
   readOnly?: boolean;
   onFirstPromptAdmitted?: (text: string) => void;
+  sideTaskDraft?: SideTaskDraftState;
   /** Whether this pane owns Session Catalog turn-completion reconciliation. */
   reportCatalogTurnCompletion?: boolean;
   hidden?: boolean;
@@ -472,6 +478,7 @@ export function ChatPane({
   embedded = false,
   readOnly = false,
   onFirstPromptAdmitted,
+  sideTaskDraft,
   reportCatalogTurnCompletion = true,
   hidden = false,
   voiceUserRevision = 0,
@@ -1774,6 +1781,7 @@ export function ChatPane({
               if (!admitted && failedBlock) {
                 updateFailedPrompt({
                   owner: admissionOwner,
+                  onAdmitted: notifyFirstPromptAdmitted,
                   sessionId: connectionRef.current.sessionId,
                   messageId: failedBlock.id,
                   block: failedBlock,
@@ -1903,6 +1911,25 @@ export function ChatPane({
     ],
   );
 
+  const preparingFirstSubmit = useSideTaskFirstSubmit({
+    draft: sideTaskDraft,
+    sessionId: connection.sessionId,
+    blocked:
+      readOnly ||
+      approvalActive ||
+      isResponding ||
+      sessionHasActivePrompt ||
+      !!connection.runtimeStopped,
+    actions,
+    editorRef,
+    submit: handleSubmit,
+    allowedModes: availableApprovalModes,
+    setMode: setComposerMode,
+    executionMode,
+    planMode,
+    reportError,
+  });
+
   const handleFailedPromptRetry = useCallback(() => {
     if (
       streamingStateRef.current !== 'idle' ||
@@ -1940,6 +1967,7 @@ export function ChatPane({
         onAdmitted: () => {
           if (admissionOwnerRef.current !== retryOwner) return;
           admitted = true;
+          failed.onAdmitted?.();
           if (connectionRef.current.sessionId && catalogOwnerCwd) {
             sessionCatalogController.promptAdmitted(
               catalogOwnerCwd,
@@ -3370,7 +3398,7 @@ export function ChatPane({
                         onWorkflowModeChange: handleWorkflowModeChange,
                         reasoning: connection.reasoning,
                         onSelectReasoningEffort: handleSelectReasoningEffort,
-                        disabled: approvalActive,
+                        disabled: approvalActive || preparingFirstSubmit,
                         onSubmitBlockedChange: setComposerSubmitBlocked,
                         voiceTarget: hidden ? undefined : voiceTarget,
                         voiceStatusRevision,

@@ -29,7 +29,10 @@ import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
 
-interface SideTaskPanelProps {
+import { SideTaskDraft, type SideTaskDraftState } from './SideTaskDraft';
+
+export interface SideTaskPanelProps {
+  draft?: SideTaskDraftState;
   tabId: string;
   sessionId?: string;
   parentSessionId: string;
@@ -88,38 +91,13 @@ function formatSideTaskClientId(
   return `side-task:${safeSession}`.slice(0, MAX_SIDE_TASK_CLIENT_ID_LENGTH);
 }
 
-export function SideTaskPanel({
-  tabId,
-  sessionId,
-  parentSessionId,
-  workspaceCwd,
-  title,
-  shouldNameFromFirstPrompt,
-  initialPrompt,
-  createSession,
-  onCreated,
-  onTitleChange,
-  onRightPanelOpen,
-  onArtifactsChange,
-  onError,
-  sessionWorkflowEnabled,
-  modelManagement,
-  unavailableModels,
-  mountUnavailableModelTooltip,
-  onImageIngestionNotice,
-  onInitialPromptRefused,
-}: SideTaskPanelProps) {
+export function SideTaskPanel(props: SideTaskPanelProps) {
+  const { tabId, sessionId, parentSessionId, workspaceCwd } = props;
   if (!sessionId) {
-    return (
-      <SideTaskCreation
-        tabId={tabId}
-        parentSessionId={parentSessionId}
-        title={title}
-        createSession={createSession}
-        onCreated={onCreated}
-        onTitleChange={onTitleChange}
-        onError={onError}
-      />
+    return props.draft && !props.initialPrompt ? (
+      <SideTaskDraft {...props} draft={props.draft} />
+    ) : (
+      <SideTaskCreation {...props} />
     );
   }
 
@@ -134,23 +112,7 @@ export function SideTaskPanel({
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       suppressOwnUserEcho
     >
-      <SideTaskSession
-        tabId={tabId}
-        title={title}
-        shouldNameFromFirstPrompt={shouldNameFromFirstPrompt}
-        initialPrompt={initialPrompt}
-        workspaceCwd={workspaceCwd}
-        onTitleChange={onTitleChange}
-        onRightPanelOpen={onRightPanelOpen}
-        onArtifactsChange={onArtifactsChange}
-        onError={onError}
-        sessionWorkflowEnabled={sessionWorkflowEnabled}
-        modelManagement={modelManagement}
-        unavailableModels={unavailableModels}
-        mountUnavailableModelTooltip={mountUnavailableModelTooltip}
-        onImageIngestionNotice={onImageIngestionNotice}
-        onInitialPromptRefused={onInitialPromptRefused}
-      />
+      <SideTaskSession {...props} />
     </DaemonSessionProvider>
   );
 }
@@ -243,6 +205,7 @@ function SideTaskCreation({
 }
 
 function SideTaskSession({
+  draft,
   tabId,
   title,
   shouldNameFromFirstPrompt,
@@ -446,6 +409,7 @@ function SideTaskSession({
       onError={onError}
       onImageIngestionNotice={onImageIngestionNotice}
       embedded
+      sideTaskDraft={restoredEmptySession ? draft : undefined}
       onFirstPromptAdmitted={
         canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
       }

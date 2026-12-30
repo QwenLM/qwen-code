@@ -13,6 +13,7 @@ export interface PromptLinkFillMarker {
 }
 
 export interface ComposerTextReplacementOptions {
+  readonly focus?: boolean;
   readonly isolateHistory?: boolean;
   readonly fillToken?: string;
   readonly prepend?: boolean;

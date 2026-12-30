@@ -182,6 +182,7 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
+import type { SideTaskDraftState } from './SideTaskDraft';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
@@ -425,6 +426,7 @@ export type ArtifactPanelTab =
       parentSessionId: string;
       workspaceCwd?: string;
       nameFromFirstPrompt?: boolean;
+      draft?: SideTaskDraftState;
       initialPrompt?: string;
     }
   | {
@@ -1916,6 +1918,7 @@ export function ArtifactPanel({
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}
               initialPrompt={activeTab.initialPrompt}
+              draft={activeTab.draft}
               createSession={
                 onCreateSideTaskSession ?? rejectMissingSideTaskCreate
               }

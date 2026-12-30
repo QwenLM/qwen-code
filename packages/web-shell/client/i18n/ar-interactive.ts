@@ -2343,6 +2343,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'attachment.readFailed': 'فشلت قراءة المرفق.',
   'attachment.loadingFile': 'جارٍ تحميل الملف...',
   'attachment.loadingPreview': 'جارٍ تحميل المعاينة...',
+  'sideTask.draftHint':
+    'عند إرسال أول رسالة تُنشأ مهمة جانبية ترث سياق الجلسة الأم في تلك اللحظة. تشترك الجلستان في مجلد العمل نفسه.',
   'sideTask.creating': 'جارٍ إنشاء مهمة جانبية…',
   'sideTask.createFailed': 'فشل إنشاء المهمة الجانبية',
   'sideTask.commandsLoadingTimedOut':

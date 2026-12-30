@@ -6595,7 +6595,7 @@ export function useComposerCore(
         scrollIntoView: true,
         annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],
       });
-      view.focus();
+      if (options?.focus !== false) view.focus();
     },
     [
       clearAsset,

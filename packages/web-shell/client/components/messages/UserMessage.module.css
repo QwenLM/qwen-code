@@ -591,6 +591,7 @@
 
 .chatFiles {
   display: flex;
+  max-width: 100%;
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;

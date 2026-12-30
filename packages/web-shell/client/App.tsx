@@ -6326,6 +6326,23 @@ export function App({
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
+      const manual =
+        !initialPrompt?.trim() && !detailsRequestId && !existingChildSessionId;
+      if (manual) {
+        const draft = artifactPanelTabsRef.current.find(
+          (tab) =>
+            tab.kind === 'side_task' &&
+            tab.parentSessionId === parentSessionId &&
+            !tab.sessionId &&
+            tab.draft,
+        );
+        if (draft?.kind === 'side_task') {
+          draft.draft?.focus?.();
+          setActiveArtifactPanelTabId(draft.id);
+          setArtifactPanelOpen(true);
+          return true;
+        }
+      }
       // This question already has a details child: focus whichever tab shows
       // it (the details tab or a catalog reopen) instead of adding a second
       // tab for the same session.
@@ -6352,8 +6369,12 @@ export function App({
           setArtifactPanelOpen(true);
           return true;
         }
-      } else if (overloadPausedRef.current && !managedModeRef.current) {
-        // Opening a brand-new side-task tab spawns a fresh daemon child.
+      } else if (
+        !manual &&
+        overloadPausedRef.current &&
+        !managedModeRef.current
+      ) {
+        // Prompted side tasks spawn a daemon child immediately.
         pushToast(
           'warning',
           overloadDetailRef.current ?? t('sidebar.overloadPaused'),
@@ -6389,6 +6410,7 @@ export function App({
             }
           : {
               nameFromFirstPrompt: true,
+              ...(manual ? { draft: {} } : {}),
               ...(initialPrompt?.trim()
                 ? { initialPrompt: initialPrompt.trim() }
                 : {}),
@@ -9587,6 +9609,9 @@ export function App({
     (tabIds: ReadonlySet<string>) => {
       if (tabIds.size === 0) return;
       for (const tab of artifactPanelTabsRef.current) {
+        if (tabIds.has(tab.id) && tab.kind === 'side_task' && !tab.sessionId) {
+          tab.draft?.discard?.();
+        }
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
         }
