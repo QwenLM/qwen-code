@@ -1540,6 +1540,7 @@ export function EventInboxPanel({
             client={workspace.client}
             initial={agent}
             workspaces={visibleWorkspaces}
+            currentCwd={workspaceCwd || connection.workspaceCwd || primaryCwd}
             narrow={isNarrow}
             allowNumberLink={allowNumberLink}
             decisions={decisions}

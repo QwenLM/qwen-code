@@ -136,11 +136,11 @@ test('a scoped slot requires a runner name before reconciliation', async (t) => 
 });
 
 test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
-  for (const [instance, expected] of [
-    [name, name],
-    [`ecs-${name}`, `ecs-${name}`],
-    [name.slice(0, -1), 'qwen-trial-1-orphan'],
-    [`${name}a`, 'qwen-trial-1-orphan'],
+  for (const [instance, expected, blocked] of [
+    [name, name, false],
+    [`ecs-${name}`, `ecs-${name}`, false],
+    [name.slice(0, -1), 'qwen-trial-1-orphan', true],
+    [`${name}a`, 'qwen-trial-1-orphan', true],
   ]) {
     const f = await fixture(t);
     const id = f.addOrphanContainer({
@@ -149,12 +149,14 @@ test('only a complete instance label identifies diagnostics after slot state is 
       'qwen.instance': instance,
     });
     const cleanup = createManager(f.config, f).cleanup(1);
-    if (instance === expected) {
-      await cleanup;
-    } else {
-      // Diagnostics are still exported when the registration cannot be identified.
-      await assert.rejects(cleanup, /no unambiguous slot identity/);
+    if (blocked) {
+      await assert.rejects(
+        cleanup,
+        /Orphaned resources carry no unambiguous slot identity/,
+      );
       assert.ok(!f.calls.some((call) => call.program === 'gh'));
+    } else {
+      await cleanup;
     }
     const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
     assert.equal(await readFile(file, 'utf8'), 'runner log');

@@ -313,7 +313,7 @@ describe('EventInboxPanel dirty settings guards', () => {
     const onClose = vi.fn();
     renderPanel(onClose);
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'draft' } });
@@ -373,7 +373,7 @@ describe('EventInboxPanel dirty settings guards', () => {
     const onClose = vi.fn();
     renderPanel(onClose);
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'draft' } });
@@ -398,7 +398,7 @@ describe('EventInboxPanel dirty settings guards', () => {
   it('refreshes the agent state before reloading settings from Refresh models', async () => {
     renderPanel();
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     await screen.findByLabelText('Instructions');
     const agentCalls = mockClient.getInboxAgent.mock.calls.length;
@@ -436,7 +436,7 @@ describe('EventInboxPanel dirty settings guards', () => {
   it('stops before reloading settings if the model list request fails', async () => {
     renderPanel();
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'local draft' } });
@@ -469,7 +469,7 @@ describe('EventInboxPanel dirty settings guards', () => {
     };
     renderPanel();
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'draft' } });
@@ -493,7 +493,7 @@ describe('EventInboxPanel dirty settings guards', () => {
     const onClose = vi.fn();
     renderPanel(onClose);
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Model settings' }),
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
     );
     const instructions = await screen.findByLabelText('Instructions');
     fireEvent.change(instructions, { target: { value: 'draft' } });
