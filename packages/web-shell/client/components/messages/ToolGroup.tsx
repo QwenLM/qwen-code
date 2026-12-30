@@ -2033,9 +2033,12 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
-      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <ToolRowActions tool={tool} sourceRecordIds={sourceRecordIds} />
-      )}
+      {import.meta.env.MODE !== 'transcript' &&
+        !hideHeader &&
+        summaryOnly &&
+        transcriptRenderMode === 'interactive' && (
+          <ToolRowActions tool={tool} sourceRecordIds={sourceRecordIds} />
+        )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -2692,9 +2695,15 @@ export const ToolGroup = memo(function ToolGroup({
       <div
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
-        {singleTool && !compactToolLines && !documentMode && (
-          <ToolRowActions tool={singleTool} sourceRecordIds={sourceRecordIds} />
-        )}
+        {import.meta.env.MODE !== 'transcript' &&
+          singleTool &&
+          !compactToolLines &&
+          !documentMode && (
+            <ToolRowActions
+              tool={singleTool}
+              sourceRecordIds={sourceRecordIds}
+            />
+          )}
         <button
           ref={setRevealTarget}
           type="button"
