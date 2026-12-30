@@ -11,6 +11,7 @@ import { expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { SkillRecoveryContext } from './SkillFailure';
 
 vi.mock('../../WebShellContexts', async () => {
   const { createContext } = await import('react');
@@ -124,4 +125,64 @@ it('prefers cancellation and failure over query without printing errors', () => 
   );
   expect(row).toContain('Skill · Cancelled');
   expect(row).not.toMatch(/private|Failed|Skill query/);
+});
+
+it.each([
+  [{ query: ' ' }, 'non-empty search term'],
+  [{ query: 'private', skill: 'probe' }, 'Search cannot include'],
+  [{ query: 'private', args: 'private' }, 'Search cannot include'],
+  [{ skill: 1 }, 'non-empty skill name'],
+  [{ skill: 'probe', args: ['private'] }, 'arguments must be text'],
+])(
+  'shows only proven input issues for %j without recovery in history',
+  (args, label) => {
+    const row = renderMarkup(
+      <I18nProvider language="en">
+        <ToolLine tool={{ ...query, status: 'failed', args }} />
+      </I18nProvider>,
+    );
+    expect(row).toContain(label);
+    expect(row).not.toMatch(/private|Edit invocation|Manage skills/);
+  },
+);
+
+it('does not infer causes from output or reuse unsafe names', () => {
+  const failed: ACPToolCall = {
+    ...query,
+    status: 'failed',
+    title: 'disabled',
+    rawOutput: 'not found',
+    args: { skill: 'sk-private', args: 'private' },
+  };
+  const render = (tool: ACPToolCall, document = false) =>
+    renderMarkup(
+      <I18nProvider language="en">
+        <SkillRecoveryContext.Provider
+          value={{
+            isLive: () => true,
+            canEdit: () => true,
+            edit: vi.fn(),
+            manage: vi.fn(),
+          }}
+        >
+          <TranscriptRenderModeProvider
+            value={document ? 'document' : 'interactive'}
+          >
+            <ToolLine tool={tool} />
+          </TranscriptRenderModeProvider>
+        </SkillRecoveryContext.Provider>
+      </I18nProvider>,
+    );
+  expect(render(failed)).toContain('Manage skills');
+  expect(render(failed)).not.toMatch(
+    /not found|private|Edit invocation|is disabled/,
+  );
+  expect(render(failed, true)).not.toContain('Manage skills');
+  expect(render({ ...failed, wasCancelled: true })).not.toContain(
+    'Manage skills',
+  );
+  expect(render({ ...failed, parentToolCallId: 'parent' })).not.toContain(
+    'Manage skills',
+  );
+  expect(render(query)).not.toContain('Manage skills');
 });

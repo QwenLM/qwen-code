@@ -5346,6 +5346,12 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': '查询词不能为空。',
+        'tool.skill.conflict': '查询时不能同时指定技能名或参数。',
+        'tool.skill.invalidName': '技能名不能为空。',
+        'tool.skill.invalidArgs': '技能参数必须是文本。',
+        'tool.skill.edit': '编辑调用',
+        'tool.skill.manage': '管理技能',
         'tool.skill.loaded': '已加载',
         'tool.skill.reused': '已复用',
         'tool.skill.command': '已委托命令',

@@ -336,6 +336,7 @@ import type {
   PendingQuestion,
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
+import { SkillRecoveryContext } from './components/messages/SkillFailure';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -27506,6 +27507,58 @@ export function App({
     isStartingNewSessionSuggestion ||
     interactionBlocked ||
     approvalOverlayActive;
+  const { replayCursor } = connection;
+  const skillRecovery: React.ContextType<typeof SkillRecoveryContext> =
+    replayCursor === undefined ||
+    !connected ||
+    !connection.sessionId ||
+    !workspaceContextActive ||
+    managedMode ||
+    connection.runtimeStopped ||
+    connection.catchingUp ||
+    sessionWriteBlocked ||
+    pendingSessionContext ||
+    composerDisabled ||
+    composerShellMode
+      ? null
+      : {
+          canEdit: (name) =>
+            !!connection.skills?.includes(name) &&
+            commands.some(
+              (command) =>
+                command.name === name &&
+                getCommandDisplayCategory(command) === 'skill',
+            ),
+          isLive(tool) {
+            const id = tool.sourceBlockIds?.[0];
+            if (!id) return false;
+            const snapshot = store.getSnapshot();
+            const block = snapshot.blocks[snapshot.blockIndexById[id]];
+            return (
+              block?.kind === 'tool' &&
+              block.toolCallId === tool.callId &&
+              (block.eventId ?? 0) > replayCursor
+            );
+          },
+          manage: () => openPanel('skills'),
+          edit(name) {
+            const editor = editorRef.current;
+            if (
+              !editor ||
+              editor.isShellMode() ||
+              editor.getText() ||
+              editor.hasInput() ||
+              editor.hasAttachments()
+            ) {
+              pushToast('info', t('recap.draftBlocked'));
+              return;
+            }
+            expandMobileComposerIfCollapsed();
+            promptLinkAttribution.clear();
+            editor.setText(`/${name} `);
+            editor.focus();
+          },
+        };
   const hidePredictions =
     composerShellMode ||
     approvalOverlayActive ||
@@ -31407,6 +31460,7 @@ export function App({
                               .join(' ');
 
                             const messageListContent = (
+                              <SkillRecoveryContext.Provider value={skillRecovery}>
                               <TurnOutlineSlot.Provider value={outlineSlot}>
                               <ConversationSearch
                                 key={`${connection.workspaceCwd ?? connection.sessionContext?.kind}:${connection.sessionId}`}
@@ -31560,6 +31614,7 @@ export function App({
                                 )}
                               </ConversationSearch>
                               </TurnOutlineSlot.Provider>
+                              </SkillRecoveryContext.Provider>
                             );
                             const messageListWithTurnCalls = (
                               <TurnCallsProvider

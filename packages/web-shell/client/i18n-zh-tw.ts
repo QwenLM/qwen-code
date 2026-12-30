@@ -5624,6 +5624,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': '查詢詞不能為空。',
+        'tool.skill.conflict': '查詢時不能同時指定技能名稱或引數。',
+        'tool.skill.invalidName': '技能名稱不能為空。',
+        'tool.skill.invalidArgs': '技能引數必須是文字。',
+        'tool.skill.edit': '編輯呼叫',
+        'tool.skill.manage': '管理技能',
         'tool.skill.loaded': '已載入',
         'tool.skill.reused': '已重用',
         'tool.skill.command': '已委派命令',

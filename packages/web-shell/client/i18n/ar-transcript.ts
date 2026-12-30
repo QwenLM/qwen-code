@@ -1102,6 +1102,13 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'tool.skill.invalidQuery': 'أدخل عبارة بحث غير فارغة.',
+        'tool.skill.conflict':
+          'لا يمكن تحديد اسم المهارة أو الوسائط عند البحث.',
+        'tool.skill.invalidName': 'أدخل اسم مهارة غير فارغ.',
+        'tool.skill.invalidArgs': 'يجب أن تكون وسائط المهارة نصًا.',
+        'tool.skill.edit': 'تعديل الاستدعاء',
+        'tool.skill.manage': 'إدارة المهارات',
         'tool.skill.loaded': 'تم التحميل',
         'tool.skill.reused': 'أعيد الاستخدام',
         'tool.skill.command': 'فُوّض إلى أمر',
