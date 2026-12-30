@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   EyeIcon,
   FolderClosedIcon,
@@ -63,6 +64,8 @@ export function ManagedWorkspaceNavigation({
   sessionId,
   workspaceId,
   workspaceFilterId,
+  mixed = false,
+  workspaceTargets,
   active,
   search,
   revision,
@@ -86,6 +89,8 @@ export function ManagedWorkspaceNavigation({
   workspaceId?: string;
   /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
   workspaceFilterId?: string;
+  mixed?: boolean;
+  workspaceTargets?: ReadonlyMap<string, HTMLElement>;
   active: boolean;
   search: string;
   revision: number;
@@ -315,9 +320,12 @@ export function ManagedWorkspaceNavigation({
                 .includes(query),
             );
         if (!matchesWorkspace && !visible.length) return null;
-        return (
+        const target = id && workspaceTargets?.get(id);
+        const key = JSON.stringify([provider.storageKey, id]);
+        const row = (
           <ManagedWorkspaceGroup
-            key={JSON.stringify([provider.storageKey, id])}
+            key={key}
+            mixed={mixed}
             storageKey={JSON.stringify(['managed', provider.storageKey, id])}
             workspaceId={id}
             label={label}
@@ -353,6 +361,7 @@ export function ManagedWorkspaceNavigation({
             renderSessionActions={renderSessionActions}
           />
         );
+        return target ? createPortal(row, target, key) : row;
       })}
       {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
@@ -370,6 +379,7 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
+  mixed,
   storageKey,
   workspaceId,
   label,
@@ -391,6 +401,7 @@ function ManagedWorkspaceGroup({
   onOpenGit,
   renderSessionActions,
 }: {
+  mixed: boolean;
   storageKey: string;
   workspaceId?: string;
   label: string;
@@ -457,7 +468,7 @@ function ManagedWorkspaceGroup({
       label={label}
       labelTitle={labelTitle}
       renderHeader={
-        showExecutionBadge
+        showExecutionBadge || mixed
           ? (open) => {
               const FolderIcon = open ? FolderOpenIcon : FolderClosedIcon;
               return (
@@ -476,12 +487,19 @@ function ManagedWorkspaceGroup({
                     <span className={sectionStyles.name} title={labelTitle}>
                       {label}
                     </span>
-                    <PersonalWorkerWorkspaceBadge
-                      workspaceLabel={label}
-                      meta={workerMeta}
-                      cwdRelative={cwdRelative}
-                      data-testid="managed-workspace-execution-badge"
-                    />
+                    {mixed && (
+                      <span className={sectionStyles.badge}>
+                        {t('managed.managedMode')}
+                      </span>
+                    )}
+                    {showExecutionBadge && (
+                      <PersonalWorkerWorkspaceBadge
+                        workspaceLabel={label}
+                        meta={workerMeta}
+                        cwdRelative={cwdRelative}
+                        data-testid="managed-workspace-execution-badge"
+                      />
+                    )}
                   </span>
                 </>
               );

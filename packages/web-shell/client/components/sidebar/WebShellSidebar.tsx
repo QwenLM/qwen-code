@@ -236,6 +236,7 @@ import {
   reorderWorkspace,
 } from './workspaceOrder';
 import { useWorkspaceOrder } from './useWorkspaceOrder';
+import { ManagedWorkspaceSlot, mixedWorkspaceRows } from './MixedWorkspaceList';
 import { WorkspaceRenameDialog } from './WorkspaceRenameDialog';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -2867,13 +2868,34 @@ export function WebShellSidebar({
   // Only the rendered list is reordered: the derived cwd lists above feed
   // order-sensitive catalog query keys, so reordering them would re-subscribe
   // every secondary workspace's session catalog.
-  const orderedProjectWorkspaces = useMemo(
-    () => orderWorkspaces(projectWorkspaces, workspaceOrder),
-    [projectWorkspaces, workspaceOrder],
+  const managedRows =
+    managedWorkspaces &&
+    onManagedHostFiltersChange &&
+    !channelView &&
+    !liveView &&
+    workspaceFilter === 'all'
+      ? managedSidebarSnapshot?.workspaces
+      : undefined;
+  const { ordered: orderedProjectWorkspaces, rows: workspaceRows } = useMemo(
+    () => mixedWorkspaceRows(projectWorkspaces, managedRows, workspaceOrder),
+    [projectWorkspaces, managedRows, workspaceOrder],
   );
-  const renderedProjectWorkspaces = activityDateMode
-    ? []
-    : orderedProjectWorkspaces;
+  const renderWorkspaceRows = (
+    renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
+  ) =>
+    activityDateMode
+      ? null
+      : workspaceRows.map((row) =>
+          'cwd' in row ? (
+            renderLocal(row)
+          ) : (
+            <ManagedWorkspaceSlot
+              key={`managed:${row.workspaceId}`}
+              id={row.workspaceId}
+              register={registerWorkspace}
+            />
+          ),
+        );
   useEffect(() => {
     const sourceCwd = workspaceDrag?.cwd ?? workspaceDragStartRef.current?.cwd;
     if (
@@ -8813,21 +8835,25 @@ export function WebShellSidebar({
       paletteNav: navInfo(projectFeaturesEnabled, primaryNavItems, footerItems),
     },
   );
-  const { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode } =
-    useManagedSidebarHostSync({
-      searchOpen,
-      onDismissSearch: () => {
-        setSearchOpen(false);
-        onSearchQueryChange?.('');
-      },
-      filters: {
-        workspaceFilter,
-        archivedSearchQuery,
-        archivedWorkspaceFilter,
-        useActionSheet,
-      },
-      onManagedHostFiltersChange,
-    });
+  const {
+    setManagedSearchSlot,
+    setManagedHomeNode,
+    setManagedHostNode,
+    registerWorkspace,
+  } = useManagedSidebarHostSync({
+    searchOpen,
+    onDismissSearch: () => {
+      setSearchOpen(false);
+      onSearchQueryChange?.('');
+    },
+    filters: {
+      workspaceFilter,
+      archivedSearchQuery,
+      archivedWorkspaceFilter,
+      useActionSheet,
+    },
+    onManagedHostFiltersChange,
+  });
   // The activity panel replaces the session list, so a query typed there
   // filters rows the panel never shows.
   const topRowSearchVisible =
@@ -10401,6 +10427,7 @@ export function WebShellSidebar({
                         groupEnabled={activityDateGroupingSupported}
                         workspaces={sidebarWorkspaces}
                         managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                        workspaceOrder={workspaceOrder}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
                         createdAtEnabled={createdAtEnabled}
@@ -10729,6 +10756,7 @@ export function WebShellSidebar({
                           groupEnabled={activityDateGroupingSupported}
                           workspaces={sidebarWorkspaces}
                           managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                          workspaceOrder={workspaceOrder}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
                           createdAtEnabled={createdAtEnabled}
@@ -10813,26 +10841,6 @@ export function WebShellSidebar({
                     )}
                 </div>
               )}
-              {/* Managed 历史由外部 App Host 注入，不受本地 Workspaces
-                  折叠状态控制；否则折叠分组会把仍有效的 Managed 会话一起隐藏。 */}
-              {!channelView && !liveView && managedWorkspaces && (
-                <div
-                  ref={setManagedHomeNode}
-                  hidden={shouldHideManagedWorkspaces(workspaceFilter)}
-                >
-                  <div ref={setManagedHostNode}>{managedWorkspaces}</div>
-                  {managedWorkspaceImport && (
-                    <button
-                      type="button"
-                      className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                      data-testid="sidebar-managed-local-import-trigger"
-                      onClick={managedWorkspaceImport.onOpenDialog}
-                    >
-                      {t('managedImport.sidebar.openDialog')}
-                    </button>
-                  )}
-                </div>
-              )}
               <div
                 className="flex flex-col"
                 hidden={liveView || (!projectsExpanded && !activityDateMode)}
@@ -10871,9 +10879,9 @@ export function WebShellSidebar({
                           }
                         />
                       )}
-                      {renderedProjectWorkspaces.map((ws) => (
+                      {renderWorkspaceRows((ws) => (
                         <div
-                          key={ws.id}
+                          key={`local:${ws.id}`}
                           data-sidebar-workspace={ws.cwd}
                           className={cx(
                             workspaceDrag?.cwd !== ws.cwd &&
@@ -11568,6 +11576,26 @@ export function WebShellSidebar({
                           ) : null}
                         </div>
                       ))}
+                      {!channelView && !liveView && managedWorkspaces && (
+                        <div
+                          ref={setManagedHomeNode}
+                          hidden={shouldHideManagedWorkspaces(workspaceFilter)}
+                        >
+                          <div ref={setManagedHostNode}>
+                            {managedWorkspaces}
+                          </div>
+                          {managedWorkspaceImport && (
+                            <button
+                              type="button"
+                              className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                              data-testid="sidebar-managed-local-import-trigger"
+                              onClick={managedWorkspaceImport.onOpenDialog}
+                            >
+                              {t('managedImport.sidebar.openDialog')}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

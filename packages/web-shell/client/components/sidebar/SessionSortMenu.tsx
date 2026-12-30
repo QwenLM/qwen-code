@@ -14,12 +14,14 @@ import type {
   SessionSort,
   WorkspaceFilter,
 } from './session-display-options';
-import { SessionSortSheet } from './SessionSortSheet';
+import {
+  SessionSortSheet,
+  type WorkspaceFilterOption,
+} from './SessionSortSheet';
+import { mixedWorkspaceRows } from './MixedWorkspaceList';
 import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
   isManagedWorkspaceFilter,
-  managedWorkspaceIdFromFilter,
-  toManagedWorkspaceFilterValue,
   type ManagedSidebarWorkspaceOption,
 } from '../managed/managed-sidebar-bridge';
 import { WorkspaceExecutionPill } from '../managed/compute-nodes/PersonalWorkerWorkspaceBadge';
@@ -173,6 +175,7 @@ export function SessionSortMenu({
   groupEnabled,
   workspaces,
   managedWorkspaces = [],
+  workspaceOrder = [],
   sortEnabled = true,
   recencyEnabled = false,
   createdAtEnabled = false,
@@ -193,6 +196,7 @@ export function SessionSortMenu({
   groupEnabled: boolean;
   workspaces: readonly DaemonWorkspaceCapability[];
   managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
+  workspaceOrder?: readonly string[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   createdAtEnabled?: boolean;
@@ -215,32 +219,62 @@ export function SessionSortMenu({
       ? 'sidebar.groupActivityDate'
       : 'sidebar.groupWorkspace',
   );
-  const selectedWorkspaceCwd = workspaceValue.startsWith('workspace:')
-    ? workspaceValue.slice('workspace:'.length)
-    : undefined;
-  const selectedManagedWorkspaceId =
-    managedWorkspaceIdFromFilter(workspaceValue);
-  const selectedWorkspace = workspaces.find(
-    (workspace) => workspace.cwd === selectedWorkspaceCwd,
-  );
-  const selectedManagedWorkspace =
-    selectedManagedWorkspaceId !== undefined
-      ? managedWorkspaces.find(
-          (workspace) => workspace.workspaceId === selectedManagedWorkspaceId,
-        )
-      : undefined;
+  const mixed = managedWorkspaces.length > 0 && workspaces.length > 0;
+  const rows = mixed
+    ? mixedWorkspaceRows(workspaces, managedWorkspaces, workspaceOrder).rows
+    : [...workspaces, ...managedWorkspaces];
+  const workspaceOptions = rows.map<WorkspaceFilterOption>((row) => {
+    const local = 'cwd' in row;
+    const live = local && row.kind === 'live';
+    const name = live
+      ? t('sidebar.liveSessions')
+      : local
+        ? workspaceLabel(row)
+        : row.label;
+    const source =
+      mixed && !live
+        ? t(local ? 'managed.localMode' : 'managed.managedMode')
+        : undefined;
+    const label = source ? `${name} · ${source}` : name;
+    return {
+      value: local
+        ? `workspace:${row.cwd}`
+        : `${MANAGED_WORKSPACE_FILTER_PREFIX}${row.workspaceId}`,
+      label,
+      title: local ? label : (row.title ?? label),
+      execution: local
+        ? undefined
+        : row.remoteWorker
+          ? 'remote-worker'
+          : row.executionLabel
+            ? 'local'
+            : undefined,
+      content: (
+        <>
+          <span className="min-w-0 flex-1 truncate" title={name}>
+            {name}
+          </span>
+          {source && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {source}
+            </span>
+          )}
+          {!local && row.executionLabel && (
+            <WorkspaceExecutionPill remote={Boolean(row.remoteWorker)}>
+              {row.executionLabel}
+            </WorkspaceExecutionPill>
+          )}
+        </>
+      ),
+    };
+  });
   const currentWorkspaceLabel =
     workspaceValue === 'all'
       ? t('sidebar.filterAll')
       : workspaceValue === 'standalone'
         ? t('sidebar.noWorkspace')
-        : selectedManagedWorkspaceId !== undefined
-          ? (selectedManagedWorkspace?.label ?? selectedManagedWorkspaceId)
-          : selectedWorkspace
-            ? selectedWorkspace.kind === 'live'
-              ? t('sidebar.liveSessions')
-              : workspaceLabel(selectedWorkspace)
-            : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
+        : (workspaceOptions.find((option) => option.value === workspaceValue)
+            ?.label ?? workspaceValue.slice(workspaceValue.indexOf(':') + 1));
 
   if (touchFriendly) {
     return (
@@ -252,8 +286,7 @@ export function SessionSortMenu({
         groupValue={groupValue}
         onGroupChange={onGroupChange}
         groupEnabled={groupEnabled}
-        workspaces={workspaces}
-        managedWorkspaces={managedWorkspaces}
+        workspaceOptions={workspaceOptions}
         sortEnabled={sortEnabled}
         recencyEnabled={recencyEnabled}
         questionEnabled={questionEnabled}
@@ -385,46 +418,16 @@ export function SessionSortMenu({
               <DropdownMenuRadioItem value="standalone">
                 {t('sidebar.noWorkspace')}
               </DropdownMenuRadioItem>
-              {workspaces.length > 0 && <DropdownMenuSeparator />}
-              {workspaces.map((workspace) => {
-                const label =
-                  workspace.kind === 'live'
-                    ? t('sidebar.liveSessions')
-                    : workspaceLabel(workspace);
-                return (
-                  <DropdownMenuRadioItem
-                    key={workspace.id}
-                    value={`workspace:${workspace.cwd}`}
-                  >
-                    <span className="min-w-0 truncate" title={label}>
-                      {label}
-                    </span>
-                  </DropdownMenuRadioItem>
-                );
-              })}
-              {managedWorkspaces.length > 0 && <DropdownMenuSeparator />}
-              {managedWorkspaces.map((workspace) => (
+              {workspaceOptions.length > 0 && <DropdownMenuSeparator />}
+              {workspaceOptions.map((option) => (
                 <DropdownMenuRadioItem
-                  key={`managed:${workspace.workspaceId}`}
-                  value={toManagedWorkspaceFilterValue(workspace.workspaceId)}
-                  title={workspace.title ?? workspace.label}
-                  data-workspace-execution={
-                    workspace.remoteWorker
-                      ? 'remote-worker'
-                      : workspace.executionLabel
-                        ? 'local'
-                        : undefined
-                  }
+                  key={option.value}
+                  value={option.value}
+                  title={option.title}
+                  data-workspace-execution={option.execution}
                 >
-                  <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                    <span className="min-w-0 truncate">{workspace.label}</span>
-                    {workspace.executionLabel && (
-                      <WorkspaceExecutionPill
-                        remote={Boolean(workspace.remoteWorker)}
-                      >
-                        {workspace.executionLabel}
-                      </WorkspaceExecutionPill>
-                    )}
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    {option.content}
                   </span>
                 </DropdownMenuRadioItem>
               ))}

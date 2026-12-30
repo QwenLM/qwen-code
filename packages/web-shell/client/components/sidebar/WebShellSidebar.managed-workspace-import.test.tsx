@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, type ReactNode } from 'react';
+import { act, type ComponentProps } from 'react';
+import type { ManagedSidebarHostFilters } from '../managed/managed-sidebar-bridge';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import type { ManagedWorkspaceImportSidebarActions } from '../managed/useLocalWorkspaceManagedImport';
@@ -64,6 +65,7 @@ vi.mock('../../live/live-presence', () => ({
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+const { mixedWorkspaceRows } = await import('./MixedWorkspaceList');
 
 installSidebarDomShims();
 
@@ -89,10 +91,13 @@ let root: Root;
 let container: HTMLDivElement;
 
 function renderSidebar(
-  overrides: {
-    managedWorkspaces?: ReactNode;
-    managedWorkspaceImport?: ManagedWorkspaceImportSidebarActions;
-  } = {},
+  overrides: Pick<
+    ComponentProps<typeof WebShellSidebar>,
+    | 'managedWorkspaces'
+    | 'managedWorkspaceImport'
+    | 'managedSidebarSnapshot'
+    | 'onManagedHostFiltersChange'
+  > = {},
 ): void {
   act(() => {
     root.render(
@@ -114,8 +119,7 @@ function renderSidebar(
           onNewSession={() => false}
           onLoadSession={mocks.loadSession}
           onError={() => {}}
-          managedWorkspaces={overrides.managedWorkspaces}
-          managedWorkspaceImport={overrides.managedWorkspaceImport}
+          {...overrides}
         />
       </I18nProvider>,
     );
@@ -172,6 +176,57 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar managed workspace import wiring', () => {
+  it('respects saved local ranks without persisting managed ids as paths', () => {
+    const local = capabilities.workspaces[0]!;
+    const first = { ...local, id: 'z', cwd: '/tmp/zulu' };
+    const managed = { workspaceId: local.cwd, label: 'alpha' };
+    const { rows, ordered } = mixedWorkspaceRows(
+      [local, first],
+      [managed],
+      [first.cwd],
+    );
+    expect(rows).toEqual([first, managed, local]);
+    expect(ordered).toEqual([first, local]);
+  });
+
+  it('interleaves managed slots and local rows under one disclosure', async () => {
+    let targets: ManagedSidebarHostFilters['workspaceTargets'];
+    renderSidebar({
+      managedWorkspaces: <nav />,
+      managedSidebarSnapshot: {
+        workspaces: [
+          { workspaceId: 'z', label: 'zulu' },
+          { workspaceId: 'primary', label: 'project' },
+          { workspaceId: 'a', label: 'alpha' },
+        ],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: (filters) => {
+        targets = filters.workspaceTargets;
+      },
+    });
+    await act(async () => {});
+    const local = container.querySelector(
+      '[data-sidebar-workspace="/tmp/project"]',
+    )!;
+    const siblings = local.parentElement!.children;
+    expect(siblings).toHaveLength(5);
+    expect(siblings[4]!.querySelector('nav')).not.toBeNull();
+    expect(siblings[0]).toBe(targets!.get('a'));
+    expect(siblings[1]).toBe(local);
+    expect(siblings[2]).toBe(targets!.get('primary'));
+    expect(siblings[3]).toBe(targets!.get('z'));
+    const toggle = [
+      ...container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ].find((button) => button.textContent === 'Workspaces')!;
+    for (const collapsed of [true, false]) {
+      await act(async () => click(toggle));
+      for (const node of [local, ...targets!.values()]) {
+        expect(Boolean(node.closest('[hidden]'))).toBe(collapsed);
+      }
+    }
+  });
+
   it('renders the managed import trigger and workspace menu action', async () => {
     const onOpenDialog = vi.fn();
     const openInManaged = vi.fn();

@@ -487,8 +487,25 @@ it.each([
       await tap(workspaceTrigger(sheet));
       return sheet;
     };
-    await renderMenu({ touchFriendly, managedWorkspaces, onWorkspaceChange });
-    const managed = findCloud(await openWorkspacePicker());
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        ...managedWorkspaces,
+        { workspaceId: 'same', label: 'Qwen Code' },
+      ],
+      onWorkspaceChange,
+    });
+    const picker = await openWorkspacePicker();
+    const options = [...picker.querySelectorAll('[role="menuitemradio"]')]
+      .map((item) => item.textContent)
+      .filter((label) => /Cloud Alpha|Qwen Code|opencode/.test(label ?? ''));
+    expect(options).toEqual([
+      'Cloud AlphaManaged',
+      'opencodeLocal',
+      'Qwen CodeLocal',
+      'Qwen CodeManaged',
+    ]);
+    const managed = findCloud(picker);
     expect(managed).toBeDefined();
     expect(managed!.getAttribute('aria-checked')).toBe('false');
     if (touchFriendly) await tap(managed!);
