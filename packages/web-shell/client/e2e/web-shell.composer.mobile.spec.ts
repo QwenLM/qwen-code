@@ -1910,6 +1910,13 @@ test('mobile stop remains reachable with a queued draft', async ({
   await textarea.fill('keep this follow-up');
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
+  const square = stop.locator('span');
+  const ringAnimation = () =>
+    square.evaluate((icon) => getComputedStyle(icon, '::after').animationName);
+  await expect(square).toHaveCSS('animation-name', 'none');
+  expect(await ringAnimation()).not.toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(ringAnimation).toBe('none');
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect

@@ -1,0 +1,11 @@
+# Composer stop ring
+
+[English](composer-stop-ring.md) | [简体中文](composer-stop-ring.zh-CN.md)
+
+## Scope and design
+
+The static square identifies Stop but gives no motion feedback during quiet turns. In `ChatEditor.module.css`, draw a non-interactive 2px gradient ring inside the button around the stationary square. Rotate only the ring every 1.8s. Target the icon because loading shares the button style. Keep cancellation, session state, and other actions unchanged.
+
+## Acceptance
+
+Check desktop and mobile in light and dark themes. The ring must not resize the button, intercept taps, or overlap the Esc countdown. Reduced motion shows a static ring. Stopping with a queued draft must preserve the draft.

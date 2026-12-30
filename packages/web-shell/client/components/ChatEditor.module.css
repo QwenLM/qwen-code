@@ -3297,6 +3297,7 @@
 
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
+  position: relative;
   border: none;
   background: var(--agent-gray-800);
   box-shadow: none;
@@ -3319,6 +3320,32 @@
   height: 10px;
   border-radius: 3px;
   background: currentColor;
+}
+
+.stopIcon::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(
+    transparent 30%,
+    var(--status-running-fg, var(--agent-blue-500)),
+    currentColor
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2.5px),
+    #000 calc(100% - 1.5px)
+  );
+  animation: sendBtnLoadingSpin 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stopIcon::after {
+    animation: none;
+    background: var(--status-running-fg, var(--agent-blue-500));
+  }
 }
 
 .loadingIcon {
