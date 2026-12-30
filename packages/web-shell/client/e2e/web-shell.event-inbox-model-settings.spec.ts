@@ -199,6 +199,35 @@ async function dirtySettings(page: Page) {
     .fill('edited');
 }
 
+test('retries a temporary settings failure only on request', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, { width: 390, height: 844 });
+  await openModelSettings(page);
+  await dirtySettings(page);
+  let attempts = 0;
+  await page.route('**/daemon/inbox/agent/settings', (route) => {
+    if (route.request().method() === 'PATCH' && ++attempts === 1) {
+      return route.fulfill({ status: 503, json: {} });
+    }
+    return route.fallback();
+  });
+  const save = page.getByRole('button', { name: 'Save settings', exact: true });
+  await save.click();
+  await expect(
+    page.getByText(/Service temporarily unavailable\. Your draft/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('textbox', { name: 'Instructions', exact: true }),
+  ).toHaveValue('edited');
+  expect(attempts).toBe(1);
+  await save.click();
+  await inbox.patchDone;
+  await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(inbox.patchCount()).toBe(1);
+});
+
 async function chooseModel(page: Page, label: string, option: string) {
   await page.getByRole('button', { name: label, exact: true }).click();
   await page.getByRole('option').filter({ hasText: option }).click();

@@ -332,6 +332,11 @@ for (const width of [390, 1360]) {
         state,
         title: 'PR maintenance',
         summary: 'Failed CI',
+        modelRouting: {
+          outcome: 'selected',
+          modelServiceId: 'review-model',
+          fallbackReason: 'quota',
+        },
         revision,
         attempts: 0,
         createdAt: 1,
@@ -514,6 +519,12 @@ for (const width of [390, 1360]) {
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
+    const detail = agent.getByTestId('inbox-case-detail');
+    await detail.getByText('Model routing: selected').click();
+    await expect(detail.getByText('review-model')).toBeVisible();
+    await expect(
+      detail.getByText('Fallback reason: Quota exhausted'),
+    ).toBeVisible();
     const detailOverflow = await agent
       .getByTestId('inbox-case-detail')
       .evaluate((element) => element.scrollWidth - element.clientWidth);
