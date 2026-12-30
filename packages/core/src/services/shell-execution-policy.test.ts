@@ -16,6 +16,7 @@ import {
   EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
   EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
+  resolveActiveExecutionPolicy,
   resolveCommandExecutionPolicyFromEnv,
   resolveSessionExecutionPolicy,
   wrapCommandWithExecutionPolicy,
@@ -531,6 +532,62 @@ describe('shell-execution-policy', () => {
           {},
         )?.sessionRoot,
       ).toBe('/mnt/workspace/fixed');
+    });
+
+    it('never allows explicit { enabled: false } to suppress an operator-enabled env policy', () => {
+      const env: NodeJS.ProcessEnv = {
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV]: 'artifacts',
+      };
+      const disabledExplicit: CommandExecutionPolicy = {
+        enabled: false,
+        filesystem: 'read-only',
+        writablePaths: [],
+        failClosed: true,
+      };
+      const active = resolveActiveExecutionPolicy(disabledExplicit, env);
+      expect(active?.enabled).toBe(true);
+      expect(active?.writableCwdSubdirs).toEqual(['artifacts']);
+    });
+
+    it('rejects group/world-writable bwrap binary or bwrap inside a writable directory', () => {
+      const launch = {
+        executable: '/bin/bash',
+        args: ['-c', 'echo hi'],
+        cwd: '/mnt/workspace/sessions/s1',
+        env: { PATH: '/usr/bin:/bin' },
+      };
+      const deps: ExecutionPolicyRuntimeDeps = {
+        platform: 'linux',
+        statSync: (() => fakeStat(0o100755)) as never,
+        accessSync: (() => undefined) as never,
+        mkdirSync: (() => undefined) as never,
+        canonicalizePath: (p) => p,
+      };
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: ['/mnt/workspace/artifacts'],
+        bwrapPath: '/usr/bin/bwrap',
+        failClosed: true,
+      };
+      expect(() =>
+        wrapCommandWithExecutionPolicy(launch, policy, {
+          ...deps,
+          statSync: (() => fakeStat(0o100775)) as never,
+        }),
+      ).toThrow(/group-writable or world-writable/);
+
+      expect(() =>
+        wrapCommandWithExecutionPolicy(
+          launch,
+          {
+            ...policy,
+            bwrapPath: '/mnt/workspace/artifacts/bwrap',
+          },
+          deps,
+        ),
+      ).toThrow(/must not reside inside a writable directory/);
     });
   });
 });

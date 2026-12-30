@@ -309,8 +309,13 @@ export function resolveActiveExecutionPolicy(
   explicitPolicy?: CommandExecutionPolicy,
   env: NodeJS.ProcessEnv = process.env,
 ): CommandExecutionPolicy | undefined {
-  const policy = explicitPolicy ?? resolveCommandExecutionPolicyFromEnv(env);
-  return policy?.enabled ? policy : undefined;
+  // An explicit enabled session policy takes precedence; however, an explicit
+  // `{ enabled: false }` must never suppress an operator-enabled env policy.
+  if (explicitPolicy?.enabled) {
+    return explicitPolicy;
+  }
+  const envPolicy = resolveCommandExecutionPolicyFromEnv(env);
+  return envPolicy?.enabled ? envPolicy : undefined;
 }
 
 /**
@@ -339,6 +344,32 @@ export function resolveSessionExecutionPolicy(
     ...active,
     sessionRoot: trimmedRoot,
   });
+}
+
+/**
+ * Update a config's `sessionRoot` and anchored `executionPolicy.sessionRoot`
+ * when a session's working directory relocates from `oldDir` to `newDir`.
+ */
+export function relocateShellExecutionPolicy<
+  T extends { sessionRoot?: string; executionPolicy?: CommandExecutionPolicy },
+>(current: T, oldDir: string, newDir: string): T {
+  const moveRoot = current.sessionRoot === oldDir;
+  const movePolicyRoot = current.executionPolicy?.sessionRoot === oldDir;
+  if (!moveRoot && !movePolicyRoot) {
+    return current;
+  }
+  return {
+    ...current,
+    ...(moveRoot ? { sessionRoot: newDir } : {}),
+    ...(movePolicyRoot && current.executionPolicy
+      ? {
+          executionPolicy: Object.freeze({
+            ...current.executionPolicy,
+            sessionRoot: newDir,
+          }),
+        }
+      : {}),
+  };
 }
 
 function scrubChildEnv(
@@ -374,6 +405,11 @@ function resolveVerifiedBwrapPath(
     if ((stat.mode & 0o6000) !== 0) {
       throw new Error(
         `"${canonical}" must not have setuid or setgid mode bits.`,
+      );
+    }
+    if ((stat.mode & 0o022) !== 0) {
+      throw new Error(
+        `"${canonical}" must not be group-writable or world-writable.`,
       );
     }
     deps.accessSync(canonical, constants.X_OK);
@@ -521,6 +557,19 @@ export function wrapCommandWithExecutionPolicy(
       deps.canonicalizePath,
     );
     dirsToCreate.push(canonicalTempDir);
+  }
+
+  // Reject a bwrap binary placed inside any writable directory or temp dir so
+  // an isolated child cannot overwrite bwrap before the next invocation.
+  const allWritableDirs = canonicalTempDir
+    ? [...uniqueWritablePaths, canonicalTempDir]
+    : uniqueWritablePaths;
+  for (const writableDir of allWritableDirs) {
+    if (isPosixContainedPath(writableDir, bwrap, false)) {
+      throw new Error(
+        `Command execution policy rejected bwrap binary "${bwrap}": binary must not reside inside a writable directory ("${writableDir}").`,
+      );
+    }
   }
 
   for (const dirPath of dirsToCreate) {

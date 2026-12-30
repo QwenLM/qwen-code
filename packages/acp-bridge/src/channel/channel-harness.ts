@@ -741,9 +741,6 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       signal: AbortSignal,
       shellOptions?: {
         sessionRoot?: string;
-        executionPolicy?: Parameters<
-          typeof ShellExecutionService.execute
-        >[5]['executionPolicy'];
       },
     ) {
       return ShellExecutionService.execute(
@@ -757,9 +754,6 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
           terminalHeight: 40,
           ...(shellOptions?.sessionRoot
             ? { sessionRoot: shellOptions.sessionRoot }
-            : {}),
-          ...(shellOptions?.executionPolicy
-            ? { executionPolicy: shellOptions.executionPolicy }
             : {}),
         },
         { streamStdout: true },

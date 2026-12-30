@@ -95,7 +95,10 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
-import { resolveSessionExecutionPolicy } from '../services/shell-execution-policy.js';
+import {
+  relocateShellExecutionPolicy,
+  resolveSessionExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -3441,9 +3444,10 @@ export class Config {
       pager: params.shellExecutionConfig?.pager,
       maxBufferedOutputBytes:
         params.shellExecutionConfig?.maxBufferedOutputBytes,
+      sessionRoot: params.shellExecutionConfig?.sessionRoot ?? this.targetDir,
       executionPolicy: resolveSessionExecutionPolicy(
         params.shellExecutionConfig?.executionPolicy,
-        this.targetDir,
+        params.shellExecutionConfig?.sessionRoot ?? this.targetDir,
       ),
     };
     this.truncateToolOutputThreshold =
@@ -8080,18 +8084,11 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
-    if (
-      this.shellExecutionConfig.executionPolicy?.sessionRoot &&
-      this.shellExecutionConfig.executionPolicy.sessionRoot === oldDir
-    ) {
-      this.shellExecutionConfig = {
-        ...this.shellExecutionConfig,
-        executionPolicy: Object.freeze({
-          ...this.shellExecutionConfig.executionPolicy,
-          sessionRoot: expected,
-        }),
-      };
-    }
+    this.shellExecutionConfig = relocateShellExecutionPolicy(
+      this.shellExecutionConfig,
+      oldDir,
+      expected,
+    );
     const recorder = this.chatRecordingService;
     if (
       recorder &&
@@ -12697,6 +12694,14 @@ export class Config {
   }
 
   setShellExecutionConfig(config: ShellExecutionConfig): void {
+    const has = (k: keyof ShellExecutionConfig) =>
+      Object.prototype.hasOwnProperty.call(config, k);
+    const sessionRoot = has('sessionRoot')
+      ? config.sessionRoot
+      : this.shellExecutionConfig.sessionRoot;
+    const rawPolicy = has('executionPolicy')
+      ? config.executionPolicy
+      : this.shellExecutionConfig.executionPolicy;
     this.shellExecutionConfig = {
       terminalWidth:
         config.terminalWidth ?? this.shellExecutionConfig.terminalWidth,
@@ -12704,18 +12709,15 @@ export class Config {
         config.terminalHeight ?? this.shellExecutionConfig.terminalHeight,
       showColor: config.showColor ?? this.shellExecutionConfig.showColor,
       // pager: undefined is a valid explicit clear; ?? would preserve the old value.
-      pager: Object.prototype.hasOwnProperty.call(config, 'pager')
-        ? config.pager
-        : this.shellExecutionConfig.pager,
+      pager: has('pager') ? config.pager : this.shellExecutionConfig.pager,
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
-      executionPolicy: Object.prototype.hasOwnProperty.call(
-        config,
-        'executionPolicy',
-      )
-        ? config.executionPolicy
-        : this.shellExecutionConfig.executionPolicy,
+      sessionRoot,
+      executionPolicy: resolveSessionExecutionPolicy(
+        rawPolicy,
+        sessionRoot ?? this.targetDir,
+      ),
     };
   }
   getScreenReader(): boolean {
