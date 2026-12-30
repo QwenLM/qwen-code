@@ -1337,16 +1337,16 @@ function ManagedSessionsContent({
         lifecycle={Boolean(provider.lifecycle)}
         state={lifecycle.states[session.sessionId]}
         exporting={exporting[session.sessionId]}
-        onAction={lifecycleAction}
-        onConfirm={lifecycle.confirm}
+        onAction={workersNav.leave(lifecycleAction)}
+        onConfirm={workersNav.leave(lifecycle.confirm)}
         onRename={
           sidebar && rename.canRename(session)
-            ? () => rename.open(session)
+            ? workersNav.leave(() => rename.open(session))
             : undefined
         }
         onHooks={
           provider.hooks
-            ? () => setHooksOwner({ provider, session })
+            ? workersNav.leave(() => setHooksOwner({ provider, session }))
             : undefined
         }
         onGit={workersNav.leave(git.sessionAction(session))}
