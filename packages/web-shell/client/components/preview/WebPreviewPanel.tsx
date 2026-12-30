@@ -18,6 +18,8 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { WebPreviewServices } from './WebPreviewServices';
+import type { PreviewSources } from './web-preview-services';
 import {
   PREVIEW_BRIDGE_CHANNEL,
   appendPreviewDiagnostic,
@@ -73,10 +75,12 @@ function mapProxyHrefToTarget(
 
 export function WebPreviewPanel({
   state,
+  previewSources,
   onChange,
   onInsertContext,
 }: {
   state: WebPreviewState;
+  previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
 }) {
@@ -571,9 +575,13 @@ export function WebPreviewPanel({
           )}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-          <GlobeIcon className="size-8" />
-          <p>{t('webPreview.empty')}</p>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+          <GlobeIcon className="size-8 shrink-0" />
+          <WebPreviewServices
+            sources={state.url ? undefined : previewSources}
+            baseUrl={baseUrl}
+            onOpen={(url) => onChange({ ...state, url })}
+          />
         </div>
       )}
       {url && (

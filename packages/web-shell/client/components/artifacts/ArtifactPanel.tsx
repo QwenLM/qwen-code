@@ -206,6 +206,7 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
+import type { PreviewSources } from '../preview/web-preview-services';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
@@ -286,6 +287,7 @@ export type ArtifactPanelTab =
       id: string;
       kind: 'web_preview';
       title: string;
+      liveSource?: string;
     })
   | {
       id: string;
@@ -552,6 +554,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  previewSources?: PreviewSources;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -609,7 +612,7 @@ interface ArtifactPanelProps {
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
-  onOpenWebPreview?: () => void;
+  onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
@@ -855,6 +858,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  previewSources,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -1245,8 +1249,18 @@ export function ArtifactPanel({
             key: 'webPreview',
             icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
             label: t('webPreview.title'),
-            onSelect: onOpenWebPreview,
+            onSelect: () => onOpenWebPreview?.(),
           },
+          ...(tabs.some((tab) => tab.kind === 'web_preview' && !tab.url)
+            ? [
+                {
+                  key: 'newWebPreview',
+                  icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
+                  label: `${t('rightPanel.add')}: ${t('webPreview.title')}`,
+                  onSelect: () => onOpenWebPreview?.('new'),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(showTrajectoryMenuItem
@@ -1563,6 +1577,9 @@ export function ArtifactPanel({
             >
               <WebPreviewPanel
                 state={tab}
+                previewSources={
+                  tab.id === activeTab?.id ? previewSources : undefined
+                }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
                 onInsertContext={onInsertPreviewContext}
               />

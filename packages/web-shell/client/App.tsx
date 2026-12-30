@@ -84,6 +84,10 @@ import {
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
+import {
+  blankPreviewTab,
+  livePreviewTab,
+} from './components/preview/web-preview-tabs';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
@@ -2648,6 +2652,8 @@ function parsePersistedArtifactPanelTab(
       return {
         ...common,
         kind: 'web_preview',
+        liveSource:
+          typeof tab['liveSource'] === 'string' ? tab['liveSource'] : undefined,
         url: tab['url'],
         viewport: tab['viewport'],
       };
@@ -2710,7 +2716,14 @@ function serializeArtifactPanelTabs(
         return [tab];
       case 'web_preview':
         return [
-          { id, title, kind: tab.kind, url: tab.url, viewport: tab.viewport },
+          {
+            id,
+            title,
+            kind: tab.kind,
+            url: tab.url,
+            viewport: tab.viewport,
+            liveSource: tab.liveSource,
+          },
         ];
       case 'source':
         return [];
@@ -6448,21 +6461,21 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
-  const openWebPreviewTab = useCallback(() => {
-    const id = `web-preview:${randomUUID()}`;
-    setArtifactPanelTabs((tabs) => [
-      ...tabs,
-      {
-        id,
-        kind: 'web_preview',
-        title: t('webPreview.title'),
-        url: '',
-        viewport: 'desktop',
-      },
-    ]);
-    setActiveArtifactPanelTabId(id);
-    setArtifactPanelOpen(true);
-  }, [t]);
+  const openWebPreviewTab = useCallback(
+    (mode?: 'new') => {
+      const tab = blankPreviewTab(
+        mode === 'new' ? [] : artifactPanelTabsRef.current,
+        activeArtifactPanelTabIdRef.current,
+        t('webPreview.title'),
+      );
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(tab.id);
+      setArtifactPanelOpen(true);
+    },
+    [t],
+  );
   const updateWebPreviewTab = useCallback(
     (tabId: string, state: WebPreviewState) => {
       setArtifactPanelTabs((tabs) =>
@@ -6472,6 +6485,7 @@ export function App({
                 ...tab,
                 title:
                   state.url === tab.url ? tab.title : state.url || tab.title,
+                liveSource: state.url === tab.url ? tab.liveSource : undefined,
                 url: state.url,
                 viewport: state.viewport,
               }
@@ -9412,13 +9426,14 @@ export function App({
             )
           : undefined;
       if (previewUrl) {
-        const tab: ArtifactPanelTab = {
-          id: `web-preview:${request.sourceSessionId ?? connection.sessionId}:${request.turnId}:${request.artifactId}`,
-          kind: 'web_preview',
-          title: request.title,
-          url: previewUrl.href,
-          viewport: 'desktop',
-        };
+        const tab = livePreviewTab(
+          artifactPanelTabsRef.current,
+          previewUrl,
+          request.title,
+          request.sourceSessionId ?? connection.sessionId,
+          request.workspaceId,
+          request.workspaceCwd ?? connection.workspaceCwd,
+        );
         rememberArtifactPanelTrigger();
         setArtifactPanelTabs((tabs) =>
           tabs.some((item) => item.id === tab.id)
@@ -28419,6 +28434,12 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
+    previewSources:
+      connection.sessionId &&
+      workspaceContextActive &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? { tasks: sessionTasks, artifacts: artifactsHydrated ? artifacts : [] }
+        : undefined,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
