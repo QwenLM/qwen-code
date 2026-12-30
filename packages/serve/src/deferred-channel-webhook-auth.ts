@@ -52,8 +52,21 @@ export function createDeferredChannelWebhookAuth(
   resolveSource: (channelName: string) => ChannelWebhookConfigSource,
   loadRuntime: () => Promise<ChannelWebhookConfigRuntime>,
   daemonLog: Pick<DaemonLogger, 'warn'>,
+  inbox?: { settings: unknown; env: Readonly<NodeJS.ProcessEnv> },
 ): DeferredChannelWebhookAuthenticator {
   return async (req, res) => {
+    if (inbox && inbox.settings !== undefined) {
+      const { authenticatePrWebhook, githubPrWebhookPath } = await import(
+        './routes/inbox-github-pr.js'
+      );
+      if (req.path.replace(/\/$/, '') === githubPrWebhookPath) {
+        const { readPrWebhookSecret } = await import(
+          './inbox/github-pr-daemon.js'
+        );
+        const secret = await readPrWebhookSecret(inbox.settings, inbox.env);
+        if (secret) return authenticatePrWebhook(req, res, secret);
+      }
+    }
     const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
     const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
     const source = decodeDeferredWebhookPathSegment(match?.[2]);

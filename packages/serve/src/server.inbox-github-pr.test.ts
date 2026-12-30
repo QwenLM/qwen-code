@@ -1,0 +1,87 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHmac, randomUUID } from 'node:crypto';
+import express from 'express';
+import {
+  authenticatePrWebhook,
+  githubPrWebhookPath,
+} from './routes/inbox-github-pr.js';
+import { expect, it, vi } from 'vitest';
+import {
+  baseOpts,
+  createServeApp,
+  fakeBridge,
+  request,
+} from './__tests__/server-test-fixture.js';
+
+it('authenticates original bytes before channel webhooks or JSON parsing', async () => {
+  const secret = randomUUID();
+  const webhook = vi.fn(async () => true);
+  const enqueueChannelWebhookTask = vi.fn(async () => ({
+    accepted: true as const,
+  }));
+  const app = createServeApp(baseOpts, undefined, {
+    bridge: fakeBridge(),
+    githubPrTasks: { secret, webhook },
+    enqueueChannelWebhookTask,
+  });
+  const repo = {
+    full_name: 'Org/Repo',
+    html_url: 'https://github.com/Org/Repo',
+  };
+  const sha = 'a'.repeat(40);
+  const raw = JSON.stringify(
+    {
+      action: 'synchronize',
+      number: 7,
+      repository: repo,
+      pull_request: {
+        number: 7,
+        state: 'open',
+        merged: false,
+        head: { sha },
+        base: { repo },
+      },
+    },
+    null,
+    2,
+  );
+  const id = randomUUID();
+  const cold = express();
+  const awaken = vi.fn();
+  cold.post(githubPrWebhookPath, async (req, res, next) => {
+    if (await authenticatePrWebhook(req, res, secret)) {
+      awaken();
+      next();
+    }
+  });
+  cold.use(app);
+  const send = (body: string) =>
+    request(cold)
+      .post('/channels/github/webhooks/pull_request')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .type('json')
+      .set('X-GitHub-Event', 'pull_request')
+      .set('X-GitHub-Delivery', id)
+      .set(
+        'X-Hub-Signature-256',
+        `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`,
+      )
+      .send(body);
+  await send(raw + ' ').expect(401);
+  expect(awaken).not.toHaveBeenCalled();
+  await send(raw).expect(202);
+  expect(awaken).toHaveBeenCalledOnce();
+  expect(webhook).toHaveBeenCalledExactlyOnceWith({
+    repository: 'github.com/org/repo',
+    prNumber: 7,
+    kind: 'pr_push',
+    headSha: sha,
+    deliveryId: id,
+  });
+  expect(enqueueChannelWebhookTask).not.toHaveBeenCalled();
+});
