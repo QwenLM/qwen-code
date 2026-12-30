@@ -1403,6 +1403,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
@@ -4687,6 +4689,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
   'toolName.exit_plan_mode': 'Confirm plan execution',
+  'plan.result.started': (v) =>
+    `Implementation started in [sub-session ${v?.id}](${v?.href}). This session remains in plan mode.`,
+  'plan.result.unconfirmed': (v) =>
+    `Could not confirm the sub-session launch: ${v?.reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`,
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

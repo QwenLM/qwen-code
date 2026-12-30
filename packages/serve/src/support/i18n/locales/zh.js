@@ -25,6 +25,8 @@ export default {
     '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自动模式无法判断此操作是否安全{{detail}}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。',
   'Media upload failed. No video generation request was sent.':
     '媒体上传失败，未发送视频生成请求。',
   'Video submission timed out.': '视频提交超时。',
@@ -1218,6 +1220,9 @@ export default {
     '当前工作区没有启用的扩展。使用 --all 查看所有已安装的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作区引用的版本化扩展。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '检查本地扩展中的 Mod，并列出它在 Qwen Code 中能运行的部分。',
+  'The directory of the extension.': '扩展所在的目录。',
   'Show what would be pruned without modifying disk or store state.':
     '仅预览将被清理的内容，不修改磁盘或存储状态。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

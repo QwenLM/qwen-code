@@ -2005,6 +2005,9 @@ export interface DaemonSessionSummary {
   scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
+  /** A shell or other side request is currently running in the session.
+   * Absent when none is active; never false. Absent on older daemons. */
+  hasActiveSideRequest?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
    * admission, before the active flag. Absent on older daemons. */
   pendingPromptCount?: number;
@@ -3915,6 +3918,8 @@ export interface DaemonSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  /** A teammate can be waiting for input while its lifecycle is still running. */
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };

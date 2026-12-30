@@ -383,7 +383,10 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
 
     // Return to decisions and dismiss suggestion permanently.
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
     const barAgain = await screen.findByTestId(
       'inbox-preference-suggestion-bar',
     );

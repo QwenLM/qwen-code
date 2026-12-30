@@ -24,12 +24,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,6 +43,7 @@ class WorkspaceGitCloneTest {
             "name", " Project ", "url", URL);
     @TempDir Path temp;
     private WorkspaceCreationStore store;
+    private WorkspaceStorageGuard guard;
     private WorkspaceGitClone service;
     private JdbcTemplate jdbc;
     private WorkspaceGitJournal journal;
@@ -74,6 +79,7 @@ class WorkspaceGitCloneTest {
         var fixture = fixture(temp, dataSource());
         fixture.properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
         store = fixture.store(fixture.guard);
+        guard = fixture.guard;
         service = new WorkspaceGitClone(store, fixture.guard, (tenant, actor) -> allowed);
         jdbc = fixture.jdbc;
         journal = new WorkspaceGitJournal(jdbc, new DataSourceTransactionManager(fixture.source), (entry, value) -> value.equals(proof));
@@ -94,6 +100,49 @@ class WorkspaceGitCloneTest {
         assertThat(journal.pending(10)).hasSize(1);
         assertThat(destination()).doesNotExist();
         assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+    }
+
+    @Test
+    void revocationCancelsRunningCloneAndCannotPublish() {
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            String head = checkout(root, url);
+            assertThat(cancelled.getAsBoolean()).isFalse();
+            allowed = false;
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            stop(id, false);
+            assertThatThrownBy(this::start).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("clone_denied"));
+            return head;
+        });
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(journal.get("t", "a", id).state()).isEqualTo("blocked");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void storeDisabledDuringRunCancelsPollingAndNeverPublishes(boolean workerFails) {
+        var watched = spy(store);
+        var up = new AtomicBoolean(true);
+        doAnswer(invocation -> up.get()).when(watched).enabled();
+        service = new WorkspaceGitClone(watched, guard, (tenant, actor) -> allowed);
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            assertThat(cancelled.getAsBoolean()).isFalse();
+            up.set(false);
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            stop(id, false);
+            if (workerFails) {
+                throw new IllegalStateException("clone aborted");
+            }
+            return checkout(root, url);
+        });
+        up.set(true);
+        assertThat(status(id)).containsEntry("state", workerFails ? "failed" : "blocked").doesNotContainKey("workspaceId");
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
     }
 
     @Test
@@ -127,8 +176,9 @@ class WorkspaceGitCloneTest {
         assertThatThrownBy(() -> store.create("t", "a", "Project", key)).isInstanceOf(ManagedAgentException.class);
     }
 
-    @Test
-    void retriesRejectedReservationButBlocksUnknownDispatch() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retriesRejectedReservationButBlocksUnknownDispatch(boolean revokedBeforeReserve) {
         var supervisor = mock(LocalGitCloneSupervisor.class);
         when(supervisor.hostId()).thenReturn("host");
         when(supervisor.bootId()).thenReturn("boot");
@@ -140,19 +190,25 @@ class WorkspaceGitCloneTest {
         var domain = mock(LocalGitCloneSupervisor.Domain.class);
         when(domain.id()).thenReturn("domain");
         when(domain.dispatch(any(), any(), any())).thenThrow(new IllegalStateException());
-        when(supervisor.reserve(any())).thenThrow(new IllegalStateException()).thenReturn(domain);
+        when(supervisor.reserve(first)).thenThrow(new IllegalStateException());
 
-        channel.execute(service, journal, "t", "a", id);
-        verify(supervisor).reserve(first);
+        var execution = revokedBeforeReserve
+                ? new WorkspaceGitClone(store, guard, (tenant, actor) -> Files.notExists(first)) : service;
+        channel.execute(execution, journal, "t", "a", id);
+        verify(supervisor, times(revokedBeforeReserve ? 0 : 1)).reserve(any());
         assertThat(status(id)).containsEntry("state", "failed");
         var facts = (Map<?, ?>) journal.get("t", "a", id).data().get("evidence");
         assertThat(facts.containsKey("isolationId")).isFalse();
         assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo("notDispatched");
 
-        var retry = service.handle("t", "a", Map.of("operation", "cloneRetry", "requestId", "retry", "jobId", id), ledger);
+        var request = Map.<String, Object>of("operation", "cloneRetry", "requestId", "retry", "jobId", id);
+        var retry = service.handle("t", "a", request, ledger);
+        assertThat(service.handle("t", "a", request, ledger)).isEqualTo(retry);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class)).isEqualTo(2);
         String next = (String) retry.get("jobId");
         var intent = (Map<?, ?>) journal.get("t", "a", next).data().get("intent");
         Path second = first.resolveSibling((String) intent.get("receiptKey"));
+        when(supervisor.reserve(second)).thenReturn(domain);
         channel.execute(service, journal, "t", "a", next);
         verify(supervisor).reserve(second);
         verify(domain).dispatch(any(), any(), any());
@@ -316,6 +372,37 @@ class WorkspaceGitCloneTest {
         assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
         assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
         assertThat(destination().resolve(".git")).isDirectory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void runningCancellationNeedsStopAndFreshAuthorityForRetry(boolean stopped) {
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            service.handle("t", "a", Map.of("operation", "cloneCancel", "jobId", id, "requestId", "cancel"), ledger);
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            assertThat(status(id)).containsEntry("state", "cancelling");
+            if (stopped) {
+                stop(id, false);
+            }
+            throw new IllegalStateException();
+        });
+        assertThat(status(id)).containsEntry("state", stopped ? "cancelled" : "blocked");
+        var retry = Map.<String, Object>of("operation", "cloneRetry", "requestId", "retry", "jobId", id);
+        allowed = false;
+        assertThatThrownBy(() -> service.handle("t", "a", retry, ledger))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("clone_denied"));
+        allowed = true;
+        if (stopped) {
+            var next = service.handle("t", "a", retry, ledger);
+            assertThat(next).containsEntry("state", "queued");
+            assertThat(next.get("jobId")).isNotNull().isNotEqualTo(id);
+            assertThat(service.handle("t", "a", retry, ledger)).isEqualTo(next);
+        } else {
+            assertThatThrownBy(() -> service.handle("t", "a", retry, ledger)).isInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
     }
 
     @Test
