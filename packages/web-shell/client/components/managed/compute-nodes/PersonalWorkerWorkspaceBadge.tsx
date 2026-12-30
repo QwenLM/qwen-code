@@ -245,7 +245,7 @@ export const PersonalWorkerWorkspaceBadge = React.forwardRef<
       'min-w-0 max-w-[116px] shrink gap-1.5 font-medium sm:max-w-[240px]',
       badgeParts?.status && 'max-sm:gap-0.5 max-sm:px-1',
       badgeParts?.status?.state === 'BUSY' &&
-        'max-sm:min-w-[88px] max-sm:text-[length:var(--web-shell-text-2xs)]',
+        'max-sm:text-[length:var(--web-shell-text-2xs)]',
       isRemote &&
         'border-[var(--agent-blue-500)]/40 bg-[var(--agent-blue-500)]/10 text-foreground',
       className,

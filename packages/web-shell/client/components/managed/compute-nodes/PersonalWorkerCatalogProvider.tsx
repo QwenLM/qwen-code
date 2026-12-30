@@ -211,13 +211,23 @@ export function usePersonalWorkerCatalogController({
         }
         // Preserve identity and limits for retries, but don't display stale occupancy.
         setNodes((current) =>
-          current.map((node) => ({
-            ...node,
-            activeSessions: undefined,
-            activeTurns: undefined,
-          })),
+          current.some(
+            (node) =>
+              node.activeSessions !== undefined ||
+              node.activeTurns !== undefined,
+          )
+            ? current.map((node) => ({
+                ...node,
+                activeSessions: undefined,
+                activeTurns: undefined,
+              }))
+            : current,
         );
-        setError(failure instanceof Error ? failure.message : String(failure));
+        if (!poll) {
+          setError(
+            failure instanceof Error ? failure.message : String(failure),
+          );
+        }
       } finally {
         if (!controller.signal.aborted) {
           inFlightRef.current = null;

@@ -107,6 +107,74 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     ).toHaveLength(1);
   });
 
+  it('clears stale active counts silently on poll failure and skips overlapping polls', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let failNodes = false;
+    let releasePoll: (() => void) | undefined;
+    let nodeCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        if (nodeCalls === 2) {
+          return new Promise<Response>((resolve) => {
+            releasePoll = () =>
+              resolve(
+                jsonResponse({
+                  nodes: [makeWorkerNode({ activeSessions: 8 })],
+                }),
+              );
+          });
+        }
+        return failNodes
+          ? jsonResponse({ error: 'Restarting' }, 503)
+          : jsonResponse({ nodes: [makeWorkerNode({ activeSessions: 8 })] });
+      }
+      return jsonResponse({ workspaces: [ws] });
+    });
+    const capacity = () => latest.getWorkspaceMeta(ws.workspaceId)?.capacity;
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(capacity()?.activeSessions).toBe(8);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(nodeCalls).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(nodeCalls).toBe(2);
+
+    await act(async () => {
+      releasePoll?.();
+      await flushMicrotasks();
+    });
+    expect(capacity()?.activeSessions).toBe(8);
+
+    failNodes = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(capacity()).toMatchObject({ maxSessions: 8 });
+    expect(capacity()?.activeSessions).toBeUndefined();
+    expect(latest.error).toBeNull();
+
+    await act(async () => {
+      latest.refresh();
+      await flushMicrotasks();
+    });
+    expect(latest.error).toBeTruthy();
+  });
+
   it('makes zero requests when disabled and still falls back on 16-hex pw_ IDs', async () => {
     const request = vi.fn<WorkerGatewayRequester>();
     await act(async () => {

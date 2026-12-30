@@ -89,8 +89,9 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
   });
 
   it('announces occupancy to assistive technology on the header badge', () => {
-    const badge = renderBadge({ activeSessions: 3 }, 'header');
-    expect(badge.getAttribute('aria-label')).toContain('3/8 sessions');
+    const busy = renderBadge({ activeSessions: 8 }, 'header');
+    expect(busy.getAttribute('aria-label')).toContain('8/8 sessions');
+    expect(busy.className).not.toMatch(/min-w-\[/);
   });
 
   it('keeps the full state accessible when the narrow header shows an icon', () => {
