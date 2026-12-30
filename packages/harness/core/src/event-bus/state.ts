@@ -308,6 +308,14 @@ export function createQueryStateStore(): QueryStateStore {
   };
 }
 
+export function isMainQuery(input: QueryInput): boolean {
+  return (
+    !input.params.isSubagent &&
+    input.selectInput.purpose === 'main' &&
+    input.params.preProjectedMessages === undefined
+  );
+}
+
 /** The round an event belongs to, or undefined for a late event. */
 export function currentRound(
   state: QueryState | undefined,

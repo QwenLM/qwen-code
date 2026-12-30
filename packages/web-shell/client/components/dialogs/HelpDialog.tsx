@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { CommandInfo } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
+import { getCommandDisplayCategory } from '../../utils/commandDisplay';
 import styles from './HelpDialog.module.css';
 
 type HelpTab = 'general' | 'commands' | 'custom-commands';
@@ -96,6 +97,9 @@ function commandSignature(command: CommandInfo): string {
 }
 
 function isCustomCommand(command: CommandInfo): boolean {
+  if (command.source || command.displayCategory) {
+    return getCommandDisplayCategory(command) !== 'system';
+  }
   return !BUILT_IN_COMMANDS.has(command.name);
 }
 

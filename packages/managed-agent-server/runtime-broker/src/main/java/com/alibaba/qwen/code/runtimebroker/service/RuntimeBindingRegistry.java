@@ -9,8 +9,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
-import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -58,11 +58,24 @@ final class RuntimeBindingRegistry {
         return evidence;
     }
 
+    DeploymentEvidence deploymentEvidence() {
+        return evidence;
+    }
+
     void checkDeployment() {
         DeploymentEvidence selected = evidence;
         if (selected != null) {
             selected.requireCurrent();
         }
+    }
+
+    <T> T handoffDeployment(Supplier<T> send) {
+        return handoffDeployment(true, send);
+    }
+
+    <T> T handoffDeployment(boolean enforce, Supplier<T> send) {
+        DeploymentEvidence selected = evidence;
+        return !enforce || selected == null ? send.get() : selected.handoff(send);
     }
 
     void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
@@ -375,6 +388,10 @@ final class RuntimeBindingRegistry {
             }
         } catch (RuntimeException | Error failure) {
             release.run();
+            if (failure instanceof RuntimeBrokerException refusal
+                    && "runtime_deployment_evidence_required".equals(refusal.getCode())) {
+                throw refusal;
+            }
             return CompletableFuture.failedFuture(failure);
         }
         // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.

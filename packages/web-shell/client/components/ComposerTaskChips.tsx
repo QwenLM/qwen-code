@@ -63,6 +63,7 @@ import {
 } from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
 import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
+import { SubSessionProgress } from './panels/SubSessionProgress';
 import {
   buildSubSessionFleetEntries,
   fleetStatusNotes,
@@ -311,7 +312,9 @@ function FleetEntryStatus({
   switch (entry.bucket) {
     case 'waiting':
       return (
-        <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
+        <span className={styles.waitingTag}>
+          {t('sidebar.userInputNeededShort')}
+        </span>
       );
     case 'running': {
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
@@ -1351,6 +1354,7 @@ export const ComposerTaskChips = forwardRef<
                     </span>
                   </button>
                 )}
+                <SubSessionProgress entry={entry} />
               </div>
             );
           })}

@@ -51,6 +51,13 @@ it.each([
   'Bearer abc',
   'authorization Basic YWJjZGVm',
   'Authorization: Basic YWJjZGVm',
+  'Basic YWRtaW46c2VjcmV0',
+  'Calls the API with Basic YWRtaW46c2VjcmV0',
+  'Basic dXNlcjpwYXNz',
+  'NTLM TlRMTVNTUAAB',
+  'Use NTLM TlRMTVNTUAABAAAA',
+  'Negotiate YIIF...',
+  'digest username abc',
   'credential hunter2',
   'passwd hunter2',
   'cookie session abc',
@@ -80,6 +87,9 @@ it.each([
   'Risk-based review',
   'Delegated to command: review',
   'Basic workflow notes',
+  'Basic usage of the tool',
+  'digest algorithm notes',
+  'Use sk- as the prefix',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
@@ -173,7 +183,14 @@ it.each(['args', 'query'])(
 it('matches core identifiers and bounds display rather than rejecting long names', () => {
   const name = (skill: unknown) =>
     getToolDescription({ ...call, args: { skill } });
-  for (const value of ['.review', ':ns-skill', 'ghp_helper', 'a'.repeat(128)])
+  for (const value of [
+    '.review',
+    ':ns-skill',
+    'ghp_helper',
+    'npm_install_packages',
+    'npm_short',
+    'a'.repeat(128),
+  ])
     expect(name(value)).toBe(value);
   expect(name('a'.repeat(129))).toBe('a'.repeat(128) + '...');
   for (const value of [undefined, 42, '../private', 'sk-test'])

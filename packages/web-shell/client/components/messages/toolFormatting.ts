@@ -802,7 +802,7 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
 
 // Screen the provider families in daemon-status-export before clipping either field.
 const SKILL_CREDENTIAL =
-  /(?:gh[pousr]_|github_pat_|npm_)[\w-]{16}|glpat-|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|[sr]k_(?:live|test)_|\bsk-|eyJ[\w-]{10}/i;
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/i;
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
@@ -829,6 +829,14 @@ function skillDisplay(tool: ACPToolCall): string {
     )
   )
     return '';
+  for (const match of text.matchAll(
+    /\b(?:basic|ntlm|negotiate)\s+([A-Za-z0-9._~+/=-]{4,})/gi,
+  )) {
+    if (/[\dA-Z+/=]/.test(match[1])) return '';
+  }
+  if (/\bdigest\s+(?:username|uri|realm|nonce|response)\b/i.test(text)) {
+    return '';
+  }
   const normalized = normalizeSkillText(text);
   for (const value of [tool.args?.args, tool.args?.query]) {
     if (typeof value !== 'string') continue;

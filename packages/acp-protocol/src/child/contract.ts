@@ -10,6 +10,7 @@ import type {
   ArtifactsRequests,
 } from './families/artifacts.js';
 import type { ContextStatusRequests } from './families/context-status.js';
+import type { ExtensionsRequests } from './families/extensions.js';
 import type {
   GenerationNotifications,
   GenerationRequests,
@@ -19,6 +20,7 @@ import type {
   HistoryNotifications,
   HistoryRequests,
 } from './families/history.js';
+import type { HooksRequests } from './families/hooks.js';
 import type {
   LifecycleNotifications,
   LifecycleRequests,
@@ -28,6 +30,7 @@ import type {
   McpRequests,
   McpRequestsToDaemon,
 } from './families/mcp.js';
+import type { MemoryRequests } from './families/memory.js';
 import type {
   ModeModelNotifications,
   ModeModelRequests,
@@ -67,7 +70,10 @@ export interface DaemonToChildRequests
     SourcesRequests,
     ArtifactsRequests,
     SessionRecordsRequests,
-    SkillsRequests {}
+    SkillsRequests,
+    ExtensionsRequests,
+    HooksRequests,
+    MemoryRequests {}
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
     McpRequestsToDaemon,
