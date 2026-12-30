@@ -326,7 +326,7 @@ Still closed on this profile: background Shell (`is_background`), `monitor`, `we
 
 This is the shape §7 assumed but did not state, and it is the reason no grant is ever installed on this worker.
 
-The external worker keeps its own capture store — it is a full `LocalShellResultCapture` over its private directory — and exposes it over `publication:begin`, `publication:read`, `publication:renew`, `publication:ack` and `publication:stop-drained`. It holds **no control-plane credential**. So the Broker takes the producer role:
+The external worker keeps its own capture store — it is a full `LocalShellResultCapture` over its private directory — and exposes it over `publication:begin`, `publication:read`, `publication:renew`, `publication:ack`, `publication:discard` and `publication:stop-drained`. It holds **no control-plane credential**. So the Broker takes the producer role:
 
 1. **Before dispatch**, `publication:begin` opens a worker channel and returns its channel id. The grant's own horizon bounds that channel; the binding is already reserved, so its `captureId` is fixed and the worker adopts it rather than minting one. That horizon comes from the same locked read that verifies the dispatch grant, never a second unlocked one.
 2. The Shell runs on the worker, which settles its own capture and final manifest locally.
