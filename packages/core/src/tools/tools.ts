@@ -736,6 +736,9 @@ export interface ToolResult {
   /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
   skillRestoreEffects?: false | string;
 
+  /** Rendered instruction length before warnings and scheduler context. */
+  skillBodyLength?: number;
+
   /** Display metadata only. Warnings must not contain skill or command text. */
   skillActivation?: {
     kind: 'query' | 'loaded' | 'reused' | 'command';

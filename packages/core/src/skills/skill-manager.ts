@@ -554,13 +554,22 @@ export class SkillManager {
       }
     }
 
+    const active = options?.preserveActivations
+      ? this.activationRegistry?.getActivatedNames()
+      : undefined;
+    const previous = active?.size ? this.getCachedSkills() : undefined;
+    const previousByName = new Map(
+      previous?.map((skill) => [skill.name, skill]) ?? [],
+    );
+
     // Publish completeness with the cache produced by this scan.
     this.discoveryHasErrors = discoveryHasErrors;
     this.discoveryHasReadErrors = discoveryHasReadErrors;
     this.skillsCache = skillsCache;
 
     // Rebuild the activation registry so that newly added/removed `paths:`
-    // frontmatter takes effect. Prior activations do not carry across reloads.
+    // frontmatter takes effect. Explicit reloads preserve only unchanged
+    // source paths; ordinary refreshes still start with a clean registry.
     //
     // Two filters apply before a skill enters the registry:
     //
@@ -590,9 +599,20 @@ export class SkillManager {
     // `/skills` UI) instead of only landing in debug logs. Otherwise
     // an author who wrote `src/***/file.tsx` sees a permanent "gated
     // by path-based activation" error with no actionable diagnostic.
-    const previouslyActivated = options?.preserveActivations
-      ? this.activationRegistry?.getActivatedNames()
-      : undefined;
+    const previouslyActivated = new Set<string>();
+    if (previous) {
+      for (const skill of conditional) {
+        if (!active?.has(skill.name)) continue;
+        const old = previousByName.get(skill.name);
+        if (
+          old?.filePath === skill.filePath &&
+          old.level === skill.level &&
+          JSON.stringify(old.paths) === JSON.stringify(skill.paths)
+        ) {
+          previouslyActivated.add(skill.name);
+        }
+      }
+    }
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
       this.config.getProjectRoot(),

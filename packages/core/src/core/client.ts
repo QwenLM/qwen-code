@@ -2485,6 +2485,7 @@ export class LlmClient {
         );
         chat.setHistory(history, chat.getCompletedToolCallIds(), {
           preserveCountedPrompt: true,
+          reconcileSkills: true,
         });
       } else {
         chat.addHistory(markApiHistoryDirectoryContext(context));
@@ -2599,7 +2600,7 @@ export class LlmClient {
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
-      { preserveCountedPrompt: true },
+      { preserveCountedPrompt: true, reconcileSkills: true },
     );
   }
 
@@ -2643,6 +2644,7 @@ export class LlmClient {
       this.getChat().setHistory(
         [startupContext, ...currentHistory],
         this.getChat().getCompletedToolCallIds(),
+        { reconcileSkills: true },
       );
     }
   }
