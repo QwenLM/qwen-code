@@ -17,6 +17,10 @@ import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { WebShellTheme } from '../themeContext';
 import { SidebarBrandMark } from './SidebarHeader';
 
+function hasSlotContent(node: ReactNode): boolean {
+  return node != null && node !== false && node !== '' && node !== 0;
+}
+
 export function keepPanelOpen(event: CustomEvent<{ originalEvent: Event }>) {
   const target = event.detail.originalEvent.composedPath()[0] ?? event.target;
   if (
@@ -74,25 +78,35 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
+  const hasPrimary = hasSlotContent(primary);
+  const hasRailFooterSlot = hasSlotContent(railFooterSlot);
   const hasRow = Boolean(
     moreVisible ||
-      primary ||
+      hasPrimary ||
       actions ||
-      railFooterSlot ||
+      hasRailFooterSlot ||
       (expanded && settings),
   );
   if (!waterline && !above && !hasRow) return null;
 
-  const useEllipsis = !expanded && !mobileOpen && railFooterSlot == null;
-  const showDisconnect =
-    !expanded && disconnected && (useEllipsis || !moreVisible);
+  const useEllipsis = !expanded && !mobileOpen && !hasRailFooterSlot;
+  const showDisconnect = !expanded && disconnected;
+  const moreDescription =
+    disconnected && (!expanded || !hasPrimary)
+      ? t('status.disconnected')
+      : undefined;
+  const staticDisconnect = expanded
+    ? disconnected && !hasPrimary
+    : showDisconnect;
   const label = expanded ? (
-    (primary ?? (
+    hasPrimary ? (
+      primary
+    ) : (
       <>
-        {showStatusRing && (
+        {(showStatusRing || disconnected) && (
           <span
             className={styles.dockStatusDot}
-            data-level={!moreVisible && disconnected ? 'critical' : statusLevel}
+            data-level={disconnected ? 'critical' : statusLevel}
             aria-hidden="true"
           />
         )}
@@ -101,18 +115,17 @@ export function SidebarUnifiedFooter({
           <span className={styles.dockVersion}>{versionLabel}</span>
         )}
       </>
-    ))
+    )
   ) : (
     <>
       {useEllipsis ? (
         <MoreHorizontal size={17} strokeWidth={1.8} aria-hidden="true" />
+      ) : hasRailFooterSlot ? (
+        railFooterSlot
       ) : (
-        (railFooterSlot ?? (
-          <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
-        ))
+        <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      {((useEllipsis ? disconnected : showStatusRing) ||
-        (!expanded && showDisconnect && !settings)) && (
+      {(useEllipsis ? disconnected : showStatusRing || showDisconnect) && (
         <span
           className={styles.railStatusRing}
           data-web-shell-status-ring
@@ -127,10 +140,16 @@ export function SidebarUnifiedFooter({
       className={`${styles.unifiedPrimaryTrigger} ${styles.unifiedPrimaryStatic}`}
     >
       {label}
+      {staticDisconnect && (
+        <span className="sr-only">{t('status.disconnected')}</span>
+      )}
     </div>
-  ) : railFooterSlot != null ? (
+  ) : hasRailFooterSlot ? (
     <div className={`${styles.railBrandButton} ${styles.railBrandStatic}`}>
       {label}
+      {staticDisconnect && (
+        <span className="sr-only">{t('status.disconnected')}</span>
+      )}
     </div>
   ) : null;
 
@@ -166,16 +185,14 @@ export function SidebarUnifiedFooter({
                         : styles.railBrandButton
                   }
                   aria-label={t('sidebar.more')}
-                  aria-description={
-                    showDisconnect ? t('status.disconnected') : undefined
-                  }
+                  aria-description={moreDescription}
                   title={expanded ? undefined : t('sidebar.more')}
                   aria-current={moreActive ? 'page' : undefined}
                   data-web-shell-rail-more-trigger
                   data-has-overflow={overflowNav ? 'true' : undefined}
                 >
                   {label}
-                  {expanded && !primary && (
+                  {expanded && !hasPrimary && (
                     <ChevronUpIcon
                       size={14}
                       className={styles.dockChevron}

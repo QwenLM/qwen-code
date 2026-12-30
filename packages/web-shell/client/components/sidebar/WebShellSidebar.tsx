@@ -1450,7 +1450,11 @@ export function WebShellSidebar({
     Boolean(mobileOpen) &&
     (sectionView || shouldRenderBrand) &&
     (containerWidth ?? viewportWidth) <= 480;
-  useEffect(() => setMoreOpen(false), [phoneNav]);
+  const [previousPhoneNav, setPreviousPhoneNav] = useState(phoneNav);
+  if (previousPhoneNav !== phoneNav) {
+    setPreviousPhoneNav(phoneNav);
+    setMoreOpen(false);
+  }
   const isNarrowSidebar = isNarrowSidebarColumn({
     containerWidth,
     viewportWidth,

@@ -468,41 +468,91 @@ export function SidebarRail({
     </button>
   );
   const focusInMoreRef = useRef(false);
+  const focusOnOverflowRef = useRef(false);
+  const moreOpenRef = useRef(moreOpen);
+  moreOpenRef.current = moreOpen;
   useEffect(() => {
+    const moreTargets =
+      '[data-web-shell-rail-more-trigger], [data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]';
     const handleFocusIn = (event: FocusEvent) => {
       const target = event.target;
-      focusInMoreRef.current =
-        target instanceof Element &&
-        Boolean(
-          target.closest(
-            '[data-web-shell-rail-more-trigger], [data-web-shell-sidebar-more]',
-          ),
-        );
+      if (!(target instanceof Element)) {
+        focusInMoreRef.current = false;
+        focusOnOverflowRef.current = false;
+        return;
+      }
+      const railRoot =
+        primaryRef.current?.closest('[data-web-shell-navigation-rail]')
+          ?.parentElement ?? primaryRef.current?.parentElement;
+      const trigger = target.closest('[data-web-shell-rail-more-trigger]');
+      const panel = target.closest(moreTargets);
+      const overflow = target.closest('[data-web-shell-rail-overflow-pill]');
+      focusOnOverflowRef.current = Boolean(
+        overflow && railRoot?.contains(overflow),
+      );
+      focusInMoreRef.current = Boolean(
+        (trigger && railRoot?.contains(trigger)) ||
+          (panel && moreOpenRef.current),
+      );
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        !target?.closest(`${moreTargets}, [data-web-shell-rail-overflow-pill]`)
+      ) {
+        focusInMoreRef.current = false;
+        focusOnOverflowRef.current = false;
+      }
+    };
+    const handleBlur = () => {
+      focusInMoreRef.current = false;
+      focusOnOverflowRef.current = false;
     };
     document.addEventListener('focusin', handleFocusIn);
-    return () => document.removeEventListener('focusin', handleFocusIn);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('blur', handleBlur);
+    };
   }, []);
+  useLayoutEffect(() => {
+    if (
+      document.activeElement !== document.body ||
+      (!focusInMoreRef.current && !focusOnOverflowRef.current)
+    )
+      return;
+    const fromOverflow = focusOnOverflowRef.current;
+    focusInMoreRef.current = false;
+    focusOnOverflowRef.current = false;
+    const railRoot =
+      primaryRef.current?.closest('[data-web-shell-navigation-rail]')
+        ?.parentElement ?? primaryRef.current?.parentElement;
+    const fallback =
+      (fromOverflow && finalMoreVisible
+        ? railRoot?.querySelector<HTMLElement>(
+            '[data-web-shell-rail-more-trigger]',
+          )
+        : null) ??
+      railRoot?.querySelector<HTMLElement>(
+        '[data-web-shell-settings-shortcut]',
+      ) ??
+      primaryRef.current?.querySelector<HTMLElement>(
+        '[data-web-shell-home-trigger]',
+      ) ??
+      (finalMoreVisible
+        ? railRoot?.querySelector<HTMLElement>(
+            '[data-web-shell-rail-more-trigger]',
+          )
+        : null) ??
+      railRoot?.querySelector<HTMLElement>(
+        '[data-web-shell-rail-overflow-pill]',
+      );
+    fallback?.focus({ preventScroll: true });
+  });
   useEffect(() => {
-    if (!finalMoreVisible) {
-      onMoreOpenChange(false);
-      if (focusInMoreRef.current) {
-        focusInMoreRef.current = false;
-        const railRoot =
-          primaryRef.current?.closest('[data-web-shell-navigation-rail]')
-            ?.parentElement ?? primaryRef.current?.parentElement;
-        const fallback =
-          railRoot?.querySelector<HTMLElement>(
-            '[data-web-shell-settings-shortcut]',
-          ) ??
-          primaryRef.current?.querySelector<HTMLElement>(
-            '[data-web-shell-home-trigger]',
-          ) ??
-          railRoot?.querySelector<HTMLElement>(
-            '[data-web-shell-rail-overflow-pill]',
-          );
-        fallback?.focus({ preventScroll: true });
-      }
-    }
+    if (!finalMoreVisible) onMoreOpenChange(false);
   }, [finalMoreVisible, onMoreOpenChange]);
 
   return (

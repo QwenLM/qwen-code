@@ -380,6 +380,22 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     ).toHaveLength(1);
   });
 
+  it('falls back to default trigger content when a footer slot returns nothing', () => {
+    const { container } = mountSidebar({
+      activePage: 'plugins',
+      canOpenSettings: true,
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: {
+        items: ['settings', 'version'],
+        slots: { railFooter: () => false },
+      },
+    });
+    const trigger = container.querySelector(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(trigger.querySelector('.lucide-ellipsis')).not.toBeNull();
+  });
+
   it('folds overflowing custom rail items into the bottom More menu and highlights More when an overflowed item is active', () => {
     const onSelectCustomItem = vi.fn();
     const customItems = [

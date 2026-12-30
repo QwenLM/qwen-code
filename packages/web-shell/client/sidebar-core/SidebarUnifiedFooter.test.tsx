@@ -136,9 +136,42 @@ describe('SidebarUnifiedFooter', () => {
     });
     const ring = host!.querySelector('[data-web-shell-status-ring]')!;
     expect(ring.getAttribute('data-level')).toBe('critical');
+    expect(host!.textContent).toContain('Disconnected');
     expect(
       host!.querySelector('[data-web-shell-rail-more-trigger]'),
     ).toBeNull();
+  });
+
+  it('shows disconnected status on an expanded dock and custom rail trigger', () => {
+    mount({
+      moreVisible: true,
+      disconnected: true,
+      statusLevel: 'normal',
+      expanded: { versionLabel: 'v0.14.2' },
+    });
+    const expandedTrigger = host!.querySelector(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(expandedTrigger.getAttribute('aria-description')).toBe(
+      'Disconnected',
+    );
+    expect(
+      expandedTrigger.querySelector('[data-level="critical"]'),
+    ).not.toBeNull();
+
+    act(() => root!.unmount());
+    host!.remove();
+    mount({
+      moreVisible: true,
+      disconnected: true,
+      statusLevel: 'normal',
+      railFooterSlot: <span data-testid="rail-footer-slot">AC</span>,
+    });
+    const railTrigger = host!.querySelector(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(railTrigger.getAttribute('aria-description')).toBe('Disconnected');
+    expect(railTrigger.querySelector('[data-level="critical"]')).not.toBeNull();
   });
 
   it('keeps the status indicator and More hint with a custom collapsed mark', () => {

@@ -24,6 +24,8 @@ export interface WebShellSidebarFooterSlots {
 export function resolveSidebarSlot(
   slot?: WebShellSidebarSlotContent,
 ): ReactNode {
-  if (typeof slot === 'function') return slot();
-  return slot ?? null;
+  const content = typeof slot === 'function' ? slot() : slot;
+  return content === false || content === '' || content === 0 || content == null
+    ? null
+    : content;
 }
