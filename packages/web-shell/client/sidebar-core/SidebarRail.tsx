@@ -438,11 +438,7 @@ export function SidebarRail({
   const finalMoreVisible =
     hasBaseMoreContent || overflowRailNavEntries.length > 0;
   const showGearDisconnect =
-    disconnected &&
-    !finalMoreVisible &&
-    settingsVisible &&
-    !railFooterSlot &&
-    !expandedFooter;
+    disconnected && !finalMoreVisible && settingsVisible;
   const settings = settingsVisible && (
     <button
       type="button"
@@ -472,34 +468,40 @@ export function SidebarRail({
   const moreOpenRef = useRef(moreOpen);
   moreOpenRef.current = moreOpen;
   useEffect(() => {
-    const moreTargets =
-      '[data-web-shell-rail-more-trigger], [data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]';
-    const handleFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) {
-        focusInMoreRef.current = false;
-        focusOnOverflowRef.current = false;
-        return;
+    const triggerSelector = '[data-web-shell-rail-more-trigger]';
+    const panelSelector =
+      '[data-web-shell-sidebar-more], [data-web-shell-update-manual], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel]';
+    const moreSelector = `${triggerSelector}, ${panelSelector}`;
+    const overflowSelector = '[data-web-shell-rail-overflow-pill]';
+    const findTarget = (event: Event, selector: string): Element | null => {
+      const path =
+        typeof event.composedPath === 'function'
+          ? event.composedPath()
+          : [event.target];
+      for (const node of path) {
+        if (node instanceof Element && node.matches(selector)) return node;
       }
-      const railRoot =
-        primaryRef.current?.closest('[data-web-shell-navigation-rail]')
-          ?.parentElement ?? primaryRef.current?.parentElement;
-      const trigger = target.closest('[data-web-shell-rail-more-trigger]');
-      const panel = target.closest(moreTargets);
-      const overflow = target.closest('[data-web-shell-rail-overflow-pill]');
+      const target = event.target;
+      return target instanceof Element ? target.closest(selector) : null;
+    };
+    const currentRailRoot = () =>
+      primaryRef.current?.closest('[data-web-shell-navigation-rail]')
+        ?.parentElement ?? primaryRef.current?.parentElement;
+    const handleFocusIn = (event: FocusEvent) => {
+      const railRoot = currentRailRoot();
+      const trigger = findTarget(event, triggerSelector);
+      const panel = findTarget(event, panelSelector);
+      const overflow = findTarget(event, overflowSelector);
       focusOnOverflowRef.current = Boolean(
-        overflow && railRoot?.contains(overflow),
+        overflow && (!railRoot || railRoot.contains(overflow)),
       );
       focusInMoreRef.current = Boolean(
-        (trigger && railRoot?.contains(trigger)) ||
+        (trigger && (!railRoot || railRoot.contains(trigger))) ||
           (panel && moreOpenRef.current),
       );
     };
     const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        !target?.closest(`${moreTargets}, [data-web-shell-rail-overflow-pill]`)
-      ) {
+      if (!findTarget(event, `${moreSelector}, ${overflowSelector}`)) {
         focusInMoreRef.current = false;
         focusOnOverflowRef.current = false;
       }
@@ -518,10 +520,16 @@ export function SidebarRail({
     };
   }, []);
   useLayoutEffect(() => {
-    if (
-      document.activeElement !== document.body ||
-      (!focusInMoreRef.current && !focusOnOverflowRef.current)
-    )
+    let active: Element | null = document.activeElement;
+    while (active?.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    const focusLost =
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      Boolean(active.shadowRoot && !active.shadowRoot.activeElement);
+    if (!focusLost || (!focusInMoreRef.current && !focusOnOverflowRef.current))
       return;
     const fromOverflow = focusOnOverflowRef.current;
     focusInMoreRef.current = false;

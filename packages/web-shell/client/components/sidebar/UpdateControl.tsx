@@ -214,7 +214,11 @@ export function UpdateControl({
             callbacks.current.onDaemonVersionChanged?.(next.currentVersion);
           }
           setStatus(next);
-          if (next.state !== 'restarting' && next.state !== 'error') {
+          if (
+            next.state !== 'restarting' &&
+            next.state !== 'installing' &&
+            next.state !== 'error'
+          ) {
             setGaveUp(false);
           }
           if (next.state === 'installing' || restarting !== null) delay = 2000;
@@ -313,7 +317,10 @@ export function UpdateControl({
     status?.state === 'ready' ||
     restarting !== null ||
     Boolean(manualInstructions) ||
-    gaveUp;
+    (gaveUp &&
+      status?.state !== 'installing' &&
+      status?.state !== 'up-to-date' &&
+      status?.state !== 'unavailable');
   useEffect(() => {
     onVisibilityChangeRef.current?.(visible);
   }, [visible]);

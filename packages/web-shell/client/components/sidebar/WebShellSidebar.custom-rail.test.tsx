@@ -381,19 +381,38 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
   });
 
   it('falls back to default trigger content when a footer slot returns nothing', () => {
+    for (const railFooter of [() => false, () => [], () => <></>] as const) {
+      const { container } = mountSidebar({
+        activePage: 'plugins',
+        canOpenSettings: true,
+        primaryNav: { items: ['newTask', 'plugins'] },
+        footer: {
+          items: ['settings', 'version'],
+          slots: { railFooter },
+        },
+      });
+      const trigger = container.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(trigger.querySelector('.lucide-ellipsis')).not.toBeNull();
+    }
+  });
+
+  it('does not create More for an empty moreExtra slot', () => {
     const { container } = mountSidebar({
-      activePage: 'plugins',
       canOpenSettings: true,
       primaryNav: { items: ['newTask', 'plugins'] },
       footer: {
-        items: ['settings', 'version'],
-        slots: { railFooter: () => false },
+        items: ['settings', 'update'],
+        slots: { moreExtra: () => [] },
       },
     });
-    const trigger = container.querySelector(
-      '[data-web-shell-rail-more-trigger]',
-    )!;
-    expect(trigger.querySelector('.lucide-ellipsis')).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-settings-shortcut]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
   });
 
   it('folds overflowing custom rail items into the bottom More menu and highlights More when an overflowed item is active', () => {

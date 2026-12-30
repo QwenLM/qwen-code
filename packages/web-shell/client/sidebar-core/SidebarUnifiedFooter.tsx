@@ -15,11 +15,8 @@ import {
 } from '../components/ui/popover';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { WebShellTheme } from '../themeContext';
+import { hasSidebarSlotContent } from './footer-slots';
 import { SidebarBrandMark } from './SidebarHeader';
-
-function hasSlotContent(node: ReactNode): boolean {
-  return node != null && node !== false && node !== '' && node !== 0;
-}
 
 export function keepPanelOpen(event: CustomEvent<{ originalEvent: Event }>) {
   const target = event.detail.originalEvent.composedPath()[0] ?? event.target;
@@ -78,8 +75,8 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasPrimary = hasSlotContent(primary);
-  const hasRailFooterSlot = hasSlotContent(railFooterSlot);
+  const hasPrimary = hasSidebarSlotContent(primary);
+  const hasRailFooterSlot = hasSidebarSlotContent(railFooterSlot);
   const hasRow = Boolean(
     moreVisible ||
       hasPrimary ||
@@ -90,26 +87,28 @@ export function SidebarUnifiedFooter({
   if (!waterline && !above && !hasRow) return null;
 
   const useEllipsis = !expanded && !mobileOpen && !hasRailFooterSlot;
+  const gearCarriesDisconnect = !moreVisible && Boolean(settings);
   const showDisconnect = !expanded && disconnected;
   const moreDescription =
     disconnected && (!expanded || !hasPrimary)
       ? t('status.disconnected')
       : undefined;
   const staticDisconnect = expanded
-    ? disconnected && !hasPrimary
-    : showDisconnect;
+    ? disconnected && !hasPrimary && !gearCarriesDisconnect
+    : showDisconnect && !gearCarriesDisconnect;
   const label = expanded ? (
     hasPrimary ? (
       primary
     ) : (
       <>
-        {(showStatusRing || disconnected) && (
-          <span
-            className={styles.dockStatusDot}
-            data-level={disconnected ? 'critical' : statusLevel}
-            aria-hidden="true"
-          />
-        )}
+        {(showStatusRing || disconnected) &&
+          !(gearCarriesDisconnect && disconnected) && (
+            <span
+              className={styles.dockStatusDot}
+              data-level={disconnected ? 'critical' : statusLevel}
+              aria-hidden="true"
+            />
+          )}
         <span className={styles.dockPrimaryLabel}>{brandName}</span>
         {versionLabel && (
           <span className={styles.dockVersion}>{versionLabel}</span>
@@ -125,14 +124,15 @@ export function SidebarUnifiedFooter({
       ) : (
         <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      {(useEllipsis ? disconnected : showStatusRing || showDisconnect) && (
-        <span
-          className={styles.railStatusRing}
-          data-web-shell-status-ring
-          data-level={showDisconnect ? 'critical' : statusLevel}
-          aria-hidden="true"
-        />
-      )}
+      {(useEllipsis ? disconnected : showStatusRing || showDisconnect) &&
+        !(gearCarriesDisconnect && disconnected) && (
+          <span
+            className={styles.railStatusRing}
+            data-web-shell-status-ring
+            data-level={showDisconnect ? 'critical' : statusLevel}
+            aria-hidden="true"
+          />
+        )}
     </>
   );
   const staticLabel = expanded ? (

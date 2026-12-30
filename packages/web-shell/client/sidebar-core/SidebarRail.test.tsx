@@ -176,6 +176,89 @@ describe('SidebarRail', () => {
     ).toBeNull();
   });
 
+  it('puts disconnected status on the gear for an expanded primary slot without More', () => {
+    mount({
+      expandedFooter: {
+        primary: <span data-testid="primary-slot">Account</span>,
+      },
+      settingsVisible: true,
+      hasBaseMoreContent: false,
+      disconnected: true,
+    });
+    const gear = host!.querySelector('[data-web-shell-settings-shortcut]')!;
+    expect(gear.getAttribute('aria-description')).toBe('Disconnected');
+    expect(
+      gear
+        .querySelector('[data-web-shell-status-ring]')
+        ?.getAttribute('data-level'),
+    ).toBe('critical');
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
+  it('restores focus to Settings from More inside a ShadowRoot', () => {
+    const shadowHost = document.createElement('div');
+    document.body.append(shadowHost);
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    const container = document.createElement('div');
+    shadow.append(container);
+    host = shadowHost;
+    root = createRoot(container);
+    function StatefulShadowRail() {
+      const [hasMore, setHasMore] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="hide-more"
+            onClick={() => setHasMore(false)}
+          >
+            Hide
+          </button>
+          <SidebarRail
+            entries={makeEntries(2)}
+            settingsActive={false}
+            home={{
+              active: true,
+              expanded: true,
+              previewAvailable: false,
+              triggerRef: null,
+              onClick: () => {},
+              onPointerEnter: () => {},
+            }}
+            overloadInRail={false}
+            diskInRail={false}
+            hasBaseMoreContent={hasMore}
+            moreOpen={false}
+            onMoreOpenChange={() => {}}
+            settingsVisible
+            onSettingsClick={() => {}}
+          />
+        </>
+      );
+    }
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StatefulShadowRail />
+        </I18nProvider>,
+      );
+    });
+    const trigger = shadow.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    trigger.focus();
+    act(() => {
+      shadow
+        .querySelector<HTMLButtonElement>('[data-testid="hide-more"]')!
+        .click();
+    });
+    expect(shadow.activeElement).toBe(
+      shadow.querySelector('[data-web-shell-settings-shortcut]'),
+    );
+  });
+
   it.each([true, false])(
     'does not create a More trigger for Settings alone (expanded: %s)',
     (expanded) => {

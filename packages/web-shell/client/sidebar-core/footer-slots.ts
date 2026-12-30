@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
+import { Fragment, isValidElement, type ReactNode } from 'react';
 
 export type WebShellSidebarSlotContent = ReactNode | (() => ReactNode);
 
@@ -21,11 +21,22 @@ export interface WebShellSidebarFooterSlots {
   moreExtra?: WebShellSidebarSlotContent;
 }
 
+export function hasSidebarSlotContent(node: ReactNode): boolean {
+  if (node == null || typeof node === 'boolean' || node === '' || node === 0) {
+    return false;
+  }
+  if (Array.isArray(node)) {
+    return node.some(hasSidebarSlotContent);
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return node.type !== Fragment || hasSidebarSlotContent(node.props.children);
+  }
+  return true;
+}
+
 export function resolveSidebarSlot(
   slot?: WebShellSidebarSlotContent,
 ): ReactNode {
   const content = typeof slot === 'function' ? slot() : slot;
-  return content === false || content === '' || content === 0 || content == null
-    ? null
-    : content;
+  return hasSidebarSlotContent(content) ? content : null;
 }
