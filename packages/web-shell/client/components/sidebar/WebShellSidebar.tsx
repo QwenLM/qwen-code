@@ -1598,10 +1598,15 @@ export function WebShellSidebar({
     autoLoad: channelCatalogEnabled,
     enabled: channelCatalogEnabled,
   });
-  // Disabling the resource retains its snapshot, including late completions.
+  // The disabled hook can still receive late results. Quarantine its snapshot
+  // when loading resumes, even if trust returned while viewing Tasks.
   const snapshot = channelCatalogData?.snapshot;
-  const [revokedSnapshot, setRevokedSnapshot] = useState<typeof snapshot>();
-  if (!channelCatalogTrusted && snapshot && revokedSnapshot !== snapshot) {
+  const [revokedSnapshot, setRevokedSnapshot] = useState<
+    typeof snapshot | null
+  >();
+  if (!channelCatalogTrusted && revokedSnapshot !== null) {
+    setRevokedSnapshot(null);
+  } else if (channelCatalogEnabled && revokedSnapshot === null) {
     setRevokedSnapshot(snapshot);
   }
   const sessionArchiveEnabled = Boolean(
@@ -6269,6 +6274,7 @@ export function WebShellSidebar({
   });
   const channelCatalogLoaded =
     channelCatalogEnabled &&
+    revokedSnapshot !== null &&
     snapshot !== undefined &&
     snapshot !== revokedSnapshot;
   const channelSessionSections = useMemo(

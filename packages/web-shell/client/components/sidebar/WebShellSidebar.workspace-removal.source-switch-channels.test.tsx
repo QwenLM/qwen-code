@@ -131,6 +131,17 @@ describe('WebShellSidebar session source switch', () => {
       setChannelCatalog();
       renderSidebar({ workspaces: [primary] });
       expect(section()).not.toBeNull();
+
+      await switchSessionSource('Tasks');
+      renderSidebar({ workspaces: [] });
+      renderSidebar({ workspaces: [primary] });
+      setChannelCatalog();
+      renderSidebar({ workspaces: [primary] });
+      await switchSessionSource('Channels');
+      expect(section()).toBeNull();
+      setChannelCatalog();
+      renderSidebar({ workspaces: [primary] });
+      expect(section()).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
