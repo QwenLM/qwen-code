@@ -10,8 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import {
+  isSessionCatalogArchived,
   markSessionCatalogArchived,
   markSessionCatalogDeleted,
+  unmarkSessionCatalogArchived,
 } from '../../session-catalog/session-catalog-store';
 import { RecentSessions } from './RecentSessions';
 import type { SessionSort } from './SessionSortMenu';
@@ -236,6 +238,38 @@ it('restores focus when a newly renderable visit relocates the section', async (
   );
 });
 
+it('falls back to the header toggle when a focused switch disappears', async () => {
+  document.body.appendChild(container);
+  await render(one);
+  const switcher = container.querySelector<HTMLButtonElement>(
+    '[data-focus-key="switch"]',
+  )!;
+  switcher.focus();
+  expect(document.activeElement).toBe(switcher);
+  markSessionCatalogArchived(client, ['0'], '/one');
+  list.mockResolvedValue({
+    sessions: Array.from({ length: 3 }, (_, i) => session(`bg-${i}`)),
+    nextCursor: 'more',
+  });
+  refreshKey++;
+  await render(one);
+  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
+    'toggle',
+  );
+});
+
+it('does not steal focus that moved outside the section during relocation', async () => {
+  document.body.appendChild(container);
+  const outside = document.createElement('button');
+  document.body.appendChild(outside);
+  await render(undefined, false, true, { withVisitSlot: true });
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+  await render(one);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+});
+
 it('does not relocate the section when a visit has no renderable row', async () => {
   list.mockResolvedValue({
     sessions: [{ ...session('0'), isPinned: true }],
@@ -359,6 +393,17 @@ it('drops archived visits retained from a partial page', async () => {
   const rows = await render(one);
   expect(rows).not.toContain('/one:0');
   expect(container.textContent).not.toContain('sidebar.continueWork');
+  unmarkSessionCatalogArchived(client, ['0'], '/one');
+  refreshKey++;
+  expect(await render(one)).toContain('/one:0');
+  markSessionCatalogArchived(client, ['0'], '/one');
+  list.mockResolvedValue({
+    sessions: [session('0')],
+    nextCursor: 'more',
+  });
+  refreshKey++;
+  expect(await render(one)).toContain('/one:0');
+  expect(isSessionCatalogArchived(client, '0', '/one')).toBe(false);
 });
 
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {

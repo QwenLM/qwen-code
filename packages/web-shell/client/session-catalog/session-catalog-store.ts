@@ -380,6 +380,7 @@ export class SessionCatalogStore {
   private readonly knownDisplayNamesBySessionId = new Map<string, string>();
   private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
   private readonly deletedSessionIds = new Map<string, true>();
+  private readonly deletedStandaloneSessionIds = new Map<string, true>();
   private readonly archivedSessionIdsByWorkspace = new Map<string, true>();
   private readonly archivedSessionIds = new Map<string, true>();
   /**
@@ -671,16 +672,30 @@ export class SessionCatalogStore {
     }
   }
 
+  markStandaloneSessionsDeleted(sessionIds: readonly string[]): void {
+    let changed = false;
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId || this.deletedStandaloneSessionIds.has(sessionId)) {
+        continue;
+      }
+      this.rememberBounded(this.deletedStandaloneSessionIds, sessionId, true);
+      changed = true;
+    }
+    if (!changed) return;
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
+  }
+
   isSessionDeleted(sessionId: string, workspaceCwd?: string): boolean {
     if (!sessionId) return false;
     if (this.deletedSessionIds.has(sessionId)) return true;
-    if (
-      workspaceCwd &&
-      this.deletedSessionIdsByWorkspace.has(`${workspaceCwd}\0${sessionId}`)
-    ) {
-      return true;
+    if (workspaceCwd) {
+      return this.deletedSessionIdsByWorkspace.has(
+        `${workspaceCwd}\0${sessionId}`,
+      );
     }
-    return false;
+    return this.deletedStandaloneSessionIds.has(sessionId);
   }
 
   markSessionsArchived(
@@ -2236,6 +2251,7 @@ export class SessionCatalogStore {
     this.knownDisplayNamesBySessionId.clear();
     this.deletedSessionIdsByWorkspace.clear();
     this.deletedSessionIds.clear();
+    this.deletedStandaloneSessionIds.clear();
     this.archivedSessionIdsByWorkspace.clear();
     this.archivedSessionIds.clear();
     this.entries.clear();
@@ -3118,6 +3134,14 @@ export function markSessionCatalogDeleted(
 ): void {
   if (sessionIds.length === 0) return;
   getSessionCatalogStore(client).markSessionsDeleted(sessionIds, workspaceCwd);
+}
+
+export function markStandaloneSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markStandaloneSessionsDeleted(sessionIds);
 }
 
 export function isSessionCatalogDeleted(

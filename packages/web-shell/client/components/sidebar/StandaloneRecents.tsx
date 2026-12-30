@@ -30,7 +30,7 @@ import {
 } from '../../constants/sessions';
 import {
   markSessionCatalogArchived,
-  markSessionCatalogDeleted,
+  markStandaloneSessionCatalogDeleted,
   rememberSessionDisplayNames,
   unmarkSessionCatalogArchived,
 } from '../../session-catalog/session-catalog-store';
@@ -597,7 +597,9 @@ export function StandaloneRecents({
         if (result.fileCleanupPending.includes(session.sessionId)) {
           onNotice(t('sidebar.standaloneCleanupPending'));
         }
-        markSessionCatalogDeleted(workspace.client, [session.sessionId]);
+        markStandaloneSessionCatalogDeleted(workspace.client, [
+          session.sessionId,
+        ]);
         removeMutated(session.sessionId);
       });
       return succeeded;

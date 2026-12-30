@@ -87,11 +87,17 @@ export function SidebarNeedsAction({
           : live?.isWaitingForPermission
             ? 'sidebar.waitingForApprovalShort'
             : undefined;
-      if (!wait) {
-        if (!session.needsContinuation) continue;
-        if (!liveUnavailable && hasSessionOngoingWork(session)) continue;
+      if (liveUnavailable) {
         if (
-          !liveUnavailable &&
+          !session.needsContinuation ||
+          hasSessionOngoingWork(session) ||
+          session.retryStatus
+        )
+          continue;
+      } else if (!wait) {
+        if (!session.needsContinuation || hasSessionOngoingWork(session))
+          continue;
+        if (
           live &&
           live !== session &&
           (hasSessionOngoingWork({ ...session, ...live }) ||
@@ -105,6 +111,7 @@ export function SidebarNeedsAction({
         session.isArchived ||
         !isWebShellSessionSource(session.sourceType) ||
         store.isSessionDeleted(sessionId, cwd) ||
+        (!freshIdentities.has(id) && store.isSessionArchived(sessionId, cwd)) ||
         !canOpen(session)
       )
         continue;

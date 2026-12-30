@@ -59,6 +59,7 @@ const RECENT_STORE_REUSE_WINDOW_MS = 1_500;
 export interface RecentSessionEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
+  stale?: boolean;
 }
 
 function isHidden() {
@@ -736,13 +737,15 @@ export function RecentSessions({
       const currentVisits = visitsRef.current;
       return {
         client,
-        entries: previous.entries.filter(({ workspaceCwd, session }) =>
-          currentVisits.some(
-            (visit) =>
-              visit.workspaceCwd === workspaceCwd &&
-              visit.sessionId === session.sessionId,
-          ),
-        ),
+        entries: previous.entries
+          .filter(({ workspaceCwd, session }) =>
+            currentVisits.some(
+              (visit) =>
+                visit.workspaceCwd === workspaceCwd &&
+                visit.sessionId === session.sessionId,
+            ),
+          )
+          .map((entry) => ({ ...entry, stale: true })),
       };
     });
     setFailed(false);
@@ -1063,6 +1066,14 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
+        for (const entry of allEntries) {
+          if (entry.session.isArchived !== true) {
+            catalogStore.unmarkSessionsArchived(
+              [entry.session.sessionId],
+              entry.workspaceCwd,
+            );
+          }
+        }
         // A partial page cannot disprove a visit. Keep only previously seen
         // visits from those scopes, never feeding them back into activity.
         const currentVisits = visitsRef.current;
@@ -1085,7 +1096,13 @@ export function RecentSessions({
                     ),
                 )
               : [];
-          return { client, entries: allEntries.concat(retained) };
+          return {
+            client,
+            entries: [
+              ...allEntries,
+              ...retained.map((entry) => ({ ...entry, stale: true })),
+            ],
+          };
         });
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
@@ -1183,7 +1200,7 @@ export function RecentSessions({
   }, [liveStateChangeToken, consumeLiveStateDirtyWorkspaces]);
 
   const workspaceCwds = new Set(JSON.parse(workspaceKey) as string[]);
-  const inScope = ({ workspaceCwd, session }: RecentSessionEntry) => {
+  const inScope = ({ workspaceCwd, session, stale }: RecentSessionEntry) => {
     if (
       catalog.client !== client ||
       !daemonAvailable ||
@@ -1193,11 +1210,9 @@ export function RecentSessions({
     )
       return false;
     const store = getSessionCatalogStore(client);
-    if (
-      store.isSessionDeleted(session.sessionId, workspaceCwd) ||
-      store.isSessionArchived(session.sessionId, workspaceCwd)
-    )
-      return false;
+    if (store.isSessionDeleted(session.sessionId, workspaceCwd)) return false;
+    if (!stale) return true;
+    if (store.isSessionArchived(session.sessionId, workspaceCwd)) return false;
     const latest = workspaceCwd
       ? store
           .peekWorkspaceSessions(workspaceCwd, session.sessionId)
@@ -1311,17 +1326,50 @@ export function RecentSessions({
       ? t('sidebar.recentActivity')
       : t('sidebar.recentSessions');
   const sectionRef = useRef<HTMLElement | null>(null);
-  const focusedControlRef = useRef<string | null>(null);
+  const focusedControlRef = useRef<{
+    kind: 'key' | 'title';
+    value: string;
+  } | null>(null);
   const previousHasVisitsRef = useRef(hasRenderableVisits);
   useLayoutEffect(() => {
     const previous = previousHasVisitsRef.current;
     previousHasVisitsRef.current = hasRenderableVisits;
-    if (previous === hasRenderableVisits || !focusedControlRef.current) return;
-    sectionRef.current
-      ?.querySelector<HTMLElement>(
-        `[data-focus-key="${focusedControlRef.current}"]`,
-      )
-      ?.focus();
+    if (previous === hasRenderableVisits) return;
+    const focused = focusedControlRef.current;
+    if (!focused) return;
+    const section = sectionRef.current;
+    const active = document.activeElement;
+    const root = section?.getRootNode();
+    if (
+      active &&
+      active !== document.body &&
+      !(root instanceof ShadowRoot && active === root.host)
+    ) {
+      focusedControlRef.current = null;
+      return;
+    }
+    let target: HTMLElement | null = null;
+    if (section) {
+      if (focused.kind === 'key') {
+        target = section.querySelector<HTMLElement>(
+          `[data-focus-key="${focused.value}"]`,
+        );
+      } else {
+        target =
+          [
+            ...section.querySelectorAll<HTMLElement>('[role="button"],button'),
+          ].find(
+            (candidate) =>
+              candidate
+                .querySelector('[data-web-shell-session-title]')
+                ?.textContent?.trim() === focused.value,
+          ) ?? null;
+      }
+      target ??=
+        section.querySelector<HTMLElement>('[data-focus-key="toggle"]') ?? null;
+    }
+    target?.focus();
+    focusedControlRef.current = null;
   }, [hasRenderableVisits]);
   const section = (
     <section
@@ -1330,16 +1378,19 @@ export function RecentSessions({
       data-testid="recent-sessions"
       onFocus={(event) => {
         const target = event.target;
-        focusedControlRef.current =
-          target instanceof HTMLElement
-            ? (target.dataset.focusKey ?? null)
-            : null;
-      }}
-      onBlur={(event) => {
-        const next = event.relatedTarget;
-        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
-          focusedControlRef.current = null;
+        if (!(target instanceof HTMLElement)) return;
+        const key = target.dataset.focusKey;
+        if (key) {
+          focusedControlRef.current = { kind: 'key', value: key };
+          return;
         }
+        const title = target
+          .closest<HTMLElement>('[role="button"]')
+          ?.querySelector('[data-web-shell-session-title]')
+          ?.textContent?.trim();
+        focusedControlRef.current = title
+          ? { kind: 'title', value: title }
+          : null;
       }}
     >
       <div className={styles.projectsHeader} data-has-actions="true">
@@ -1386,6 +1437,7 @@ export function RecentSessions({
           <button
             type="button"
             className={styles.workspaceHeaderAction}
+            data-focus-key="new-task"
             title={t('sidebar.newTask')}
             aria-label={t('sidebar.newTask')}
             disabled={newSessionDisabled}
@@ -1430,6 +1482,7 @@ export function RecentSessions({
             <button
               type="button"
               className={styles.showAllSessions}
+              data-focus-key="show-all"
               onClick={() =>
                 setVisibleCount((count) =>
                   Math.max(

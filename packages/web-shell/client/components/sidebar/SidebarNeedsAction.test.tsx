@@ -154,6 +154,30 @@ it('keeps persisted continuation when the live snapshot is missing or stale afte
   act(() => release());
 });
 
+it('does not surface continuation when the cached session already shows ongoing work or retry', () => {
+  const cwd = '/tmp/project';
+  const { store } = mount([
+    makeSidebarSession('busy', {
+      needsContinuation: true,
+      hasActivePrompt: true,
+      retryStatus: {
+        attempt: 1,
+        maxRetries: 3,
+        delayMs: 100,
+        retryAt: 123,
+      },
+      isWaitingForPermission: true,
+    }),
+  ]);
+  let release: () => void;
+  act(() => {
+    release = store.retainWorkspaceLiveState(cwd);
+  });
+  act(() => store.recordLiveStateError(cwd, new Error('offline')));
+  expect(host.childElementCount).toBe(0);
+  act(() => release());
+});
+
 it('does not surface stale cached approval for a filtered workspace without live state', () => {
   const cached = makeSidebarSession('cached', {
     isWaitingForPermission: true,
