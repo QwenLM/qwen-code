@@ -8,7 +8,7 @@ The side-task menu shows titles and times. Every side-task tab uses the same ico
 
 ## Design
 
-- `App.tsx` passes the existing workspace live-state scope. `ArtifactPanel` reads the catalog store without starting a query. Join only the current parent's rows and tabs by workspace and child ID. Use the live map, not volatile fields cached by a one-shot list. Missing coverage or a missing child means no snapshot status.
+- `App.tsx` passes daemon availability. The sidebar can own live-state even when the App poll list is empty. `ArtifactPanel` reads the catalog store without starting a query. Join only the current parent's rows and tabs by workspace and child ID. Use the live map, not volatile fields cached by a one-shot list. Missing coverage or a missing child means no snapshot status.
 - Reuse the sidebar resolver, glyphs and localized labels for approval, question, background work, retry, running and error. Include the status in the tab's display title because the shell hides the icon from assistive technology. Keep persisted titles unchanged.
 - Only the mounted `SideTaskPanel` can report its connection's prompt, pending interaction and non-replayed settlement. Clear its override on disconnect, a new turn or owner change. A completed turn is not inferred from a timestamp, archive permission or initial idle. For other children follow the sidebar's observed prompt-to-idle transition with explicit non-error evidence; finished means no longer running, not verified success.
 

@@ -28440,10 +28440,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
-    sideTaskLiveStateEnabled:
-      daemonAvailable &&
-      appLiveStateEnabled &&
-      appLiveStateWorkspaceCwds.includes(panelWorkspaceCwd ?? ''),
+    sideTaskLiveStateEnabled: daemonAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
