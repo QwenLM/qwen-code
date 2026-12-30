@@ -5289,7 +5289,10 @@ export class CoreToolScheduler {
               // When PM has an explicit 'ask' rule, 'always allow' would be
               // ineffective because ask takes priority over allow.
               // Hide the option so users aren't misled.
-              ...(pmForcedAsk || requiresUserInteraction || preToolUseAsk
+              ...(pmForcedAsk ||
+              (requiresUserInteraction &&
+                !confirmationDetails.canTrustSkillHooks) ||
+              preToolUseAsk
                 ? { hideAlwaysAllow: true }
                 : {}),
               onConfirm: async (

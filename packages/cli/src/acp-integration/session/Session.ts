@@ -15672,11 +15672,6 @@ export class Session implements SessionContext {
               if (invalid) return { response: invalid };
             }
 
-            // Apply decision via shared helper — eliminates ~40 lines of
-            // line-for-line duplication with coreToolScheduler.ts and makes
-            // the CLI / ACP paths share one source of truth for the
-            // switch + denial-tracking state updates + exhaustiveness
-            // guard.
             // Concurrent calls may update denial state during classification.
             const denialState = this.config.getAutoModeDenialState();
             const outcome = await fireSessionPermissionDeniedForAutoMode(
@@ -16471,7 +16466,10 @@ export class Session implements SessionContext {
 
               const permissionOptions = toPermissionOptions(
                 confirmationDetails,
-                pmForcedAsk || requiresUserInteraction || !!preToolUseAsk,
+                pmForcedAsk ||
+                  (requiresUserInteraction &&
+                    !confirmationDetails.canTrustSkillHooks) ||
+                  !!preToolUseAsk,
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,

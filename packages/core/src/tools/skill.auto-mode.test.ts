@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, expect, vi } from 'vitest';
+import { SessionHooksManager } from '../hooks/sessionHooksManager.js';
+import { HookEventName, HookType } from '../hooks/types.js';
+import { ToolConfirmationOutcome } from './tools.js';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import type { SkillConfig } from '../skills/types.js';
 import { partToString } from '../utils/partUtils.js';
+import { managedSkillHookApproval } from '../hooks/skill-hook-trust.js';
 import { SkillTool } from './skill.js';
 
 vi.mock('../skills/skill-curator.js', () => ({
@@ -78,6 +84,7 @@ async function setup(
   await tool.refreshSkills();
   return {
     call: tool.build({ skill: skill.name, args }),
+    tool,
     config,
     skill,
     addSessionAllowRule,
@@ -119,7 +126,6 @@ describe('Auto Skill permission', () => {
         { level: 'bundled', name: 'autofix-pr' },
         { model: 'fast' },
         { allowedTools: ['Bash'] },
-        { hooks: { PreToolUse: [] } },
         { filePath: path.resolve('elsewhere/SKILL.md') },
       ] satisfies Array<Partial<SkillConfig>>)
         expect(await permission(skill)).toBe('ask');
@@ -200,5 +206,219 @@ describe('Auto Skill permission', () => {
     const restricted = await setup({}, 'Plan + Auto');
     Object.assign(restricted.config, { permissionsAllowOnly: ['skill'] });
     expect(await restricted.call.getDefaultPermission()).toBe('ask');
+  });
+});
+
+describe.each(['Auto', 'Plan + Auto'])('Skill hook trust in %s', (mode) => {
+  let dir: string;
+  const signal = new AbortController().signal;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'qwen-hook-'));
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(dir);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function fixture(overrides: Partial<SkillConfig> = {}) {
+    const filePath = path.join(dir, 'SKILL.md');
+    writeFileSync(filePath, 'guide');
+    const result = await setup(
+      {
+        filePath,
+        skillRoot: dir,
+        hooks: {
+          PostToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [{ type: HookType.Command, command: ':' }],
+            },
+          ],
+        },
+        ...overrides,
+      },
+      mode,
+    );
+    const manager = new SessionHooksManager();
+    const hookSystem = { getSessionHooksManager: () => manager };
+    result.config.getHookSystem = () =>
+      hookSystem as ReturnType<Config['getHookSystem']>;
+    const repeat = () => result.tool.build({ skill: result.skill.name });
+    return { ...result, manager, repeat };
+  }
+  it('requires a user decision before registering, then reuses only a live registration', async () => {
+    const { call, manager, repeat } = await fixture();
+    expect(await call.getDefaultPermission()).toBe('ask');
+    expect(call.requiresUserInteraction?.()).toBe(true);
+    const details = await call.getConfirmationDetails(signal);
+    expect(details).toMatchObject({
+      type: 'info',
+      permissionRules: [],
+      canTrustSkillHooks: true,
+    });
+    await details.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    await call.execute(signal);
+    const [entry] = manager.getAllSessionHooks('session');
+    expect(entry.skillPin).toBeDefined();
+    expect(await repeat().getDefaultPermission()).toBe('allow');
+    manager.removeHook('session', entry.hookId);
+    expect(await repeat().getDefaultPermission()).toBe('ask');
+  });
+  it('binds durable trust to the definition without granting other tools', async () => {
+    const { call } = await fixture();
+    expect(await call.getDefaultPermission()).toBe('ask');
+    const details = await call.getConfirmationDetails(signal);
+    await details.onConfirm(ToolConfirmationOutcome.ProceedAlwaysUser);
+    const next = await fixture();
+    expect(await next.call.getDefaultPermission()).toBe('allow');
+    expect(next.call.requiresUserInteraction?.()).toBe(false);
+    next.skill.hooks!.PostToolUse![0].matcher = 'Write';
+    expect(await next.repeat().getDefaultPermission()).toBe('ask');
+    const combined = await fixture({ allowedTools: ['Bash'] });
+    expect(await combined.call.getDefaultPermission()).toBe('ask');
+    expect(
+      (await combined.call.getConfirmationDetails(signal)).canTrustSkillHooks,
+    ).toBe(false);
+  });
+  it('checks managed definitions separately from user skill names', async () => {
+    const { call, manager } = await fixture({ level: 'bundled' });
+    expect(await call.getDefaultPermission()).toBe('allow');
+    await call.execute(signal);
+    expect(manager.getAllSessionHooks('session')).toHaveLength(1);
+    expect(await (await fixture()).call.getDefaultPermission()).toBe('ask');
+  });
+  it('accepts a provisioned approval for this exact skill and retains model review', async () => {
+    const { call, skill, repeat } = await fixture();
+    const approval = managedSkillHookApproval(skill)!;
+    mkdirSync(path.dirname(approval.file), { recursive: true });
+    writeFileSync(approval.file, approval.digest);
+    expect(await call.getDefaultPermission()).toBe('allow');
+    const withArgs = (await fixture()).tool.build({
+      skill: skill.name,
+      args: 'more',
+    });
+    expect(await withArgs.getDefaultPermission()).toBe('ask');
+    expect(withArgs.requiresUserInteraction?.()).toBe(false);
+    skill.model = 'other';
+    expect(await repeat().getDefaultPermission()).toBe('ask');
+    delete skill.model;
+    skill.name = 'different';
+    expect(
+      await (await fixture({ name: skill.name })).call.getDefaultPermission(),
+    ).toBe('ask');
+    writeFileSync(approval.file, 'invalid');
+    expect(await (await fixture()).call.getDefaultPermission()).toBe('ask');
+  });
+  it('requires a matching fingerprint to re-arm a hook on resume', async () => {
+    const { call, skill } = await fixture();
+    await call.getDefaultPermission();
+    await (
+      await call.getConfirmationDetails(signal)
+    ).onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const loaded = await call.execute(signal);
+    const output = partToString(loaded.llmContent);
+    expect(loaded.skillRestoreEffects).toMatch(/^[0-9a-f]{64}$/);
+    for (const approval of [
+      undefined,
+      false,
+      'old',
+      loaded.skillRestoreEffects,
+    ]) {
+      const { tool, manager } = await fixture();
+      await tool.restoreLoadedSkillsFromHistory([
+        {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'skill',
+                id: 'one',
+                args: { skill: skill.name },
+              },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'skill',
+                id: 'one',
+                response: { output },
+              },
+              partMetadata: { skillRestoreEffects: approval },
+            },
+          ],
+        },
+      ]);
+      expect(tool.getLoadedSkillNames().has(skill.name)).toBe(true);
+      expect(manager.getAllSessionHooks('session')).toHaveLength(
+        approval === loaded.skillRestoreEffects ? 1 : 0,
+      );
+    }
+  });
+  it('never persists a rejection or trusts an unresolved command', async () => {
+    const { call, repeat, manager } = await fixture();
+    await call.getDefaultPermission();
+    await (
+      await call.getConfirmationDetails(signal)
+    ).onConfirm(ToolConfirmationOutcome.Cancel);
+    await call.execute(signal);
+    expect(manager.getAllSessionHooks('session')).toHaveLength(0);
+    expect(await repeat().getDefaultPermission()).toBe('ask');
+    const dynamic = await fixture({
+      hooks: {
+        PreToolUse: [
+          { hooks: [{ type: HookType.Command, command: 'bash check.sh' }] },
+        ],
+      },
+    });
+    expect(await dynamic.call.getDefaultPermission()).toBe('ask');
+    expect(
+      (await dynamic.call.getConfirmationDetails(signal)).canTrustSkillHooks,
+    ).toBe(false);
+  });
+  it('keeps skipped hooks out of a text load even if hooks become enabled', async () => {
+    const { call, manager, config, repeat } = await fixture({
+      level: 'bundled',
+    });
+    config.getDisableAllHooks = () => true;
+    expect(await call.getDefaultPermission()).toBe('allow');
+    config.getDisableAllHooks = () => false;
+    expect((await call.execute(signal)).skillRestoreEffects).toBe(false);
+    expect(manager.getAllSessionHooks('session')).toHaveLength(0);
+    expect(await repeat().getDefaultPermission()).toBe('allow');
+  });
+  it('suspends the registration as soon as its entry script changes', async () => {
+    const script = path.join(dir, 'check.js');
+    writeFileSync(script, 'first');
+    const { call, manager, repeat } = await fixture({
+      hooks: {
+        PostToolUse: [
+          {
+            hooks: [
+              { type: HookType.Command, command: 'node', args: [script] },
+            ],
+          },
+        ],
+      },
+    });
+    await call.getDefaultPermission();
+    await (
+      await call.getConfirmationDetails(signal)
+    ).onConfirm(ToolConfirmationOutcome.ProceedAlwaysUser);
+    await call.execute(signal);
+    const active = () =>
+      manager.getHooksForEvent('session', HookEventName.PostToolUse);
+    expect(active()).toHaveLength(1);
+    const pending = repeat();
+    expect(await pending.getDefaultPermission()).toBe('allow');
+    writeFileSync(script, 'different');
+    expect(active()).toHaveLength(0);
+    expect((await pending.execute(signal)).llmContent).toContain(
+      'was not loaded',
+    );
+    expect(await repeat().getDefaultPermission()).toBe('ask');
   });
 });

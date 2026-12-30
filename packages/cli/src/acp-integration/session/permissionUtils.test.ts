@@ -453,6 +453,23 @@ describe('permissionUtils', () => {
     });
   });
 
+  it('only offers reusable hook decisions for pinned inputs unless a rule forces a prompt', () => {
+    const details = {
+      type: 'info' as const,
+      title: 'Skill',
+      prompt: 'Review hooks',
+      permissionRules: [],
+      onConfirm: async () => undefined,
+    };
+    const hasAlways = (canTrustSkillHooks: boolean, forced = false) =>
+      toPermissionOptions({ ...details, canTrustSkillHooks }, forced).some(
+        (option) => option.kind === 'allow_always',
+      );
+    expect(hasAlways(true)).toBe(true);
+    expect(hasAlways(false)).toBe(false);
+    expect(hasAlways(true, true)).toBe(false);
+  });
+
   it('accepts only an option that was actually offered', () => {
     const details = {
       type: 'exec' as const,

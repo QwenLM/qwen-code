@@ -1350,6 +1350,8 @@ export type ToolCallConfirmationDetails = (
   | ToolPlanConfirmationDetails
   | ToolAskUserQuestionConfirmationDetails
 ) & {
+  /** 本次人工确认可单独保存精确的 Hook 授权，不生成通用 Skill 规则。 */
+  canTrustSkillHooks?: boolean;
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;
   /**
