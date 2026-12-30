@@ -1176,8 +1176,21 @@ function isOrdinaryLiveTool(tool: ACPToolCall) {
 }
 
 function LiveToolElapsed({ start }: { start: number }) {
-  const now = useSharedNow(true);
-  if (start > now) return null;
+  const [ready, setReady] = useState(() => start <= Date.now());
+  useEffect(() => {
+    if (ready) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    function wake() {
+      const delay = start - Date.now();
+      if (delay <= 0) setReady(true);
+      else
+        timeout = setTimeout(wake, Math.min(Math.ceil(delay), 2_147_483_647));
+    }
+    wake();
+    return () => clearTimeout(timeout);
+  }, [ready, start]);
+  const now = useSharedNow(ready);
+  if (!ready || start > now) return null;
   const seconds = Math.floor((now - start) / 1000);
   return (
     <time className={liveStyles.elapsed} dir="ltr" dateTime={`PT${seconds}S`}>
@@ -1200,11 +1213,11 @@ function SingleToolSummary(props: {
   // A detached agent's card is deliberately timer-free (see
   // docs/design/background-agent-status-and-details.md), so only a foreground
   // agent subscribes to the shared 1s ticker.
-  const isLiveAgent =
-    isActive && !isBackgroundAgent && isSubAgentToolCall(tool);
-  const now = useSharedNow(isLiveAgent);
   const live = import.meta.env.MODE !== 'transcript' && props.live;
   const waiting = live && tool.status === 'pending';
+  const isLiveAgent =
+    isActive && !waiting && !isBackgroundAgent && isSubAgentToolCall(tool);
+  const now = useSharedNow(isLiveAgent);
   const runningPrefix = waiting
     ? t('toolGroup.live.waiting')
     : !isAskUserQuestion && !mcpSummary && isActive
@@ -1214,7 +1227,7 @@ function SingleToolSummary(props: {
           ? t('toolGroup.live.running')
           : t('toolGroup.runningPrefix').trim()
       : '';
-  const action = waiting && pendingMcpAction(tool, t);
+  const action = live && (waiting || !mcpSummary) && pendingMcpAction(tool, t);
   if (action)
     return (
       <>
@@ -2634,9 +2647,7 @@ export const ToolGroup = memo(function ToolGroup({
     liveSummary &&
     foreground.some(
       (tool) =>
-        tool.status === 'pending' &&
-        !isSubAgentToolCall(tool) &&
-        !isAskUserQuestionToolName(tool.toolName),
+        tool.status === 'pending' && !isAskUserQuestionToolName(tool.toolName),
     );
   const liveTool =
     liveSummary && foreground.length === 1 && isOrdinaryLiveTool(foreground[0])
@@ -2925,7 +2936,7 @@ export const ToolGroup = memo(function ToolGroup({
                       return `${t('toolGroup.live.waiting')} ${pendingMcpAction(tool, t) ?? action}`;
                     return (
                       formatMcpToolSummary(tool, t)?.text ??
-                      `${t('toolGroup.live.running')} ${action}`
+                      `${t('toolGroup.live.running')} ${pendingMcpAction(tool, t) ?? action}`
                     );
                   })
                   .join(' · ')}
@@ -2960,9 +2971,11 @@ export const ToolGroup = memo(function ToolGroup({
             liveTool.status !== 'pending' &&
             liveTool.startTime !== undefined &&
             Number.isFinite(liveTool.startTime) &&
-            liveTool.startTime > 0 &&
-            liveTool.startTime <= Date.now() && (
-              <LiveToolElapsed start={liveTool.startTime} />
+            liveTool.startTime > 0 && (
+              <LiveToolElapsed
+                key={liveTool.startTime}
+                start={liveTool.startTime}
+              />
             )}
           <span
             className={

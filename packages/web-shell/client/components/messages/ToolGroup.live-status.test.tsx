@@ -79,7 +79,70 @@ it('tracks pending, running and completion without timing the wait or hiding the
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each([undefined, NaN, Infinity, -1, 0, 20_000])(
+it('shows exactly zero on the first frame', () => {
+  const time = render([{ ...read, startTime: Date.now() }]).querySelector(
+    'time',
+  );
+  expect(time?.textContent).toBe('0s');
+  expect(time?.dateTime).toBe('PT0S');
+});
+
+it('wakes a silent call once the browser catches up without ticking early', () => {
+  const interval = vi.spyOn(globalThis, 'setInterval');
+  try {
+    const button = render([{ ...read, startTime: 13_000 }]);
+    act(() => vi.advanceTimersByTime(2999));
+    expect(button.querySelector('time')).toBeNull();
+    expect(interval).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.querySelector('time')?.textContent).toBe('0s');
+    act(() => vi.advanceTimersByTime(57_000));
+    expect(button.querySelector('time')?.textContent).toBe('57s');
+    render([{ ...read, startTime: 90_000 }]);
+    expect(button.querySelector('time')).toBeNull();
+    render([{ ...read, status: 'completed' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    interval.mockRestore();
+  }
+});
+
+it('keeps a queued foreground agent waiting alone and in a group', () => {
+  const agent = {
+    ...read,
+    toolName: 'Agent',
+    executionMode: 'foreground' as const,
+    status: 'pending' as const,
+    args: { description: 'Sub work' },
+  };
+  for (const tools of [
+    [agent],
+    [agent, { ...read, status: 'pending' as const, callId: 'other' }],
+  ]) {
+    const button = render(tools);
+    expect(button.textContent).toContain('Waiting Agent');
+    expect(button.textContent).not.toMatch(/Running|\d+s/);
+    expect(vi.getTimerCount()).toBe(0);
+  }
+});
+
+it('keeps a running MCP prose title without the wire name', () => {
+  const tool = {
+    ...read,
+    toolName: 'mcp__jira__search',
+    title: 'Find open issues',
+  };
+  for (const tools of [
+    [tool],
+    [tool, { ...read, status: 'pending' as const, callId: 'other' }],
+  ]) {
+    const button = render(tools);
+    expect(button.textContent).toContain('Running Find open issues');
+    expect(button.textContent).not.toContain('mcp__');
+  }
+});
+
+it.each([undefined, NaN, Infinity, -1, 0])(
   'does not invent elapsed for start %s',
   (startTime) => {
     const button = render([{ ...read, startTime }]);
