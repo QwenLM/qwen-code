@@ -906,6 +906,74 @@ for (const width of [390, 1360]) {
     });
     await button('All events').click();
     await expect(agent).toHaveCount(0);
+    const dialogs: string[] = [];
+    const onDialog = async (dialog: Dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.accept();
+    };
+    const dirtySettings = async (draft: string, navigate: boolean) => {
+      if (navigate) {
+        await page.getByRole('button', { name: /^Event Inbox/ }).click();
+        await expect(page).toHaveURL(/\/event-inbox$/);
+      }
+      await expect(page.getByTestId('event-inbox-list-pane')).toBeVisible();
+      if (!(await agent.isVisible().catch(() => false))) {
+        await page.getByRole('button', { name: 'Inbox Agent' }).click();
+      }
+      await expect(agent).toBeVisible();
+      await agent
+        .getByRole('button', { name: 'Settings', exact: true })
+        .click();
+      await agent
+        .getByRole('tab', { name: 'Project access and instructions' })
+        .click();
+      await agent
+        .getByRole('textbox', { name: 'Instructions', exact: true })
+        .fill(draft);
+    };
+    if (width === 1360) {
+      await dirtySettings('leave via home', false);
+      page.on('dialog', onDialog);
+      await page.getByRole('button', { name: /^Home(?::|$)/ }).click();
+      await expect(page).not.toHaveURL(/\/event-inbox$/);
+      await expect(agent).toHaveCount(0);
+      await expect.poll(() => dialogs.length).toBe(1);
+      await page.waitForTimeout(100);
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toContain('Discard unsaved settings?');
+      page.off('dialog', onDialog);
+
+      dialogs.length = 0;
+      await dirtySettings('leave via history', true);
+      await page.evaluate(() => {
+        const current = window.location.href;
+        window.history.replaceState(window.history.state, '', '/');
+        window.history.pushState(window.history.state, '', current);
+      });
+      page.on('dialog', onDialog);
+      await page.goBack();
+      await expect(page).not.toHaveURL(/\/event-inbox$/);
+      await expect(agent).toHaveCount(0);
+      await expect.poll(() => dialogs.length).toBe(1);
+      await page.waitForTimeout(100);
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toContain('Discard unsaved settings?');
+      page.off('dialog', onDialog);
+      expect(patches).toHaveLength(5);
+    }
+    if (width === 390) {
+      await dirtySettings('leave via narrow back', false);
+      page.on('dialog', onDialog);
+      await page.getByTestId('event-inbox-back').click();
+      await expect(page).not.toHaveURL(/\/event-inbox$/);
+      await expect(agent).toHaveCount(0);
+      await expect.poll(() => dialogs.length).toBe(1);
+      await page.waitForTimeout(100);
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toContain('Discard unsaved settings?');
+      page.off('dialog', onDialog);
+      expect(patches).toHaveLength(5);
+    }
   });
 
   test(`Inbox Agent ${width}: manual triage, scoped read-only source and back`, async ({

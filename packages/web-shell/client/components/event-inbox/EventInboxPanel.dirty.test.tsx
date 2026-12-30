@@ -210,13 +210,17 @@ function makeAnalysis(): DaemonInboxAnalysis {
   };
 }
 
-function renderPanel(onClose?: () => void) {
+function renderPanel(
+  onClose?: () => void,
+  onSettingsDirtyChange?: (dirty: boolean) => void,
+) {
   return render(
     <I18nProvider language="en">
       <EventInboxPanel
         includeOtherWorkspaces
         onOpenSession={vi.fn()}
         onClose={onClose}
+        onSettingsDirtyChange={onSettingsDirtyChange}
       />
     </I18nProvider>,
   );
@@ -335,6 +339,7 @@ describe('EventInboxPanel dirty settings guards', () => {
 
   it('guards Escape and back in the decisions entry with confirmation', async () => {
     const onClose = vi.fn();
+    const onSettingsDirtyChange = vi.fn();
     mockClient.getInboxAgentStatus.mockResolvedValue({
       mode: 'assist',
       queued: 0,
@@ -343,7 +348,7 @@ describe('EventInboxPanel dirty settings guards', () => {
       createdLastDay: 0,
     });
     mockClient.listInboxCases.mockResolvedValue({ items: [makeCase()] });
-    renderPanel(onClose);
+    renderPanel(onClose, onSettingsDirtyChange);
     const instructions = await openSettingsInAgent();
     fireEvent.change(instructions, { target: { value: 'draft' } });
     await waitFor(() =>
@@ -361,6 +366,7 @@ describe('EventInboxPanel dirty settings guards', () => {
     fireEvent.click(screen.getByTestId('event-inbox-back'));
     expect(confirm).toHaveBeenCalledTimes(3);
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSettingsDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it('prompts for a dirty settings draft when Escape is pressed on the document body', async () => {

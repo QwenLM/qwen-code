@@ -12116,23 +12116,18 @@ export function App({
   // one closes the other. Without this, opening Scheduled Tasks then Daemon
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
-  const {
-    blockRouteLeave,
-    canLeaveEventInbox,
-    onSettingsDirtyChange: handleEventInboxSettingsDirtyChange,
-  } = useInboxLeaveGuard(
-    activePanel,
-    t('eventInbox.schedulerSettings.confirmDiscard'),
-  );
-  const canLeaveEventInboxRef = useRef(canLeaveEventInbox);
-  canLeaveEventInboxRef.current = canLeaveEventInbox;
+  const { blockRouteLeave, canLeaveEventInbox, onSettingsDirtyChange } =
+    useInboxLeaveGuard(
+      activePanel,
+      t('eventInbox.schedulerSettings.confirmDiscard'),
+    );
+  const canLeaveRef = useRef(canLeaveEventInbox);
   const openPanel = useCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      const leaving = panel !== activePanelRef.current;
-      if (leaving && !canLeaveEventInboxRef.current()) return;
+      if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12198,7 +12193,7 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
-      if (!canLeaveEventInboxRef.current()) return;
+      if (!canLeaveRef.current()) return;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       // Route through showChat so leaving the cockpit strips its ?view=cockpit
@@ -12217,7 +12212,7 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
-    if (!canLeaveEventInboxRef.current()) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
@@ -12252,7 +12247,7 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
-    if (!canLeaveEventInboxRef.current()) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     if (!navigationRef.current) showChat();
@@ -12514,9 +12509,11 @@ export function App({
     if (navigationAppliedRef.current === navigation.revision && allowed) return;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
-    const targetInlinePanel =
-      targetPanel?.mount === 'inline' ? targetPanel.id : null;
-    if (blockRouteLeave(targetInlinePanel, navigationRef)) return;
+    if (blockRouteLeave(targetPanel, navigationRef)) {
+      if (page === 'event-inbox')
+        navigationAppliedRef.current = navigation.revision;
+      return;
+    }
     navigationAppliedRef.current = navigation.revision;
     navigationSettledRef.current = false;
     navigationExpectedPageRef.current = nextPage;
@@ -12569,7 +12566,7 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
-    if (!canLeaveEventInboxRef.current()) return;
+    if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
@@ -12710,7 +12707,7 @@ export function App({
         setSplitViewSettled(true);
         return;
       }
-      if (!canLeaveEventInboxRef.current()) return;
+      if (!canLeaveRef.current()) return;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -18925,7 +18922,7 @@ export function App({
         pushToast('warning', t('session.recoveryBlocksAction'));
         return false;
       }
-      if (!opts?.keepPanel && !canLeaveEventInboxRef.current()) return false;
+      if (!opts?.keepPanel && !canLeaveRef.current()) return false;
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
         ? { displayName: opts.carryManualTitle }
@@ -20311,7 +20308,7 @@ export function App({
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
     ) => {
-      if (!canLeaveEventInboxRef.current()) return;
+      if (!canLeaveRef.current()) return;
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
       // catch block and still clears pending state and surfaces the error.
@@ -20427,12 +20424,13 @@ export function App({
   );
 
   const selectCurrentSidebarSession = useCallback(() => {
-    if (!canLeaveEventInboxRef.current()) return;
+    if (!canLeaveRef.current()) return;
     setManagedHome(false);
     closeMobileDrawer();
+    closePanel();
     splitFoldedByShrinkRef.current = false;
     returnToChat();
-  }, [closeMobileDrawer, returnToChat]);
+  }, [closeMobileDrawer, closePanel, returnToChat]);
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
@@ -22171,7 +22169,7 @@ export function App({
   );
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
-    if (!canLeaveEventInboxRef.current()) return false;
+    if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
@@ -25729,7 +25727,7 @@ export function App({
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
-      if (item.renderContent && !canLeaveEventInboxRef.current()) return;
+      if (item.renderContent && !canLeaveRef.current()) return;
       closeMobileDrawer();
       if (item.renderContent) {
         openCustomSidebarPanel(item.id);
@@ -29086,7 +29084,7 @@ export function App({
               mcpAppsVisible: !artifactPanelFullscreen,
             }}
             initialFocusRef={focusRefs.headingRef}
-            onSettingsDirtyChange={handleEventInboxSettingsDirtyChange}
+            onSettingsDirtyChange={onSettingsDirtyChange}
           />
         );
       case 'sessions':
@@ -29813,7 +29811,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
-                    if (!canLeaveEventInboxRef.current()) return;
+                    if (!canLeaveRef.current()) return;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -29824,6 +29822,7 @@ export function App({
                     // stay in split view, so the exit-split entry points
                     // must restore the user's column themselves.
                     closeMobileDrawer();
+                    closePanel();
                     setSidebarSection('home');
                     splitFoldedByShrinkRef.current = false;
                     returnToChat();
@@ -29900,8 +29899,9 @@ export function App({
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
-                          if (!canLeaveEventInboxRef.current()) return;
+                          if (!canLeaveRef.current()) return;
                           closeMobileDrawer();
+                          closePanel();
                           setManagedHome(true);
                           returnToChat();
                         }

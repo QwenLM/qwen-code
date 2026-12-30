@@ -1544,7 +1544,14 @@ export function EventInboxPanel({
             allowNumberLink={allowNumberLink}
             decisions={decisions}
             start={agentOpen}
-            onExitInbox={onClose}
+            onExitInbox={
+              onClose
+                ? () => {
+                    onSettingsDirtyChange?.(false);
+                    onClose();
+                  }
+                : undefined
+            }
             onOpenAsk={() => setAskOpen(true)}
             wakeContext={wakeContext}
             briefing={briefing}
