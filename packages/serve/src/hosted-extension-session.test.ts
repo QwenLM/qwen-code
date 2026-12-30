@@ -312,6 +312,28 @@ describe('Hosted extension Session configuration', () => {
     expect(context.warm).toHaveBeenCalledTimes(1);
   });
 
+  it('holds only the prepared record of an apply and flushes before Broker requests', async () => {
+    const context = await fixture();
+    const commits = vi.spyOn(context.session.authority, 'commitDomainRecord');
+    await context.manager.submit(context.command());
+    expect(
+      commits.mock.calls.map(([command, , , options]) => [
+        command.operation,
+        options?.batchWithNext ?? false,
+      ]),
+    ).toEqual([
+      ['applyExtensions.apply.preparing', false],
+      ['applyExtensions.apply.prepared', true],
+      ['applyExtensions.apply.committed', false],
+      ['applyExtensions.apply.active', false],
+    ]);
+
+    const flush = vi.spyOn(context.session.authority, 'sendHeldCommits');
+    const broker = context.control.mock.contexts[0] as HostedWorkspaceBroker;
+    await broker.beforeRequest?.();
+    expect(flush).toHaveBeenCalledTimes(1);
+  });
+
   it('restores saved pins as a newer revision after proving the failed owner stopped', async () => {
     const context = await fixture();
     await context.manager.submit(context.command());

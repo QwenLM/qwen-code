@@ -635,9 +635,8 @@ final class RuntimeBrokerSupport {
                 && record.getState() != ToolExecutionRecord.State.UNKNOWN;
     }
 
-    static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
-        if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
-                || !execution.isSettled() || !"not_started".equals(execution.getExecutionStatus())
+    static Map<String, Object> noStartReceipt(ToolExecutionRecord execution) {
+        if (!execution.isSettled() || !"not_started".equals(execution.getExecutionStatus())
                 || execution.getResult() == null || !execution.getResult().containsKey("capture")
                 || execution.getResult().get("capture") != null
                 || !isV3Family(execution.getReference())
@@ -650,6 +649,13 @@ final class RuntimeBrokerSupport {
         receipt.put("deliveryStatus", "committed");
         receipt.put("historyRevision", null);
         return BrokerValues.immutableMap(receipt);
+    }
+
+    static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
+        if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())) {
+            return null;
+        }
+        return noStartReceipt(execution);
     }
 
     /** The detached capture family: success with a manifest-less capture. */
