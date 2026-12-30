@@ -220,6 +220,7 @@ describe('WebShellSidebar session source switch', () => {
       workspaceCwd: '/tmp/project',
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
+      parentSessionId: 'controller',
     };
     active.sessions = [
       { ...scheduledRun, needsContinuation: true },
@@ -228,6 +229,14 @@ describe('WebShellSidebar session source switch', () => {
         sessionId: 'scheduled-run-2',
         displayName: 'Investigate flake',
         isWaitingForPermission: true,
+      },
+      {
+        sessionId: 'scheduled-child',
+        displayName: 'Review follow-up',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'workspace_send',
+        parentSessionId: 'scheduled-run',
+        isWaitingForUserQuestion: true,
       },
       {
         sessionId: 'own',
@@ -277,6 +286,20 @@ describe('WebShellSidebar session source switch', () => {
     expect(
       group().querySelector('[data-web-shell-scheduled-task-session]'),
     ).toBeNull();
+
+    const childToggle = group().querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-tree-count]',
+    )!;
+    await act(async () => click(childToggle));
+    expect(titles()).toEqual([
+      'Own session',
+      'Hourly review · 08-31 09:30',
+      'Review follow-up',
+      'Investigate flake',
+    ]);
+    expect(
+      group().querySelector('[data-session-tree-depth="1"]')?.textContent,
+    ).toContain('Review follow-up');
     expect(
       window.localStorage.getItem(
         'qwen-code-web-shell-collapsed-session-groups',

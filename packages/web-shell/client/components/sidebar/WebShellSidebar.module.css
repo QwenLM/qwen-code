@@ -1270,15 +1270,27 @@ button.livePendingSession:hover {
   white-space: nowrap;
 }
 
-/* Scheduled tasks carry their status at the far end, like session rows. */
-.sessionGroupIcon + .sessionGroupTitle {
-  flex: 1 1 auto;
+/* Keep the count and disclosure beside the title when the status wraps. */
+.sessionGroupSummary {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.sessionGroupSummary .sessionGroupTitle {
+  flex: 1 1 8ch;
 }
 
 .sessionGroupWaiting {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  overflow-wrap: anywhere;
   color: var(--session-continuation-color, var(--muted-foreground));
   font-size: var(--web-shell-text-2xs, 11px);
   font-variant-numeric: tabular-nums;

@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { SessionTreeControllers } from './useSessionTree';
 
 // Mirrors `SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX` in
 // acp-bridge/session-source.ts. The client cannot import that package.
@@ -58,6 +59,33 @@ export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
     session.sourceType === 'scheduled_task' ||
     getScheduledTaskSessionGroup(session) !== undefined
   );
+}
+
+export function withScheduledTaskRoots(
+  tree: SessionTreeControllers,
+): SessionTreeControllers {
+  return {
+    ...tree,
+    buildRows(sessions) {
+      // The controller lives outside the group. Treat its runs as roots here
+      // while keeping the original parent link for actions and details.
+      const runs = new Map<string, DaemonSessionSummary>();
+      const groupSessions = sessions.map((session) => {
+        if (
+          !session.parentSessionId ||
+          !getScheduledTaskSessionGroup(session)
+        ) {
+          return session;
+        }
+        runs.set(session.sessionId, session);
+        return { ...session, parentSessionId: undefined };
+      });
+      return tree.buildRows(groupSessions).map((row) => {
+        const run = runs.get(row.session.sessionId);
+        return run ? { ...row, session: run } : row;
+      });
+    },
+  };
 }
 
 /**

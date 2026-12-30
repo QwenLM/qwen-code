@@ -166,6 +166,11 @@ export function SessionGroupSection({
     </SessionList>
   );
   if (hideHeader) return list;
+  const title = (
+    <span className={styles.sessionGroupTitle} title={label}>
+      {label}
+    </span>
+  );
   return (
     <section className={styles.sessionGroupSection} aria-label={label}>
       <div className={styles.sessionGroupHeaderRow}>
@@ -186,10 +191,14 @@ export function SessionGroupSection({
               aria-hidden="true"
             />
           )}
-          <span className={styles.sessionGroupTitle} title={label}>
-            {label}
-          </span>
-          {hint}
+          {hint ? (
+            <span className={styles.sessionGroupSummary}>
+              {title}
+              {hint}
+            </span>
+          ) : (
+            title
+          )}
           <span className={styles.sessionGroupCount}>· {count}</span>
           <span className={styles.sessionGroupChevron} aria-hidden="true">
             {expanded ? (

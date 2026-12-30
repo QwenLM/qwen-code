@@ -34,11 +34,12 @@ const run = {
   displayName: 'Review PRs · 08-31 09:30',
   sourceType: 'default',
   sourceId: 'scheduled_task_run:task-1',
+  parentSessionId: 'controller',
 } as DaemonSessionSummary;
 const runChild = {
   sessionId: 'run-child',
   displayName: 'Review one PR',
-  sourceType: 'default',
+  sourceType: 'workspace_send',
   parentSessionId: 'run',
 } as DaemonSessionSummary;
 
@@ -64,8 +65,21 @@ async function render(sessions: DaemonSessionSummary[], searchQuery = '') {
           sourceType="default"
           searchQuery={searchQuery}
           renderSession={(session, options) => (
-            <div key={session.sessionId} data-task={options?.taskLabel}>
+            <div
+              key={session.sessionId}
+              data-row-id={session.sessionId}
+              data-parent-id={session.parentSessionId}
+              data-depth={options?.tree?.depth}
+              data-task={options?.taskLabel}
+            >
               {session.sessionId}
+              {options?.tree?.childCount ? (
+                <button
+                  type="button"
+                  aria-label="Toggle sub-sessions"
+                  onClick={options.tree.onToggle}
+                />
+              ) : null}
             </div>
           )}
         />
@@ -75,10 +89,10 @@ async function render(sessions: DaemonSessionSummary[], searchQuery = '') {
 }
 
 const rows = () =>
-  Array.from(container.querySelectorAll('div'))
-    .filter((node) => node.childElementCount === 0)
-    .map((node) => node.textContent)
-    .filter((text) => ['own', 'run', 'run-child'].includes(text ?? ''));
+  Array.from(
+    container.querySelectorAll<HTMLElement>('[data-row-id]'),
+    (row) => row.dataset.rowId,
+  );
 const header = () =>
   container.querySelector<HTMLButtonElement>(
     'section[aria-label="Review PRs"] button[aria-expanded]',
@@ -114,10 +128,19 @@ describe('WorkspaceSection scheduled tasks', () => {
     expect(rows()).toEqual(['own', 'run']);
   });
 
-  it('keeps a sub-session of a run out of the own sessions', async () => {
+  it('nests a sub-session under its run without counting it as another run', async () => {
     await render([runChild, run, own]);
     expect(rows()).toEqual(['own']);
     expect(header().textContent).toBe('Review PRs· 1');
+
+    act(() => header().click());
+    expect(rows()).toEqual(['own', 'run']);
+    const runRow = container.querySelector('[data-row-id="run"]')!;
+    expect(runRow.getAttribute('data-parent-id')).toBe('controller');
+
+    act(() => runRow.querySelector('button')!.click());
+    expect(rows()).toEqual(['own', 'run', 'run-child']);
+    expect(runRow.nextElementSibling?.getAttribute('data-depth')).toBe('1');
   });
 
   it('shows matching runs during a search without opening the task', async () => {

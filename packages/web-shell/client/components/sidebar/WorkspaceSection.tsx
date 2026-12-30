@@ -77,7 +77,10 @@ import {
   buildSessionTreeSection,
   renderSessionTreeRows,
 } from './SessionTreeControls';
-import { partitionScheduledTaskSessions } from './scheduled-task-session-groups';
+import {
+  partitionScheduledTaskSessions,
+  withScheduledTaskRoots,
+} from './scheduled-task-session-groups';
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
@@ -1091,8 +1094,12 @@ export function WorkspaceSection({
     treeSessions: readonly DaemonSessionSummary[],
     taskLabel?: string,
   ) =>
-    buildSessionTreeSection(sessionTree, treeSessions, (row, tree) =>
-      renderSessionWithSnippet(row.session, tree, taskLabel),
+    buildSessionTreeSection(
+      taskLabel === undefined
+        ? sessionTree
+        : withScheduledTaskRoots(sessionTree),
+      treeSessions,
+      (row, tree) => renderSessionWithSnippet(row.session, tree, taskLabel),
     );
   const renderReadOnlySessionRow = (session: DaemonSessionSummary) => {
     const label = getSessionLabel(session, untitledSessionLabel);

@@ -476,6 +476,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(listIndent + rowStart).toBe(headerStart + icon + gap);
   });
 
+  it('allows the scheduled task hint to wrap within the title column', () => {
+    const summary = declsOf('.sessionGroupSummary');
+    expect(summary.get('min-width')).toBe('0');
+    expect(summary.get('flex-wrap')).toBe('wrap');
+    const hint = declsOf('.sessionGroupWaiting');
+    expect(hint.get('min-width')).toBe('0');
+    expect(hint.get('flex-wrap')).toBe('wrap');
+    expect(hint.get('overflow-wrap')).toBe('anywhere');
+  });
+
   it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered

@@ -23,6 +23,9 @@ import {
   type WorkspaceHost,
 } from '../../config/workspace-hosts';
 import { useI18n } from '../../i18n';
+import { treeRowFocusHandlers } from '../sidebar/SelectableSessionRow';
+import { SessionTreeToggleButton } from '../sidebar/SessionTreeControls';
+import type { SessionTreeRenderOptions } from '../sidebar/sessionTree';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import { getScheduledTaskRunTitle } from '../sidebar/scheduled-task-session-groups';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
@@ -375,6 +378,7 @@ function LiveHostWorkspace({
           key={session.sessionId}
           session={session}
           taskLabel={options?.taskLabel}
+          tree={options?.taskLabel === undefined ? undefined : options.tree}
           onOpen={() => openSession(session)}
         />
       )}
@@ -437,10 +441,12 @@ function SnapshotHostWorkspaceRow({
 function FanoutSessionRow({
   session,
   taskLabel,
+  tree,
   onOpen,
 }: {
   session: DaemonSessionSummary;
   taskLabel: string | undefined;
+  tree: SessionTreeRenderOptions | undefined;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
@@ -453,7 +459,13 @@ function FanoutSessionRow({
     : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
-      className={sidebarStyles.sessionRow}
+      className={
+        tree?.depth === 1
+          ? `${sidebarStyles.sessionRow} ${sidebarStyles.sessionTreeRow}`
+          : sidebarStyles.sessionRow
+      }
+      data-session-tree-depth={tree?.depth}
+      data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
       role="button"
       tabIndex={0}
       title={title}
@@ -462,6 +474,7 @@ function FanoutSessionRow({
         if (event.key === 'Enter') onOpen();
       }}
       onMouseEnter={(event) => measureSessionTitleScroll(event.currentTarget)}
+      {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >
       {session.isPinned && (
         <PinIcon
@@ -473,6 +486,13 @@ function FanoutSessionRow({
         />
       )}
       <SessionTitle {...getScheduledTaskRunTitle(label, taskLabel)} />
+      {tree?.childCount ? (
+        <SessionTreeToggleButton
+          tree={tree}
+          className={sidebarStyles.sessionTreeToggle}
+          dotClassName={sidebarStyles.sessionTreeCountBadgeDot}
+        />
+      ) : null}
     </div>
   );
 }

@@ -364,6 +364,7 @@ import {
 import {
   getScheduledTaskRunTitle,
   isScheduledTaskSession,
+  withScheduledTaskRoots,
 } from './scheduled-task-session-groups';
 import { SESSION_GROUP_COLORS } from './sessionColorGroups';
 import {
@@ -7920,12 +7921,14 @@ export function WebShellSidebar({
   );
 
   const buildSessionTreeRows = useCallback(
-    (treeSessions: readonly DaemonSessionSummary[]) =>
+    (treeSessions: readonly DaemonSessionSummary[], scheduledTask = false) =>
       buildSessionTreeSection<{
         renameFormDisabled?: boolean;
         taskLabel?: string;
-      }>(sessionTree, treeSessions, (row, tree, extra) =>
-        renderSessionRow(row.session, { tree, ...extra }),
+      }>(
+        scheduledTask ? withScheduledTaskRoots(sessionTree) : sessionTree,
+        treeSessions,
+        (row, tree, extra) => renderSessionRow(row.session, { tree, ...extra }),
       ),
     [renderSessionRow, sessionTree],
   );
@@ -8021,8 +8024,9 @@ export function WebShellSidebar({
     const resolveSectionPreview = (
       section: Pick<SessionSection, 'id' | 'sessions' | 'hideHeader'>,
       visible: DaemonSessionSummary[],
+      scheduledTask = false,
     ) => {
-      const tree = buildSessionTreeRows(section.sessions);
+      const tree = buildSessionTreeRows(section.sessions, scheduledTask);
       const expanded =
         section.hideHeader ||
         isSessionSectionExpanded(collapsedSessionSectionIds, section.id) ||
@@ -8088,7 +8092,7 @@ export function WebShellSidebar({
       const group = section.group;
       const isScheduledTask = section.kind === 'scheduled-task';
       const { tree, expanded, limitSection, visibleCount } =
-        resolveSectionPreview(section, visible);
+        resolveSectionPreview(section, visible, isScheduledTask);
       return (
         <SessionGroupSection
           key={section.id}
