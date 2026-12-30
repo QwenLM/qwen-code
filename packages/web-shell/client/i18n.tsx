@@ -435,6 +435,8 @@ const EN: Messages = {
   'managed.approval.retry': 'Retry loading requests',
   'managed.approval.forbidden':
     "Only the Session's owner or a Workspace operator can answer this approval.",
+  'managed.approval.delegation':
+    'The result will be readable by everyone who can read this Session. Access to the destination Workspace is checked only after you approve.',
   'managed.approval.argumentsUnavailable':
     'Tool arguments are unavailable for this approval.',
   'managed.approval.previewComplete': (v) =>

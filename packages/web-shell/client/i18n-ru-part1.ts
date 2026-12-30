@@ -326,6 +326,8 @@ export const RU_PART1: Record<
   'managed.approval.retry': 'Повторить загрузку запросов',
   'managed.approval.forbidden':
     'Отвечать на этот запрос разрешения может только владелец сессии или оператор рабочей области.',
+  'managed.approval.delegation':
+    'Результат смогут прочитать все, у кого есть доступ к этой сессии. Доступ к целевому Workspace проверяется только после одобрения.',
   'managed.approval.argumentsUnavailable':
     'Аргументы инструмента для этого разрешения недоступны.',
   'managed.approval.previewComplete': (v) =>

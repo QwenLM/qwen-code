@@ -326,6 +326,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.approval.retry': 'إعادة محاولة تحميل الطلبات',
   'managed.approval.forbidden':
     'فقط مالك الجلسة أو مشغّل مساحة العمل يمكنه الرد على هذه الموافقة.',
+  'managed.approval.delegation':
+    'سيتمكن كل من يستطيع قراءة هذه الجلسة من قراءة النتيجة. لا يُتحقق من الوصول إلى مساحة العمل الوجهة إلا بعد موافقتك.',
   'managed.approval.argumentsUnavailable':
     'وسائط الأداة غير متوفرة لهذه الموافقة.',
   'managed.approval.previewComplete': (v) =>

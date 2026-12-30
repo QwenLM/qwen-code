@@ -83,6 +83,7 @@ export function ManagedTaskPanel({
   restoreFocus,
   waitingSessions,
   onOpenChild,
+  onOpenTarget,
 }: {
   wide: boolean;
   tasks: ReturnType<typeof useManagedTasks>;
@@ -95,6 +96,8 @@ export function ManagedTaskPanel({
   restoreFocus: () => void;
   waitingSessions?: ReadonlySet<string>;
   onOpenChild?: (sessionId: string) => void;
+  /** Leaves this Session for the one a Workspace delegation runs in. */
+  onOpenTarget?: (sessionId: string, workspaceId: string) => void;
 }) {
   const { t, language } = useI18n();
   const heading = useId();
@@ -341,6 +344,28 @@ export function ManagedTaskPanel({
                   {t('managed.tasks.viewChild')}
                 </Button>
               )}
+              {task.targetWorkspaceId && (
+                <TaskDetailField
+                  label={t('managed.tasks.targetWorkspace')}
+                  value={task.targetWorkspaceId}
+                />
+              )}
+              {task.targetSessionId &&
+                task.targetWorkspaceId &&
+                onOpenTarget && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onOpenTarget(
+                        task.targetSessionId!,
+                        task.targetWorkspaceId!,
+                      )
+                    }
+                  >
+                    {t('managed.tasks.viewTarget')}
+                  </Button>
+                )}
               <div className="space-y-1">
                 <TaskDetailField
                   label={t('managed.tasks.created')}
