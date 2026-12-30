@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -199,9 +200,11 @@ class LinuxExt4CloneCapacityTest {
     @Test
     void timedOutProbesKeepTheirSlotsUntilTheyExit() throws Exception {
         var probes = new ConcurrentLinkedQueue<Thread>();
+        var entered = new CountDownLatch(4);
         var release = new CompletableFuture<Void>();
         var capacity = new LinuxExt4CloneCapacity(pin(1024, 2), () -> {
             probes.add(Thread.currentThread());
+            entered.countDown();
             release.join(); // Simulate a kernel read that ignores interruption.
             return sample("2", MOUNT);
         });
@@ -211,6 +214,7 @@ class LinuxExt4CloneCapacityTest {
             for (var result : callers.invokeAll(Collections.nCopies(4, check))) {
                 assertThat(result.get()).isFalse();
             }
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(probes).hasSize(4);
             assertThat(capacity.hardLimit(ROOT, 1024)).isFalse();
             assertThat(probes).hasSize(4);

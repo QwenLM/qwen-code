@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -37,10 +38,12 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
     private static final System.Logger LOG = System.getLogger(LinuxExt4CloneCapacity.class.getName());
     private final Expected expected;
     private final Callable<Evidence> probe;
-    private final LongSupplier clock;
+    private final LongSupplier nanoClock;
     private final Semaphore slots = new Semaphore(4);
+    private final AtomicLong lastConfig = new AtomicLong();
     private final AtomicLong lastSkip = new AtomicLong();
-    private final AtomicLong lastReject = new AtomicLong();
+    private final AtomicLong lastMismatch = new AtomicLong();
+    private final AtomicLong lastLate = new AtomicLong();
     private final AtomicLong lastFailure = new AtomicLong();
 
     public LinuxExt4CloneCapacity(Expected expected) {
@@ -51,28 +54,35 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
         this(expected, probe, System::nanoTime);
     }
 
-    LinuxExt4CloneCapacity(Expected expected, Callable<Evidence> probe, LongSupplier clock) {
+    LinuxExt4CloneCapacity(Expected expected, Callable<Evidence> probe, LongSupplier nanoClock) {
         this.expected = expected;
         this.probe = probe;
-        this.clock = clock;
+        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
     }
 
     @Override
     public boolean hardLimit(Path creationRoot, long maxBytes) {
-        if (expected == null || creationRoot == null) {
+        if (expected == null) {
+            warn(lastConfig, "Clone capacity check has no pinned expectation.", null);
+            return false;
+        }
+        if (creationRoot == null) {
             return false;
         }
         if (!creationRoot.equals(expected.root()) || maxBytes != expected.maxBytes()
-                || expected.sectors() <= 0 || expected.sectors() > maxBytes / 512
-                || Thread.currentThread().isInterrupted() || !slots.tryAcquire()) {
-            warn(lastSkip, "Clone capacity check skipped: request mismatch, cancellation or saturation.", null);
+                || expected.sectors() <= 0 || expected.sectors() > maxBytes / 512) {
+            warn(lastConfig, "Clone capacity check skipped: request does not match the pinned partition.", null);
             return false;
         }
-        long deadline = clock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(500);
+        if (Thread.currentThread().isInterrupted() || !slots.tryAcquire()) {
+            warn(lastSkip, "Clone capacity check skipped: cancellation or saturation.", null);
+            return false;
+        }
+        long deadline = nanoClock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(500);
         var sampledAt = new AtomicLong(Long.MAX_VALUE);
         var task = new FutureTask<>(() -> {
             Evidence evidence = probe.call();
-            sampledAt.set(clock.getAsLong());
+            sampledAt.set(nanoClock.getAsLong());
             return evidence.matches(expected);
         });
         try {
@@ -86,19 +96,22 @@ public final class LinuxExt4CloneCapacity implements CloneCapacity {
             });
         } catch (RuntimeException unavailable) {
             slots.release();
+            warn(lastFailure, "Clone capacity probe could not start.", unavailable);
             return false;
         }
         try {
-            if (task.get(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS)) {
+            if (task.get(deadline - nanoClock.getAsLong(), TimeUnit.NANOSECONDS)) {
                 long sampled = sampledAt.get();
                 if (sampled - deadline < 0 && !Thread.currentThread().isInterrupted()) {
                     return true;
                 }
-                warn(lastReject, sampled - deadline >= 0
-                        ? "Clone capacity denied: evidence was sampled after the deadline."
-                        : "Clone capacity denied: caller was cancelled after sampling.", null);
+                if (sampled - deadline >= 0) {
+                    warn(lastLate, "Clone capacity denied: evidence was sampled after the deadline.", null);
+                } else {
+                    warn(lastSkip, "Clone capacity denied: caller was cancelled after sampling.", null);
+                }
             } else {
-                warn(lastReject, "Clone capacity denied: evidence does not match the pinned identity.", null);
+                warn(lastMismatch, "Clone capacity denied: evidence does not match the pinned identity.", null);
             }
             return false;
         } catch (InterruptedException interrupted) {
