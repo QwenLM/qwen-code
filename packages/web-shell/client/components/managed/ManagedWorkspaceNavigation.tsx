@@ -558,7 +558,11 @@ function ManagedWorkspaceGroup({
           onOpenGitHubPrs ||
           onOpenArtifactLibrary) ? (
           <div
-            className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
+            className={cn(
+              sidebarStyles.workspaceHeaderActions,
+              mixed && sidebarStyles.inlineWorkspaceActions,
+              'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
+            )}
             data-workspace-actions=""
           >
             {showGitMenu && onOpenGit && (

@@ -103,6 +103,26 @@ test.describe('mixed workspace names on touch', () => {
   });
 });
 
+test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true, mixedWorkspaces, 'ru');
+  const row = page.locator('aside [data-managed-workspace="alpha"]');
+  const badge = row.getByTestId('managed-workspace-execution-badge');
+  const actions = row.locator('[data-workspace-actions]');
+  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(badge).toBeVisible();
+  const height = await row.evaluate((el) => el.clientHeight);
+  await row.getByText('alpha', { exact: true }).hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expectNameFits(badge, 'Этот компьютер');
+  const label = await badge.boundingBox();
+  expect(label!.x + label!.width).toBeLessThanOrEqual(
+    (await actions.boundingBox())!.x,
+  );
+  expect(await row.evaluate((el) => el.clientHeight)).toBe(height);
+});
+
 test('keeps mixed workspace names readable in the Russian filter @smoke', async ({
   page,
 }) => {
