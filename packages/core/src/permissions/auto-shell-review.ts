@@ -1527,7 +1527,7 @@ export const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   'subscription_credentials.json',
 ]);
 
-function isSensitiveCredentialPath(filePath: string): boolean {
+export function isSensitiveCredentialPath(filePath: string): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
@@ -1563,7 +1563,7 @@ function isSensitiveCredentialPath(filePath: string): boolean {
   return normalized === '/etc/shadow';
 }
 
-function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
+export function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
   if (isSensitiveCredentialPath(filePath)) return true;
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),

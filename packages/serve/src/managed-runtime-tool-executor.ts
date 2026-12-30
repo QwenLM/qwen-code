@@ -824,12 +824,23 @@ export class ManagedToolExecutor {
     if (
       this.closing ||
       this.hasActiveToolSession(sessionId, true) ||
-      (operation.action === 'rewind' &&
-        this.hooks?.hasHolds(sessionId) === true) ||
       this.entryIndex.hasUnknown(sessionId)
     )
       throw new ManagedToolConflictError(
         'File history requires an idle Runtime Session.',
+      );
+    // Turns with Hooks or MCP servers share one Runtime Session, so a
+    // background run must not keep a later Turn from binding file history
+    // (#23127). Only an undo rewrites files that such work may still use. The
+    // code tells the Harness that no file was touched.
+    if (
+      operation.action === 'rewind' &&
+      (this.hooks?.hasHolds(sessionId) === true ||
+        this.hasBackgroundHolds(sessionId))
+    )
+      throw new ManagedToolConflictError(
+        'File history undo requires an idle Runtime Session.',
+        'managed_runtime_owner_hold_pending',
       );
     this.historyControls.add(sessionId);
     this.mcp?.setFileHistoryActive(sessionId, true);
@@ -3086,9 +3097,15 @@ export class ManagedToolExecutor {
         ? this.mcp?.hasPendingWork(sessionId)
         : this.mcp?.hasHolds(sessionId)) === true ||
       this.provider?.hasActiveSession(sessionId) === true ||
-      this.backgroundRegistry.hasHolds(sessionId) ||
-      this.monitorRegistry.hasHolds(sessionId) ||
+      (!fileHistory && this.hasBackgroundHolds(sessionId)) ||
       this.entryIndex.hasInFlight(sessionId)
+    );
+  }
+
+  private hasBackgroundHolds(sessionId: string): boolean {
+    return (
+      this.backgroundRegistry.hasHolds(sessionId) ||
+      this.monitorRegistry.hasHolds(sessionId)
     );
   }
 
@@ -3258,7 +3275,8 @@ export class ManagedToolExecutor {
         entry.version === 3
           ? entry.state !== 'settled' ||
             (!entry.capturePublisher?.retiresOnDrainProof &&
-              entry.acknowledgement?.deliveryStatus !== 'committed')
+              entry.acknowledgement?.deliveryStatus !==
+                expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
       )
     ) {
@@ -3279,6 +3297,8 @@ export class ManagedToolExecutor {
       ledger.hasIntegrityFailure ||
       this.ledgerIntegrityFailed ||
       remaining.length > 0 ||
+      this.backgroundRegistry.size > 0 ||
+      this.monitorRegistry.size > 0 ||
       !ledger.complete()
     )
       throw new ManagedToolUnavailableError(
@@ -4678,6 +4698,19 @@ function sanitizeManagedToolArtifacts(
     result.push(sanitized);
   }
   return result.length > 0 ? result : undefined;
+}
+
+function expectedV3AckDeliveryStatus(
+  result: ToolResultEnvelope | undefined,
+): ToolResultAcknowledgement['deliveryStatus'] {
+  // Detached launch handles (background Shell and Monitor watch) own no
+  // capture publication of their own and are acknowledged with `blocked`
+  // (#23170). Every other v3 call still requires `committed`.
+  return result?.executionStatus === 'success' &&
+    result.capture?.captureStatus === 'detached' &&
+    result.capture.manifest === null
+    ? 'blocked'
+    : 'committed';
 }
 
 function toPayload(

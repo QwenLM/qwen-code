@@ -42,7 +42,11 @@ import {
 } from './hosted-harness-contract.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+  type HostedWorkspaceBrokerOptions,
+} from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
   HostedToolRecoveryRequiredError,
@@ -1288,3 +1292,14 @@ export {
   setupHostedTextSession,
   useHostedTextSession,
 };
+
+/** The Broker refuses to release a Runtime of a closing v2 Session unless the
+ * request carries the Session's lifecycle claim. */
+export function requireLifecycleClaim(broker: HostedWorkspaceBroker): void {
+  const options = Reflect.get(
+    broker,
+    'options',
+  ) as HostedWorkspaceBrokerOptions;
+  if (!options.lifecycleAuthority?.())
+    throw new HostedWorkspaceBrokerRejection(409, 'runtime_admission_closed');
+}
