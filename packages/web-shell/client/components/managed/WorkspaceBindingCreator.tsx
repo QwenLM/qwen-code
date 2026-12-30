@@ -2129,6 +2129,7 @@ export function WorkspaceBindingCreator({
           'invalid_request',
           'invalid_idempotency_key',
           'workspace_creation_unavailable',
+          'workspace_storage_removed',
         ].includes(failure.code)
       ) {
         try {
@@ -2139,6 +2140,12 @@ export function WorkspaceBindingCreator({
           // Preserve the frozen operation if local persistence cannot change.
         }
       }
+      if (
+        directory &&
+        failure instanceof JavaManagedAgentHttpError &&
+        failure.code === 'workspace_storage_removed'
+      )
+        throw failure;
       setWorkspaceError(message(failure));
       if (directory) setWorkspaceDialogOpen(true);
     } finally {

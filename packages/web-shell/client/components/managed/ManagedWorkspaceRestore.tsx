@@ -33,17 +33,26 @@ type RestoreProps = {
 
 type Handoff =
   | { kind: 'match'; localPath: string; data: Removed[] }
-  | { kind: 'lookup-error'; message: string };
+  | { kind: 'lookup-error'; message: string }
+  | { kind: 'storage-removed' };
 
 const formatError = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
+const isStorageRemovedError = (err: unknown) =>
+  typeof err === 'object' &&
+  err !== null &&
+  (err as { code?: unknown }).code === 'workspace_storage_removed';
+
 function focusFirstVisibleWorkspaceMenu() {
-  Array.from(
+  for (const el of Array.from(
     document.querySelectorAll<HTMLElement>('[data-managed-workspace-menu]'),
-  )
-    .find((el) => el.isConnected && !el.closest('[hidden]'))
-    ?.focus();
+  )) {
+    if (el.isConnected && !el.closest('[hidden]')) {
+      el.focus();
+      if (document.activeElement === el) return;
+    }
+  }
 }
 
 export function ManagedDirectoryImport({
@@ -57,6 +66,9 @@ export function ManagedDirectoryImport({
   ComponentProps<typeof AddWorkspaceDialog> & { canRestore: boolean }) {
   const [handoff, setHandoff] = useState<Handoff | null>();
   const [formPath, setFormPath] = useState<string>();
+  const [returnFocus] = useState(
+    () => document.activeElement as HTMLElement | null,
+  );
   const pendingAdd = useRef<
     { path: string; persist: boolean; name?: string } | undefined
   >(undefined);
@@ -101,7 +113,19 @@ export function ManagedDirectoryImport({
       setHandoff({ kind: 'match', localPath, data });
       return;
     }
-    await onAdd(add.path, add.persist, add.name);
+    try {
+      await onAdd(add.path, add.persist, add.name);
+    } catch (err) {
+      if (isStorageRemovedError(err)) {
+        if (!abort.signal.aborted) {
+          restoring.current = true;
+          setHandoff({ kind: 'storage-removed' });
+        }
+        return;
+      }
+      throw err;
+    }
+    if (abort.signal.aborted) return;
     if (fromForm) {
       // Normal form submission: AddWorkspaceDialog closes on resolved onAdd.
       restoring.current = false;
@@ -126,9 +150,7 @@ export function ManagedDirectoryImport({
     return (
       <ManagedWorkspaceRestore
         key={
-          handoff.kind === 'match'
-            ? `match:${handoff.localPath}`
-            : 'lookup-error'
+          handoff.kind === 'match' ? `match:${handoff.localPath}` : handoff.kind
         }
         binding={binding}
         clientId={clientId}
@@ -141,6 +163,8 @@ export function ManagedDirectoryImport({
         lookupError={
           handoff.kind === 'lookup-error' ? handoff.message : undefined
         }
+        storageRemoved={handoff.kind === 'storage-removed'}
+        returnFocusTo={returnFocus}
         onBack={backToForm}
         onRetryLookup={
           handoff.kind === 'lookup-error' ? () => runLookup(false) : undefined
@@ -175,12 +199,16 @@ export function ManagedWorkspaceRestore({
   lookupError,
   onBack,
   onRetryLookup,
+  storageRemoved,
+  returnFocusTo,
 }: RestoreProps & {
   onClose: () => void;
   match?: { localPath: string; data: Removed[] };
   lookupError?: string;
   onBack?: () => void;
   onRetryLookup?: () => Promise<void>;
+  storageRemoved?: boolean;
+  returnFocusTo?: HTMLElement | null;
 }) {
   const { t } = useI18n();
   const [items, setItems] = useState(match?.data);
@@ -188,6 +216,7 @@ export function ManagedWorkspaceRestore({
     match?.data.length === 1 ? match.data[0] : undefined,
   );
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
   const [loadError, setLoadError] = useState<string>();
   const [actionError, setActionError] = useState<string>();
   const [retryRevision, setRetryRevision] = useState(0);
@@ -213,7 +242,15 @@ export function ManagedWorkspaceRestore({
 
   async function restore() {
     const abort = lifetime.current;
-    if (!selected || pending || !abort || abort.signal.aborted) return;
+    if (
+      !selected ||
+      pending ||
+      pendingRef.current ||
+      !abort ||
+      abort.signal.aborted
+    )
+      return;
+    pendingRef.current = true;
     setPending(true);
     setActionError(undefined);
     try {
@@ -224,23 +261,37 @@ export function ManagedWorkspaceRestore({
         },
         { clientId, signal: abort.signal },
       );
+      pendingRef.current = false;
       if (!abort.signal.aborted) onRestored(item);
     } catch (err) {
+      pendingRef.current = false;
+      if (abort.signal.aborted) return;
       setActionError(formatError(err));
       setPending(false);
+      if (!match) {
+        setSelected(undefined);
+        setRetryRevision((value) => value + 1);
+      }
     }
   }
 
   const [previouslyFocused] = useState(
-    () => document.activeElement as HTMLElement | null,
+    () => returnFocusTo ?? (document.activeElement as HTMLElement | null),
   );
   useEffect(
     () => () => {
       setTimeout(() => {
         // Another dialog (such as the directory form after Back) already owns focus.
         if (document.querySelector('[role="dialog"]')) return;
-        if (previouslyFocused?.isConnected) previouslyFocused.focus();
-        else focusFirstVisibleWorkspaceMenu();
+        if (
+          previouslyFocused &&
+          previouslyFocused !== document.body &&
+          previouslyFocused.isConnected
+        ) {
+          previouslyFocused.focus();
+          if (document.activeElement === previouslyFocused) return;
+        }
+        focusFirstVisibleWorkspaceMenu();
       }, 0);
     },
     [previouslyFocused],
@@ -279,6 +330,11 @@ export function ManagedWorkspaceRestore({
               : t('managed.workspaceRestoreChoose')}
           </DialogDescription>
         </DialogHeader>
+        {storageRemoved && (
+          <p className="text-sm text-muted-foreground">
+            {t('managed.workspaceStorageRemovedHint')}
+          </p>
+        )}
         {selected ? (
           <div className="text-sm">
             {selected.displayName} · <code>{selected.workspaceId}</code>

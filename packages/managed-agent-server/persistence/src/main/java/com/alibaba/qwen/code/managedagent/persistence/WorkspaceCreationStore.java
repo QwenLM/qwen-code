@@ -135,6 +135,7 @@ public class WorkspaceCreationStore {
                         var existing = localSource(tenant, actor, project);
                         if (existing == null) {
                             Path root = localDirectories.root(project);
+                            requireNoRemovedStorageOwner(tenant, actor, root);
                             String relative = new WorkspaceSelection("workspace-" + receiptKey,
                                     root.equals(project) ? "." : root.relativize(project).toString()).cwdRelative();
                             details = new Details("workspace-" + receiptKey, WorkspaceCreationRoots.IMPORTED_PREFIX + receiptKey, name,
@@ -631,6 +632,20 @@ public class WorkspaceCreationStore {
         return null;
     }
 
+    private void requireNoRemovedStorageOwner(String tenant, String actor, Path root) {
+        String physicalId = LocalStorageOwners.physicalKey(guard.identity(root));
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner o"
+                        + " JOIN ma_workspace w ON w.tenant_id = o.tenant_id AND w.storage_id = o.storage_id"
+                        + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
+                        + " WHERE o.physical_id = ? AND w.tenant_id = ? AND w.state = 'REMOVED'"
+                        + " AND w.workspace_kind = 'ROOT' AND a.actor_id = ? AND a.role = 'OWNER'",
+                Integer.class, physicalId, tenant, actor);
+        if (count != null && count > 0) {
+            throw new ManagedAgentException(409, "workspace_storage_removed",
+                    "A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory.");
+        }
+    }
+
     private Details reuseImportedRoot(String tenant, String actor, String scope, String key, Details details, String digest) {
         String receiptKey = details.workspaceId().substring("workspace-".length());
         Path root = Path.of(details.localRoot().root());
@@ -647,6 +662,7 @@ public class WorkspaceCreationStore {
             }
             var existing = localSource(tenant, actor, root.resolve(current.cwdRelative()));
             if (existing == null) {
+                requireNoRemovedStorageOwner(tenant, actor, root);
                 return current;
             }
             Details reused = sourceDetails(tenant, actor, current.displayName(), receiptKey, existing);

@@ -870,6 +870,39 @@ class WorkspaceCreationStoreTest {
                 .hasFieldOrPropertyWithValue("code", "workspace_unavailable");
     }
 
+    @Test
+    void siblingImportAfterRemovingOwnerGuidesRestoreWithoutLeakingOrCreatingReceipts() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var creation = store(guard);
+        var original = importProject(first, "first-a");
+        creation.remove("tenant", "actor", original.workspaceId());
+        int receipts = jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class);
+        int workspaces = jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class);
+
+        assertThatThrownBy(() -> importProject(second, "second-b"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_storage_removed");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class))
+                .isEqualTo(receipts);
+        assertThatThrownBy(() -> store(guard).create("tenant", "other", "second", "other-b", null, null,
+                second.toString()))
+                .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(workspaces);
+        assertThat(creation.removed("tenant", "actor", second.toString())).isEmpty();
+
+        assertThat(creation.restore("tenant", "actor", original.workspaceId(), first.toString()))
+                .isEqualTo(original);
+        var sibling = importProject(second, "second-b");
+        assertThat(sibling.defaultCwdRelative()).isEqualTo("second");
+        assertThat(storage(sibling.workspaceId())).isEqualTo(storage(original.workspaceId()));
+    }
+
     private ContextBinding binding(String workspace) {
         return new ContextBinding("tenant", workspace, 1, storage(workspace), ".", "config", 1);
     }

@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -43,6 +44,8 @@ export function ManagedWorkspaceActionDialog({
   const { t } = useI18n();
   const [name, setName] = useState(label);
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  usePreserveImeEscape(true);
   const [error, setError] = useState<string>();
   const removing = action === 'remove';
   const disabled =
@@ -50,14 +53,17 @@ export function ManagedWorkspaceActionDialog({
     (removing ? !remove : !rename || !name.trim() || name.trim() === label);
 
   async function submit() {
-    if (disabled) return;
+    if (disabled || pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
     setError(undefined);
     try {
       if (removing) await remove!();
       else await rename!(name.trim());
+      pendingRef.current = false;
       onClose();
     } catch (failure) {
+      pendingRef.current = false;
       setError(
         t(
           removing
@@ -135,6 +141,14 @@ export function ManagedWorkspaceActionDialog({
                   disabled={pending}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === 'Enter' &&
+                      (event.nativeEvent.isComposing ||
+                        event.nativeEvent.keyCode === 229)
+                    )
+                      event.preventDefault();
+                  }}
                 />
               </label>
             )}

@@ -22966,7 +22966,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "localPath": { "type": "string" }
+          "localPath": { "type": "string", "minLength": 1 }
         }
       },
       "WebShellWorkspaceRemovedQueryResult": {
@@ -22994,7 +22994,7 @@
         "required": ["workspaceId"],
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "localPath": { "type": "string" }
+          "localPath": { "type": "string", "minLength": 1 }
         }
       },
       "WebShellWorkspaceRenameRequest": {

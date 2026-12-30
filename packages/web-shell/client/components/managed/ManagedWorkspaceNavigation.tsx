@@ -176,19 +176,20 @@ export function ManagedWorkspaceNavigation({
     // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
       setTimeout(() => {
-        const removed = removedButtonRef.current;
-        if (removed?.isConnected) {
-          removed.focus();
-          return;
-        }
-        const visibleMenu = Array.from(
+        const focusApplied = (el: HTMLElement | null | undefined) => {
+          if (!el || !el.isConnected) return false;
+          el.focus();
+          return document.activeElement === el;
+        };
+        if (focusApplied(removedButtonRef.current)) return;
+        for (const el of Array.from(
           document.querySelectorAll<HTMLElement>(
             '[data-managed-workspace-menu]',
           ),
-        ).find((el) => el.isConnected && !el.closest('[hidden]'));
-        if (visibleMenu) visibleMenu.focus();
-        else if (fallbackFocusRef.current?.isConnected)
-          fallbackFocusRef.current.focus();
+        )) {
+          if (!el.closest('[hidden]') && focusApplied(el)) return;
+        }
+        focusApplied(fallbackFocusRef.current);
       }, 0);
     }, 0);
   };

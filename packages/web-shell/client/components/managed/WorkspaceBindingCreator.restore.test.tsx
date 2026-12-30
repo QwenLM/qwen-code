@@ -5,7 +5,7 @@
  */
 // @vitest-environment jsdom
 
-import { act, StrictMode } from 'react';
+import { act, StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -308,5 +308,176 @@ it('does not show a list-retry button when the restore action itself fails', asy
     expect(binding.restoreWorkspace).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it('guides sibling import to restore the storage-owning removed workspace without localPath', async () => {
+  const localPath = '/Users/local/second';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockImplementation(async (query: { localPath?: string }) =>
+        query.localPath ? { data: [] } : { data: [old] },
+      ),
+    restoreWorkspace: vi.fn().mockResolvedValue(old),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('Storage owned by removed workspace'), {
+        code: 'workspace_storage_removed',
+      }),
+    );
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={localPath}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Previous · original-id'),
+    );
+    expect(document.body.textContent).toContain(
+      'A removed workspace still uses this parent folder.',
+    );
+    expect(document.body.textContent).not.toContain('Storage owned by removed');
+    await clickButton('Previous · original-id');
+    await clickButton('Restore workspace');
+    expect(binding.restoreWorkspace).toHaveBeenCalledWith(
+      { workspaceId: old.workspaceId },
+      expect.anything(),
+    );
+    expect(onRestored).toHaveBeenCalledWith(old);
+    expect(onAdd).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('returns from the storage-removed handoff to the typed path and shows ordinary create errors inline', async () => {
+  const localPath = '/Users/local/second';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi
+      .fn()
+      .mockImplementation(async (query: { localPath?: string }) =>
+        query.localPath ? { data: [] } : { data: [old] },
+      ),
+    restoreWorkspace: vi.fn(),
+  };
+  const onClose = vi.fn(),
+    onRestored = vi.fn(),
+    onAdd = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Storage owned by removed workspace'), {
+          code: 'workspace_storage_removed',
+        }),
+      )
+      .mockRejectedValueOnce(new Error('Import denied by server'));
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={localPath}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={onRestored}
+      onAdd={onAdd}
+    />,
+  );
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'A removed workspace still uses this parent folder.',
+      ),
+    );
+    await clickButton('Back to directory path');
+    const form = document.querySelector('[role="dialog"] form');
+    expect(form).not.toBeNull();
+    expect((form!.querySelector('input') as HTMLInputElement).value).toBe(
+      localPath,
+    );
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.querySelector('[role="dialog"] form')).not.toBeNull();
+    expect(document.body.textContent).toContain('Import denied by server');
+    expect(onAdd).toHaveBeenCalledTimes(2);
+    expect(binding.restoreWorkspace).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('returns focus to the original opener after cancelling the restore handoff', async () => {
+  const localPath = '/Users/local/project';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+    restoreWorkspace: vi.fn(),
+  };
+  const opener = document.createElement('button');
+  opener.textContent = 'Import directory';
+  document.body.appendChild(opener);
+  opener.focus();
+  function Host() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <ManagedDirectoryImport
+        initialPath={localPath}
+        binding={binding}
+        clientId="client-a"
+        canRestore
+        onClose={() => setOpen(false)}
+        onRestored={vi.fn()}
+        onAdd={vi.fn()}
+      />
+    ) : null;
+  }
+  const root = await mount(<Host />);
+  try {
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(document.body.textContent).toContain('Previous · original-id');
+    await clickButton('Cancel');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    await act(async () => root.unmount());
+    opener.remove();
   }
 });
