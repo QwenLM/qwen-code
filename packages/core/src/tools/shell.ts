@@ -118,8 +118,10 @@ import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import {
+  getShellReadContextChange,
   isShellCommandReadOnlyASTInDirectory,
   parseShellCommand,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
 import {
   extractShellRules,
@@ -3420,33 +3422,36 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
-    // Split compound command and filter out already-allowed (read-only) sub-commands
     const subCommands = splitCommands(command);
     const canRead = canReadWithoutApproval(this.config);
     const shellSandbox = this.config.getShellExecutionSandbox?.();
-    const listsEveryPart = await needsRuleForEveryPart(command, cwd, canRead);
+    const isUnwrapped = command === trimBashEdgeSeparators(this.params.command);
+    const checksWholeRead =
+      pm &&
+      !shellSandbox &&
+      isUnwrapped &&
+      subCommands.length > 1 &&
+      (await getShellReadContextChange(command)) === 'directory';
+    const listsEveryPart =
+      !checksWholeRead && (await needsRuleForEveryPart(command, cwd, canRead));
+    const independentOutputs =
+      checksWholeRead && getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(command, subCommands)
+        : undefined;
     const confirmableSubCommands: string[] = [];
-    for (const sub of subCommands) {
-      if (listsEveryPart || shellSandbox) {
-        confirmableSubCommands.push(sub);
-        continue;
-      }
-      let isReadOnly = false;
-      try {
-        isReadOnly = await isUnpromptedShellRead(sub, cwd, canRead);
-      } catch {
-        // conservative: treat unknown commands as requiring confirmation
-      }
-
-      if (isReadOnly) {
-        continue;
-      }
-
-      if (pm) {
+    for (const [index, sub] of subCommands.entries()) {
+      if (!listsEveryPart && !shellSandbox) {
         try {
-          if ((await pm.isCommandAllowed(sub, cwd)) === 'allow') {
-            continue;
-          }
+          const allowed = checksWholeRead
+            ? (await pm.isCommandAllowed(
+                sub,
+                cwd,
+                independentOutputs?.has(index) ? undefined : command,
+              )) === 'allow'
+            : (await isUnpromptedShellRead(sub, cwd, canRead).catch(
+                () => false,
+              )) || (await pm?.isCommandAllowed(sub, cwd)) === 'allow';
+          if (allowed) continue;
         } catch (e) {
           debugLogger.warn('PermissionManager command check failed:', e);
         }
@@ -3455,18 +3460,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
       confirmableSubCommands.push(sub);
     }
 
-    // Fallback to all sub-commands if everything was filtered out (shouldn't
-    // normally happen since getDefaultPermission already returned 'ask').
     const effectiveSubCommands =
       confirmableSubCommands.length > 0 ? confirmableSubCommands : subCommands;
-
-    const rootCommands = [
-      ...new Set(
-        effectiveSubCommands
-          .map((c) => getCommandRoot(c))
-          .filter((c): c is string => !!c),
-      ),
-    ];
+    const rootCommands = new Set(
+      effectiveSubCommands.map(getCommandRoot).filter(Boolean),
+    );
 
     // Rules from the script do not match the original wrapper.
     const plainScript = unwrapPlainShell(this.params.command);
@@ -3475,7 +3473,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       listsEveryPart ||
       ((isPlainWrapper || !shellSandbox) &&
         (await isShellCommandReadOnlyASTInDirectory(plainScript, cwd)));
-    let hideAlwaysAllow = isPlainWrapper && isReadOnlyCommand;
+    let hideAlwaysAllow =
+      (isPlainWrapper && isReadOnlyCommand) ||
+      (checksWholeRead === true && confirmableSubCommands.length === 0);
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
       try {
@@ -3486,7 +3486,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
           (isReadOnlyCommand ||
             (!shellSandbox &&
               confirmableSubCommands.length > 0 &&
-              command === trimBashEdgeSeparators(this.params.command) &&
+              isUnwrapped &&
               (await hasReadOnlyShellPart(unmatched, cwd))));
         if (!hideAlwaysAllow) {
           permissionRules = [...new Set(allRules)].map(
@@ -3518,7 +3518,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       type: 'exec',
       title: 'Confirm Shell Command',
       command: this.params.command,
-      rootCommand: rootCommands.join(', '),
+      rootCommand: [...rootCommands].join(', '),
       permissionRules,
       ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (

@@ -377,6 +377,7 @@ describe('checkCommandPermissions', () => {
             'Bash(command cd -- example)',
             'Bash(command cd -P example/..)',
             'Bash(command cd . < /dev/null)',
+            'Bash(printf *)',
           ],
           getPermissionsAsk: () => [],
           getPermissionsDeny: () => [],
@@ -417,6 +418,13 @@ describe('checkCommandPermissions', () => {
           `${variableCd} && echo ready`,
           config,
           new Set([variableCd]),
+        ),
+      ).toMatchObject({ allAllowed: true });
+      expect(
+        await checkCommandPermissions(
+          'cd example && printf \'%s\\n\' "$PWD" && echo ready',
+          config,
+          new Set(),
         ),
       ).toMatchObject({ allAllowed: true });
       for (const read of [

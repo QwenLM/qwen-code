@@ -965,7 +965,8 @@ function isShellOutput(node: SyntaxNode): boolean {
   if (!isSimpleShellCommand(node, args)) return false;
   if (name === 'printf') {
     const hasTerminator = args[0] && getWordValue(args[0]) === '--';
-    const format = args[hasTerminator ? 1 : 0];
+    const formatIndex = hasTerminator ? 1 : 0;
+    const format = args[formatIndex];
     if (!format) return false;
     const value = getWordValue(format);
     // The -v option and %n conversion can assign to shell variables.
@@ -975,6 +976,13 @@ function isShellOutput(node: SyntaxNode): boolean {
     ) {
       return false;
     }
+    return args.every((arg, index) =>
+      hasOnlyAllowedArgumentExpansions(
+        arg,
+        ({ text }) =>
+          index > formatIndex && (text === '$PWD' || text === '${PWD}'),
+      ),
+    );
   }
   return args.every((arg) =>
     hasOnlyAllowedArgumentExpansions(

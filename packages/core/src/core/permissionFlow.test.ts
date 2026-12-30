@@ -977,23 +977,23 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       },
     );
 
-    it.runIf(toolName === ToolNames.MONITOR)(
-      'offers rules for a read after an approved directory change',
-      async () => {
-        const command = 'command cd /other && echo ready && tail -f notes.txt';
-        const allow = [rule('command cd /other')];
-        expect(await decide(command, allow)).toBe('ask');
-        const { invocation } = build(command, allow);
-        const details = await invocation.getConfirmationDetails(
-          new AbortController().signal,
-        );
-        const { permissionRules } = details as { permissionRules: string[] };
-        expect(permissionRules).toEqual([rule('tail *')]);
-        expect(await decide(command, [...allow, ...permissionRules])).toBe(
-          'allow',
-        );
-      },
-    );
+    it('offers rules for a read after an approved directory change', async () => {
+      const command = 'command cd /other && echo ready && tail -f notes.txt';
+      const allow = [rule('command cd /other')];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      const details = await invocation.getConfirmationDetails(
+        new AbortController().signal,
+      );
+      const { permissionRules } = details as { permissionRules: string[] };
+      expect(permissionRules).toEqual([
+        toolName === ToolNames.SHELL ? 'Bash(tail *)' : rule('tail *'),
+      ]);
+      expect(details).toHaveProperty('rootCommand', 'tail');
+      expect(await decide(command, [...allow, ...permissionRules])).toBe(
+        'allow',
+      );
+    });
 
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
       'checks the parts next to an allowed command (%#)',
