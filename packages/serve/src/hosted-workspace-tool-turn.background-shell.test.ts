@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 import type { Part } from '@google/genai';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -54,11 +54,20 @@ const broker = vi.hoisted(() => {
   }) as unknown as HostedBrokerMock;
 });
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
-  (
+const bound = vi.hoisted(() => ({
+  runtime: undefined as { bindingId: string; generation: string } | undefined,
+}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) => {
+  const mocked = await (
     await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
-  ).mockHostedWorkspaceBroker(importOriginal, broker),
-);
+  ).mockHostedWorkspaceBroker(importOriginal, broker);
+  return {
+    ...mocked,
+    HostedWorkspaceBroker: class extends mocked.HostedWorkspaceBroker {
+      readonly runtime = bound.runtime;
+    },
+  };
+});
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
   async (importOriginal) =>
@@ -425,7 +434,10 @@ describe('on a Worker that runs packages in plain process groups', () => {
     async (kind) => {
       broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
       broker.backgroundWork = true;
-      broker.runtime = { bindingId: 'binding-1', generation: '1' };
+      bound.runtime = { bindingId: 'binding-1', generation: '1' };
+      onTestFinished(() => {
+        bound.runtime = undefined;
+      });
       const started: ToolResultEnvelope = {
         executionStatus: 'success',
         responseParts: [{ text: 'Started.' }],

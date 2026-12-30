@@ -367,7 +367,6 @@ export function setupHostedWorkspaceToolTurnFixture(
     vi.resetAllMocks();
     broker.capabilityDigest = WORKSPACE_CAPABILITY_DIGEST;
     broker.backgroundWork = undefined;
-    broker.runtime = undefined;
     broker.backgroundProcessStatus.mockResolvedValue({ state: 'unknown' });
     for (const method of [
       broker.authorizeLifecycle,
