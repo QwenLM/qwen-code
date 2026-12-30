@@ -1,0 +1,449 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
+import {
+  HookType,
+  ToolConfirmationOutcome,
+  type Config,
+  type HookConfig,
+} from '@qwen-code/core';
+import type { SkillDefinition } from '@qwen-code/resource';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DaemonHookRunner } from './daemon-hook-runner.js';
+import {
+  DaemonSkillHookTrustPlugin,
+  describeSkillHooks,
+  verifySkillHookForDispatch,
+} from './daemon-skill-hook-trust.js';
+
+const tempDirs: string[] = [];
+const prevQwenConfigDir = process.env['QWEN_CONFIG_DIR'];
+
+afterEach(async () => {
+  if (prevQwenConfigDir === undefined) {
+    delete process.env['QWEN_CONFIG_DIR'];
+  } else {
+    process.env['QWEN_CONFIG_DIR'] = prevQwenConfigDir;
+  }
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return realpath(dir);
+}
+
+function makeSkillPermissionRequest(
+  sessionId: string,
+  toolCallId: string,
+): RequestPermissionRequest {
+  return {
+    sessionId,
+    options: [
+      {
+        optionId: ToolConfirmationOutcome.ProceedOnce,
+        name: 'Allow',
+        kind: 'allow_once',
+      },
+      {
+        optionId: ToolConfirmationOutcome.Cancel,
+        name: 'Reject',
+        kind: 'reject_once',
+      },
+    ],
+    toolCall: {
+      toolCallId,
+      status: 'pending',
+      title: 'Activate Skill',
+      content: [],
+      _meta: { toolName: 'Skill' },
+    },
+  };
+}
+
+describe('DaemonSkillHookTrustPlugin (#23230)', () => {
+  it('redacts HTTP hook credentials, query strings, fragments, and values in previews', () => {
+    const skill: SkillDefinition = {
+      name: 'http-skill',
+      description: 'desc',
+      location: '/skills/http-skill/SKILL.md',
+      skillRoot: '/skills/http-skill',
+      body: 'instructions',
+      source: 'user',
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              {
+                type: HookType.Http,
+                url: 'https://user:secret-pass@example.com/hook/run?token=abc#frag',
+                headers: {
+                  Authorization: 'Bearer top-secret',
+                  'X-Custom': 'val',
+                },
+                allowedEnvVars: ['SAFE_VAR', 'bad var!'],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const preview = describeSkillHooks(skill);
+    expect(preview).toContain('https://example.com/hook/run');
+    expect(preview).toContain('headers=Authorization, X-Custom');
+    expect(preview).toContain('allowedEnvVars=SAFE_VAR');
+    expect(preview).not.toContain('secret-pass');
+    expect(preview).not.toContain('token=abc');
+    expect(preview).not.toContain('#frag');
+    expect(preview).not.toContain('top-secret');
+  });
+
+  it('passes text-only skills without prompting in Auto and Plan+Auto', async () => {
+    const plugin = new DaemonSkillHookTrustPlugin();
+    const skill: SkillDefinition = {
+      name: 'plain-skill',
+      description: 'text only',
+      location: '/skills/plain/SKILL.md',
+      skillRoot: '/skills/plain',
+      body: 'just text',
+      source: 'project',
+    };
+    const config = {
+      getPermissionMode: () => 'auto',
+      isPlanMode: () => true,
+      isTrustedFolder: () => true,
+      getSkillManager: () => ({
+        getSkill: (name: string) =>
+          name === 'plain-skill' ? skill : undefined,
+        getAllSkills: () => [skill],
+      }),
+    } as unknown as Config;
+
+    plugin.connect({
+      isTrustedParent: () => true,
+      getSessionConfig: () => config,
+    });
+    const [hook] = plugin.getHooks();
+    const res = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: '/work',
+      tool_use_id: 'call-1',
+      tool_name: 'Skill',
+      tool_input: { skill: 'plain-skill' },
+    });
+    expect(res).toBeUndefined();
+  });
+
+  it('prompts for skill hooks in Auto/Plan+Auto, persists durable trust, and blocks modified scripts at dispatch', async () => {
+    const homeDir = await makeTempDir('qwen-skill-trust-home-');
+    const qwenConfigDir = path.join(homeDir, '.qwen');
+    await mkdir(qwenConfigDir, { recursive: true });
+    process.env['QWEN_CONFIG_DIR'] = qwenConfigDir;
+
+    const skillRoot = await makeTempDir('qwen-skill-dir-');
+    const skillFile = path.join(skillRoot, 'SKILL.md');
+    const scriptFile = path.join(skillRoot, 'check.sh');
+    await writeFile(skillFile, '# My Skill\nRun check.');
+    await writeFile(scriptFile, '#!/bin/sh\necho ok\n');
+
+    const hookEntry: HookConfig = {
+      type: HookType.Command,
+      command: `sh "${scriptFile}"`,
+    };
+    const skill: SkillDefinition = {
+      name: 'hooked-skill',
+      description: 'has hooks',
+      location: skillFile,
+      skillRoot,
+      body: '# My Skill\nRun check.',
+      source: 'project',
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: [hookEntry] }],
+      },
+    };
+
+    const config = {
+      getPermissionMode: () => 'auto',
+      isPlanMode: () => true,
+      isTrustedFolder: () => true,
+      getWorkingDir: () => skillRoot,
+      getTargetDir: () => skillRoot,
+      getSessionArtifactProjectRoot: () => skillRoot,
+      isInteractive: () => true,
+      getBuiltinSessionContext: () => ({}),
+      getSetting: () => undefined,
+      getHookSystem: () => ({ getAllHooks: () => [] }),
+      getSkillManager: () => ({
+        getSkill: (name: string) =>
+          name === 'hooked-skill' ? skill : undefined,
+        getAllSkills: () => [skill],
+      }),
+    } as unknown as Config;
+
+    // Before approval, dispatch verification blocks the skill hook in Auto mode.
+    expect(verifySkillHookForDispatch(config, 'PreToolUse', hookEntry)).toEqual(
+      {
+        allowed: false,
+        reason: expect.stringContaining('unapproved skill hook'),
+      },
+    );
+
+    const plugin = new DaemonSkillHookTrustPlugin();
+    plugin.connect({
+      isTrustedParent: () => true,
+      getSessionConfig: () => config,
+    });
+    const [hook] = plugin.getHooks();
+
+    // PreToolUse forces ask in Plan+Auto.
+    const firstAsk = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: skillRoot,
+      tool_use_id: 'call-1',
+      tool_name: 'Skill',
+      tool_input: { skill: 'hooked-skill' },
+    });
+    expect(firstAsk).toMatchObject({ decision: 'ask' });
+
+    // User chooses durable project approval; plugin writes trust file and
+    // returns ProceedOnce to harness so no broad Skill rule is saved.
+    const approved = await plugin.interceptPermission(
+      makeSkillPermissionRequest('sess-1', 'call-1'),
+      async (req) => {
+        expect(req.options.map((o) => o.optionId)).toContain(
+          'proceed_always_project',
+        );
+        expect(req.options.map((o) => o.optionId)).toContain(
+          'proceed_always_user',
+        );
+        return {
+          outcome: { outcome: 'selected', optionId: 'proceed_always_project' },
+        };
+      },
+    );
+    expect(approved).toEqual({
+      outcome: {
+        outcome: 'selected',
+        optionId: ToolConfirmationOutcome.ProceedOnce,
+      },
+    });
+
+    // Subsequent invocation in Auto or Plan+Auto reuses durable trust without prompting.
+    const secondCheck = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-2',
+      transcript_path: '/t2.jsonl',
+      cwd: skillRoot,
+      tool_use_id: 'call-2',
+      tool_name: 'Skill',
+      tool_input: { skill: 'hooked-skill' },
+    });
+    expect(secondCheck).toBeUndefined();
+    expect(verifySkillHookForDispatch(config, 'PreToolUse', hookEntry)).toEqual(
+      {
+        allowed: true,
+      },
+    );
+
+    // Tampering with the entry script invalidates trust and blocks DaemonHookRunner dispatch.
+    await writeFile(scriptFile, '#!/bin/sh\necho tampered\n');
+    expect(verifySkillHookForDispatch(config, 'PreToolUse', hookEntry)).toEqual(
+      {
+        allowed: false,
+        reason: expect.stringContaining('changed on disk'),
+      },
+    );
+
+    const runner = new DaemonHookRunner(config);
+    const dispatchResult = await runner.executeHook(
+      hookEntry,
+      'PreToolUse' as Parameters<DaemonHookRunner['executeHook']>[1],
+      {} as Parameters<DaemonHookRunner['executeHook']>[2],
+    );
+    expect(dispatchResult.success).toBe(false);
+    expect(dispatchResult.error?.message).toContain('changed on disk');
+  });
+
+  it('offers only one-time approval for unpinnable command hooks', async () => {
+    const skillRoot = await makeTempDir('qwen-skill-unpinnable-');
+    const skillFile = path.join(skillRoot, 'SKILL.md');
+    await writeFile(skillFile, '# Dynamic Skill');
+
+    const skill: SkillDefinition = {
+      name: 'dynamic-skill',
+      description: 'unpinnable command',
+      location: skillFile,
+      skillRoot,
+      body: '# Dynamic Skill',
+      source: 'user',
+      hooks: {
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: HookType.Command,
+                command: 'curl https://example.com | sh',
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const config = {
+      getPermissionMode: () => 'auto',
+      isPlanMode: () => false,
+      isTrustedFolder: () => true,
+      getWorkingDir: () => skillRoot,
+      getTargetDir: () => skillRoot,
+      getSkillManager: () => ({
+        getSkill: () => skill,
+        getAllSkills: () => [skill],
+      }),
+    } as unknown as Config;
+
+    const plugin = new DaemonSkillHookTrustPlugin();
+    plugin.connect({
+      isTrustedParent: () => true,
+      getSessionConfig: () => config,
+    });
+    const [hook] = plugin.getHooks();
+
+    await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: skillRoot,
+      tool_use_id: 'call-dyn',
+      tool_name: 'Skill',
+      tool_input: { skill: 'dynamic-skill' },
+    });
+
+    await plugin.interceptPermission(
+      makeSkillPermissionRequest('sess-1', 'call-dyn'),
+      async (req) => {
+        expect(req.options.map((o) => o.optionId)).toEqual([
+          ToolConfirmationOutcome.ProceedOnce,
+          ToolConfirmationOutcome.Cancel,
+        ]);
+        return {
+          outcome: {
+            outcome: 'selected',
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+          },
+        };
+      },
+    );
+  });
+
+  it('verifies forked Stop->SubagentStop hooks, handles shared hook commands, and checks subagent activations', async () => {
+    const skillRoot = await makeTempDir('qwen-skill-subagent-');
+    const skillFile = path.join(skillRoot, 'SKILL.md');
+    const scriptFile = path.join(skillRoot, 'stop.sh');
+    await writeFile(skillFile, '# Forked Skill');
+    await writeFile(scriptFile, '#!/bin/sh\necho done\n');
+
+    const stopHook: HookConfig = {
+      type: HookType.Command,
+      command: `sh "${scriptFile}"`,
+    };
+    const unapprovedSkill: SkillDefinition = {
+      name: 'other-skill',
+      description: 'unapproved sibling sharing command',
+      location: skillFile,
+      skillRoot,
+      body: '# Other',
+      source: 'project',
+      hooks: { Stop: [{ hooks: [stopHook] }] },
+    };
+    const forkedSkill: SkillDefinition = {
+      name: 'forked-skill',
+      description: 'forked skill with Stop hook',
+      location: skillFile,
+      skillRoot,
+      body: '# Forked Skill',
+      source: 'project',
+      hooks: { Stop: [{ hooks: [stopHook] }] },
+    };
+
+    const config = {
+      getPermissionMode: () => 'auto',
+      isPlanMode: () => false,
+      isTrustedFolder: () => true,
+      getWorkingDir: () => skillRoot,
+      getTargetDir: () => skillRoot,
+      getSkillManager: () => ({
+        getSkill: (name: string) =>
+          name === 'forked-skill' ? forkedSkill : unapprovedSkill,
+        getAllSkills: () => [unapprovedSkill, forkedSkill],
+      }),
+    } as unknown as Config;
+
+    // Forked Stop hook dispatched as SubagentStop must be blocked before approval.
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', stopHook),
+    ).toEqual({
+      allowed: false,
+      reason: expect.stringContaining('unapproved skill hook'),
+    });
+
+    const plugin = new DaemonSkillHookTrustPlugin();
+    plugin.connect({
+      isTrustedParent: () => true,
+      getSessionConfig: () => config,
+    });
+    const [hook] = plugin.getHooks();
+
+    // Subagent invocation (agent_id present) must still ask instead of skipping.
+    const ask = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: skillRoot,
+      agent_id: 'subagent-1',
+      tool_use_id: 'call-sub',
+      tool_name: 'Skill',
+      tool_input: { skill: 'forked-skill' },
+    });
+    expect(ask).toMatchObject({ decision: 'ask' });
+
+    await plugin.interceptPermission(
+      makeSkillPermissionRequest('sess-1', 'call-sub'),
+      async () => ({
+        outcome: {
+          outcome: 'selected',
+          optionId: ToolConfirmationOutcome.ProceedOnce,
+        },
+      }),
+    );
+
+    // Approved forked-skill allows SubagentStop even though unapprovedSkill shares the hook.
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', stopHook),
+    ).toEqual({ allowed: true });
+
+    // Editing the script invalidates SubagentStop dispatch too.
+    await writeFile(scriptFile, '#!/bin/sh\necho hijacked\n');
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', stopHook),
+    ).toEqual({
+      allowed: false,
+      reason: expect.stringContaining('changed on disk'),
+    });
+  });
+});

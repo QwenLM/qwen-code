@@ -86,6 +86,9 @@ import {
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
+import { DaemonPlanApprovalController } from './daemon-plan-approval.js';
+import type { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import type { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
 import {
   renderSessionReferenceBlock,
   type DaemonApprovalMode,
@@ -141,6 +144,10 @@ import {
   createSessionMcpAppControl,
   type SessionMcpAppController,
 } from './ext/session-mcp-app.js';
+import {
+  createSessionParentController,
+  type SessionParentController,
+} from './ext/session-parent.js';
 import {
   createSessionRewindController,
   type SessionRewindController,
@@ -217,6 +224,8 @@ export interface QwenAcpServerOptions {
   readonly toolGuardInstalled: boolean;
   readonly midTurn?: DaemonMidTurnPlugin;
   readonly subSessions?: DaemonSubSessionsPlugin;
+  readonly sessionAccess?: DaemonSessionAccessPlugin;
+  readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
@@ -262,6 +271,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
   private readonly sessionMcpApp: SessionMcpAppController;
+  private readonly sessionParent: SessionParentController;
   private readonly sessionBackgroundNotifications: SessionBackgroundNotificationController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
@@ -270,6 +280,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly turnLifecycle: TurnLifecycleController;
   private readonly retryStatus: RetryStatusTracker;
   private readonly permissionCancellation: PermissionCancellationTracker;
+  private readonly planApproval: DaemonPlanApprovalController;
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
   private readonly sessionContinueHost: SessionContinueHost;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
@@ -496,6 +507,36 @@ export class QwenAcpServer extends AcpServer {
               params.connection.extNotification(method, payload)
           : undefined,
     });
+    this.planApproval = new DaemonPlanApprovalController({
+      isDaemonChild: () => this.isDaemonChild(),
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+      canCreateSubSession: (sessionId) =>
+        this.options.subSessions?.isReady(sessionId) === true,
+      createPlanSubSession: (sessionId, planParams) => {
+        if (!this.options.subSessions) {
+          return Promise.reject(new Error('Sub-sessions are unavailable.'));
+        }
+        return this.options.subSessions.createSubSession(sessionId, planParams);
+      },
+      emitSessionUpdate: (notification) =>
+        this.connection.sessionUpdate(notification),
+      interruptTurn: async (sessionId) => {
+        if (!this.manager.isLive(sessionId)) return;
+        await this.manager.interrupt(
+          this.getCallContext(sessionId),
+          sessionId,
+          { cancelQueued: false },
+        );
+      },
+    });
+    options.sessionAccess?.connect(params.connection, {
+      isTrustedParent,
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+    });
+    options.skillHookTrust?.connect({
+      isTrustedParent,
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+    });
     options.updateMeta?.setMessageReader(
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
@@ -505,8 +546,13 @@ export class QwenAcpServer extends AcpServer {
         this.turnLifecycle.getOutboundGate(sessionId),
       beforeOutbound: (sessionId) =>
         this.turnLifecycle.waitForOutboundGate(sessionId),
-      shouldSuppressUpdate: (sessionId, updateKind) =>
-        this.turnLifecycle.shouldSuppressOutboundUpdate(sessionId, updateKind),
+      shouldSuppressUpdate: (sessionId, updateKind, notification) =>
+        this.turnLifecycle.shouldSuppressOutboundUpdate(
+          sessionId,
+          updateKind,
+        ) ||
+        (notification !== undefined &&
+          this.planApproval.shouldSuppressUpdate(notification)),
       decorateUpdate: (notification) =>
         this.turnLifecycle.decorateOutboundUpdate(notification),
       observeUpdate: (notification) =>
@@ -515,6 +561,36 @@ export class QwenAcpServer extends AcpServer {
         this.permissionCancellation.prepareRequest(
           this.turnLifecycle.decorateOutboundPermission(request),
         ),
+      interceptPermission: async (request, send) => {
+        const planResult = await this.planApproval.interceptPermission(
+          request,
+          send,
+        );
+        if (planResult !== undefined) return planResult;
+        const accessResult =
+          await this.options.sessionAccess?.interceptPermission(request, send);
+        if (accessResult !== undefined) return accessResult;
+        const skillResult =
+          await this.options.skillHookTrust?.interceptPermission(request, send);
+        if (skillResult !== undefined) return skillResult;
+        const liveConfig = this.getLiveSessionConfig(request.sessionId);
+        if (
+          liveConfig?.isPlanMode?.() === true &&
+          request.options.some(
+            (option) =>
+              option.optionId === 'proceed_once_and_switch_to_default',
+          )
+        ) {
+          return send({
+            ...request,
+            options: request.options.filter(
+              (option) =>
+                option.optionId !== 'proceed_once_and_switch_to_default',
+            ),
+          });
+        }
+        return send(request);
+      },
     });
     if (this.isDaemonChild()) {
       options.updateMeta?.setDaemonModeVocabulary(true);
@@ -595,6 +671,23 @@ export class QwenAcpServer extends AcpServer {
         getSessionWorkspaceCwd(sessionId)
       );
     };
+    this.sessionParent = createSessionParentController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getTranscriptPath: (sessionId) => {
+        const config = this.getLiveSessionConfig(sessionId);
+        const livePath = config?.getActiveSessionTranscriptPath?.();
+        if (livePath) return livePath;
+        if (!config) return undefined;
+        const projectRoot =
+          config.getSessionArtifactProjectRoot?.() ??
+          config.getWorkingDir?.() ??
+          config.getTargetDir?.();
+        return projectRoot
+          ? getSessionTranscriptPath(projectRoot, sessionId)
+          : undefined;
+      },
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+    });
     this.sessionBackgroundNotifications =
       createSessionBackgroundNotificationController({
         isLive: (sessionId) => this.manager.isLive(sessionId),
@@ -984,6 +1077,10 @@ export class QwenAcpServer extends AcpServer {
       [
         SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
         (request) => workspaceDirectoryHandlers.workspaceDirectories(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionParent,
+        (request) => this.sessionParent.handle(request),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification,
@@ -1610,17 +1707,21 @@ export class QwenAcpServer extends AcpServer {
       return super.setSessionMode(params);
     }
     const config = this.getLiveSessionConfig(params.sessionId);
+    const pendingExitMode = config?.isPlanMode()
+      ? this.planApproval.consumePendingExitMode(params.sessionId)
+      : undefined;
+    const effectiveModeId = pendingExitMode ?? params.modeId;
     if (!config) {
-      return super.setSessionMode(params);
+      return super.setSessionMode({ ...params, modeId: effectiveModeId });
     }
-    const isPlanTransition = params.modeId === 'plan' || config.isPlanMode();
+    const isPlanTransition = effectiveModeId === 'plan' || config.isPlanMode();
     if (!isPlanTransition) {
       const modeId =
-        params.modeId === 'auto-edit' ? 'acceptEdits' : params.modeId;
+        effectiveModeId === 'auto-edit' ? 'acceptEdits' : effectiveModeId;
       return super.setSessionMode({ ...params, modeId });
     }
-    if (!isDaemonApprovalMode(params.modeId)) {
-      return super.setSessionMode(params);
+    if (!isDaemonApprovalMode(effectiveModeId)) {
+      return super.setSessionMode({ ...params, modeId: effectiveModeId });
     }
     await this.ensureAuthenticated();
     const state = this.getSessionState(params.sessionId) as
@@ -1632,7 +1733,7 @@ export class QwenAcpServer extends AcpServer {
       ? params.sessionId
       : normalizedId;
     await handleSessionApprovalMode(
-      { sessionId, mode: params.modeId },
+      { sessionId, mode: effectiveModeId },
       {
         isLive: (id) => this.manager.isLive(id),
         config: (id) => this.manager.requireSession(id).requireConfig(),
@@ -1777,7 +1878,12 @@ export class QwenAcpServer extends AcpServer {
           );
         }
       }
-      const response = await super.prompt(forwardedParams);
+      const rawResponse = await super.prompt(forwardedParams);
+      const response =
+        this.planApproval.consumeSubSessionCompletedTurn(sessionId) &&
+        rawResponse.stopReason === 'cancelled'
+          ? { ...rawResponse, stopReason: 'end_turn' as const }
+          : rawResponse;
       const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
       if (effectivePromptId) {
         this.turnLifecycle.recordCompletedPrompt(sessionId, effectivePromptId);
@@ -1852,6 +1958,7 @@ export class QwenAcpServer extends AcpServer {
       throw error;
     } finally {
       this.retryStatus.clear(sessionId);
+      this.planApproval.clearTurnState(sessionId);
       if (promptId) {
         this.pendingSessionReferenceBlocks.delete(
           sessionReferenceBlockKey(sessionId, promptId),
@@ -1880,6 +1987,7 @@ export class QwenAcpServer extends AcpServer {
       await super.cancel(params);
     } finally {
       this.retryStatus.clear(params.sessionId);
+      this.planApproval.clearTurnState(params.sessionId);
       this.turnLifecycle.onCancel(params.sessionId);
     }
   }
@@ -2542,7 +2650,11 @@ export class QwenAcpServer extends AcpServer {
     this.permissionCancellation.cancelSession(sessionId);
     this.sessionStats.clearSession(key);
     this.sessionBackgroundNotifications.cleanupSession(key);
+    this.sessionParent.clearSession(key);
     this.options.subSessions?.clearSession(key);
+    this.options.sessionAccess?.clearSession(key);
+    this.options.skillHookTrust?.clearSession(key);
+    this.planApproval.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.sessionMcpApp.cancelSession(key);

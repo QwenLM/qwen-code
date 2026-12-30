@@ -44,6 +44,7 @@ export interface OutboundConnectionHooks {
   shouldSuppressUpdate?(
     sessionId: string,
     updateKind?: SessionNotification['update']['sessionUpdate'],
+    notification?: SessionNotification,
   ): boolean;
   decorateUpdate?(notification: SessionNotification): SessionNotification;
   observeUpdate?(notification: SessionNotification): void;
@@ -51,6 +52,12 @@ export interface OutboundConnectionHooks {
     params: RequestPermissionRequest;
     finish: () => void;
   };
+  interceptPermission?(
+    params: RequestPermissionRequest,
+    send: (
+      request: RequestPermissionRequest,
+    ) => Promise<RequestPermissionResponse>,
+  ): Promise<RequestPermissionResponse>;
 }
 
 interface ParsedUsage {
@@ -193,10 +200,27 @@ export class UpdateMetaTracker {
   shouldSuppressOutboundUpdate(
     sessionId: string,
     updateKind?: SessionNotification['update']['sessionUpdate'],
+    notification?: SessionNotification,
   ): boolean {
     return (
-      this.outboundHooks?.shouldSuppressUpdate?.(sessionId, updateKind) === true
+      this.outboundHooks?.shouldSuppressUpdate?.(
+        sessionId,
+        updateKind,
+        notification,
+      ) === true
     );
+  }
+
+  interceptOutboundPermission(
+    params: RequestPermissionRequest,
+    send: (
+      request: RequestPermissionRequest,
+    ) => Promise<RequestPermissionResponse>,
+  ): Promise<RequestPermissionResponse> {
+    if (this.outboundHooks?.interceptPermission) {
+      return this.outboundHooks.interceptPermission(params, send);
+    }
+    return send(params);
   }
 
   prepareOutboundUpdate(
@@ -238,7 +262,11 @@ export class UpdateMetaTracker {
 
     const meta = isMetaRecord(toolCall._meta) ? toolCall._meta : undefined;
     const remembered = this.getTrackedToolCall(params.sessionId, toolCallId);
-    const toolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const rawToolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const toolName =
+      this.daemonModeVocabulary && rawToolName === 'ExitPlanMode'
+        ? 'exit_plan_mode'
+        : rawToolName;
     const kind = resolveToolKind(toolCall.kind, remembered?.kind, toolName);
     if (toolName !== undefined || kind !== undefined) {
       this.rememberToolCall(params.sessionId, toolCallId, { toolName, kind });
@@ -334,7 +362,11 @@ export class UpdateMetaTracker {
       notification.sessionId,
       toolCallId,
     );
-    const toolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const rawToolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const toolName =
+      this.daemonModeVocabulary && rawToolName === 'ExitPlanMode'
+        ? 'exit_plan_mode'
+        : rawToolName;
     const kind = resolveToolKind(update.kind, remembered?.kind, toolName);
     if (toolName !== undefined || kind !== undefined) {
       this.rememberToolCall(notification.sessionId, toolCallId, {
@@ -807,6 +839,7 @@ export function wrapConnectionWithUpdateMeta(
             tracker.shouldSuppressOutboundUpdate(
               notification.sessionId,
               notification.update.sessionUpdate,
+              notification,
             )
           ) {
             return;
@@ -830,7 +863,16 @@ export function wrapConnectionWithUpdateMeta(
           const { params: prepared, finish } =
             tracker.prepareOutboundPermission(params);
           try {
-            return await target.requestPermission(prepared);
+            return await tracker.interceptOutboundPermission(
+              prepared,
+              async (req) => {
+                try {
+                  return await target.requestPermission(req);
+                } finally {
+                  finish();
+                }
+              },
+            );
           } finally {
             finish();
           }
