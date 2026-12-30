@@ -140,21 +140,33 @@ function sameBindingActivity(
 }
 
 function declarationSnapshotKey(pr: DaemonSessionPrInfo) {
-  const declared = exactDeclaredDependency(pr);
-  if (declared) {
-    return `exact:${declared.ownKey}->${declared.refKey}`;
-  }
   return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
     pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
   }`;
+}
+
+function bindingPreference(pr: DaemonSessionPrInfo): number {
+  let score = 0;
+  if (exactDeclaredDependency(pr)) score += 2;
+  const identity = bindingIdentity(pr)?.url;
+  if (
+    identity &&
+    typeof pr.url === 'string' &&
+    identity === pr.url.trim().toLowerCase()
+  ) {
+    score += 1;
+  }
+  return score;
 }
 
 function sameBindingSnapshot(
   first: DaemonSessionPrInfo,
   second: DaemonSessionPrInfo,
 ) {
+  const firstUrl = bindingIdentity(first)?.url ?? first.url;
+  const secondUrl = bindingIdentity(second)?.url ?? second.url;
   return (
-    first.url === second.url &&
+    firstUrl === secondUrl &&
     first.source === second.source &&
     declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
     (first.state ?? 'open') === (second.state ?? 'open') &&
@@ -193,7 +205,7 @@ function resolveLayer(
     }),
   );
   const bindings: typeof rawBindings = [];
-  const seenBindings = new Map<string, DaemonSessionPrInfo>();
+  const seenBindings = new Map<string, number>();
   const conflictingBindings = new Set<string>();
   for (const binding of rawBindings) {
     if (!binding.key) {
@@ -201,14 +213,22 @@ function resolveLayer(
       continue;
     }
     const key = `${binding.session.sessionId}\u0000${binding.key}`;
-    const existing = seenBindings.get(key);
-    if (existing) {
-      if (sameBindingSnapshot(existing, binding.bound)) continue;
+    const existingIndex = seenBindings.get(key);
+    if (existingIndex !== undefined) {
+      const existing = bindings[existingIndex]!;
+      if (sameBindingSnapshot(existing.bound, binding.bound)) {
+        if (
+          bindingPreference(binding.bound) > bindingPreference(existing.bound)
+        ) {
+          bindings[existingIndex] = binding;
+        }
+        continue;
+      }
       conflictingBindings.add(key);
       bindings.push(binding);
       continue;
     }
-    seenBindings.set(key, binding.bound);
+    seenBindings.set(key, bindings.length);
     bindings.push(binding);
   }
   const targets = bindings.filter((b) => b.key === url);

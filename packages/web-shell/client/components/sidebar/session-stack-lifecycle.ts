@@ -377,16 +377,16 @@ function sameActivitySnapshot(
 }
 
 function declarationSnapshotKey(pr: StackPrInfo): string {
-  const declared = exactDeclaredDependency(pr);
-  if (declared) return `exact:${declared.ownKey}->${declared.refKey}`;
   return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
     pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
   }`;
 }
 
 function samePrSnapshot(first: StackPrInfo, second: StackPrInfo): boolean {
+  const firstUrl = prBindingIdentity(first)?.url ?? first.url;
+  const secondUrl = prBindingIdentity(second)?.url ?? second.url;
   return (
-    first.url === second.url &&
+    firstUrl === secondUrl &&
     first.source === second.source &&
     declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
     (first.state ?? 'open') === (second.state ?? 'open') &&
@@ -408,9 +408,7 @@ function explicitPrDependency(
       pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
   );
   if (allDeclaring.length === 0) return undefined;
-  if (!target.workspaceCwd) {
-    return allDeclaring.some(isActivePr) ? null : undefined;
-  }
+  if (!target.workspaceCwd) return null;
   const activeDeclaring = allDeclaring.filter(isActivePr);
   const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
   const hasActiveDeclaration = activeDeclaring.length > 0;
@@ -422,7 +420,7 @@ function explicitPrDependency(
       validEntries.push({ pr: declaringPr, refKey: declared.refKey });
   }
   if (validEntries.length === 0) {
-    return hasActiveDeclaration ? null : undefined;
+    return null;
   }
   const targetOwnedRefs = new Set(
     deliveryPrs(target)
@@ -433,7 +431,7 @@ function explicitPrDependency(
     (entry) => !targetOwnedRefs.has(entry.refKey),
   );
   if (remainingEntries.length === 0) {
-    return hasActiveDeclaration ? null : undefined;
+    return null;
   }
   const refs = remainingEntries.map((entry) => entry.refKey);
   const validDeclaring = remainingEntries.map((entry) => entry.pr);
@@ -448,7 +446,7 @@ function explicitPrDependency(
         }
       }
     }
-    if (owners.size === 0) return hasActiveDeclaration ? null : undefined;
+    if (owners.size === 0) return null;
     return {
       upstream: lowestId([...owners.values()]),
       targetPr: pickDeliveryPr(target),
@@ -477,7 +475,7 @@ function explicitPrDependency(
       matches.push({ upstream, matchedPr: pr });
     }
   }
-  if (matches.length === 0) return hasActiveDeclaration ? null : undefined;
+  if (matches.length === 0) return null;
   if (matches.length === 1) {
     const matchedPr = matches[0]!.matchedPr;
     const targetPr =

@@ -291,8 +291,6 @@ function isActivePrState(pr: DaemonSessionPrInfo): boolean {
 }
 
 function declarationSnapshotKey(pr: DaemonSessionPrInfo): string {
-  const declared = exactDeclaredDependency(pr);
-  if (declared) return `exact:${declared.ownKey}->${declared.refKey}`;
   return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
     pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
   }`;
@@ -308,8 +306,10 @@ function sameDeliverySnapshot(
   first: DaemonSessionPrInfo,
   second: DaemonSessionPrInfo,
 ): boolean {
+  const firstUrl = prBindingIdentity(first)?.url ?? first.url;
+  const secondUrl = prBindingIdentity(second)?.url ?? second.url;
   if (
-    first.url !== second.url ||
+    firstUrl !== secondUrl ||
     first.source !== second.source ||
     declarationSnapshotKey(first) !== declarationSnapshotKey(second) ||
     (first.state ?? 'open') !== (second.state ?? 'open') ||
@@ -357,10 +357,7 @@ function hasConflictingDeliverySnapshots(
   return false;
 }
 
-function explicitDeclarationPlan(
-  session: DaemonSessionSummary,
-  hasOwner: (refKey: string) => boolean,
-): {
+function explicitDeclarationPlan(session: DaemonSessionSummary): {
   suppressBranch: boolean;
   validPrs: DaemonSessionPrInfo[];
 } {
@@ -384,24 +381,12 @@ function explicitDeclarationPlan(
       ),
     };
   }
-  const validPrs = declaring.filter(
-    (pr) => exactDeclaredDependency(pr) !== undefined,
-  );
-  const targetOwnedRefs = new Set(
-    sessionPrs(session)
-      .filter(isDelivery)
-      .map((pr) => prBindingIdentity(pr)?.url)
-      .filter((url): url is string => Boolean(url)),
-  );
-  const suppressBranch = validPrs.some((pr) => {
-    const declared = exactDeclaredDependency(pr);
-    return Boolean(
-      declared &&
-        !targetOwnedRefs.has(declared.refKey) &&
-        hasOwner(declared.refKey),
-    );
-  });
-  return { suppressBranch, validPrs };
+  return {
+    suppressBranch: true,
+    validPrs: declaring.filter(
+      (pr) => exactDeclaredDependency(pr) !== undefined,
+    ),
+  };
 }
 
 /**
@@ -620,14 +605,7 @@ export function collectStackCandidates(
   };
   for (const session of rows) {
     const downstream = session.sessionId;
-    const declaration = explicitDeclarationPlan(session, (refKey) =>
-      Boolean(
-        session.workspaceCwd &&
-          prOwners
-            .get(`${session.workspaceCwd}\u0000${refKey}`)
-            ?.some((owner) => owner !== downstream),
-      ),
-    );
+    const declaration = explicitDeclarationPlan(session);
     if (!declaration.suppressBranch) {
       const prBase = latestPrBaseRef(session);
       if (

@@ -1689,7 +1689,7 @@ describe('explicit PR dependency', () => {
     expect(deriveStackLifecycle([upA, target], target)).toBeUndefined();
   });
 
-  it('falls back to branch evidence for an unmatched historical declaration', () => {
+  it('suppresses branch evidence for an unmatched historical declaration', () => {
     const upstreamPr = pr(11, {
       source: 'create',
       headRefName: 'feat/ref',
@@ -1722,13 +1722,35 @@ describe('explicit PR dependency', () => {
         }),
       ],
     });
-    const lifecycle = deriveStackLifecycle([upstream, target], target);
-    expect(lifecycle?.upstream.sessionId).toBe('up');
-    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
-    expect(lifecycle?.state).toBe('upstream-blocked');
-    expect(
-      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
-    ).toEqual(['up']);
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('keeps an explicit clear marker suppressed after the declaring PR merges', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
   });
 
   it('prefers an open sibling over a merged sibling regardless of binding order', () => {
@@ -1917,7 +1939,7 @@ describe('explicit PR dependency', () => {
     ).toEqual(['up']);
   });
 
-  it('aligns terminal self-owned declaration fallback in stack and lifecycle', () => {
+  it('suppresses terminal self-owned declaration fallback in stack and lifecycle', () => {
     const upstreamPr = pr(11, {
       source: 'create',
       headRefName: 'feat/up',
@@ -1948,12 +1970,8 @@ describe('explicit PR dependency', () => {
       },
       prs: [terminalDeclarer, ownPr],
     });
-    const lifecycle = deriveStackLifecycle([upstream, target], target);
-    expect(lifecycle?.upstream.sessionId).toBe('up');
-    expect(lifecycle?.state).toBe('upstream-updated-stale');
-    expect(
-      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
-    ).toEqual(['up']);
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
   });
 
   it('treats duplicate owner bindings with different declarations as ambiguous', () => {
@@ -2064,6 +2082,38 @@ describe('explicit PR dependency', () => {
       });
       expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
       expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    }
+  });
+
+  it('deduplicates equivalent owner URL spellings for branch evidence', () => {
+    const base = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const variant = { ...base, url: `${base.url}/?view=1` };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [base, variant],
+      [variant, base],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstream.sessionId).toBe('up');
+      expect(lifecycle?.upstreamPr?.number).toBe(11);
     }
   });
 });

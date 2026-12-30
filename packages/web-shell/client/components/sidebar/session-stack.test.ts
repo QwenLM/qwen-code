@@ -148,6 +148,15 @@ describe('exact PR dependencies', () => {
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });
+  it('keeps an edge when the child repeats its binding with an equivalent spelling', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', {
+        prs: [downstream, { ...downstream, url: `${downstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('ignores ambiguous owners and non-delivery children', () => {
     const parent = session('parent', { prs: [upstream] });
     expect(

@@ -935,7 +935,7 @@ describe('PR layer diff', () => {
     ]) {
       expect(
         detail([up, { ...down, prs }])?.querySelectorAll('a'),
-      ).toHaveLength(1);
+      ).toHaveLength(3);
     }
   });
 
