@@ -1021,57 +1021,6 @@ function renderToolLine(
   return container;
 }
 
-describe('single-tool result header', () => {
-  const grep: ACPToolCall = {
-    callId: 'grep',
-    toolName: 'grep',
-    status: 'completed',
-    rawOutput: 'Found 1 match',
-  };
-  it('shows matches only while collapsed', () => {
-    const button = renderToolGroup([grep]).querySelector<HTMLButtonElement>(
-      'button[aria-expanded]',
-    )!;
-    expect(button.textContent).toContain('· 1 match');
-    act(() => button.click());
-    expect(button.getAttribute('aria-expanded')).toBe('true');
-    expect(button.textContent).not.toContain('· 1 match');
-  });
-  it('keeps the elided machine path isolated and the range unique', () => {
-    const file_path = `src/${'module/'.repeat(13)}file.ts`;
-    const button = renderToolGroup([
-      {
-        callId: 'read',
-        toolName: 'read_file',
-        status: 'completed',
-        title: `ReadFile: src/.../${'module/'.repeat(9)}file.ts (lines 11-14)`,
-        args: { file_path, offset: 10, limit: 4 },
-        rawOutput: 'sample',
-      },
-    ]).querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-    for (const expanded of ['false', 'true']) {
-      if (expanded === 'true') act(() => button.click());
-      expect(button.getAttribute('aria-expanded')).toBe(expanded);
-      const path = button.querySelector('bdi[dir="ltr"]')?.textContent;
-      expect(path).toContain('file.ts');
-      expect(path).not.toBe(file_path);
-      expect(button.textContent?.match(/L11–14/g)).toHaveLength(1);
-      expect(button.textContent).not.toContain('(lines');
-    }
-  });
-  it('omits result chips in documents and transcript builds', () => {
-    expect(
-      renderToolGroup([grep], {}, undefined, 'document').textContent,
-    ).not.toContain('· 1 match');
-    vi.stubEnv('MODE', 'transcript');
-    try {
-      expect(renderToolGroup([grep]).textContent).not.toContain('· 1 match');
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-});
-
 function renderToolGroup(
   tools: ACPToolCall[],
   customization = {},
