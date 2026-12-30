@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   cp,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -15,6 +16,7 @@ import {
   rename,
   rm,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
@@ -282,4 +284,51 @@ describe('personal worker workspace Git', () => {
     expect((await read()).status).toBe(409);
     expect((await read('diff')).status).toBe(409);
   });
+  it('skips unrepresentable names and nested directories in diff without hiding other files', async () => {
+    const nested = join(root, 'inner');
+    await mkdir(nested, { recursive: true });
+    git('init', '-q', '-b', 'main', nested);
+    await writeFile(join(nested, 'tracked-in-inner.txt'), 'inner\n');
+    await writeFile(join(root, 'weird\nname.txt'), 'newline\n');
+    await writeFile(join(root, 'ctrl\x01name.txt'), 'ctrl\n');
+    let rawName: Buffer | undefined;
+    if (process.platform === 'linux') {
+      rawName = Buffer.concat([
+        Buffer.from(root + '/bad-'),
+        Buffer.from([0xe9]),
+        Buffer.from('-name.txt'),
+      ]);
+      await writeFile(rawName, 'latin1 name\n');
+    }
+    await writeFile(join(root, 'z-readable.txt'), 'hello\n');
+    const status = await read();
+    expect(status.status).toBe(200);
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    if (rawName) await unlink(rawName);
+    const patch = JSON.parse(diff.body!).diff as string;
+    expect(patch).toContain('diff --git a/z-readable.txt b/z-readable.txt');
+    expect(patch).toContain('+hello');
+    expect(patch).not.toContain('inner');
+    expect(patch).not.toContain('weird');
+    expect(patch).toContain('untracked files omitted from diff preview');
+    expect(patch).not.toContain('Binary');
+  });
+  it.skipIf(process.platform === 'win32')(
+    'still refuses symlinks, hard links and oversized untracked files in diff',
+    async () => {
+      const outside = join(temp, 'outside');
+      await writeFile(outside, 'secret');
+      await symlink(outside, join(root, 'a-symlink'));
+      await writeFile(join(root, 'b-readable.txt'), 'readable\n');
+      expect((await read('diff')).status).toBe(409);
+      await rm(join(root, 'a-symlink'));
+      await link(outside, join(root, 'a-hardlink'));
+      expect((await read('diff')).status).toBe(409);
+      await rm(join(root, 'a-hardlink'));
+      await writeFile(join(root, 'a-large.txt'), 'x'.repeat(300_000));
+      expect((await read('diff')).status).toBe(409);
+      expect((await read()).status).toBe(200);
+    },
+  );
 });

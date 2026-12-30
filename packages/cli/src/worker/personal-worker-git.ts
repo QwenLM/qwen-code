@@ -272,8 +272,15 @@ export async function workspaceIdentity(root: string) {
 
 async function untrackedDiff(root: string, name: string, remaining: number) {
   const file = join(root, name);
-  if (!isWorkspaceFilePath(name) || (await realpath(file)) !== file)
-    throw new Error();
+  if (!isWorkspaceFilePath(name)) return undefined;
+  let listing: Awaited<ReturnType<typeof lstat>>;
+  try {
+    listing = await lstat(file, { bigint: true });
+  } catch {
+    return undefined;
+  }
+  if (listing.isDirectory()) return undefined;
+  if ((await realpath(file)) !== file) throw new Error();
   const handle = await openNoFollowWithParentIdentity(file, {
     nonBlocking: true,
   });
