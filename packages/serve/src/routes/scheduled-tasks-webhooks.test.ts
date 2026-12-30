@@ -28,7 +28,6 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
-import { scheduledTaskRunSessionName } from '../support/runtime/scheduled-task-run.js';
 import { createServeApp } from '../server.js';
 import {
   registerScheduledTasksRoutes,
@@ -52,6 +51,7 @@ import {
   withScheduledTaskWebhookTaskLock,
 } from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
+import { scheduledTaskRunSessionName } from '../support/runtime/scheduled-task-run.js';
 const request = createLoopbackRequest();
 
 const AUTH = { Authorization: 'Bearer daemon-operator-token' };
@@ -1508,11 +1508,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(afterA.runs[0].runId).toBe('old-1');
     expect(afterA.runs[19].sessionId).toBeTruthy();
     expect(afterA.lastFiredAt).toBeGreaterThan(1000);
-    expect(
-      primaryBridgeHarness.titles.some((t) => /Webhook test/.test(t)),
-    ).toBe(true);
-    expect(primaryBridgeHarness.titles).not.toContain(
-      scheduledTaskRunSessionName('Webhook test', 1000),
+    expect(afterA.runs[19].at).toBe(afterA.lastFiredAt);
+    expect(primaryBridgeHarness.titles).toContain(
+      scheduledTaskRunSessionName('Webhook test', afterA.runs[19].at),
     );
     primaryBridgeHarness.setPromptBlocker(async () => {
       close();
