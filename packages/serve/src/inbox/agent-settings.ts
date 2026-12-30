@@ -28,6 +28,16 @@ export interface InboxAgentSettingsScope {
 export interface SettingsView extends InboxAgentSettingsScope {
   revision: number;
   settings: InboxAgentSettings;
+  unavailableModels?: Pick<
+    InboxAgentSettings,
+    'mode' | 'modelServiceId' | 'executionModelServiceId'
+  >;
+}
+
+export function configuredInboxAgentSettings(view: SettingsView) {
+  return view.unavailableModels
+    ? { ...view.settings, ...view.unavailableModels }
+    : view.settings;
 }
 
 export class InboxAgentSettingsError extends Error {
@@ -38,6 +48,26 @@ export class InboxAgentSettingsError extends Error {
   ) {
     super(message);
   }
+}
+
+export function resolveInboxAgentSettings(
+  settings: InboxAgentSettings,
+  modelServiceIds: readonly string[],
+): Pick<SettingsView, 'settings' | 'unavailableModels'> {
+  const available = new Set(modelServiceIds);
+  let unavailableModels: SettingsView['unavailableModels'];
+  const effective = { ...settings };
+  for (const key of ['modelServiceId', 'executionModelServiceId'] as const) {
+    const id = settings[key];
+    if (id === undefined || available.has(id)) continue;
+    unavailableModels ??= { mode: settings.mode };
+    unavailableModels[key] = id;
+    delete effective[key];
+    effective.mode = 'off';
+  }
+  return unavailableModels
+    ? { settings: effective, unavailableModels }
+    : { settings };
 }
 
 export function createInboxAgentSettingsService(
@@ -76,20 +106,22 @@ export function createInboxAgentSettingsService(
         writing ? undefined : revision,
       );
     }
-    if (writing) {
-      const models = new Set(modelServiceIds);
-      for (const id of [
-        settings.modelServiceId,
-        settings.executionModelServiceId,
-      ]) {
+    const models = new Set(modelServiceIds);
+    if (writing && settings.mode !== 'off') {
+      const checkModel = (id: string | undefined) => {
         if (id !== undefined && !models.has(id)) {
           throw new InboxAgentSettingsError(400, 'Model service unavailable');
         }
+      };
+      checkModel(settings.modelServiceId);
+      checkModel(settings.executionModelServiceId);
+      for (const pool of settings.modelPools ?? []) {
+        for (const member of pool.members) checkModel(member.modelServiceId);
       }
     }
     return {
       workspaceIds: [...workspaces],
-      modelServiceIds: [...new Set(modelServiceIds)],
+      modelServiceIds: [...models],
     };
   }
 
@@ -98,28 +130,11 @@ export function createInboxAgentSettingsService(
       const settings = bootSettings ?? readUserInboxAgentSettings();
       observe(settings);
       const scope = scopeFor(settings, false);
-      const available = new Set(scope.modelServiceIds);
-      if (
-        [settings.modelServiceId, settings.executionModelServiceId].every(
-          (id) => id === undefined || available.has(id),
-        )
-      ) {
-        return { revision, settings, ...scope };
-      }
-      const next = { ...settings };
-      if (
-        next.modelServiceId !== undefined &&
-        !available.has(next.modelServiceId)
-      ) {
-        delete next.modelServiceId;
-      }
-      if (
-        next.executionModelServiceId !== undefined &&
-        !available.has(next.executionModelServiceId)
-      ) {
-        delete next.executionModelServiceId;
-      }
-      return { revision, settings: next, ...scope };
+      return {
+        revision,
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
+        ...scope,
+      };
     },
     update(input: unknown): SettingsView {
       bootSettings = undefined;
@@ -138,7 +153,11 @@ export function createInboxAgentSettingsService(
         }
       });
       observe(settings, true);
-      return { revision, settings, ...scope };
+      return {
+        revision,
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
+        ...scope,
+      };
     },
   };
 }

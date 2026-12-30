@@ -106,6 +106,31 @@ describe('Managed standalone application', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([false, true])(
+    'does not infer Git access from URL or unrelated boot capabilities (managedOnly=%s)',
+    async (managedOnly) => {
+      window.history.replaceState(null, '', '/?enableWorkspaceGit=true');
+      fetch.mockResolvedValueOnce(
+        Response.json({ ...BOOT, managedOnly, localTelemetryAvailable: true }),
+      );
+      await act(async () =>
+        root.render(<ManagedStandaloneApp>{renderShell}</ManagedStandaloneApp>),
+      );
+      if (managedOnly) {
+        const props = gateway.props.at(-1)!;
+        expect(props.enableWorkspaceBinding).toBe(true);
+        expect(props.enableWorkspaceGit).not.toBe(true);
+        expect(props.discoverWorkspaceGit).toBe(true);
+      } else {
+        const provider = renderShell.mock.calls.at(-1)![0];
+        expect(provider.workspaceBinding).toBeDefined();
+        expect(provider.workspaceGit).toBeUndefined();
+        expect(provider.gitDiscovery?.capabilities).toBeTypeOf('function');
+      }
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([undefined, false, 'true', true])(
     'only accepts literal upgrade opt-in from boot: %s',
     async (enableDeploymentUpgrade) => {
@@ -615,6 +640,7 @@ describe('Managed standalone application', () => {
     expect(opsSlot?.textContent).toContain('Local Managed runtime');
     expect(opsSlot?.textContent).toContain('Ready (UP)');
     expect(opsSlot?.textContent).toContain('Pair this machine');
+    expect(opsSlot?.textContent).toContain('Access log');
     const workerCall = fetch.mock.calls.find(
       ([url]) => url === `${window.location.origin}/managed/local/worker`,
     );

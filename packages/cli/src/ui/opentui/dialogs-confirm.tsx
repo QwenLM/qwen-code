@@ -40,6 +40,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
@@ -104,6 +105,7 @@ export interface PendingToolConfirmation {
   callId: string;
   name: string;
   confirmationDetails: ToolCallConfirmationDetails;
+  requestedBy?: string;
 }
 
 /** Max body rows before the tail window truncates (keeps dialogs bounded). */
@@ -315,13 +317,7 @@ export function buildConfirmationPrompt(
     (details.type === 'info' && details.permissionRules?.length === 0);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
-  // An AUTO-mode call that fell back to manual confirmation because the
-  // classifier was unavailable offers to leave AUTO mode as part of approving.
-  const reason = details.autoModeFallback?.reason;
-  if (
-    reason === 'classifier_unavailable' ||
-    reason === 'consecutive_unavailable'
-  ) {
+  if (offersSwitchToDefault(details.autoModeFallback)) {
     const cancelIndex = prompt.options.findIndex(
       (option) => option.value === ToolConfirmationOutcome.Cancel,
     );
@@ -622,12 +618,21 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
     }
   });
 
+  const requestedBy = call.requestedBy && (
+    <box marginBottom={1}>
+      <text fg={C.dim}>
+        {t('Requested by {{agent}}', { agent: call.requestedBy })}
+      </text>
+    </box>
+  );
+
   if (details.type === 'ask_user_question') {
     // ink's ToolConfirmationMessage early-returns this dialog, so neither its
     // border nor the payload title is rendered — the question's own header is
     // the title row.
     return (
       <InlineConfirmation>
+        {requestedBy}
         <AskUserQuestionFlow
           details={details}
           onAnswered={(answers) => {
@@ -645,6 +650,7 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
   const prompt = buildConfirmationPrompt(details, config.isTrustedFolder());
   return (
     <InlineConfirmation>
+      {requestedBy}
       <box
         flexDirection="column"
         marginLeft={1}

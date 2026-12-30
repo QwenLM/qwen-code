@@ -50,6 +50,7 @@ export type ServeHookConfig =
       async?: boolean;
       shell?: 'bash' | 'powershell';
       statusMessage?: string;
+      requiresCheckout?: boolean;
     }
   | {
       type: 'http';
@@ -207,6 +208,8 @@ export function serializeKernelHookConfig(config: HookConfig): ServeHookConfig {
           process.platform === 'win32' ? /^path$/i.test(key) : key === 'PATH',
         );
       const timeout = finiteNumber(config.timeout);
+      const requiresCheckout = (config as { requiresCheckout?: unknown })
+        .requiresCheckout;
       return {
         type: 'command',
         command: config.command,
@@ -219,6 +222,7 @@ export function serializeKernelHookConfig(config: HookConfig): ServeHookConfig {
         ...(typeof config.statusMessage === 'string'
           ? { statusMessage: config.statusMessage }
           : {}),
+        ...(typeof requiresCheckout === 'boolean' ? { requiresCheckout } : {}),
       };
     }
     case HookType.Http: {
@@ -263,15 +267,19 @@ export function serializeKernelHookConfig(config: HookConfig): ServeHookConfig {
   }
 }
 
-export function projectWorkspaceHooksStatus(
-  workspaceCwd: string,
+export function projectHookEntries(
   entries: readonly HookRegistryEntry[],
   allHooksDisabled: boolean,
-): ServeWorkspaceHooksStatus {
-  const hooks: ServeHookEntry[] = entries
+  options?: {
+    readonly sourceOverride?: ServeHookSource;
+    readonly includeNonUserVisible?: boolean;
+  },
+): ServeHookEntry[] {
+  return entries
     .filter(
       (entry) =>
-        isUserVisibleHook(entry.source) &&
+        (options?.includeNonUserVisible === true ||
+          isUserVisibleHook(entry.source)) &&
         entry.config.type !== HookType.Runtime,
     )
     .map(
@@ -279,7 +287,7 @@ export function projectWorkspaceHooksStatus(
         kind: 'hook',
         eventName: String(entry.eventName),
         config: serializeKernelHookConfig(entry.config),
-        source: mapHookSource(entry.source),
+        source: options?.sourceOverride ?? mapHookSource(entry.source),
         publicProjection: HOOK_PUBLIC_PROJECTION,
         ...(typeof entry.matcher === 'string' && entry.matcher.length > 0
           ? { matcher: entry.matcher }
@@ -290,13 +298,19 @@ export function projectWorkspaceHooksStatus(
         enabled: !allHooksDisabled && entry.enabled,
       }),
     );
+}
 
+export function projectWorkspaceHooksStatus(
+  workspaceCwd: string,
+  entries: readonly HookRegistryEntry[],
+  allHooksDisabled: boolean,
+): ServeWorkspaceHooksStatus {
   return {
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
     initialized: true,
     disabled: allHooksDisabled,
-    hooks,
+    hooks: projectHookEntries(entries, allHooksDisabled),
     events: WORKSPACE_HOOK_EVENTS,
   };
 }

@@ -106,6 +106,7 @@ public class ManagedAgentProperties
     private List<String> definitionModels = List.of();
     private List<ModelOption> modelCatalog = List.of();
     private List<String> modelConfigBaseUrls = List.of();
+    private List<String> shellEnvironmentKeys = List.of();
     private String trustedActorHeader = "";
     // The account the server runs as; preflight checks file access as it.
     private String serviceUser = "";
@@ -191,6 +192,7 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private Long contextWindowSize;
         private List<String> reasoningEfforts = List.of();
 
         public void setReasoningEfforts(List<String> reasoningEfforts) {
@@ -888,22 +890,40 @@ public class ManagedAgentProperties
         private String profile;
     }
 
-    void validateSecurityProfile(boolean publicLoopback, String mode) {
+    private String resolveSecurityProfile() {
         String profile = security.getProfile();
         String requested = environment == null ? null
                 : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
         if (profile == null) {
             profile = requested;
         }
+        if (profile != null && requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        return profile;
+    }
+
+    private static void rejectSharedSecurityProfile(String profile) {
+        if ("enterprise".equals(profile) || "untrusted-saas".equals(profile)) {
+            throw new IllegalStateException("Shared Managed security profiles are not supported.");
+        }
+    }
+
+    void rejectSharedSecurityProfile() {
+        String profile = resolveSecurityProfile();
+        rejectSharedSecurityProfile(profile);
+        if (profile != null && !"trusted-local".equals(profile)) {
+            throw new IllegalStateException("Unknown Managed security profile.");
+        }
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = resolveSecurityProfile();
         if (profile == null) {
             return;
         }
-        if (requested != null && !requested.equals(profile)) {
-            throw new IllegalStateException("Conflicting Managed security profiles.");
-        }
+        rejectSharedSecurityProfile(profile);
         switch (profile) {
-            case "enterprise", "untrusted-saas" -> throw new IllegalStateException(
-                    "Shared Managed security profiles are not supported.");
             case "trusted-local" -> {
                 if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
                         || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))
@@ -1053,6 +1073,7 @@ public class ManagedAgentProperties
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
         private String subagentApprovalModeMax = "default";
+        private String platformPackagesFile = "";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -1096,6 +1117,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
                                 + subagentApprovalModeMax);
+            }
+            if (!platformPackagesFile.isBlank() && !enabled) {
+                throw new IllegalStateException("qwen.managed-agent.extensions.platform-packages-file"
+                        + " requires qwen.managed-agent.extensions.enabled");
             }
         }
     }
@@ -1224,6 +1249,7 @@ public class ManagedAgentProperties
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

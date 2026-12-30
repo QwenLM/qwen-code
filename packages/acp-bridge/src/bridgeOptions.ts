@@ -14,15 +14,27 @@
 import type {
   ApprovalMode,
   DaemonBridgeTelemetryMetrics,
-  SubSessionWorkspaceBinding,
 } from '@qwen-code/qwen-code-core';
 import {
   MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import type {
+  CreateSubSessionParams,
+  CreateSubSessionResult,
+  QuerySubSessionsParams,
+  SessionReferencePage,
+  SessionReferenceParams,
+  SubSessionQueryResult,
+  SubSessionWorkspaceBinding,
+  UpdateAutofixWatchParams,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
+import type {
+  CurrentSessionScheduledTaskCreateParams,
+  CurrentSessionScheduledTaskCreateResult,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
@@ -824,33 +836,29 @@ export interface BridgeOptions {
     ): Promise<import('./bridgeTypes.js').DesktopProjectResult>;
   };
   onQuerySubSessions?: (
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ) => Promise<Record<string, unknown>>;
+  ) => Promise<SubSessionQueryResult>;
   /** Probe for a source workspace, or read one page pinned to its generation. */
-  onSessionReference?: (request: {
-    sessionId: string;
-    workspaceGeneration?: string;
-    cursor?: string;
-  }) => Promise<
-    | { workspaceGeneration: string }
-    | { text: string; truncated: boolean; nextCursor?: string }
-    | undefined
+  onSessionReference?: (
+    request: Omit<SessionReferenceParams, 'callerSessionId' | 'promptId'>,
+  ) => Promise<
+    { workspaceGeneration: string } | SessionReferencePage | undefined
   >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
+  resolveSessionAccess?: (
+    source: string,
+    directory: string,
+  ) => { root: string; generation?: string } | undefined;
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
-  onUpdateAutofixWatch?: (request: {
-    callerSessionId: string;
-    action: 'register' | 'disable';
-    prUrl: string;
-    task: string;
-    autonomous: boolean;
-    takeOver?: boolean;
-    assertCallerPromptActive: () => void;
-  }) => Promise<void>;
+  onUpdateAutofixWatch?: (
+    request: Omit<UpdateAutofixWatchParams, 'promptId'> & {
+      assertCallerPromptActive: () => void;
+    },
+  ) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;
@@ -885,85 +893,23 @@ export {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 };
-
-/** Ceiling on the sub-session display name. It is a label — the launcher
- * truncates it to 60 chars for display anyway. */
-export const MAX_SUB_SESSION_NAME_CHARS = 200;
+export { MAX_SUB_SESSION_NAME_CHARS } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 
 /**
  * Payload the bridge forwards to {@link BridgeOptions.onCreateSubSession} when
  * the `create_sub_session` tool requests a sub-session.
  */
-export interface CreateSubSessionInfo {
-  isolation?: 'worktree';
-  /** Stack the new worktree on another session's committed HEAD in the same
-   * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
-  baseSessionId?: string;
-  /** Stack the new worktree on an existing Git ref in the same workspace.
-   * Requires `isolation: 'worktree'`; excludes `baseSessionId`. */
-  baseRef?: string;
-  /** Read-only stack metadata for the session list; never orders execution.
-   * Requires `isolation: 'worktree'`; `baseSessionId` is merged in. */
-  dependsOnSessionIds?: string[];
-  /** Prompt to run in the freshly-spawned sub-session. */
-  prompt: string;
-  /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;
-   * `'first-turn'` = after the sub-session's first turn completes (result
-   * returned). Extensible — more criteria may be added later. */
-  completion: 'sent' | 'first-turn';
-  /** Optional model service id for the sub-session (falls back to default). */
-  model?: string;
-  /** Optional named group for a scheduled-task run session. */
-  groupId?: string;
-  /** Optional display name for the sub-session in the session list. */
-  name?: string;
-  /**
-   * Registered workspace (absolute path or id) to run the sub-session in.
-   * Absent means the caller's workspace. Never set for scheduled-task runs.
-   */
-  workspace?: string;
-  workspaceGeneration?: string;
-  /** A linked daemon to run it on; `workspace` names a workspace there. */
-  daemon?: string;
-  /** Revalidate YOLO because the calling tool skipped one-time approval. */
-  requiresYolo?: true;
-  /** Revalidate AUTO because the authorization was automatic, not human. */
-  requiresAutoMode?: true;
-  /**
-   * An existing session in `workspace` to send the prompt to.
-   * Never set for scheduled-task runs.
-   */
-  sessionId?: string;
-  /** Optional immutable creator attribution for the fresh session. */
-  sourceType?: string;
-  /** Optional source-specific identifier paired with `sourceType`. */
-  sourceId?: string;
-  /**
-   * The calling session's id. REQUIRED, and authenticated against the
-   * connection's owned sessions before it reaches the host — it keys the
-   * per-caller concurrency bucket and the depth-1 nesting gate, so a caller
-   * that could omit it would face neither.
-   */
-  callerSessionId: string;
+export interface CreateSubSessionInfo
+  extends Omit<CreateSubSessionParams, 'planApprovalId'> {
+  /** Host-owned authorization for a new, local plan implementation. */
+  approvedPlan?: {
+    mode: ApprovalMode;
+    cwd: string;
+    assertCurrent(): void;
+  };
 }
 
-/** Result the daemon host returns for a create-sub-session request. `result`
- * (the sub-session's first-turn output) is present only for `'first-turn'`. */
-export interface CreateSubSessionResult {
-  sessionId: string;
-  worktreePath?: string;
-  /** Canonical workspace for the session link. */
-  workspaceCwd?: string;
-  result?: string;
-  stopReason?: string;
-  /** Whether the parent lineage was durably written to the sub-session's
-   * transcript. `false` = live-only (gone from the persisted list after a
-   * daemon restart). Absent when the spawn carried no parent. */
-  parentSessionPersisted?: boolean;
-  /** The task id a `sent` completion will carry, when it is not `sessionId`:
-   * one session can report several completions to the same caller. */
-  taskId?: string;
-}
+export type { CreateSubSessionResult };
 
 /** Daemon-host callback that spawns a sub-session and (for `'first-turn'`) waits
  * for its first turn. Returns a Promise so the tool can block on the result. */
@@ -977,24 +923,12 @@ export type ResolveSubSessionWorkspaceHandler = (
   daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
-export interface CurrentSessionScheduledTaskCreateInfo {
-  callerSessionId: string;
-  promptId: string;
-  cron: string;
-  prompt: string;
-  recurring: boolean;
-  /** Shell command run at each fire outside the model (a scheduled-task gate). */
-  gate?: string;
-  assertCallerPromptActive: () => void;
-}
+export type CurrentSessionScheduledTaskCreateInfo =
+  CurrentSessionScheduledTaskCreateParams & {
+    assertCallerPromptActive: () => void;
+  };
 
-export interface CurrentSessionScheduledTaskCreateResult {
-  id: string;
-  cron: string;
-  /** The gate stored with the task, or null for none: echoed so the child can
-   * tell a daemon that dropped a requested gate. */
-  gate?: string | null;
-}
+export type { CurrentSessionScheduledTaskCreateResult };
 
 export type CurrentSessionScheduledTaskCreateHandler = (
   info: CurrentSessionScheduledTaskCreateInfo,

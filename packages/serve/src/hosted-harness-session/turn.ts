@@ -14,6 +14,7 @@ import type { ManagedInvocationObservation } from '@qwen-code/qwen-code-core/man
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
@@ -52,6 +53,7 @@ import {
   readHostedFileHistory,
 } from '../hosted-file-history.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
+import { isHostedPublicPlanProfile } from '../hosted-plan-mode.js';
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
@@ -95,6 +97,10 @@ import {
   hostedLiveApprovalPoll,
   readHostedActionOptions,
 } from '../hosted-tool-approval.js';
+import {
+  parseHostedShellEnvironment,
+  readHostedTurnShellEnvironment,
+} from '../hosted-shell-environment.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
   finishHostedTurnTiming,
@@ -111,6 +117,10 @@ import {
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
 import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -133,6 +143,7 @@ import {
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { extensionAgentsOf } from './configuration-routes.js';
 import { startHostedEventIngest } from './event-ingest.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
@@ -212,6 +223,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly shellEnvironment?: ManagedShellEnvironment;
   readonly eventDelivery?: 'ingest';
 }
 
@@ -239,6 +251,16 @@ function isExternalShellNonAskingMode(
     toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
     mode !== 'default' &&
     mode !== 'auto-edit'
+  );
+}
+
+/** The pinned environment of a Turn that was not just admitted here. */
+export async function hostedTurnShellEnvironment(
+  session: HostedSession,
+  promptId: string,
+): Promise<ManagedShellEnvironment | undefined> {
+  return await readHostedTurnShellEnvironment(session.managed, promptId, () =>
+    Promise.resolve(session.stores?.shellEnvironment(promptId)),
   );
 }
 
@@ -1001,15 +1023,13 @@ export async function executeHostedTurn(
               ))
           )
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
-          // The model attempt follows with no effect in between, so the two
-          // commits share a transaction. A workflow runs before its next
-          // commit, and a Hook Session reads the Store first.
+          // The next pre-model commit (first Hook occurrence or model attempt)
+          // follows with no external effect in between, so they share a batch.
+          // A workflow runs before its next commit.
           await session.managed.sink.write(
             inputRecord,
             undefined,
-            workflowLaunch === undefined && !session.hooks
-              ? { batchWithNext: true }
-              : undefined,
+            workflowLaunch === undefined ? { batchWithNext: true } : undefined,
           );
           savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');
@@ -1096,9 +1116,7 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   skillGrants: await refreshHostedSkillGrants(session),
                   restorePackages: async () =>
-                    session.extensions?.restoreRuntime(() =>
-                      session.hooks?.workerRestarted(),
-                    ),
+                    session.extensions?.restoreRuntime(),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1116,6 +1134,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -1141,6 +1160,9 @@ export async function executeHostedTurn(
                           promptId,
                         )
                     )?.planMode === true,
+                  shellEnvironment: admitted
+                    ? admitted.shellEnvironment
+                    : await hostedTurnShellEnvironment(session, promptId),
                 },
               )
             : undefined;
@@ -1186,6 +1208,7 @@ export async function executeHostedTurn(
         } else onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        let loopStop: HostedLoopStop | undefined;
         const resumeTokenCounts = session.lastTurnTokenCounts;
         session.lastTurnTokenCounts = undefined;
         let finalTokenCounts: HostedTurnTokenCounts | undefined;
@@ -1298,6 +1321,11 @@ export async function executeHostedTurn(
                             );
                           },
                         },
+                        registerSendNow: (trigger) => {
+                          if (session.active?.promptId === promptId) {
+                            session.active.sendQueuedUserMessagesNow = trigger;
+                          }
+                        },
                       }
                     : {}),
                   signal: abort.signal,
@@ -1344,6 +1372,12 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
+                  ...(resumed
+                    ? {
+                        committedMessageSequence: (id: string) =>
+                          authority.committedEvent(`message:${id}`)?.sequence,
+                      }
+                    : {}),
                   prepareModel: async (
                     prepared,
                     round,
@@ -1436,6 +1470,13 @@ export async function executeHostedTurn(
             stopReason = cause.code;
           if (
             stopReason === 'error' &&
+            cause instanceof HostedLoopDetectedError
+          ) {
+            stopReason = cause.code;
+            loopStop = cause.detail;
+          }
+          if (
+            stopReason === 'error' &&
             cause instanceof WorkflowStartCancelledError
           ) {
             // A registry-side cancel while the workflow start is held
@@ -1468,7 +1509,13 @@ export async function executeHostedTurn(
         if (toolTurn?.runtimeHeld) session.heldRuntimeTurns.add(promptId);
         turnResult = record(session, sessionId, 'system', null, {
           subtype: 'turn_result',
-          systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
+          systemPayload: {
+            promptId,
+            state,
+            stopReason,
+            endedAt: Date.now(),
+            ...(loopStop ? { loopStop } : {}),
+          },
         });
         onTurnResult?.(turnResult);
         await forceFlushTraces(500).catch(() => undefined);
@@ -1553,6 +1600,7 @@ export async function executeHostedTurn(
     throw cause;
   }
   if (!turnResult) throw new Error('Hosted turn did not settle.');
+  await planHostedChannelReply(session, promptId);
   return turnResult;
 }
 
@@ -1624,15 +1672,8 @@ export function registerHostedPromptRoute({
         throw new Error('Approval selection is unavailable for this Session.');
       if (
         approvalSelection?.planMode &&
-        (![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+        (!isHostedPublicPlanProfile(session.toolProfile) ||
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {
@@ -1643,6 +1684,14 @@ export function registerHostedPromptRoute({
       modelSelection = parseHostedModelSelection(body?.['modelSelection']);
     } catch {
       return error(res, 400, 'invalid_hosted_model_selection');
+    }
+    let shellEnvironment: ManagedShellEnvironment | undefined;
+    try {
+      shellEnvironment = parseHostedShellEnvironment(
+        body?.['shellEnvironment'],
+      );
+    } catch {
+      return error(res, 400, 'invalid_hosted_shell_environment');
     }
     const workflowLaunch =
       Array.isArray(prompt) && prompt.length === 1
@@ -1755,6 +1804,10 @@ export function registerHostedPromptRoute({
           !isDeepStrictEqual(
             await readHostedTurnApprovalSelection(session.managed, promptId),
             approvalSelection,
+          ) ||
+          !isDeepStrictEqual(
+            await readHostedTurnShellEnvironment(session.managed, promptId),
+            shellEnvironment,
           )
         )
           return error(res, 409, 'hosted_prompt_conflict');
@@ -1946,6 +1999,12 @@ export function registerHostedPromptRoute({
                     acceptedAdmission?.['approvalSelection'],
                   ),
                   approvalSelection,
+                ) ||
+                !isDeepStrictEqual(
+                  parseHostedShellEnvironment(
+                    acceptedAdmission?.['shellEnvironment'],
+                  ),
+                  shellEnvironment,
                 )
               ) {
                 if (!res.headersSent) error(res, 409, 'hosted_prompt_conflict');
@@ -2090,9 +2149,7 @@ export function registerHostedPromptRoute({
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
       try {
-        await session.extensions?.restoreRuntime(() =>
-          session.hooks?.workerRestarted(),
-        );
+        await session.extensions?.restoreRuntime(true);
         // MCP connection and discovery are lazy: the first readiness of a
         // load is where the reinstall cost lands, so measure it once.
         const mcpReadyStart =
@@ -2118,6 +2175,7 @@ export function registerHostedPromptRoute({
               digest,
               ...(modelSelection ? { modelSelection } : {}),
               ...(approvalSelection ? { approvalSelection } : {}),
+              ...(shellEnvironment ? { shellEnvironment } : {}),
             }),
           ),
         );
@@ -2180,6 +2238,7 @@ export function registerHostedPromptRoute({
                 input: promptInput,
                 modelSelection,
                 approvalSelection,
+                shellEnvironment,
                 ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
               },
             ),

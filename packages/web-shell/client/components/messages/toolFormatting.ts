@@ -53,6 +53,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
+  get_context_remaining: 'GetContextRemaining',
   send_message: 'SendMessage',
   structured_output: 'StructuredOutput',
   monitor: 'Monitor',
@@ -118,7 +119,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
 // reorder or spoof its extension (bidi/"trojan source" style attacks).
 /* eslint-disable no-control-regex */
 const CONTROL_CHARS_REGEX =
-  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 /* eslint-enable no-control-regex */
 
 export function sanitizeControlChars(text: string): string {
@@ -765,10 +766,7 @@ export function getExecSource(tool: ACPToolCall): string | undefined {
 }
 
 export function extractText(tool: ACPToolCall): string | null {
-  if (!tool.content) {
-    return extractRawOutputText(tool.rawOutput);
-  }
-  for (const b of tool.content) {
+  for (const b of tool.content ?? []) {
     if (b.type === 'content' && b.content?.text) return b.content.text;
   }
   return extractRawOutputText(tool.rawOutput);
@@ -798,6 +796,13 @@ export function getToolResultSummary(tool: ACPToolCall): string {
       (extractRawOutputText(tool.rawOutput) ?? '').trim(),
     );
     if (rawSummary) return rawSummary;
+
+    const text = extractText(tool);
+    if (!text) return '';
+    return (
+      parseGrepSummary(text.trim()) ??
+      `${text.split('\n').filter((line) => line.trim()).length} result(s)`
+    );
   }
 
   if (isAdvisorToolName(name)) {
@@ -831,14 +836,6 @@ export function getToolResultSummary(tool: ACPToolCall): string {
     if (lineCount > 3) return `${lineCount} lines of output`;
     const firstLine = lines[0] || '';
     return truncateText(firstLine, 80);
-  }
-
-  if (name === 'grep_search' || name === 'grep' || name === 'search') {
-    const summary = parseGrepSummary(text.trim());
-    if (summary) return summary;
-
-    const matchCount = lines.filter((l) => l.trim()).length;
-    return `${matchCount} result(s)`;
   }
 
   if (
@@ -928,6 +925,12 @@ function stableToolNameHash(name: string): string {
   return (hash >>> 0).toString(36).padStart(7, '0');
 }
 
+export function isPlanTitlePlaceholder(toolName?: string, title?: string) {
+  return (
+    toolName === 'exit_plan_mode' && (title === 'Plan:' || title === toolName)
+  );
+}
+
 function getDescriptionFromTitle(
   tool: ACPToolCall,
   workspaceCwd?: string,
@@ -948,10 +951,9 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  return formatDescriptionPaths(
-    stripToolTitlePrefix(tool.toolName, title) ?? title,
-    workspaceCwd,
-  );
+  const description = stripToolTitlePrefix(tool.toolName, title) ?? title;
+  if (isPlanTitlePlaceholder(tool.toolName, description)) return null;
+  return formatDescriptionPaths(description, workspaceCwd);
 }
 
 function stripToolTitlePrefix(toolName: string, title: string): string | null {
@@ -967,9 +969,11 @@ function stripToolTitlePrefix(toolName: string, title: string): string | null {
 }
 
 function parseGrepSummary(text: string): string | null {
-  if (text === 'No matches found') return text;
-  if (/^Found \d+ match(?:es)?(?: \(truncated\))?$/.test(text)) return text;
-  return null;
+  return /^(?:No matches found|(?:Error: )?Search incomplete|Found \d+ match(?:es)?(?: \((?:truncated(?:, incomplete)?|incomplete)\))?)$/.test(
+    text,
+  )
+    ? text
+    : null;
 }
 
 function getDescriptionFromArgs(

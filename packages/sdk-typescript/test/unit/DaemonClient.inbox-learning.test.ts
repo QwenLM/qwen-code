@@ -86,6 +86,21 @@ const settingsView = {
   workspaceIds: ['w1'],
   modelServiceIds: ['m1'],
 };
+const stalePoolSettingsView = {
+  ...settingsView,
+  settings: {
+    ...settings,
+    modelPools: [
+      {
+        id: 'pool',
+        name: 'Pool',
+        purpose: 'maintenance',
+        costTier: 'flash' as const,
+        members: [{ modelServiceId: 'removed', enabled: true }],
+      },
+    ],
+  },
+};
 const episode: DaemonInboxEpisode = {
   id: 'ep-1',
   source: 'live',
@@ -396,6 +411,10 @@ const routes: Array<{
         proposal: { ...proposal, status: 'accepted' },
         settingsView: { ...settingsView, revision: -1 },
       },
+      {
+        proposal: { ...proposal, status: 'accepted' },
+        settingsView: stalePoolSettingsView,
+      },
     ],
   },
   {
@@ -413,6 +432,10 @@ const routes: Array<{
       {
         proposal: { ...proposal, id: 'other-id', status: 'rolled_back' },
         settingsView,
+      },
+      {
+        proposal: { ...proposal, status: 'rolled_back' },
+        settingsView: stalePoolSettingsView,
       },
     ],
   },
@@ -481,7 +504,11 @@ const routes: Array<{
     body: applyReq,
     call: (l, s) => l.applyInboxAgentProposal(applyReq, s),
     response: { applied: true, settingsView, proposal },
-    invalid: [{ applied: false }, { applied: true, extra: 1 }],
+    invalid: [
+      { applied: false },
+      { applied: true, extra: 1 },
+      { applied: true, settingsView: stalePoolSettingsView, proposal },
+    ],
   },
 ];
 describe('DaemonClient inbox learning & management (Phase 2)', () => {

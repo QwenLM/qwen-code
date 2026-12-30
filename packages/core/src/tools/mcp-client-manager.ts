@@ -5,7 +5,7 @@
  */
 
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { isSdkMcpServerConfig } from '../config/config.js';
+import { isSdkMcpServerConfig } from '../config/mcp-server-config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,
@@ -15,6 +15,7 @@ import {
   addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
+  hasNetworkTransport,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
@@ -34,21 +35,21 @@ import {
 } from './mcp-tool.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
+import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
+import { materializeLazyWorktreeForMcpIfNeeded } from '../config/lazy-mcp-materialization.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import type { EventEmitter } from 'node:events';
 import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
-// `connectionIdOf` for
-// the discoverAllMcpToolsViaPool diff. Static import from a leaf module
-// is safe even though mcp-pool-key.ts imports `mcpTransportOf` from
-// here — that import is a value-level back-edge that ES module hoisting
-// resolves before either side's top-level code runs. The other pool
-// modules (mcp-transport-pool.ts, mcp-pool-entry.ts) intentionally use
-// `import('...')` types to avoid pulling in their RUNTIME code, but
-// mcp-pool-key.ts is pure utility (hash + string concat) with no
-// runtime side effects, so a static value import is fine.
-import { connectionIdOf } from './mcp-pool-key.js';
+import {
+  connectionIdOf,
+  mcpTransportOf,
+  type McpTransportKind,
+} from './mcp-pool-key.js';
+export { mcpTransportOf, type McpTransportKind };
 import type { ConnectionId } from './mcp-pool-events.js';
 import { McpPoolBindings, type McpBindOutcome } from './mcp-pool-bindings.js';
 import {
@@ -67,6 +68,7 @@ import {
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
+import { isAuthError } from './mcp-retry.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -209,15 +211,6 @@ export type McpBudgetEvent =
       mode: 'enforce';
     };
 
-/** Transport family per `MCPServerConfig`. `unknown` covers misconfigured entries. */
-export type McpTransportKind =
-  | 'stdio'
-  | 'sse'
-  | 'http'
-  | 'websocket'
-  | 'sdk'
-  | 'unknown';
-
 /**
  * Snapshot of the manager's live + reserved MCP state. The daemon's
  * read-only `GET /workspace/mcp` route fans this out via the ACP
@@ -269,35 +262,6 @@ export class BudgetExhaustedError extends Error {
     this.budget = budget;
     this.reservedCount = reservedCount;
   }
-}
-
-/**
- * Map an `MCPServerConfig` to its transport family. Aligned with the
- * detection order in `mcp-client.ts:createTransport` (sdk → httpUrl
- * → url → command) with ONE forward-looking exception: `tcp` is
- * mapped here to `websocket` matching the field's declared intent on
- * `MCPServerConfig`, but `createTransport` does NOT yet construct a
- * websocket transport. A config carrying both `tcp` and `command`
- * is labeled `websocket` in the accounting snapshot while the real
- * connection fires through the `command` path as `stdio`. The
- * `subprocessCount = stdio + websocket` arithmetic is therefore
- * accurate-by-vacancy today (no real websocket subprocesses exist
- * yet) and will need revisiting if a websocket transport ships.
- * This is a future core decision: (a) implement WS in
- * createTransport vs (b) drop `tcp` from `MCPServerConfig` + both
- * mappers.
- *
- * `sdk` is checked first because `SDK_MCP_SERVER_FIELDS` may coexist
- * with a placeholder `command` — without the sdk-first order, an
- * in-process SDK server would mis-report as `stdio`.
- */
-export function mcpTransportOf(config: MCPServerConfig): McpTransportKind {
-  if (isSdkMcpServerConfig(config)) return 'sdk';
-  if (typeof config.httpUrl === 'string') return 'http';
-  if (typeof config.url === 'string') return 'sse';
-  if (typeof config.tcp === 'string') return 'websocket';
-  if (typeof config.command === 'string') return 'stdio';
-  return 'unknown';
 }
 
 /**
@@ -605,6 +569,7 @@ export class McpClientManager {
           resources: this.cliConfig.getResourceRegistry(),
         }),
         () => this.eventEmitter?.emit('mcp-client-update', this.clients),
+        (name) => this.reconnectPooled(name),
       );
     }
 
@@ -725,11 +690,46 @@ export class McpClientManager {
    * configuration says for the name again: the server the add had shadowed.
    */
   private restoreConfigured(name: string): void {
-    this.restorePooledConnection(name).catch((error) => {
+    this.restorePooledConnection(name).catch(async (error) => {
       debugLogger.error(
         `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
       );
+      const config = this.getEffectiveMcpServers()[name];
+      if (config) await this.reconnectIfDown(name, config, error);
     });
+  }
+
+  /**
+   * Connecting a server through the pool failed. Has the pool try again when
+   * it may only be down: a remote server that nobody has to sign in to first.
+   * A command that does not start is usually wrong or missing.
+   */
+  private async reconnectIfDown(
+    name: string,
+    config: MCPServerConfig,
+    error: unknown,
+  ): Promise<void> {
+    if (hasNetworkTransport(config) && !isAuthError(error)) {
+      this.pooled?.reconnectLater(name, connectionIdOf(name, config));
+    }
+    // Record the OAuth requirement for mediated login. This probe does not
+    // use the connection's stored token, so its response cannot stop retries.
+    await probeMcpServerForOAuth(name, config);
+  }
+
+  /** The pool connects a server again that the session waits for. */
+  private async reconnectPooled(name: string): Promise<void> {
+    await this.restorePooledConnection(name);
+    // The model may have been told that the tools are gone. Not awaited: the
+    // next attempt for this connection would have to wait for it.
+    this.cliConfig
+      .getLlmClient()
+      ?.setTools()
+      .catch((error) => {
+        debugLogger.error(
+          `Updating the model's tools after '${name}' reconnected failed: ${getErrorMessage(error)}`,
+        );
+      });
   }
 
   /**
@@ -1376,6 +1376,7 @@ export class McpClientManager {
             this.cliConfig.getWorkspaceContext(),
             this.cliConfig.getDebugMode(),
             sdkCallback,
+            (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
           );
           this.clients.set(name, client);
 
@@ -1689,6 +1690,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       sdkCallback,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
 
     this.clients.set(serverName, client);
@@ -1932,10 +1934,7 @@ export class McpClientManager {
               );
               return;
             }
-            // The shared pool is injected by the ACP daemon, where opening
-            // a local browser is invalid. Record the OAuth requirement so a
-            // mediated client can authenticate, but do not auto-retry here.
-            await probeMcpServerForOAuth(name, config);
+            await this.reconnectIfDown(name, config, result.error);
             debugLogger.error(
               `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(result.error))}`,
             );
@@ -2013,6 +2012,10 @@ export class McpClientManager {
     if (!server) return;
     const result = await pooled.bind(name, server).outcome;
     if (result.status === 'failed') throw result.error;
+    // Nothing cancels an attempt when the folder stops being trusted.
+    if (result.status === 'connected' && !this.wantedPoolServer(name)) {
+      pooled.unbind(name);
+    }
   }
 
   /** Whether a call that is not on a pool connection may act on `name`. */
@@ -3127,6 +3130,7 @@ export class McpClientManager {
         this.cliConfig.getWorkspaceContext(),
         this.cliConfig.getDebugMode(),
         sdkCallback,
+        (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
       );
       this.clients.set(serverName, client);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3459,6 +3463,8 @@ export class McpClientManager {
     const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
     const pool = this.pool;
     const budget = pool?.getBudget();
+    let reservedStandaloneSlot = false;
+    let reservedPoolSlot = false;
     if (pool && budget) {
       if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
         // Over the budget in warn mode: a soft refusal, nothing is spawned.
@@ -3468,8 +3474,12 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
-      if (!viaPool && pool.holdBudgetSlot(name, this) === 'refused') {
-        throw new McpBudgetWouldExceedError(name);
+      if (!viaPool) {
+        const held = pool.holdBudgetSlot(name, this);
+        if (held === 'refused') {
+          throw new McpBudgetWouldExceedError(name);
+        }
+        reservedPoolSlot = held === 'reserved';
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3489,6 +3499,34 @@ export class McpClientManager {
           skipped: true,
           reason: 'budget_warning_only',
         };
+      }
+      reservedStandaloneSlot = reservation === 'reserved';
+    }
+
+    const needsCheckout =
+      transport === 'stdio' ||
+      (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
+    if (needsCheckout) {
+      const workingDir = this.cliConfig.getWorkingDir?.();
+      if (workingDir && isLazyWorktreeSync(workingDir)) {
+        try {
+          await materializeLazyWorktreeForMcpIfNeeded(
+            workingDir,
+            { [name]: config },
+            false,
+            false,
+            (candidate) =>
+              isLazyMaterializationPathTrusted(this.cliConfig, candidate),
+          );
+        } catch (error) {
+          if (reservedStandaloneSlot) {
+            this.releaseSlotName(name);
+          }
+          if (reservedPoolSlot) {
+            budget?.drop(name, this);
+          }
+          throw error;
+        }
       }
     }
 
@@ -3562,6 +3600,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       isSdkMcpServerConfig(config) ? this.sendSdkMcpMessage : undefined,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
     this.clients.set(name, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -4020,6 +4059,7 @@ export class McpClientManager {
           this.cliConfig.getWorkspaceContext(),
           this.cliConfig.getDebugMode(),
           this.sendSdkMcpMessage,
+          (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
         );
         try {
           await client.connect();

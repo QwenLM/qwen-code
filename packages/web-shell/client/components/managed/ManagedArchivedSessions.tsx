@@ -91,6 +91,7 @@ function useArchivedSessionPage({
   workspaceId,
   enabled,
   debounceMs,
+  onPage,
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
@@ -99,6 +100,7 @@ function useArchivedSessionPage({
   workspaceId?: string;
   enabled: boolean;
   debounceMs: number;
+  onPage?: (sessions: ManagedAgentSessionSummary[]) => void;
 }) {
   const queryKey = query ?? '';
   const scope = useMemo<PageScope>(
@@ -112,6 +114,8 @@ function useArchivedSessionPage({
     }),
     [provider, clientId, queryKey, mode, workspaceId, enabled],
   );
+  const onPageRef = useRef(onPage);
+  onPageRef.current = onPage;
   const [pagination, setPagination] = useState<ArchivePaginationState>({
     ...scope,
     attempt: 0,
@@ -205,6 +209,7 @@ function useArchivedSessionPage({
       void request
         .then((result) => {
           if (abort.signal.aborted) return;
+          onPageRef.current?.(result.sessions);
           setPage((current) => {
             if (!isSamePageScope(current, scope)) return current;
             const base =
@@ -339,6 +344,7 @@ export function ManagedArchivedSessions({
   onSelectSession,
   renderSessionActions,
   onSessionsChange,
+  onFetchedSessions,
   onStatusChange,
 }: {
   provider: ManagedAgentProvider;
@@ -351,6 +357,7 @@ export function ManagedArchivedSessions({
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   renderSessionActions: (session: ManagedAgentSessionSummary) => ReactNode;
   onSessionsChange: (sessions: ManagedAgentSessionSummary[]) => void;
+  onFetchedSessions?: (sessions: ManagedAgentSessionSummary[]) => void;
   onStatusChange?: (status: ManagedArchivedSessionsStatus) => void;
 }) {
   const { t } = useI18n();
@@ -376,6 +383,7 @@ export function ManagedArchivedSessions({
     mode: 'list',
     enabled: true,
     debounceMs: 0,
+    onPage: onFetchedSessions,
   });
   const search = useArchivedSessionPage({
     provider,
@@ -385,6 +393,7 @@ export function ManagedArchivedSessions({
     workspaceId: hasContentSearch ? targetManagedWorkspaceId : undefined,
     enabled: serverSearchActive,
     debounceMs: ARCHIVED_SEARCH_DEBOUNCE_MS,
+    onPage: onFetchedSessions,
   });
 
   const [queryWorkspaceCache, setQueryWorkspaceCache] =

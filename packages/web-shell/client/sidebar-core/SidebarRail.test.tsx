@@ -74,7 +74,7 @@ function stubRailHeight(value: number) {
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute('data-web-shell-navigation-rail') ? value : 0;
+      return this.hasAttribute('data-web-shell-rail-primary') ? value : 0;
     },
   });
 }
@@ -112,17 +112,56 @@ describe('SidebarRail', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the rail settings entry with page activity', () => {
-    const onSettingsClick = vi.fn();
-    mount({ settingsVisible: true, settingsActive: true, onSettingsClick });
-    const settings = host!.querySelector('[data-web-shell-rail-settings]')!;
-    expect(settings.getAttribute('aria-current')).toBe('page');
-    click(settings);
-    expect(onSettingsClick).toHaveBeenCalledTimes(1);
-  });
+  it.each([true, false])(
+    'opens Settings directly without activating More (expanded: %s)',
+    (expanded) => {
+      const onSettingsClick = vi.fn();
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: true,
+        settingsActive: true,
+        onSettingsClick,
+      });
+      const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
+      const gears = host!.querySelectorAll(
+        '[data-web-shell-settings-shortcut]',
+      );
+      expect(gears).toHaveLength(1);
+      const gear = gears[0]!;
+      expect(gear.closest('[data-web-shell-navigation-rail]') !== null).toBe(
+        !expanded,
+      );
+      expect(gear.getAttribute('aria-current')).toBe('page');
+      click(gear);
+      expect(onSettingsClick).toHaveBeenCalledTimes(1);
+      const trigger = footer.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(trigger.hasAttribute('aria-current')).toBe(false);
+      if (expanded) return;
+      expect(
+        trigger.querySelector('[data-testid="qwen-brand-mark"]'),
+      ).toBeNull();
+      expect(trigger.querySelectorAll('svg circle')).toHaveLength(3);
+      expect(trigger.getAttribute('aria-label')).toBe('More');
+    },
+  );
+
+  it.each([true, false])(
+    'omits the Settings shortcut when Settings is hidden (expanded: %s)',
+    (expanded) => {
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: false,
+      });
+      expect(
+        host!.querySelectorAll('[data-web-shell-settings-shortcut]'),
+      ).toHaveLength(0);
+    },
+  );
 
   it('moves overflowing entries into the More popover', () => {
-    stubRailHeight(200);
+    stubRailHeight(130);
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
@@ -192,6 +231,47 @@ describe('SidebarRail', () => {
     ).toBe(false);
   });
 
+  it.each([
+    { mode: 'touch', height: 212, row: 40, pill: 40, strips: 0, visible: 2 },
+    { mode: 'Care', height: 338, row: 44, pill: 44, strips: 0, visible: 4 },
+    {
+      mode: 'Care with a warning',
+      height: 286,
+      row: 44,
+      pill: 44,
+      strips: 1,
+      visible: 2,
+    },
+  ])(
+    'fits the rendered controls in $mode mode',
+    ({ height, row, pill, strips, visible }) => {
+      stubRailHeight(height);
+      const sizes = vi
+        .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+        .mockImplementation(function (this: HTMLElement) {
+          return this.hasAttribute('data-web-shell-rail-overflow-pill')
+            ? pill
+            : row;
+        });
+      try {
+        const rail = mount({
+          entries: makeEntries(6),
+          healthStripCount: strips,
+          healthStrips: <button className={styles.overloadStrip} />,
+        });
+        expect(
+          rail.querySelectorAll(`.${styles.primaryNav} button`),
+        ).toHaveLength(visible);
+        expect(
+          rail.querySelector('[data-web-shell-rail-overflow-pill]')
+            ?.textContent,
+        ).toBe(`+${6 - visible}`);
+      } finally {
+        sizes.mockRestore();
+      }
+    },
+  );
+
   it('marks the More trigger active when a footer view inside More is active', () => {
     stubRailHeight(1000);
     mount({
@@ -204,9 +284,9 @@ describe('SidebarRail', () => {
   });
 
   it('reserves one 38px strip slot per rendered health strip', () => {
-    stubRailHeight(430);
+    stubRailHeight(354);
     // 6 entries fit with one strip (available 270 == total 270) but overflow
-    // with two (available 232 < total 270, showing 5 entries).
+    // with two (available 232, minus 28 for the overflow control).
     mount({
       entries: makeEntries(6),
       healthStripCount: 1,
@@ -240,7 +320,10 @@ describe('SidebarRail', () => {
       host!.querySelectorAll(
         `.${styles.railPrimary} .${styles.primaryNav} button`,
       ).length,
-    ).toBe(5);
+    ).toBe(4);
+    expect(
+      host!.querySelector('[data-web-shell-rail-overflow-pill]')?.textContent,
+    ).toBe('+2');
     expect(
       host!
         .querySelector('[data-web-shell-rail-more-trigger]')!
@@ -280,11 +363,79 @@ describe('SidebarRail', () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   });
 
-  it('renders the collapse control in the rail footer', () => {
+  it('suppresses navigation hints on focus while the resource details popover is open', () => {
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="false"
+        />
+      ),
+    });
+    const button = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => button.focus());
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Nav 1',
+    );
+    act(() => root!.unmount());
+    host!.remove();
+
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="true"
+        />
+      ),
+    });
+    const openButton = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => openButton.focus());
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it('renders the collapse control in the fixed top rail slot', () => {
     mount({ collapseControl: <button data-testid="collapse" /> });
     expect(
       host!.querySelector(
+        `[data-web-shell-rail-top-slot] [data-testid="collapse"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      host!.querySelector(
         `[data-web-shell-rail-footer] [data-testid="collapse"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps Activity in the rail even with an expanded host footer', () => {
+    mount({
+      expandedFooter: {},
+      hasBaseMoreContent: true,
+      collapsedHeadroom: <div data-testid="rail-headroom" />,
+    });
+    expect(
+      host!.querySelectorAll(
+        '[data-web-shell-unified-footer] [data-web-shell-rail-footer] [data-web-shell-rail-more-trigger]',
+      ),
+    ).toHaveLength(1);
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
+    act(() => root!.unmount());
+    host!.remove();
+    mount({
+      hasBaseMoreContent: true,
+      collapsedHeadroom: <div data-testid="rail-headroom" />,
+      railFooterSlot: <span data-testid="custom-rail-footer">EY</span>,
+    });
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
+    expect(
+      host!.querySelector(
+        '[data-web-shell-rail-footer] [data-testid="custom-rail-footer"]',
       ),
     ).not.toBeNull();
   });

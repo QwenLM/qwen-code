@@ -4881,6 +4881,7 @@ describe('task activity key', () => {
       expect(findRow('Recurring toast')).toBeDefined();
     });
 
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     await act(async () => {
       findRow('One-shot toast')
         ?.querySelector<HTMLButtonElement>('button[aria-label="Run now"]')

@@ -11,6 +11,7 @@ import type { Content, PartListUnion } from '@google/genai';
 import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { SkillManager } from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import type { ToolResult } from './tools.js';
@@ -1165,16 +1166,24 @@ describe('SkillTool', () => {
       expect(recordAutoSkillUsage).not.toHaveBeenCalled();
     });
 
-    it("L3 default is 'ask' so AUTO mode routes through the classifier", async () => {
-      // Skills load user-defined code that runs with the agent's tool access (a
-      // privileged sink). This used to be 'allow'; the AUTO scheduler
-      // short-circuits at L4 on 'allow', so the classifier projection from
-      // PR #4151 was never reached and skill invocations bypassed its review.
+    it('leaves interactive Skill loads on ask by default', async () => {
       const permission = await inv('code-review').getDefaultPermission();
       expect(permission).toBe('ask');
     });
 
-    describe('in a one-shot run', () => {
+    it('rechecks Plan full access after loading a text skill', async () => {
+      config.getApprovalMode = () => ApprovalMode.PLAN;
+      config.getPrePlanMode = () => ApprovalMode.YOLO;
+      config.getPlanExecutionMode = () => undefined;
+      loads(mockSkills[0]);
+      expect(await inv('code-review').getDefaultPermission()).toBe('allow');
+      const pending = inv('code-review').getDefaultPermission();
+      config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+      expect(await pending).toBe('ask');
+      expect(await inv('code-review').getDefaultPermission()).toBe('ask');
+    });
+
+    describe.each(['one-shot', 'Plan + YOLO'])('in %s', (mode) => {
       const text: SkillConfig = {
         ...mockSkills[0],
         allowedTools: undefined,
@@ -1184,7 +1193,12 @@ describe('SkillTool', () => {
         skill.getDefaultPermission();
 
       beforeEach(() => {
-        vi.mocked(config.isInteractive).mockReturnValue(false);
+        if (mode === 'one-shot') {
+          vi.mocked(config.isInteractive).mockReturnValue(false);
+        } else {
+          config.getApprovalMode = () => ApprovalMode.PLAN;
+          config.getPlanExecutionMode = () => ApprovalMode.YOLO;
+        }
       });
 
       it.each<[string, Partial<SkillConfig>, 'allow' | 'ask']>([

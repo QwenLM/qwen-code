@@ -480,8 +480,18 @@ function isSafeDataSinkSegment(
   return true;
 }
 
+export function partitionDataSinkHeredocs(
+  command: string,
+  toolName: string,
+  baseCwd: string,
+): DataSinkHeredocPartition | null {
+  return toolName === 'run_shell_command'
+    ? partitionBashDataSinkHeredocs(command, baseCwd)
+    : null;
+}
+
 /**
- * Partition a Bash `run_shell_command` containing strictly verified,
+ * Partition a Bash command containing strictly verified,
  * quoted-delimiter data-sink heredocs (`cat <<'EOF' > file`, `tee file <<'EOF'`)
  * into outer commands + raw heredoc bodies.
  *
@@ -490,13 +500,11 @@ function isSafeDataSinkSegment(
  * `/dev` (other than `/dev/null`) / `/proc` target so those stay on the
  * conservative fallback path.
  */
-export function partitionDataSinkHeredocs(
+export function partitionBashDataSinkHeredocs(
   command: string,
-  toolName: string,
   baseCwd: string,
 ): DataSinkHeredocPartition | null {
   if (
-    toolName !== 'run_shell_command' ||
     getShellConfiguration().shell !== 'bash' ||
     !command.includes('<<') ||
     !command.includes('\n')

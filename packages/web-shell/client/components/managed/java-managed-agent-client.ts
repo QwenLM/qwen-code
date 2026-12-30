@@ -19,7 +19,23 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
-import type { Locator, Query, Result } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
+import type {
+  ControlRequest,
+  ControlResult,
+  Preview,
+  GitScope,
+  Locator,
+  Query,
+  Result,
+} from './managed-workspace-git';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
@@ -99,14 +115,10 @@ export interface ManagedWorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface ManagedWorkspaceGitHubPrListRaw {
-  protocolVersion?: number;
-  kind: string;
-  pullRequests?: DaemonGitHubPullRequest[];
-  truncated?: boolean;
-  limit?: number;
-  message?: string;
-}
+export type ManagedWorkspaceGitHubPrListRaw =
+  Schemas['WebShellWorkspaceGitHubPrListResponse'] & {
+    pullRequests?: DaemonGitHubPullRequest[];
+  };
 
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
@@ -388,6 +400,193 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
+  async inspectWorkspaceGit(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult> {
+    const result = await this.post<InspectResult>(
+      '/workspaces/git/inspect',
+      request,
+      signal,
+    );
+    if (result?.operation !== request.operation || result?.data?.v !== 1) {
+      throw new Error('Invalid workspace Git inspection response');
+    }
+    return result;
+  }
+
+  async workspaceGitCapabilities(scope: GitScope, signal: AbortSignal) {
+    const {
+      workspaceId,
+      cwdRelative,
+      sessionId,
+      worktreeId,
+      worktreeRevision,
+    } = scope;
+    let cwd: string;
+    try {
+      cwd = normalizeGitCwd(cwdRelative);
+    } catch {
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    }
+    if (
+      !workspaceId?.trim() ||
+      (sessionId !== undefined && !sessionId?.trim()) ||
+      (worktreeId === undefined
+        ? worktreeRevision !== undefined
+        : !sessionId ||
+          !worktreeId?.trim() ||
+          !Number.isSafeInteger(worktreeRevision) ||
+          (worktreeRevision ?? 0) < 1)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    const result = await this.postWithTimeout<{
+      operation?: unknown;
+      data?: Record<string, unknown>;
+    }>(
+      '/workspaces/git/read',
+      {
+        operation: 'capabilities',
+        ...(sessionId !== undefined
+          ? { sessionId }
+          : { workspaceId, cwdRelative: cwd }),
+      },
+      signal,
+    ).catch((error: unknown) => {
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === 'SyntaxError')
+      )
+        return undefined;
+      throw error;
+    });
+    const data = result?.data;
+    if (
+      result?.operation !== 'capabilities' ||
+      data?.['v'] !== 1 ||
+      data['gitRead'] !== true ||
+      typeof data['gitInspect'] !== 'boolean' ||
+      data['workspaceId'] !== workspaceId ||
+      data['cwdRelative'] !== cwd ||
+      data['sessionId'] !== sessionId ||
+      data['worktreeId'] !== worktreeId ||
+      data['worktreeRevision'] !== worktreeRevision ||
+      (data['gitInspect'] && !worktreeId)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git capabilities',
+      );
+    return { gitInspect: data['gitInspect'] };
+  }
+
+  async previewPrs(
+    request: Schemas['WebShellPrPreviewRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreview']> {
+    const result = await this.post<Schemas['WebShellPrPreview']>(
+      '/workspaces/github/prs/preview',
+      request,
+      signal,
+    );
+    const MAX_DATE_MS = 8_640_000_000_000_000;
+    const negotiated = request.summaryCacheMode !== undefined;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.kind !== 'preview' ||
+      result.version !== 1 ||
+      typeof result.previewId !== 'string' ||
+      result.previewId.trim().length === 0 ||
+      typeof result.remainingMs !== 'number' ||
+      !Number.isSafeInteger(result.remainingMs) ||
+      result.remainingMs < 1 ||
+      result.remainingMs > 60_000 ||
+      typeof result.hasMore !== 'boolean' ||
+      !Array.isArray(result.rows)
+    ) {
+      throw new Error('Invalid PR preview response');
+    }
+    if (
+      typeof result.observedAt !== 'number' ||
+      !Number.isSafeInteger(result.observedAt) ||
+      result.observedAt < 0 ||
+      result.observedAt > MAX_DATE_MS
+    ) {
+      throw new Error('Invalid PR preview observedAt');
+    }
+    if (negotiated) {
+      if (typeof result.fromCache !== 'boolean') {
+        throw new Error('Invalid PR preview cache metadata');
+      }
+      if (result.fromCache) {
+        if (
+          typeof result.cachedAt !== 'number' ||
+          !Number.isSafeInteger(result.cachedAt) ||
+          result.cachedAt <= 0 ||
+          result.cachedAt > MAX_DATE_MS
+        ) {
+          throw new Error('Invalid PR preview cachedAt');
+        }
+      } else if ('cachedAt' in result && result.cachedAt !== undefined) {
+        throw new Error('Unexpected PR preview cachedAt');
+      }
+    } else if (
+      ('fromCache' in result && result.fromCache !== undefined) ||
+      ('cachedAt' in result && result.cachedAt !== undefined)
+    ) {
+      throw new Error('Unexpected PR preview cache metadata');
+    }
+    return result;
+  }
+
+  previewChecks(
+    request: Schemas['WebShellPrPreviewChecksRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreviewChecks']> {
+    return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
+  previewWorkspaceGit(
+    request: Extract<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Extract<ControlResult, Preview>>(
+      'inspect',
+      request,
+      signal,
+    );
+  }
+
+  mutateWorkspaceGit(
+    request: Exclude<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Exclude<ControlResult, Preview>>(
+      'mutate',
+      request,
+      signal,
+    );
+  }
+
+  private async gitOperation<T extends ControlResult>(
+    route: 'inspect' | 'mutate',
+    request: ControlRequest,
+    signal: AbortSignal,
+  ) {
+    const result = await this.post<T>(
+      `/workspaces/git/${route}`,
+      request,
+      signal,
+    );
+    if (result.operation !== request.operation || result.data.v !== 1)
+      throw new Error('Invalid workspace Git response');
+    return result;
+  }
+
   async readWorkspaceGit(
     request: Locator & Query,
     signal?: AbortSignal,
@@ -465,14 +664,7 @@ export class JavaManagedAgentClient {
   }
 
   listWorkspaceGitHubPrs(
-    request: {
-      workspaceId: string;
-      cwdRelative?: string;
-      state?: 'open' | 'closed' | 'merged' | 'all';
-      author?: string;
-      search?: string;
-      limit?: number;
-    },
+    request: Schemas['WebShellWorkspaceGitHubPrListRequest'],
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);
@@ -731,6 +923,17 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<JavaAgentActionPage> {
     return this.post('/actions/query', request, signal);
+  }
+
+  queryActionsBatch(
+    request: Schemas['WebShellActionBatchRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellActionBatchResponse']>(
+      '/actions/query-batch',
+      request,
+      signal,
+    );
   }
 
   listTasks(
@@ -1285,6 +1488,18 @@ export class JavaManagedAgentClient {
     return this.post<Schemas['WebShellToolDetails']>(
       '/tool-details/get',
       { sessionId, itemId },
+      signal,
+    );
+  }
+
+  getToolDetailsBatch(
+    sessionId: string,
+    itemIds: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellToolDetailsBatchResponse']>(
+      '/tool-details/batch-get',
+      { sessionId, itemIds: [...itemIds] },
       signal,
     );
   }

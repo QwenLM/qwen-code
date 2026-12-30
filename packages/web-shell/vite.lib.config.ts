@@ -530,6 +530,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-cleanup-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/daemon-logs-messages.ts',
+      './client/components/dialogs/daemon-logs-messages.transcript-stub.ts',
+    ],
+    [
       './client/typography/font-scale-messages.ts',
       './client/typography/font-scale-messages.transcript-stub.ts',
     ],
@@ -652,6 +656,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',
@@ -821,6 +833,8 @@ export default defineConfig(({ mode }) => ({
           'remark-cjk-friendly',
           /^remark-cjk-friendly\//,
           'remark-gfm',
+          'remark-parse',
+          'unified',
           'hast-util-from-html-isomorphic',
           'katex',
           /^katex\/(?!dist\/katex\.min\.css$)/,
