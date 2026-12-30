@@ -120,8 +120,10 @@ async function readRestoredTimeline(
 export async function clearLiveSessionPromptTime(
   entry: { sessionId: string; workspaceCwd: string; lastUserPromptAt?: string },
   runtimeBaseDir: string | undefined,
+  hostFs: boolean,
 ): Promise<void> {
   entry.lastUserPromptAt = undefined;
+  if (!hostFs) return;
   await new SessionService(entry.workspaceCwd, { runtimeBaseDir })
     .setLastUserPromptAt(entry.sessionId, undefined)
     .catch(() => undefined);

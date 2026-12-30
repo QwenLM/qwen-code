@@ -600,6 +600,9 @@ export interface BridgeOptions {
    */
   promptLedger?: PromptLedgerSink;
 
+  /** Child-owned files and transcript: disable host fs, staging and prompt-time persistence. */
+  privateTranscript?: boolean;
+
   /**
    * Whether ACP text reads are delegated to the client filesystem service.
    * Defaults to true for generic ACP, IDE, remote, and virtual-filesystem

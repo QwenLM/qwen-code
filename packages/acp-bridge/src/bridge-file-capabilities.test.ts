@@ -47,6 +47,34 @@ describe('ACP bridge file capabilities', () => {
     });
   });
 
+  it('keeps private child files off the host even for unsolicited requests', async () => {
+    const handle = makeChannel();
+    const fileSystem = { readText: vi.fn(), writeText: vi.fn() };
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      privateTranscript: true,
+      delegateReadTextFileToClient: true,
+      stageLargeSameHostWrites: true,
+      fileSystem,
+    });
+    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const capabilities = handle.agent.initializeCalls[0]!.clientCapabilities!;
+    expect(capabilities.fs).toEqual({
+      readTextFile: false,
+      writeTextFile: false,
+    });
+    expect(
+      capabilities._meta?.[SAME_HOST_STAGING_CAPABILITY_META_KEY],
+    ).toBeUndefined();
+    const params = { sessionId, path: '/work/a' };
+    await expect(handle.agentConnection.readTextFile(params)).rejects.toThrow();
+    await expect(
+      handle.agentConnection.writeTextFile({ ...params, content: 'x' }),
+    ).rejects.toThrow();
+    expect(fileSystem.readText).not.toHaveBeenCalled();
+    expect(fileSystem.writeText).not.toHaveBeenCalled();
+  });
+
   it('can keep text reads in a same-host ACP child', async () => {
     const handle = makeChannel();
     bridge = makeBridge({

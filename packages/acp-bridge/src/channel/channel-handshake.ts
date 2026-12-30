@@ -58,7 +58,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createChannelInitializeRequest(
   privateParentCapability: string,
-  delegateReadTextFileToClient: boolean,
+  fileCapabilities: { readTextFile: boolean; writeTextFile: boolean },
   sameHostStaging?: SameHostStagingCapability,
   desktopProject?: boolean,
 ): InitializeRequest {
@@ -94,10 +94,7 @@ export function createChannelInitializeRequest(
           ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
           : {}),
       },
-      fs: {
-        readTextFile: delegateReadTextFileToClient,
-        writeTextFile: true,
-      },
+      fs: fileCapabilities,
     },
     clientInfo: { name: 'qwen-serve-bridge', version: '0' },
   };

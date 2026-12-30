@@ -223,6 +223,44 @@ describe('live session timeline authority', () => {
     }
   });
 
+  it('ignores the host timeline on private restore and clears only memory on deletion', async () => {
+    await writeTranscriptAndRecency();
+    const write = vi.spyOn(SessionService.prototype, 'setLastUserPromptAt');
+    const handle = makeChannel({
+      loadSessionImpl: async () => ({}),
+      extMethodImpl: async () => ({
+        deletedGroupIds: ['group-1'],
+        deletedPromptIds: [],
+      }),
+    });
+    const bridge = makeBridge({
+      boundWorkspace: workspaceCwd,
+      privateTranscript: true,
+      artifactSnapshotRuntimeBaseDir: runtimeBaseDir,
+      channelFactory: async () => handle.channel,
+      readLocalTranscriptPage: vi.fn(),
+    });
+    try {
+      await bridge.loadSession({ workspaceCwd, sessionId: SESSION_ID });
+      const summary = () =>
+        bridge.getSessionSummary(SESSION_ID).lastUserPromptAt;
+      expect(summary()).toBeUndefined();
+      await handle.agentConnection.extNotification(
+        'qwen/notify/session/last-user-prompt',
+        { v: 1, sessionId: SESSION_ID, timestamp: SECOND_PROMPT },
+      );
+      await vi.waitFor(() => expect(summary()).toBe(SECOND_PROMPT));
+      await bridge.deleteMessageGroups(SESSION_ID, {
+        snapshot: 'v1',
+        groupIds: ['group-1'],
+      });
+      expect(summary()).toBeUndefined();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('clears lastUserPromptAt after rewindSession completes', async () => {
     await writeTranscriptAndRecency();
     const handle = makeChannel({
