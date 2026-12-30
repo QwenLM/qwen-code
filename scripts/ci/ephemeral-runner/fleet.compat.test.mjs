@@ -216,6 +216,32 @@ test('slot replacement aborts fleet without replacing the manager', async (t) =>
   );
 });
 
+test('slot replacement during completion reconciliation rejects without unhandled rejection', async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  let cleanups = 0;
+  const error = Object.assign(
+    new Error('Slot record belongs to another identity'),
+    { slotReplaced: true },
+  );
+  const f = fixture(async () => {
+    cleanups++;
+    if (cleanups === 2) throw error;
+  });
+  await assert.rejects(
+    f.run([true], async () => {
+      f.managers[0].resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }),
+    (caught) => caught === error,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, []);
+  assert.equal(f.stats.managerCreations, 2);
+});
+
 test('fleet accepts loopback http worker URLs', async (t) => {
   const f = await managerFixture(t);
   for (const serverUrl of [

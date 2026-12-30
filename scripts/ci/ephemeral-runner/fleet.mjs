@@ -287,7 +287,8 @@ export async function runFleet(
       } catch (error) {
         if (error?.slotReplaced) {
           fatalError = error;
-          throw error;
+          wake.abort();
+          return;
         }
         const currentCleanup = manager.cleanupStatus?.() ?? {};
         if (currentCleanup.pendingCleanup) unresolved = currentCleanup;

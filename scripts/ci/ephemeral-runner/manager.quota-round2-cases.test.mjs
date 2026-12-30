@@ -899,6 +899,183 @@ test('start stops on slot replacement and leaves successor resources untouched',
   assert.equal(containers, successorContainer);
 });
 
+test('cleanup rolls back a label-recovered identity when the slot is replaced', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const oldName = 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const successor = {
+    name: 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-01-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  f.addOrphanContainer({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': oldName,
+  });
+  const ownNetwork = f.addForeignNetwork({
+    'qwen.pool': f.config.poolId,
+    'qwen.slot': '1',
+    'qwen.instance': oldName,
+  });
+  let mutated = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (program === 'docker' && args[0] === 'ps' && !mutated) {
+        mutated = true;
+        await writeFile(slot, JSON.stringify(successor));
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.cleanup(1, null),
+    (error) => error.slotReplaced === true,
+  );
+  assert.deepEqual(JSON.parse(await readFile(slot, 'utf8')), successor);
+  assert.equal(
+    (
+      await f.command('docker', ['ps', '-aq', '--filter', 'label=qwen.slot=1'])
+    ).trim(),
+    '',
+  );
+  assert.ok(!f.networkIds().includes(ownNetwork));
+  const markers = (await readdir(f.config.stateDir)).filter((name) =>
+    name.endsWith('.rejected.json'),
+  );
+  assert.equal(markers.length, 1);
+  assert.equal(
+    JSON.parse(await readFile(join(f.config.stateDir, markers[0]), 'utf8'))
+      .name,
+    oldName,
+  );
+  f.setRunner({ id: 2, name: successor.runnerName, status: 'offline' });
+  await manager.cleanup(1, successor);
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(
+    (await readdir(f.config.stateDir)).filter((name) =>
+      name.endsWith('.rejected.json'),
+    ),
+    [],
+  );
+});
+
+test('busy identity marker settlement persists deferred schedule beside a successor state', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const { createHash } = await import('node:crypto');
+  const current = {
+    name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+    runnerId: 1,
+    uncertain: false,
+  };
+  const markerName = 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+  const markerRunner = 'ecs-qwen-trial-01-bbbbbbbb';
+  const digest = createHash('sha256')
+    .update(markerName)
+    .digest('hex')
+    .slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-1.${digest}.rejected.json`);
+  await writeFile(slot, JSON.stringify(current));
+  await writeFile(
+    marker,
+    JSON.stringify({
+      name: markerName,
+      runnerName: markerRunner,
+      runnerId: 2,
+      rejected: true,
+    }),
+  );
+  f.setRunner({ id: 2, name: markerRunner, status: 'online', busy: true });
+  f.setFailDelete(true, 422);
+  const manager = createManager(f.config, f);
+  await assert.rejects(manager.cleanup(1, current), (error) => {
+    assert.equal(error.pending, true);
+    assert.equal(error.retryAt, 1_010_000);
+    return true;
+  });
+  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).deferred, {
+    since: 1_000_000,
+    attempts: 1,
+    retryAt: 1_010_000,
+    updatedAt: 1_000_000,
+  });
+  advance(10_000);
+  await assert.rejects(manager.cleanup(1, current), (error) => {
+    assert.equal(error.pending, true);
+    assert.equal(error.retryAt, 1_030_000);
+    return true;
+  });
+  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).deferred, {
+    since: 1_000_000,
+    attempts: 2,
+    retryAt: 1_030_000,
+    updatedAt: 1_010_000,
+  });
+  advance(600_000);
+  await assert.rejects(manager.cleanup(1, current), (error) => {
+    assert.equal(error.issue, 'timeout');
+    assert.equal(error.pending, undefined);
+    assert.equal(error.retryAt, 1_670_000);
+    return true;
+  });
+  assert.equal(JSON.parse(await readFile(marker, 'utf8')).deferred.attempts, 4);
+});
+
+test('cleanupOnly prioritizes slot replacement over sibling slot failures', async (t) => {
+  const f = await managerFixture(t);
+  const slot1 = join(f.config.stateDir, 'slot-1.json');
+  const slot2 = join(f.config.stateDir, 'slot-2.json');
+  const state1 = {
+    name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-aaaaaaaa',
+    runnerId: 1,
+    uncertain: false,
+  };
+  const state2 = {
+    name: 'ecs-qwen-trial-2-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    runnerName: 'ecs-qwen-trial-02-bbbbbbbb',
+    runnerId: 2,
+    uncertain: false,
+  };
+  const successor = {
+    name: 'ecs-qwen-trial-2-cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    runnerName: 'ecs-qwen-trial-02-cccccccc',
+    runnerId: 3,
+    uncertain: false,
+  };
+  await writeFile(slot1, JSON.stringify(state1));
+  await writeFile(slot2, JSON.stringify(state2));
+  let mutated = false;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (program === 'docker' && args[0] === 'ps') {
+          if (args.includes('label=qwen.slot=1'))
+            throw new Error('slot one ps failed');
+          if (args.includes('label=qwen.slot=2') && !mutated) {
+            mutated = true;
+            await writeFile(slot2, JSON.stringify(successor));
+          }
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+    assert.equal(error.slotReplaced, true);
+    return true;
+  });
+  assert.deepEqual(JSON.parse(await readFile(slot2, 'utf8')), successor);
+});
+
 test('pagination shutdown does not mask ownership loss', async (t) => {
   const f = await managerFixture(t);
   const slot = join(f.config.stateDir, 'slot-1.json');

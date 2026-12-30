@@ -1293,7 +1293,7 @@ export function createManager(config, dependencies = {}) {
     );
   }
 
-  async function markOwnershipLostRejected(slot, state) {
+  async function markOwnershipLostRejected(slot, state, deferred) {
     const path = rejectedMarkerPath(slot, state.name);
     let caught;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1304,6 +1304,7 @@ export function createManager(config, dependencies = {}) {
           ...(state.rateLimited && { rateLimited: true }),
           ...(state.runnerName && { runnerName: state.runnerName }),
           ...(state.runnerId && { runnerId: state.runnerId }),
+          ...(deferred && { deferred }),
         });
         return;
       } catch (error) {
@@ -1642,8 +1643,7 @@ export function createManager(config, dependencies = {}) {
         // The identity marker below remains the reconciliation anchor.
       }
     }
-    if (typeof state.runnerName === 'string' || hasRunnerId)
-      await markOwnershipLostRejected(slot, state);
+    await markOwnershipLostRejected(slot, state);
   }
 
   async function cleanup(
@@ -1657,9 +1657,11 @@ export function createManager(config, dependencies = {}) {
       await cleanResources(slot, state, progress);
       outstanding.delete(slot);
     } catch (error) {
-      if (rollbackReplaced && error?.slotReplaced && state?.name) {
+      const identityState = state?.name ? state : progress.recoveredState;
+      if (rollbackReplaced && error?.slotReplaced && identityState?.name) {
         const current = await ownedSlotName(slot).catch(() => null);
-        if (current !== state.name) await rollbackOwnedResources(slot, state);
+        if (current !== identityState.name)
+          await rollbackOwnedResources(slot, identityState);
       }
       if (error.issue === 'timeout') outstanding.set(slot, 'timeout');
       else if (error.retryAt ?? error.cause?.retryAt)
@@ -1695,6 +1697,30 @@ export function createManager(config, dependencies = {}) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
     await assertNotInterrupted();
+    let orphanLabels = null;
+    if ((containers.length || networks.length) && !state?.name) {
+      // An existing network may represent only one of several identities.
+      // Retry a failed inspection before removing any of the other labels.
+      orphanLabels = await collectIdentities(containers, networks);
+      try {
+        state = await recoverIdentity(slot, orphanLabels);
+        progress.recoveredState = state;
+      } catch (error) {
+        // No slot state means no cycle of this manager is live for the
+        // slot (cycles are serial per slot), so EVERY leftover resource
+        // is an orphan — including the multi-identity pile a wedged
+        // Docker left behind on hz4 (several `Created` containers per
+        // slot after address-pool exhaustion). Refusing to pick one
+        // identity there stalled 15/30 slots for 960 identical retries
+        // each. Delete the resources without a GitHub identity instead;
+        // any registrations they owned are swept by name below. A
+        // partially-failed sweep throws and the next cycle retries.
+        log(
+          `slot ${slot}: ${error.message}; sweeping orphaned resources without a recorded identity`,
+        );
+        state = null;
+      }
+    }
     await assertOwnsSlotRecord();
     // A container whose storage layer is gone (dockerd restart left
     // `RWLayer ... is unexpectedly nil`) can never yield logs or a `_diag`
@@ -1779,29 +1805,6 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Local runner identity mismatch');
       }
     }
-    let orphanLabels = null;
-    if ((containers.length || networks.length) && !state?.name) {
-      // An existing network may represent only one of several identities.
-      // Retry a failed inspection before removing any of the other labels.
-      orphanLabels = await collectIdentities(containers, networks);
-      try {
-        state = await recoverIdentity(slot, orphanLabels);
-      } catch (error) {
-        // No slot state means no cycle of this manager is live for the
-        // slot (cycles are serial per slot), so EVERY leftover resource
-        // is an orphan — including the multi-identity pile a wedged
-        // Docker left behind on hz4 (several `Created` containers per
-        // slot after address-pool exhaustion). Refusing to pick one
-        // identity there stalled 15/30 slots for 960 identical retries
-        // each. Delete the resources without a GitHub identity instead;
-        // any registrations they owned are swept by name below. A
-        // partially-failed sweep throws and the next cycle retries.
-        log(
-          `slot ${slot}: ${error.message}; sweeping orphaned resources without a recorded identity`,
-        );
-        state = null;
-      }
-    }
     const markerStates = [];
     for (const entry of await readdir(stateDir).catch(() => [])) {
       if (
@@ -1819,12 +1822,33 @@ export function createManager(config, dependencies = {}) {
             Number.isSafeInteger(marker.runnerId)) &&
           state?.name !== marker.name
         ) {
+          const now = Date.now();
+          const markerDeferred = marker.deferred;
+          const usableDeferred =
+            markerDeferred !== undefined &&
+            typeof markerDeferred === 'object' &&
+            markerDeferred !== null &&
+            !Array.isArray(markerDeferred) &&
+            Number.isSafeInteger(markerDeferred.since) &&
+            markerDeferred.since >= 0 &&
+            markerDeferred.since <= now + 7 * 24 * 60 * 60 * 1000 &&
+            Number.isSafeInteger(markerDeferred.attempts) &&
+            markerDeferred.attempts >= 1 &&
+            markerDeferred.attempts <= 4 &&
+            Number.isSafeInteger(markerDeferred.retryAt) &&
+            markerDeferred.retryAt > markerDeferred.since &&
+            Number.isSafeInteger(markerDeferred.updatedAt) &&
+            markerDeferred.updatedAt >= markerDeferred.since &&
+            markerDeferred.updatedAt < markerDeferred.retryAt &&
+            markerDeferred.retryAt - markerDeferred.updatedAt <= 60000 &&
+            markerDeferred.updatedAt <= now + 7 * 24 * 60 * 60 * 1000;
           markerStates.push({
             name: marker.name,
             rejected: true,
             identityMarker: true,
             ...(marker.rateLimited === true && { rateLimited: true }),
             uncertain: false,
+            ...(usableDeferred && { deferred: markerDeferred }),
             ...(typeof marker.runnerName === 'string' && {
               runnerName: marker.runnerName,
             }),
@@ -1988,7 +2012,12 @@ export function createManager(config, dependencies = {}) {
             },
           };
           if (state.identityMarker) {
-            await saveSlotIfAbsent(slot, deferredState);
+            if (!(await saveSlotIfAbsent(slot, deferredState)))
+              await markOwnershipLostRejected(
+                slot,
+                state,
+                deferredState.deferred,
+              );
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         }
@@ -2086,7 +2115,12 @@ export function createManager(config, dependencies = {}) {
             deferred: { since, attempts, retryAt, updatedAt: effectiveNow },
           };
           if (state.identityMarker) {
-            await saveSlotIfAbsent(slot, deferredState);
+            if (!(await saveSlotIfAbsent(slot, deferredState)))
+              await markOwnershipLostRejected(
+                slot,
+                state,
+                deferredState.deferred,
+              );
           } else await saveSlotOwned(slot, deferredState);
           throw settlement({ since, retryAt });
         };
@@ -3147,25 +3181,32 @@ export function createManager(config, dependencies = {}) {
       const results = await Promise.allSettled(
         targetSlots.map(async (slot) => {
           if (cleanupOnly) {
-            await assertStillOwner();
-            await cleanup(slot, await load(slot), true);
-            for (;;) {
-              const markers = (await readdir(stateDir).catch(() => [])).filter(
-                (name) =>
-                  name.startsWith(`slot-${slot}.`) &&
-                  name.endsWith('.rejected.json'),
-              );
-              if (!markers.length) break;
-              const before = markers.length;
-              await cleanup(slot, null, true);
-              const after = (await readdir(stateDir).catch(() => [])).filter(
-                (name) =>
-                  name.startsWith(`slot-${slot}.`) &&
-                  name.endsWith('.rejected.json'),
-              ).length;
-              if (after >= before) break;
+            try {
+              await assertStillOwner();
+              await cleanup(slot, await load(slot), true);
+              for (;;) {
+                const markers = (
+                  await readdir(stateDir).catch(() => [])
+                ).filter(
+                  (name) =>
+                    name.startsWith(`slot-${slot}.`) &&
+                    name.endsWith('.rejected.json'),
+                );
+                if (!markers.length) break;
+                const before = markers.length;
+                await cleanup(slot, null, true);
+                const after = (await readdir(stateDir).catch(() => [])).filter(
+                  (name) =>
+                    name.startsWith(`slot-${slot}.`) &&
+                    name.endsWith('.rejected.json'),
+                ).length;
+                if (after >= before) break;
+              }
+              return;
+            } catch (error) {
+              if (error?.slotReplaced) stop();
+              throw error;
             }
-            return;
           }
           let failures = 0;
           let lastMessage;
@@ -3261,9 +3302,13 @@ export function createManager(config, dependencies = {}) {
       const hasRetry = (error) =>
         Boolean(error?.retryAt ?? error?.cause?.retryAt);
       const isQuotaFailure = (error) =>
-        !error?.ownershipLost && !error?.shutdownInterrupted && hasRetry(error);
+        !error?.ownershipLost &&
+        !error?.slotReplaced &&
+        !error?.shutdownInterrupted &&
+        hasRetry(error);
       const quotaFailure = activeFailures.find(isQuotaFailure);
       const failure =
+        activeFailures.find((error) => error?.slotReplaced) ??
         activeFailures.find((error) => error?.ownershipLost) ??
         activeFailures.find(
           (error) => !error?.shutdownInterrupted && !hasRetry(error),
@@ -3279,6 +3324,7 @@ export function createManager(config, dependencies = {}) {
         failure &&
         quotaFailure &&
         !failure.ownershipLost &&
+        !failure.slotReplaced &&
         !hasRetry(failure)
       ) {
         failure.retryAt ??= quotaFailure.retryAt ?? quotaFailure.cause?.retryAt;
