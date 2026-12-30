@@ -155,13 +155,15 @@ describe('Windows process tree teardown', () => {
   );
 
   it.each([
-    [true, 0],
-    [false, 0],
-    [true, 1],
-    [false, 1],
+    [true, 0, 'before'],
+    [false, 0, 'before'],
+    [true, 1, 'before'],
+    [false, 1, 'before'],
+    [true, 1, 'after'],
+    [false, 1, 'after'],
   ] as const)(
-    'handles a root exiting before taskkill reports 128 (report=%s, code=%i)',
-    async (reportUnverifiedWindowsTree, exitCode) => {
+    'handles a root exit (report=%s, code=%i) delivered %s taskkill reports 128',
+    async (reportUnverifiedWindowsTree, exitCode, timing) => {
       setPlatform('win32');
       const child = fakeChild(1234);
       const tracked = new ProcessRegistry().reserve().attach(child, {
@@ -170,7 +172,12 @@ describe('Windows process tree teardown', () => {
       });
       const finish = deferTaskkill();
       const pending = tracked.terminate();
-      child.emit('exit', exitCode, null);
+      if (timing === 'before') {
+        child.emit('exit', exitCode, null);
+      } else {
+        vi.mocked(child.kill).mockReturnValue(false);
+        setImmediate(() => child.emit('exit', exitCode, null));
+      }
       finish(Object.assign(new Error('not found'), { code: 128 }));
 
       if (reportUnverifiedWindowsTree) {
@@ -184,10 +191,35 @@ describe('Windows process tree teardown', () => {
       } else {
         await expect(pending).resolves.toBeUndefined();
       }
-      expect(child.kill).not.toHaveBeenCalled();
+      if (timing === 'before') {
+        expect(child.kill).not.toHaveBeenCalled();
+      } else {
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      }
       await tracked.registryReleased;
     },
   );
+
+  it('keeps taskkill 128 as a hard failure if the adapter never exits', async () => {
+    vi.useFakeTimers();
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(false);
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
+    const finish = deferTaskkill();
+    const pending = tracked.terminate();
+    finish(Object.assign(new Error('not found'), { code: 128 }));
+    const failure = expect(pending).rejects.toThrow(
+      'did not exit within 10000ms; not found',
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await failure;
+    child.emit('exit', 1, null);
+    await tracked.registryReleased;
+  });
 
   it('keeps taskkill EACCES as a hard failure after a nonzero adapter exit', async () => {
     setPlatform('win32');

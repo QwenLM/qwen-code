@@ -584,7 +584,7 @@ class TrackedChild implements TrackedChildProcess {
   ): Promise<void> {
     let asyncError: Error | undefined;
     let notFound = false;
-    let notFoundAfterExit = false;
+    let exitedBeforeFallback = false;
     const initialState = this.windowsForceTreeKillState;
     if (initialState === 'none' && !this.rootHasExited) {
       try {
@@ -593,10 +593,11 @@ class TrackedChild implements TrackedChildProcess {
       } catch (error) {
         asyncError = toError(error);
         notFound = isWindowsProcessNotFound(error);
-        if (this.rootHasExited) {
-          notFoundAfterExit =
-            notFound && this.windowsForceTreeKillState === 'none';
-        } else if (this.windowsForceTreeKillState !== 'succeeded') {
+        exitedBeforeFallback = this.rootHasExited;
+        if (
+          !exitedBeforeFallback &&
+          this.windowsForceTreeKillState !== 'succeeded'
+        ) {
           this.killDirectChildSync();
           if (this.rootHasExited) notFound = false;
         }
@@ -636,13 +637,17 @@ class TrackedChild implements TrackedChildProcess {
     );
     this.release();
     const treeKillError = cleanupError(exitInfo);
-    // A missing PID can mean the adapter already exited with any status.
-    // Do not infer that race from an exit caused by the direct fallback.
+    // Node may deliver the adapter's own exit after taskkill reports 128.
+    // A SIGKILL delivered by the direct fallback is not that race.
+    const missingRoot =
+      notFound &&
+      this.windowsForceTreeKillState === 'none' &&
+      (exitedBeforeFallback || exitInfo?.signalCode === null);
     if (
       this.reportUnverifiedWindowsTree &&
       exitInfo &&
       this.windowsForceTreeKillState !== 'succeeded' &&
-      (!asyncError || !treeKillError || notFoundAfterExit)
+      (!asyncError || !treeKillError || missingRoot)
     ) {
       const reason =
         this.windowsForceTreeKillState === 'none' && !asyncError
