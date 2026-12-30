@@ -176,6 +176,7 @@ export const RU_PART5: Record<
         'autoApproval.source.allow-rule': 'Правило разрешения',
         'autoApproval.source.classifier': 'Автоматическая проверка',
         'autoApproval.source.fallback': 'Ручное подтверждение',
+        'autoApproval.source.fast-path:shell': 'Быстрый путь для команд',
         'autoApproval.source.fast-path:non-shell':
           'Быстрый путь в рабочей области',
         'autoApproval.source.blocked:destructive-command':

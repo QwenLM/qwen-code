@@ -4437,6 +4437,7 @@ export const ZH_TW: Record<string, MessageValue> = {
         'autoApproval.source.allow-rule': '允許規則',
         'autoApproval.source.classifier': '自動評估',
         'autoApproval.source.fallback': '人工回退',
+        'autoApproval.source.fast-path:shell': 'Shell 快速路徑',
         'autoApproval.source.fast-path:non-shell': '工作區快速路徑',
         'autoApproval.source.blocked:destructive-command': '破壞性命令守衛',
         'autoApproval.reasonLabel': '原因',

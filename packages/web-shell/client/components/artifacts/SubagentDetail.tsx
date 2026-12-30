@@ -22,6 +22,7 @@ import {
   type SubagentResolutionMetrics,
 } from './SubagentOverviewBar';
 import type { ACPToolCall, Message } from '../../adapters/types';
+import { AutoApprovalDetails } from '../messages/AutoApprovalDetails';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
 import { useBackgroundTasks } from '../../hooks/useBackgroundTasks';
@@ -345,6 +346,11 @@ function SubagentDetailContent({
           </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
+        {import.meta.env.MODE !== 'transcript' && rootTool.autoApproval && (
+          <div className={styles.launchReview}>
+            <AutoApprovalDetails snapshot={rootTool.autoApproval} />
+          </div>
+        )}
       </div>
       <SubagentOverviewBar
         rootTool={rootTool}

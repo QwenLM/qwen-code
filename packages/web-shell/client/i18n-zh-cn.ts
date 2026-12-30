@@ -4428,6 +4428,7 @@ export const ZH: Messages = {
         'autoApproval.source.allow-rule': '允许规则',
         'autoApproval.source.classifier': '自动评估',
         'autoApproval.source.fallback': '人工回退',
+        'autoApproval.source.fast-path:shell': 'Shell 快速路径',
         'autoApproval.source.fast-path:non-shell': '工作区快速路径',
         'autoApproval.source.blocked:destructive-command': '破坏性命令守卫',
         'autoApproval.reasonLabel': '原因',

@@ -35,14 +35,15 @@ export interface AutoApprovalStats {
   tokens?: AutoApprovalTokenTotals;
 }
 
-const SOURCES = new Set<AutoApprovalSnapshot['source']>([
-  'classifier',
-  'fallback',
-  'policy',
-  'allow-rule',
-  'fast-path:non-shell',
-  'blocked:destructive-command',
-]);
+const FAST_PATH_BY_SOURCE: Record<AutoApprovalSnapshot['source'], boolean> = {
+  classifier: false,
+  fallback: false,
+  policy: false,
+  'allow-rule': false,
+  'fast-path:non-shell': true,
+  'fast-path:shell': true,
+  'blocked:destructive-command': false,
+};
 const RESULTS = new Set<AutoApprovalSnapshot['result']>([
   'reviewing',
   'approved',
@@ -86,7 +87,8 @@ function cloneSnapshot(
   if (
     typeof snapshot.id !== 'string' ||
     snapshot.id.trim().length === 0 ||
-    !SOURCES.has(snapshot.source) ||
+    typeof snapshot.source !== 'string' ||
+    !Object.hasOwn(FAST_PATH_BY_SOURCE, snapshot.source) ||
     !RESULTS.has(snapshot.result) ||
     !Array.isArray(snapshot.stages) ||
     !snapshot.stages.every(isValidStage) ||
@@ -139,7 +141,7 @@ export function aggregateAutoApprovalStats(
 
   for (const { snapshot } of records) {
     stats.reviewCount++;
-    if (snapshot.source === 'fast-path:non-shell') stats.fastPathCount++;
+    if (FAST_PATH_BY_SOURCE[snapshot.source]) stats.fastPathCount++;
     if (snapshot.stages.length === 0) stats.noModelCount++;
     if (snapshot.result === 'approved') stats.approvedCount++;
     if (snapshot.result === 'reviewing') stats.reviewingCount++;

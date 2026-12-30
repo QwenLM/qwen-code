@@ -1519,6 +1519,7 @@ function parseAutoApproval(value: unknown) {
       'allow-rule',
       'classifier',
       'fallback',
+      'fast-path:shell',
       'fast-path:non-shell',
       'blocked:destructive-command',
     ] as const

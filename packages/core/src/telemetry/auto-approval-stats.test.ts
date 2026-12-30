@@ -14,7 +14,8 @@ import {
   AutoApprovalStatsStore,
 } from './auto-approval-stats.js';
 import { EVENT_API_RESPONSE } from './constants.js';
-import { UiTelemetryService } from './uiTelemetry.js';
+import { UiTelemetryService, uiTelemetryService } from './uiTelemetry.js';
+import { createAutoApprovalReviews } from '../core/auto-approval-scheduler.js';
 
 const snapshot = (
   overrides: Partial<AutoApprovalSnapshot> = {},
@@ -232,6 +233,35 @@ describe('AutoApprovalStatsStore', () => {
 });
 
 describe('UiTelemetryService AUTO approval stats', () => {
+  it('attributes shell fast paths to the session that started the review', () => {
+    let session = 'scheduler-a';
+    const reviews = createAutoApprovalReviews(
+      () => {},
+      () => session,
+    );
+    const review = reviews.start({
+      callId: 'shell',
+      name: 'run_shell_command',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'p1',
+    });
+    session = 'scheduler-b';
+    review.finish({ via: 'fast-path:shell' }, { kind: 'approved' });
+    expect(
+      uiTelemetryService.getAutoApprovalStatsForSession('scheduler-a'),
+    ).toMatchObject({
+      reviewCount: 1,
+      fastPathCount: 1,
+      approvedCount: 1,
+      noModelCount: 1,
+    });
+    expect(
+      uiTelemetryService.getAutoApprovalStatsForSession(session).reviewCount,
+    ).toBe(0);
+    uiTelemetryService.removeSession('scheduler-a');
+  });
+
   it('isolates sessions and leaves generic telemetry untouched', () => {
     const service = new UiTelemetryService();
     const auto = snapshot({
