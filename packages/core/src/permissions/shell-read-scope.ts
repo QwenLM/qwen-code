@@ -303,6 +303,7 @@ const GOES_UP_AFTER_NAME =
 
 /** `.*` can match `..`. */
 const WILDCARD_FOR_PARENT = /(?:^|\/)\.\.?[[*?]/;
+const PARENT_DIRECTORY = /(?:^|\/)\.\.(?:\/|$)/;
 
 /** Shells and programs on Windows disagree about what these paths name. */
 const UNCLEAR_ON_WINDOWS = /[\\:]|^\/|(?:^|\/)\.\.(?:\/|$)/;
@@ -358,6 +359,10 @@ function readOperands(
       break;
     }
     if (!word.value.startsWith('-') || word.value === '-') {
+      // Before `--`, a leading wildcard can expand to an option.
+      if ((table || refused) && word.wildcard && /^[*?[]/.test(word.value)) {
+        return null;
+      }
       operands.push(word);
       continue;
     }
@@ -430,6 +435,7 @@ async function namesOnlyReadablePaths(
 ): Promise<boolean> {
   // A `cd` can fail or be skipped, so every directory stays possible.
   let directories = [resolveStart(cwd)];
+  let mayHaveLogicalCwd = path.resolve(cwd) !== directories[0];
   const isReadable = ({ value, wildcard }: Word): boolean => {
     if (shell === 'bash' && /^\/dev\/(?:null|stdin)$/.test(value)) return true;
     if (
@@ -499,13 +505,18 @@ async function namesOnlyReadablePaths(
           !target ||
           target.wildcard ||
           target.value.startsWith('-') ||
+          (mayHaveLogicalCwd && PARENT_DIRECTORY.test(target.value)) ||
           !isReadable(target)
         ) {
           return false;
         }
-        directories = [
-          ...new Set([...directories, ...resolveIn(directories, target.value)]),
-        ];
+        const nextDirectories = resolveIn(directories, target.value);
+        // Bash keeps the logical path after entering a linked directory.
+        mayHaveLogicalCwd ||= nextDirectories.some(
+          (directory, i) =>
+            directory !== path.resolve(directories[i]!, target.value),
+        );
+        directories = [...new Set([...directories, ...nextDirectories])];
         if (directories.length > MAX_DIRECTORIES) return false;
         continue;
       }

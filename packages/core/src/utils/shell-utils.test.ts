@@ -365,6 +365,39 @@ describe('checkCommandPermissions', () => {
       });
     });
 
+    it('checks relative reads against the directory changes and original text', async () => {
+      const cwd = fs.realpathSync(process.cwd());
+      const canRead = vi.fn(() => true);
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => ['Bash(npm test)'],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getCwd: () => cwd,
+          getProjectRoot: () => cwd,
+        },
+        canRead,
+      );
+      pm.initialize();
+      config.getPermissionManager = () => pm;
+      const result = await checkCommandPermissions(
+        'cd example && cat "sample  report.txt"',
+        config,
+        new Set(),
+      );
+      expect(result.allAllowed).toBe(true);
+      expect(canRead).toHaveBeenCalledWith(
+        path.join(cwd, 'example', 'sample  report.txt'),
+      );
+      expect(
+        await checkCommandPermissions(
+          'cd example && npm test',
+          config,
+          new Set(),
+        ),
+      ).toMatchObject({ allAllowed: true });
+    });
+
     it('applies the heredoc prefix-allow floor and full-command deny rules through PermissionManager (R3-4)', async () => {
       const makeConfigWithPm = (opts: {
         allow?: string[];

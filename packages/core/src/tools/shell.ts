@@ -3469,18 +3469,22 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ),
     ];
 
-    // Extract minimum-scope permission rules only for sub-commands that
-    // actually need confirmation.
+    // Rules from the script do not match the original wrapper.
+    const hideAlwaysAllow =
+      listsEveryPart &&
+      unwrapPlainShell(this.params.command) !== this.params.command;
     let permissionRules: string[] = [];
-    try {
-      const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
+    if (!hideAlwaysAllow) {
+      try {
+        const allRules: string[] = [];
+        for (const sub of effectiveSubCommands) {
+          const rules = await extractCommandRules(sub);
+          allRules.push(...rules);
+        }
+        permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
+      } catch (e) {
+        debugLogger.warn('Failed to extract command rules:', e);
       }
-      permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
-    } catch (e) {
-      debugLogger.warn('Failed to extract command rules:', e);
     }
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
@@ -3504,6 +3508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       command: this.params.command,
       rootCommand: rootCommands.join(', '),
       permissionRules,
+      ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,

@@ -94,6 +94,8 @@ describe('isUnpromptedShellRead', () => {
     'grep -rn --include=*.ts foo src',
     'grep -5 -A 3 -e ../foo notes.txt',
     'grep ../foo notes.txt',
+    'grep -n foo ./*.txt',
+    'grep -- foo *.txt',
     'grep foo src -m 1 --include "*.ts"',
     'grep -f src/patterns.txt notes.txt',
     'rg -n "^/api" src',
@@ -161,6 +163,7 @@ describe('isUnpromptedShellRead', () => {
     'cat .[.]/secret.txt',
     'cat */../../secret.txt',
     'grep ../* notes.txt',
+    'grep foo *.txt',
     'echo ../*',
     'ls -*',
     // What only a run can resolve
@@ -366,6 +369,12 @@ describe('isUnpromptedShellRead', () => {
       await isUnpromptedShellRead('cat a.ts', `${inside}/..`, canRead);
       expect(canRead).toHaveBeenCalledWith(path.join(workspace, 'src', 'a.ts'));
       expect(await runs('ls', `${workspace}/outside/..`)).toBe(false);
+    });
+
+    it('asks about a parent directory change after following a link', async () => {
+      expect(await runs('cd self && cd ..', path.join(workspace, 'src'))).toBe(
+        false,
+      );
     });
   });
 });

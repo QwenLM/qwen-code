@@ -908,6 +908,26 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide("bash -c 'ls' && cat ../secret.txt")).toBe('ask');
     });
 
+    it.runIf(toolName === ToolNames.MONITOR)(
+      'asks when a rule covers only part of a non-plain wrapper',
+      async () => {
+        const script = 'echo ready && cat notes.txt';
+        const allow = [rule('echo ready')];
+        expect(await decide(`bash -c '${script}'`, allow)).toBe('allow');
+        const command = `bash -e -c '${script}'`;
+        expect(await decide(command, allow)).toBe('ask');
+        const { invocation } = build(command, allow);
+        const details = await invocation.getConfirmationDetails(
+          new AbortController().signal,
+        );
+        const { permissionRules } = details as { permissionRules: string[] };
+        expect(permissionRules).toEqual([rule('echo *'), rule('cat *')]);
+        expect(await decide(command, [...allow, ...permissionRules])).toBe(
+          'allow',
+        );
+      },
+    );
+
     it('lets a rule for the command cover what it reads', async () => {
       const allow = [rule('cat *')];
       expect(await decide('cat ../secret.txt', allow)).toBe('allow');
@@ -943,6 +963,18 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command)).toBe('ask');
       expect(await decide(command, permissionRules)).toBe('allow');
     });
+
+    it.runIf(toolName === ToolNames.SHELL)(
+      'offers only one-time approval for a wrapped read with cd',
+      async () => {
+        const command = "bash -c 'cd src && cat ../notes.txt'";
+        const { invocation } = build(command, []);
+        expect(await invocation.getDefaultPermission()).toBe('ask');
+        expect(
+          await invocation.getConfirmationDetails(new AbortController().signal),
+        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+      },
+    );
 
     it('does not take a Read rule for permission to run a command', async () => {
       const allow = ['Read(//other/**)'];

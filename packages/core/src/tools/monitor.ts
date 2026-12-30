@@ -44,6 +44,7 @@ import {
   buildShellExecWarnings,
   getCommandRoot,
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   hasUnsafeMonitorBackgroundOperator,
   normalizeMonitorCommand as normalizeMonitorShellCommand,
   splitCommands,
@@ -183,12 +184,14 @@ class MonitorToolInvocation extends BaseToolInvocation<
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
     const canRead = canReadWithoutApproval(this.config);
-    const listsEveryPart = await needsRuleForEveryPart(
-      normalized.safetyCommand,
-      subCommands,
-      cwd,
-      canRead,
-    );
+    const listsEveryPart =
+      hasNonPlainMonitorWrapper(normalized) ||
+      (await needsRuleForEveryPart(
+        normalized.safetyCommand,
+        subCommands,
+        cwd,
+        canRead,
+      ));
     const confirmableSubCommands: string[] = [];
 
     for (const sub of subCommands) {

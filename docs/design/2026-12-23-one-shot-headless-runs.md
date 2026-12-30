@@ -148,18 +148,18 @@ A command runs without approval when it passes three checks. Otherwise the resul
 - Exempt words: the first operand of `grep`, `rg`, `git grep`, `sed` and `awk`, unless an option supplies the pattern; and the arguments of commands that open no files, such as `echo` and `which`.
 - Most programs on macOS, and `awk` everywhere, accept no options after their first operand and open those words as files. From there on, words that look like options are therefore checked as paths too (`sed p a -e ../x`).
 - Links are followed. A `..` after a name asks (`src/../a.txt`): if the name is a link, `..` leads to the parent of its target.
-- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`) ask.
+- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`) ask. Where an expanded name could be interpreted as an option, use an explicit path such as `./*.txt` or put the operands after `--` to avoid a prompt.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
-- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target.
+- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. Changing to a parent directory asks when a preceding `cd` may have followed a link because Bash can use the logical working directory.
 - Setting a variable asks unless its name has a lower-case letter, since `HOME` or `PATH` changes what later commands read.
 - On Windows, only relative paths without `..`, a backslash or a drive are resolved. Under cmd and PowerShell, a command also asks if it contains a character that they read differently from bash, such as `%`, `,` or `'`.
 - What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. If such a command only reads and asks, the prompt therefore offers rules for all of its parts.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. For a read-only command that asks and runs without a wrapper, the prompt offers rules for all of its parts.
 
-A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks.
+A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks when rules do not cover it. When a Shell read with `cd` in a plain wrapper asks, the prompt offers one-time approval. When a Monitor call with another wrapper asks, the prompt offers rules for all script parts.
 
 ### Who uses the checks
 

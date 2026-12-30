@@ -29,6 +29,7 @@ import { isUnpromptedShellRead } from './shell-read-scope.js';
 import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -489,7 +490,7 @@ export class PermissionManager {
         });
         if (bashDecision === 'default') {
           bashDecision = await this.resolveDefaultPermission(
-            partition.outerWithoutBodies,
+            ctx.shellReadCommand ?? partition.outerWithoutBodies,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -533,7 +534,7 @@ export class PermissionManager {
           command !== undefined
         ) {
           bashDecision = await this.resolveDefaultPermission(
-            command,
+            ctx.shellReadCommand ?? command,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -789,6 +790,8 @@ export class PermissionManager {
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
+    const wholeReadCommand =
+      ctx.shellReadCommand ?? (changesDirectory ? ctx.command : undefined);
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
 
     for (const subCmd of subCommands) {
@@ -800,16 +803,16 @@ export class PermissionManager {
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command AST parse when `changesDirectory` is true, and
+      // Memoize the full-command AST parse when the read check needs it, and
       // skip further AST calls once `mostRestrictive` is already `'ask'` since
       // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
       let decision: ResolvedDecision;
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
-        } else if (changesDirectory) {
+        } else if (wholeReadCommand !== undefined) {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
-            ctx.command!,
+            wholeReadCommand,
             ctx.cwd ?? this.config.getCwd?.(),
           );
           decision = fullCommandDefaultDecision;
@@ -1215,9 +1218,13 @@ export class PermissionManager {
     // virtual shell ops in evaluateSingle() — resolve against the monitor's
     // working directory rather than the global config cwd. Direct callers
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
+    const normalized = normalizeMonitorCommand(ctx.command);
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: normalized.safetyCommand,
+      ...(hasNonPlainMonitorWrapper(normalized)
+        ? { shellReadCommand: normalized.spawnCommand }
+        : {}),
     };
   }
 
@@ -1670,11 +1677,13 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    shellReadCommand?: string,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
+      shellReadCommand,
     });
   }
 

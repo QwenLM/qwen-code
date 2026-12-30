@@ -2188,6 +2188,16 @@ export function normalizeMonitorCommand(
   };
 }
 
+export function hasNonPlainMonitorWrapper({
+  safetyCommand,
+  spawnCommand,
+}: NormalizedMonitorCommand): boolean {
+  return (
+    spawnCommand !== safetyCommand &&
+    unwrapPlainShell(spawnCommand) === spawnCommand
+  );
+}
+
 export function hasUnsafeMonitorBackgroundOperator(command: string): boolean {
   const { innerCommand, innerArgsSuffix } = parseMonitorShellWrapper(command);
   return (
@@ -2859,7 +2869,8 @@ export async function checkCommandPermissions(
   }
 
   const normalize = (cmd: string): string => cmd.trim().replace(/\s+/g, ' ');
-  const commandsToValidate = splitCommands(command).map(normalize);
+  const originalParts = splitCommands(command);
+  const commandsToValidate = originalParts.map(normalize);
   const invocation: AnyToolInvocation & { params: { command: string } } = {
     params: { command: '' },
   } as AnyToolInvocation & { params: { command: string } };
@@ -2891,8 +2902,11 @@ export async function checkCommandPermissions(
     }
 
     const disallowedCommands: string[] = [];
+    const firstDirectoryChange = commandsToValidate.findIndex((part) =>
+      /^\s*(?:cd|pushd)(?:\s|$)/.test(part),
+    );
 
-    for (const cmd of commandsToValidate) {
+    for (const [index, cmd] of commandsToValidate.entries()) {
       // 1. Session allowlist always wins (checked first regardless of PM rules)
       if (sessionAllowlist) {
         invocation.params['command'] = cmd;
@@ -2906,7 +2920,19 @@ export async function checkCommandPermissions(
         if (isSessionAllowed) continue;
       }
 
-      const decision = await pm.isCommandAllowed(cmd);
+      let readCommand: string | undefined;
+      // The full partitioned command has already been checked above.
+      if (fullPartitionedDecision === undefined) {
+        readCommand =
+          firstDirectoryChange >= 0 && index > firstDirectoryChange
+            ? command
+            : originalParts[index];
+      }
+      const decision = await pm.isCommandAllowed(
+        cmd,
+        undefined,
+        readCommand === cmd ? undefined : readCommand,
+      );
 
       if (decision === 'deny') {
         return {
