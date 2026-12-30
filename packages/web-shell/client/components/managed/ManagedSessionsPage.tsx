@@ -537,8 +537,12 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const workersNav = useLocalWorkersNavigation(() => setSidebarOpen(false));
+  const pageRef = useRef<HTMLDivElement>(null);
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const workersNav = useLocalWorkersNavigation(
+    () => setSidebarOpen(false),
+    () => pageRef.current?.focus({ preventScroll: true }),
+  );
   const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
@@ -718,7 +722,6 @@ function ManagedSessionsContent({
         : undefined,
     [fileReferences.actions, mcp],
   );
-  const pageRef = useRef<HTMLDivElement>(null);
   const portalRoot = useWebShellPortalRoot();
   const taskTriggerRef = useRef<HTMLButtonElement>(null);
   const diagnosticsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -5149,7 +5152,7 @@ function ManagedSessionsContent({
             sessionId={sessionId}
             workspace={summary?.workspace}
             workspaceLabels={workspaceLabelMap}
-            openPullRequests={githubPrs.openWorkspace}
+            openPullRequests={workersNav.leave(githubPrs.openWorkspace)}
             onHome={goHome}
             onSessions={() => {
               workersNav.close();
@@ -5165,7 +5168,12 @@ function ManagedSessionsContent({
             onOpenSession={openSession}
             onFocusInboxItem={workersNav.leave(approvals.focusInboxAction)}
             onOpenArtifactLibrary={
-              canOpenLibrary ? setArtifactLibraryWorkspace : undefined
+              canOpenLibrary
+                ? workersNav.leave(
+                    (workspace: { workspaceId: string; label: string }) =>
+                      setArtifactLibraryWorkspace(workspace),
+                  )
+                : undefined
             }
           />
         </>

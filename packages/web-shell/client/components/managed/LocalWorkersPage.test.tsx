@@ -41,6 +41,7 @@ function click(host: HTMLElement, label: string) {
 
 it('groups live records by PID and reports each truncation flag separately', async () => {
   const host = document.createElement('div');
+  document.body.append(host);
   const root = createRoot(host);
   const request = vi.fn(async () =>
     Response.json(
@@ -79,8 +80,12 @@ it('groups live records by PID and reports each truncation flag separately', asy
     expect(counts[1]).toBe('4');
     expect(host.textContent).toContain('256 newest');
     expect(host.textContent).not.toContain('first 50');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Worker management',
+    );
   } finally {
     act(() => root.unmount());
+    host.remove();
   }
 });
 

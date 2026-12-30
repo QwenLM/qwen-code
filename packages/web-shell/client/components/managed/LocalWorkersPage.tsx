@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { Button } from '../ui/button';
@@ -66,11 +66,24 @@ export function workerLabels(language: WebShellLanguage) {
   return labels[language] ?? labels.en;
 }
 
-export function useLocalWorkersNavigation(closeSidebar: () => void) {
+export function useLocalWorkersNavigation(
+  closeSidebar: () => void,
+  onDismiss?: () => void,
+) {
   const available = useContext(LocalWorkersContext);
   const { language } = useI18n();
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
+  const dismiss = () => {
+    close();
+    requestAnimationFrame(() => onDismiss?.());
+  };
+  function leave<T extends unknown[]>(
+    action: (...args: T) => void,
+  ): (...args: T) => void;
+  function leave<T extends unknown[]>(
+    action?: (...args: T) => void,
+  ): ((...args: T) => void) | undefined;
   function leave<T extends unknown[]>(action?: (...args: T) => void) {
     if (!open || !action) return action;
     return (...args: T) => {
@@ -81,7 +94,7 @@ export function useLocalWorkersNavigation(closeSidebar: () => void) {
   return {
     close,
     leave,
-    page: open && available ? <LocalWorkersPage close={close} /> : null,
+    page: open && available ? <LocalWorkersPage close={dismiss} /> : null,
     entry: available && (
       <Button
         variant="ghost"
@@ -113,6 +126,10 @@ function Workers({
 }) {
   const { t, language } = useI18n();
   const [title, processes, records, started, other] = workerLabels(language);
+  const sectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    sectionRef.current?.focus({ preventScroll: true });
+  }, []);
   const { status, refresh, loading, error, hidden } = useManagedLocalOps({
     enabled: true,
     requester,
@@ -132,7 +149,9 @@ function Workers({
   }
   return (
     <section
-      className="h-full min-h-0 w-full min-w-0 overflow-y-auto bg-background text-foreground"
+      ref={sectionRef}
+      tabIndex={-1}
+      className="h-full min-h-0 w-full min-w-0 overflow-y-auto bg-background text-foreground focus:outline-none"
       aria-label={title}
     >
       <div className="mx-auto max-w-4xl space-y-5 p-4 text-sm tabular-nums sm:p-8 [overflow-wrap:anywhere]">
