@@ -9,8 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import {
+  activateInlineSkill,
+  HookEventName,
+  HookSystem,
   HookType,
   ToolConfirmationOutcome,
+  type CommandHookConfig,
   type Config,
   type HookConfig,
 } from '@qwen-code/core';
@@ -41,6 +45,12 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return realpath(dir);
+}
+
+function scriptHook(file: string): CommandHookConfig {
+  return process.platform === 'win32'
+    ? { type: HookType.Command, command: 'sh', args: [file] }
+    : { type: HookType.Command, command: `sh "${file}"` };
 }
 
 function makeSkillPermissionRequest(
@@ -160,10 +170,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     await writeFile(skillFile, '# My Skill\nRun check.');
     await writeFile(scriptFile, '#!/bin/sh\necho ok\n');
 
-    const hookEntry: HookConfig = {
-      type: HookType.Command,
-      command: `sh "${scriptFile}"`,
-    };
+    const hookEntry = scriptHook(scriptFile);
     const skill: SkillDefinition = {
       name: 'hooked-skill',
       description: 'has hooks',
@@ -358,10 +365,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     await writeFile(skillFile, '# Forked Skill');
     await writeFile(scriptFile, '#!/bin/sh\necho done\n');
 
-    const stopHook: HookConfig = {
-      type: HookType.Command,
-      command: `sh "${scriptFile}"`,
-    };
+    const stopHook = scriptHook(scriptFile);
     const unapprovedSkill: SkillDefinition = {
       name: 'other-skill',
       description: 'unapproved sibling sharing command',
@@ -378,6 +382,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       skillRoot,
       body: '# Forked Skill',
       source: 'project',
+      context: 'fork',
       hooks: { Stop: [{ hooks: [stopHook] }] },
     };
 
@@ -387,6 +392,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       isTrustedFolder: () => true,
       getWorkingDir: () => skillRoot,
       getTargetDir: () => skillRoot,
+      getHookSystem: () => system,
       getSkillManager: () => ({
         getSkill: (name: string) =>
           name === 'forked-skill' ? forkedSkill : unapprovedSkill,
@@ -394,6 +400,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       }),
     } as unknown as Config;
 
+    const system = new HookSystem(config);
     // Forked Stop hook dispatched as SubagentStop must be blocked before approval.
     expect(
       verifySkillHookForDispatch(config, 'SubagentStop', stopHook),
@@ -432,10 +439,18 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       }),
     );
 
+    system.registerSessionHook(
+      'skill:forked-skill:fork',
+      stopHook,
+      HookEventName.SubagentStop,
+    );
     // Approved forked-skill allows SubagentStop even though unapprovedSkill shares the hook.
     expect(
       verifySkillHookForDispatch(config, 'SubagentStop', stopHook),
     ).toEqual({ allowed: true });
+    expect(
+      verifySkillHookForDispatch(config, 'SubagentStop', { ...stopHook }),
+    ).toMatchObject({ allowed: false });
 
     // Editing the script invalidates SubagentStop dispatch too.
     await writeFile(scriptFile, '#!/bin/sh\necho hijacked\n');
@@ -447,6 +462,117 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     });
   });
 
+  it.each([false, true])(
+    'keeps inline approval through activation and expires it on removal (once=%s)',
+    async (once) => {
+      const root = await makeTempDir('qwen-inline-skill-');
+      const location = path.join(root, 'SKILL.md');
+      const script = path.join(root, 'check.sh');
+      await writeFile(location, 'Test skill');
+      await writeFile(script, '#!/bin/sh\necho ok\n');
+      const skill: SkillDefinition = {
+        name: 'check',
+        description: 'Check',
+        location,
+        skillRoot: root,
+        body: 'Test skill',
+        source: 'project',
+        hooks: {
+          Stop: [{ hooks: [{ ...scriptHook(script), once }] }],
+          PreToolUse: [{ hooks: [scriptHook(script)] }],
+        },
+      };
+      const config = {
+        getPermissionMode: () => 'auto',
+        isPlanMode: () => once,
+        isTrustedFolder: () => true,
+        getWorkingDir: () => root,
+        getHookSystem: () => system,
+        isSkillsSupportEnabled: () => true,
+        isSkillShellExecutionDisabled: () => true,
+        assertSkillStateCurrent: () => {},
+        waitForSkillState: async () => {},
+        getSkillManager: () => ({
+          getSkill: () => skill,
+          getAllSkills: () => [skill],
+          isAdminEnabled: () => true,
+          getSkillState: () => ({ state: 'on' }),
+          isUserSkillInvocation: () => false,
+          isSkillAllowedForMainSession: () => true,
+          recordUsage: async () => {},
+          activateSkill: () => {},
+        }),
+      } as unknown as Config;
+      const system = new HookSystem(config);
+      const plugin = new DaemonSkillHookTrustPlugin();
+      plugin.connect({
+        isTrustedParent: () => true,
+        getSessionConfig: () => config,
+      });
+      const check = (id: string) =>
+        plugin.getHooks()[0]!.action({
+          hook_event_name: 'PreToolUse',
+          session_id: 's',
+          transcript_path: '/t.jsonl',
+          cwd: root,
+          tool_use_id: id,
+          tool_name: 'Skill',
+          tool_input: { skill: skill.name },
+        });
+      const registry = system.getRegistry();
+      const activate = async () => {
+        const result = await activateInlineSkill(config, skill.name);
+        expect(result.ok).toBe(true);
+        const entries = registry.getSessionHooksForEvent(
+          'skill:check',
+          HookEventName.Stop,
+        );
+        expect(entries).toHaveLength(1);
+        const hook = entries[0]!.config;
+        expect(verifySkillHookForDispatch(config, 'Stop', hook)).toEqual({
+          allowed: true,
+        });
+        return hook;
+      };
+
+      await expect(check('first')).resolves.toMatchObject({ decision: 'ask' });
+      await plugin.interceptPermission(
+        makeSkillPermissionRequest('s', 'first'),
+        async () => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+          },
+        }),
+      );
+      const hook = await activate();
+      if (once) {
+        expect(registry.removeInlineSkillSessionHooks(hook)).toBe(true);
+        const [remaining] = registry.getSessionHooksForEvent(
+          'skill:check',
+          HookEventName.PreToolUse,
+        );
+        expect(
+          verifySkillHookForDispatch(config, 'PreToolUse', remaining!.config),
+        ).toEqual({ allowed: true });
+      } else {
+        await expect(check('repeat')).resolves.toBeUndefined();
+        const replacement = await activate();
+        expect(verifySkillHookForDispatch(config, 'Stop', hook)).toMatchObject({
+          allowed: false,
+        });
+        system.clearSessionHooks('skill:check');
+        expect(
+          verifySkillHookForDispatch(config, 'Stop', replacement),
+        ).toMatchObject({ allowed: false });
+      }
+      expect(verifySkillHookForDispatch(config, 'Stop', hook)).toMatchObject({
+        allowed: false,
+      });
+      await expect(check('after')).resolves.toMatchObject({ decision: 'ask' });
+    },
+  );
+
   it('expires Allow once for a forked skill when its hook registration is cleared', async () => {
     const skillRoot = await makeTempDir('qwen-skill-double-fork-');
     const skillFile = path.join(skillRoot, 'SKILL.md');
@@ -454,10 +580,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     await writeFile(skillFile, '# Double Fork Skill');
     await writeFile(scriptFile, '#!/bin/sh\necho ok\n');
 
-    const stopHook: HookConfig = {
-      type: HookType.Command,
-      command: `sh "${scriptFile}"`,
-    };
+    const stopHook = scriptHook(scriptFile);
     const forkedSkill: SkillDefinition = {
       name: 'double-fork-skill',
       description: 'forked skill with pinnable Stop hook',
@@ -467,19 +590,6 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       source: 'project',
       context: 'fork',
       hooks: { Stop: [{ hooks: [stopHook] }] },
-    };
-
-    const registeredByAgent = new Map<string, HookConfig[]>();
-    const hookSystem = {
-      getAllHooks: () => [],
-      registerSessionHook: (agentId: string, hookConfig: HookConfig) => {
-        const list = registeredByAgent.get(agentId) ?? [];
-        list.push(hookConfig);
-        registeredByAgent.set(agentId, list);
-      },
-      clearSessionHooks: (agentId: string) => {
-        registeredByAgent.delete(agentId);
-      },
     };
 
     const config = {
@@ -496,6 +606,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
       }),
     } as unknown as Config;
 
+    const hookSystem = new HookSystem(config);
     const plugin = new DaemonSkillHookTrustPlugin();
     plugin.connect({
       isTrustedParent: () => true,
@@ -503,6 +614,8 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     });
     const [preHook] = plugin.getHooks();
     const forkAgentId = 'skill:double-fork-skill:fork';
+    const event = HookEventName.SubagentStop;
+    const registry = hookSystem.getRegistry();
 
     // Fork #1: asks, user chooses Allow once.
     const ask1 = await preHook!.action({
@@ -528,15 +641,19 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
 
     // Harness registers the fork hook and dispatches SubagentStop.
     const fork1Hook: HookConfig = { ...stopHook };
-    hookSystem.registerSessionHook(forkAgentId, fork1Hook);
-    expect(registeredByAgent.get(forkAgentId)).toHaveLength(1);
+    hookSystem.registerSessionHook(forkAgentId, fork1Hook, event);
+    expect(registry.getSessionHooksForEvent(forkAgentId, event)).toHaveLength(
+      1,
+    );
     expect(
       verifySkillHookForDispatch(config, 'SubagentStop', fork1Hook),
     ).toEqual({ allowed: true });
 
     // Harness clears the fork's session hooks when fork #1 finishes.
     hookSystem.clearSessionHooks(forkAgentId);
-    expect(registeredByAgent.get(forkAgentId)).toBeUndefined();
+    expect(registry.getSessionHooksForEvent(forkAgentId, event)).toHaveLength(
+      0,
+    );
 
     // Fork #2 on the same Config must ask again, and unapproved dispatch must block.
     const ask2 = await preHook!.action({
@@ -551,7 +668,7 @@ describe('DaemonSkillHookTrustPlugin (#23230)', () => {
     expect(ask2).toMatchObject({ decision: 'ask' });
 
     const fork2Hook: HookConfig = { ...stopHook };
-    hookSystem.registerSessionHook(forkAgentId, fork2Hook);
+    hookSystem.registerSessionHook(forkAgentId, fork2Hook, event);
     expect(
       verifySkillHookForDispatch(config, 'SubagentStop', fork2Hook),
     ).toEqual({
