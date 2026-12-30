@@ -25,7 +25,6 @@ import {
 import { SessionBackgroundTag } from './SessionBackgroundTag';
 import {
   Fragment,
-  forwardRef,
   useCallback,
   useContext,
   useEffect,
@@ -34,7 +33,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ComponentPropsWithoutRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -355,7 +353,7 @@ import {
   replaceOwnedCollapsedSessionSectionIds,
 } from './collapsedSessionSections';
 import { measureSessionTitleScroll } from './sessionTitleScroll';
-import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
+import { SessionTitle } from '../../sidebar-core/SessionRow';
 import {
   SessionActionsSlot,
   SessionMenuTrigger,
@@ -429,7 +427,7 @@ import {
   hasComputedTreeSummary,
 } from '../GitBranchIndicator';
 import { useTouchSidebarActions } from './use-touch-sidebar-actions';
-import { useLongPress } from './use-long-press';
+import { SessionRowContainer } from './SessionRowContainer';
 import {
   ActivityView,
   useActivityOperations,
@@ -499,66 +497,6 @@ interface ActionSheetTarget {
   stack?: SessionStackInfo;
   returnFocusEl?: HTMLElement | null;
 }
-
-interface SessionRowContainerProps
-  extends ComponentPropsWithoutRef<typeof SessionRow> {
-  longPressEnabled: boolean;
-  onLongPress?: (rowEl: HTMLElement) => void;
-}
-
-const SessionRowContainer = forwardRef<
-  HTMLDivElement,
-  SessionRowContainerProps
->(function SessionRowContainer(
-  {
-    longPressEnabled,
-    onLongPress,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
-    onPointerCancel,
-    onClickCapture,
-    onContextMenu,
-    ...rest
-  },
-  ref,
-) {
-  const { pressing, handlers } = useLongPress({
-    enabled: longPressEnabled && Boolean(onLongPress),
-    onLongPress: (rowEl) => onLongPress?.(rowEl),
-  });
-  return (
-    <SessionRow
-      ref={ref}
-      {...rest}
-      data-pressing={pressing ? 'true' : undefined}
-      onPointerDown={(event) => {
-        onPointerDown?.(event);
-        handlers.onPointerDown(event);
-      }}
-      onPointerMove={(event) => {
-        onPointerMove?.(event);
-        handlers.onPointerMove(event);
-      }}
-      onPointerUp={(event) => {
-        onPointerUp?.(event);
-        handlers.onPointerUp(event);
-      }}
-      onPointerCancel={(event) => {
-        onPointerCancel?.(event);
-        handlers.onPointerCancel(event);
-      }}
-      onClickCapture={(event) => {
-        handlers.onClickCapture(event);
-        if (!event.defaultPrevented) onClickCapture?.(event);
-      }}
-      onContextMenu={(event) => {
-        handlers.onContextMenu(event);
-        if (!event.defaultPrevented) onContextMenu?.(event);
-      }}
-    />
-  );
-});
 
 function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
   return (
