@@ -18,7 +18,9 @@
   },
   "scripts": {
     "build": "node build.mjs && tsc --build --clean && tsc",
-    "build:templates": "node build.mjs"
+    "build:templates": "node build.mjs",
+    "test": "vitest run",
+    "test:ci": "vitest run"
   },
   "files": [
     "dist"
