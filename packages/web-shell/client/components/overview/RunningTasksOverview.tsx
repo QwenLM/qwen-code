@@ -7,8 +7,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { formatRuntime } from '../../utils/formatRuntime';
-import { cancelComposerTask } from '../composer/composerTaskHelpers';
+import { useSharedNow } from '../../hooks/useSharedNow';
+import {
+  cancelComposerTask,
+  formatComposerTaskDuration,
+} from '../composer/composerTaskHelpers';
 import { Button } from '../ui/button';
 import {
   loadRunningTasks,
@@ -44,6 +47,7 @@ export function RunningTasksOverview({
   onOpen,
 }: Props) {
   const { t } = useI18n();
+  const now = useSharedNow(true);
   const [result, setResult] =
     useState<Awaited<ReturnType<typeof loadRunningTasks>>>();
   const [revision, setRevision] = useState(0);
@@ -236,10 +240,8 @@ export function RunningTasksOverview({
         const description = `${prefix}-${index}`;
         const { task, name, sessionId, workspaceCwd } = row;
         const duration =
-          'runtimeMs' in task &&
-          Number.isFinite(task.runtimeMs) &&
-          task.runtimeMs >= 0
-            ? formatRuntime(task.runtimeMs)
+          'label' in task
+            ? (formatComposerTaskDuration(task, now) ?? '—')
             : '—';
         return (
           <div

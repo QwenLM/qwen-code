@@ -46,7 +46,7 @@ function fixture() {
     status: 'running',
     isBackgrounded: true,
     isIdle: false,
-    startTime: 1,
+    startTime: Date.now() - 1000,
     runtimeMs: 6000,
     label: kind,
     id: kind + '-1',
@@ -88,7 +88,11 @@ async function mountTasks(
   const root = createRoot(host);
   const onOpen = vi.fn();
   const canStop = vi.fn(() => true);
-  const render = async (refreshVersion = 0, excluded = new Set<string>()) => {
+  const render = async (
+    refreshVersion = 0,
+    excluded = new Set<string>(),
+    search = options.search ?? '',
+  ) => {
     await act(async () =>
       root.render(
         <I18nProvider language="en">
@@ -96,7 +100,7 @@ async function mountTasks(
             client={client}
             workspaces={scope ?? undefined}
             excluded={excluded}
-            search={options.search ?? ''}
+            search={search}
             maxBatchWorkspaces={options.maxBatchWorkspaces}
             refreshVersion={refreshVersion}
             canStop={canStop}
@@ -410,11 +414,26 @@ it('does not read outside the trusted local scope or continue an obsolete snapsh
   expect(client.sessionStatus).not.toHaveBeenCalled();
 });
 
-it('honors batch limits and detects duplicate owners across batches', async () => {
+it('honors batch limits and keeps batches sequential while detecting duplicate owners', async () => {
   const { members, client } = fixture();
   members[1]!.sessions[0]!.sessionId = 'a';
+  const original = vi
+    .mocked(client.getSessionsLiveState)
+    .getMockImplementation()!;
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  vi.mocked(client.getSessionsLiveState).mockImplementation(async (...args) => {
+    calls += 1;
+    if (calls === 1) await gate.promise;
+    return original(...args);
+  });
   const { signal } = new AbortController();
-  const result = await loadRunningTasks(client, workspaces, signal, 1);
+  const pending = loadRunningTasks(client, workspaces, signal, 1);
+  await Promise.resolve();
+  expect(client.getSessionsLiveState).toHaveBeenCalledTimes(1);
+  gate.resolve();
+  const result = await pending;
+  expect(client.getSessionsLiveState).toHaveBeenCalledTimes(2);
   expect(vi.mocked(client.getSessionsLiveState).mock.calls).toEqual([
     [{ workspaces: ['a'] }, { signal }],
     [{ workspaces: ['b'] }, { signal }],
@@ -483,7 +502,7 @@ it('shows starting and pausing workflows once and only offers Stop for a known i
     description: '',
     status: 'pausing' as const,
     isBackgrounded: true,
-    startTime: 1,
+    startTime: Date.now(),
     runtimeMs: 2000,
     currentPhase: null,
     phaseVisits: [],
@@ -634,23 +653,23 @@ it('visually disables row actions while refreshing or stopping', async () => {
   await click(1);
   const rowButtons = () =>
     host.querySelectorAll<HTMLButtonElement>('[data-running-task] button');
-  await vi.waitFor(() =>
-    expect(
-      [...rowButtons()].every(
-        (b) => b.getAttribute('aria-disabled') === 'true',
-      ),
-    ).toBe(true),
-  );
+  await vi.waitFor(() => {
+    const list = [...rowButtons()];
+    expect(list.length).toBeGreaterThan(0);
+    expect(list.every((b) => b.getAttribute('aria-disabled') === 'true')).toBe(
+      true,
+    );
+  });
   await act(async () => {
     cancelGate.resolve({ cancelled: true });
   });
-  await vi.waitFor(() =>
-    expect(
-      [...rowButtons()].every(
-        (b) => b.getAttribute('aria-disabled') === 'false',
-      ),
-    ).toBe(true),
-  );
+  await vi.waitFor(() => {
+    const list = [...rowButtons()];
+    expect(list.length).toBeGreaterThan(0);
+    expect(list.every((b) => b.getAttribute('aria-disabled') === 'false')).toBe(
+      true,
+    );
+  });
 });
 
 it('restores trigger focus when refresh clears an armed stop and falls back when its row disappears', async () => {
@@ -755,6 +774,41 @@ it('keeps successful batches when another batch fails', async () => {
     workspaces,
     new AbortController().signal,
     1,
+  );
+  expect(result.missing).toEqual(['/a']);
+  expect(result.rows.map((row) => row.task.id)).toEqual([
+    'agent-1',
+    'monitor-1',
+    'shell-1',
+  ]);
+});
+
+it('keeps healthy rows when a live-state batch has a workspace error member', async () => {
+  const { client } = fixture();
+  vi.mocked(client.getSessionsLiveState).mockResolvedValueOnce({
+    workspaces: [
+      {
+        workspace: 'a',
+        error: { code: 'unavailable', message: 'down', status: 503 },
+      },
+      {
+        workspace: 'b',
+        workspaceId: 'b',
+        cwd: '/b',
+        sessions: [
+          {
+            sessionId: 'b',
+            hasActivePrompt: true,
+            hasRunningBackgroundTasks: false,
+          },
+        ],
+      },
+    ],
+  } as unknown as LiveState);
+  const result = await loadRunningTasks(
+    client,
+    workspaces,
+    new AbortController().signal,
   );
   expect(result.missing).toEqual(['/a']);
   expect(result.rows.map((row) => row.task.id)).toEqual([
@@ -1007,4 +1061,74 @@ it('forwards search and batch size, keeps scheduled rows searchable and labels n
   expect(
     daily.host.querySelector('[data-running-task="scheduled"]'),
   ).not.toBeNull();
+});
+
+it('matches label, workspace, display name and session id in search', async () => {
+  const data = fixture();
+  const ws: DaemonWorkspaceCapability = {
+    id: 'gamma',
+    cwd: '/gamma-root',
+    trusted: true,
+    primary: false,
+  };
+  vi.mocked(data.client.getSessionsLiveState).mockResolvedValue({
+    workspaces: [
+      {
+        workspace: 'gamma',
+        workspaceId: 'gamma',
+        cwd: '/gamma-root',
+        sessions: [
+          {
+            sessionId: 'session-zeta',
+            hasActivePrompt: true,
+            hasRunningBackgroundTasks: false,
+          },
+        ],
+      },
+    ],
+  } as unknown as LiveState);
+  vi.mocked(data.client.sessionStatus).mockResolvedValue({
+    sessionId: 'session-zeta',
+    workspaceCwd: '/gamma-root',
+    displayName: 'Alpha Name',
+    hasActivePrompt: true,
+    hasRunningBackgroundTasks: false,
+  } as Owner);
+  vi.mocked(data.client.sessionWorkflowTasks).mockResolvedValue({
+    sessionId: 'session-zeta',
+    v: 1,
+    now: 1,
+    tasks: [{ ...data.tasks[1]!, id: 'workflow-99', label: 'Check output' }],
+  });
+  const { host, render, cleanup } = await mountTasks(data, [ws]);
+  onTestFinished(cleanup);
+  for (const query of [
+    'check output',
+    '/gamma-root',
+    'alpha name',
+    'session-zeta',
+  ]) {
+    await render(0, new Set(), query);
+    expect(host.querySelectorAll('[data-running-task]')).toHaveLength(1);
+  }
+  await render(0, new Set(), 'not-found');
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('No results');
+  expect(host.querySelectorAll('[data-running-task]')).toHaveLength(0);
+});
+
+it('ticks running task duration without a reload', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  vi.setSystemTime(10_000);
+  const data = fixture();
+  data.tasks[1]!.startTime = 9_000;
+  data.tasks[1]!.runtimeMs = 1_000;
+  const { host, cleanup } = await mountTasks(data);
+  onTestFinished(cleanup);
+  const row = () => host.querySelector('[data-running-task="shell"]');
+  expect(row()?.textContent).toContain('1s');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(row()?.textContent).toContain('3s');
 });

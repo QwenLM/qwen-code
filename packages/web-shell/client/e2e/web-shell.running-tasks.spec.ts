@@ -65,7 +65,7 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
     ...(kind === 'shell' ? { isBackgrounded: true } : {}),
     label: 'Check output',
     status: 'running',
-    startTime: 1000,
+    startTime: Date.now() - 1000,
     runtimeMs: 9000,
   }));
   const cancels: Array<{ path: string; body: unknown }> = [];
