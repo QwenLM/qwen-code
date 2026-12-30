@@ -19,12 +19,13 @@ import {
   artifactDisplayName,
   artifactKindLabel,
   classifyWorkspaceArtifactDispatch,
+  DOCX_MIME_TYPE,
   formatArtifactSize,
-  isDocxFile,
   isWebPreviewSnapshotArtifact,
   normalizeArtifactMimeType,
   pathExtension,
 } from './artifactUtils';
+import { workspaceFileExtension } from './artifact-mime';
 import { useArtifactWorkspaceTarget } from './useArtifactWorkspaceTarget';
 import styles from './WorkspaceArtifactLibraryPage.module.css';
 
@@ -56,11 +57,86 @@ const artifactTypes = [
   'other',
 ] as const;
 
+const EXTRA_IMAGE_EXTENSIONS = new Set(['.tif', '.tiff']);
+const EXTRA_MEDIA_EXTENSIONS = new Set(['.aac', '.flac', '.avi', '.mkv']);
+const EXTRA_DOCUMENT_EXTENSIONS = new Set(['.txt', '.log', '.rtf', '.ipynb']);
+const TYPESCRIPT_MP2T_EXTENSIONS = new Set(['.ts', '.mts']);
+
+function urlPathForArtifact(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)) {
+    try {
+      return new URL(trimmed).pathname;
+    } catch {
+      return trimmed
+        .replace(/^[a-zA-Z][a-zA-Z\d+.-]*:\/\/[^/?#]*/, '')
+        .split(/[?#]/, 1)[0];
+    }
+  }
+  if (trimmed.startsWith('//')) {
+    return trimmed.replace(/^\/\/[^/?#]*/, '').split(/[?#]/, 1)[0];
+  }
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+    return '';
+  }
+  return trimmed.split(/[?#]/, 1)[0];
+}
+
+function artifactDescriptorTarget(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+): { fromUrl: boolean; path: string } {
+  if (artifact.workspacePath?.trim()) {
+    return { fromUrl: false, path: artifact.workspacePath };
+  }
+  const url = artifact.url?.trim();
+  if (url) {
+    return { fromUrl: true, path: urlPathForArtifact(url) };
+  }
+  return { fromUrl: false, path: artifact.title };
+}
+
+function isTypeScriptMp2tArtifact(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+  extension: string,
+  mime: string,
+): boolean {
+  return (
+    artifact.kind.toLowerCase() !== 'video' &&
+    mime === 'video/mp2t' &&
+    TYPESCRIPT_MP2T_EXTENSIONS.has(extension)
+  );
+}
+
+function artifactIconProps(artifact: WorkspaceArtifactLibraryRow['artifact']): {
+  name: string;
+  mimeType: string | undefined;
+} {
+  const { fromUrl, path } = artifactDescriptorTarget(artifact);
+  const extension = fromUrl
+    ? pathExtension(path)
+    : workspaceFileExtension(path);
+  const safeExtension = /[?#]/.test(extension) ? '' : extension;
+  const mime = normalizeArtifactMimeType(artifact.mimeType);
+  return {
+    name: path,
+    mimeType: isTypeScriptMp2tArtifact(artifact, safeExtension, mime)
+      ? undefined
+      : mime || undefined,
+  };
+}
+
 function artifactType(
   artifact: WorkspaceArtifactLibraryRow['artifact'],
 ): (typeof artifactTypes)[number] {
-  const path = artifact.workspacePath || artifact.url || artifact.title;
-  const kind = artifactKindLabel(artifact.kind, path).toLowerCase();
+  const { fromUrl, path } = artifactDescriptorTarget(artifact);
+  const extension = fromUrl
+    ? pathExtension(path)
+    : workspaceFileExtension(path);
+  const safeExtension = /[?#]/.test(extension) ? '' : extension;
+  const kind = artifactKindLabel(
+    artifact.kind,
+    fromUrl ? path : safeExtension ? `file${safeExtension}` : undefined,
+  ).toLowerCase();
   const mime = normalizeArtifactMimeType(artifact.mimeType);
   if (
     isWebPreviewSnapshotArtifact(artifact) ||
@@ -75,28 +151,44 @@ function artifactType(
       'text/tab-separated-values',
       'application/vnd.ms-excel',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel.sheet.macroenabled.12',
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
       'application/vnd.oasis.opendocument.spreadsheet',
     ].includes(mime)
   )
     return 'table';
-  if (kind === 'image' || mime.startsWith('image/')) return 'image';
-  if (kind === 'audio' || kind === 'video' || /^(audio|video)\//.test(mime))
+  if (
+    kind === 'image' ||
+    EXTRA_IMAGE_EXTENSIONS.has(safeExtension) ||
+    mime.startsWith('image/')
+  )
+    return 'image';
+  if (
+    kind === 'audio' ||
+    kind === 'video' ||
+    EXTRA_MEDIA_EXTENSIONS.has(safeExtension) ||
+    (/^(audio|video)\//.test(mime) &&
+      !isTypeScriptMp2tArtifact(artifact, safeExtension, mime))
+  )
     return 'media';
   if (
     ['document', 'markdown', 'pdf', 'word', 'powerpoint', 'notebook'].includes(
       kind,
     ) ||
-    isDocxFile(path, mime) ||
-    pathExtension(path) === '.txt' ||
+    EXTRA_DOCUMENT_EXTENSIONS.has(safeExtension) ||
     [
       'text/plain',
       'text/markdown',
       'application/pdf',
       'application/msword',
+      DOCX_MIME_TYPE,
+      'application/vnd.ms-word.document.macroenabled.12',
       'application/vnd.ms-powerpoint',
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.ms-powerpoint.presentation.macroenabled.12',
       'application/vnd.oasis.opendocument.text',
       'application/vnd.oasis.opendocument.presentation',
+      'application/x-ipynb+json',
     ].includes(mime)
   )
     return 'document';
@@ -237,7 +329,9 @@ function WorkspaceLibrary({
       const title = artifactDisplayName(row.artifact).toLowerCase();
       const description = (row.artifact.description ?? '').toLowerCase();
       const path = (row.artifact.workspacePath ?? '').toLowerCase();
-      const label = formatSessionLabel(row, sessionFallback).toLowerCase();
+      const label = (
+        sessions.get(row.sessionId) ?? formatSessionLabel(row, sessionFallback)
+      ).toLowerCase();
       return (
         title.includes(normalizedFilter) ||
         description.includes(normalizedFilter) ||
@@ -266,6 +360,7 @@ function WorkspaceLibrary({
     library.rows,
     normalizedFilter,
     sessionFallback,
+    sessions,
     type,
     source,
     archiveState,
@@ -340,61 +435,65 @@ function WorkspaceLibrary({
         </div>
       </div>
 
-      <div className={styles.filters}>
-        <select
-          aria-label={t('workspaceArtifactLibrary.type')}
-          value={type}
-          onChange={(event) => setType(event.target.value)}
-        >
-          <option value="">{t('workspaceArtifactLibrary.allTypes')}</option>
-          {artifactTypes.map((key) => (
-            <option key={key} value={key}>
-              {t(`workspaceArtifactLibrary.${key}`)}
+      {(library.rows.length > 0 || library.scanning) && (
+        <div className={styles.filters}>
+          <select
+            aria-label={t('workspaceArtifactLibrary.type')}
+            value={type}
+            onChange={(event) => setType(event.target.value)}
+          >
+            <option value="">{t('workspaceArtifactLibrary.allTypes')}</option>
+            {artifactTypes.map((key) => (
+              <option key={key} value={key}>
+                {t(`workspaceArtifactLibrary.${key}`)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.source')}
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+          >
+            <option value="">
+              {t('workspaceArtifactLibrary.allSessions')}
             </option>
-          ))}
-        </select>
-        <select
-          aria-label={t('workspaceArtifactLibrary.source')}
-          value={source}
-          onChange={(event) => setSource(event.target.value)}
-        >
-          <option value="">{t('workspaceArtifactLibrary.allSessions')}</option>
-          {source && !sessions.has(source) && (
-            <option value={source}>
-              {sessionFallback} {source.slice(0, 8)}
+            {source && !sessions.has(source) && (
+              <option value={source}>
+                {sessionFallback} {source.slice(0, 8)}
+              </option>
+            )}
+            {Array.from(sessions, ([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.state')}
+            value={archiveState}
+            onChange={(event) => setArchiveState(event.target.value)}
+          >
+            <option value="">{t('workspaceArtifactLibrary.allStates')}</option>
+            <option value="active">
+              {t('workspaceArtifactLibrary.activeBadge')}
             </option>
-          )}
-          {Array.from(sessions, ([id, label]) => (
-            <option key={id} value={id}>
-              {label}
+            <option value="archived">
+              {t('workspaceArtifactLibrary.archivedBadge')}
             </option>
-          ))}
-        </select>
-        <select
-          aria-label={t('workspaceArtifactLibrary.state')}
-          value={archiveState}
-          onChange={(event) => setArchiveState(event.target.value)}
-        >
-          <option value="">{t('workspaceArtifactLibrary.allStates')}</option>
-          <option value="active">
-            {t('workspaceArtifactLibrary.activeBadge')}
-          </option>
-          <option value="archived">
-            {t('workspaceArtifactLibrary.archivedBadge')}
-          </option>
-        </select>
-        <select
-          aria-label={t('workspaceArtifactLibrary.sort')}
-          value={sort}
-          onChange={(event) => setSort(event.target.value)}
-        >
-          {['time', 'name', 'size'].map((key) => (
-            <option key={key} value={key}>
-              {t(`workspaceArtifactLibrary.${key}`)}
-            </option>
-          ))}
-        </select>
-      </div>
+          </select>
+          <select
+            aria-label={t('workspaceArtifactLibrary.sort')}
+            value={sort}
+            onChange={(event) => setSort(event.target.value)}
+          >
+            {['time', 'name', 'size'].map((key) => (
+              <option key={key} value={key}>
+                {t(`workspaceArtifactLibrary.${key}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div
         className={styles.statusBar}
@@ -510,7 +609,9 @@ function WorkspaceLibrary({
             >
               {visibleRows.map((row) => {
                 const displayName = artifactDisplayName(row.artifact);
-                const sessionLabel = formatSessionLabel(row, sessionFallback);
+                const sessionLabel =
+                  sessions.get(row.sessionId) ??
+                  formatSessionLabel(row, sessionFallback);
                 const size = formatArtifactSize(row.artifact.sizeBytes);
                 const timestamp =
                   row.artifact.updatedAt || row.artifact.createdAt;
@@ -547,17 +648,14 @@ function WorkspaceLibrary({
                     >
                       <span className={styles.rowTitleGroup}>
                         <FileTypeIcon
-                          name={
-                            row.artifact.workspacePath ?? row.artifact.title
-                          }
-                          mimeType={row.artifact.mimeType}
+                          {...artifactIconProps(row.artifact)}
                           size={16}
                           strokeWidth={1.7}
                           aria-hidden
                         />
                         <span className={styles.rowTitle}>{displayName}</span>
                       </span>
-                      {size && <span>{size}</span>}
+                      {size && <span className={styles.rowSize}>{size}</span>}
                     </button>
                     <div className={styles.rowMeta}>
                       <button
@@ -567,7 +665,7 @@ function WorkspaceLibrary({
                         onClick={() =>
                           onOpenSession(row.sessionId, row.session.archiveState)
                         }
-                        title={t('workspaceArtifactLibrary.openSession')}
+                        title={`${t('workspaceArtifactLibrary.openSession')}: ${sessionLabel}`}
                       >
                         <span>{sessionLabel}</span>
                         <span className={styles.archiveBadge}>

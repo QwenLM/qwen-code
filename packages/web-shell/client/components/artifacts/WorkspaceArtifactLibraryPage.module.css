@@ -47,8 +47,7 @@
 }
 
 .filterInput {
-  flex: 1;
-  width: 220px;
+  flex: 1 1 220px;
 }
 
 .filterInput,
@@ -62,6 +61,14 @@
   background: var(--background);
   color: var(--foreground);
   font-size: 13px;
+}
+
+.filterInput:focus-visible,
+.filters select:focus-visible,
+.rowSelectButton:focus-visible,
+.sessionLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .statusBar {
@@ -97,13 +104,15 @@
   display: grid;
   grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
   gap: 16px;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 240px;
+  min-height: 240px;
 }
 
 @container (max-width: 660px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
+    flex: 0 0 auto;
+    min-height: auto;
   }
 }
 
@@ -159,6 +168,15 @@
   min-width: 0;
 }
 
+.rowTitleGroup > svg {
+  flex-shrink: 0;
+}
+
+.rowSize {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .rowTitle {
   font-size: 13px;
   font-weight: 500;
@@ -197,7 +215,21 @@
   cursor: pointer;
 }
 
+@container (max-width: 660px) {
+  .sessionLink {
+    flex-wrap: wrap;
+    text-align: start;
+  }
+
+  .sessionLink > span:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .archiveBadge {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid var(--border);
@@ -206,11 +238,24 @@
 }
 
 .detailPane {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
   padding: 12px;
+}
+
+@container (max-width: 660px) {
+  .listPane {
+    max-height: clamp(220px, 42dvh, 420px);
+    overflow-y: auto;
+  }
+
+  .detailPane {
+    height: clamp(360px, 65dvh, 640px);
+    overflow-y: auto;
+  }
 }
 
 .selectPrompt {
