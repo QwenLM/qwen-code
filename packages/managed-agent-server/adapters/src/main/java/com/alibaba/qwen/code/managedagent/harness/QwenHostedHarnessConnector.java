@@ -904,6 +904,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return feature(HarnessFeature.CROSS_WORKSPACE_DELEGATION);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return feature(HarnessFeature.AUTO_APPROVAL);
     }
