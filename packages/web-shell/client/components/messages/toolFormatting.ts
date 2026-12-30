@@ -742,10 +742,7 @@ export function getToolSummaryDescription(
   workspaceCwd?: string,
 ): string {
   if (isSkillToolName(tool.toolName)) {
-    return [
-      truncateText(getToolDescription(tool), 48),
-      getToolResultSummary(tool),
-    ]
+    return [getToolDescription(tool), getToolResultSummary(tool)]
       .filter(Boolean)
       .join(' · ');
   }
