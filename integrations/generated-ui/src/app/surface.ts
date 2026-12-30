@@ -25,6 +25,7 @@ const MAX_MARKUP = 16_000;
 const ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const TAB_BAR = '.gu-tabs > div:first-child';
 const PLAIN_TAB_BAR = `${TAB_BAR}:not([role=tablist])`;
+const ACTIVE_TAB_BAR = `${TAB_BAR}[role=tablist]`;
 const TAGS = (
   'div span p h1 h2 h3 h4 h5 h6 section article header footer main aside ' +
   'fieldset legend label button input select option optgroup textarea output ' +
@@ -132,7 +133,14 @@ export class ViewSurface {
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
   private tabs = new DiagramTabs();
-  private tabBarsBeforeResize = new WeakSet<Element>();
+  private tabBarRetries = new WeakMap<
+    Element,
+    'pending' | 'waiting' | 'suppressed'
+  >();
+  private readonly rememberUnavailableTabBar = (bar: Element) => {
+    if (this.tabBarRetries.get(bar) !== 'suppressed')
+      this.tabBarRetries.set(bar, 'pending');
+  };
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -196,7 +204,7 @@ export class ViewSurface {
   attach(doc: Document, html: string, css: string): void {
     this.cleanup?.();
     this.tabs = new DiagramTabs();
-    this.tabBarsBeforeResize = new WeakSet();
+    this.tabBarRetries = new WeakMap();
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -226,6 +234,7 @@ export class ViewSurface {
       } else if (width) {
         settleTabs(doc.body, (changed) => this.layout(doc.body, changed), {
           focus: focusedTab && { kind: 'restore', ...focusedTab },
+          onUnavailable: this.rememberUnavailableTabBar,
         });
       }
     };
@@ -236,18 +245,26 @@ export class ViewSurface {
         scrollTimer = setTimeout(settle, 100);
         return;
       }
-      if (event.type === 'transitionend') {
+      const canceled = event.type === 'transitioncancel';
+      if (event.type === 'transitionend' || canceled) {
         const target = event.target as Element;
         // The tab for the focused panel may still be fading in.
         const transitioning = transitioningElements(doc);
         const retryBars = new Set<Element>();
         for (const bar of doc.body.querySelectorAll(PLAIN_TAB_BAR)) {
+          const retry = this.tabBarRetries.get(bar);
           if (
-            !this.tabBarsBeforeResize.has(bar) ||
-            !affectsTabBar(target, bar) ||
-            transitioning.some((element) => affectsTabBar(element, bar))
+            !retry ||
+            retry === 'suppressed' ||
+            (canceled && retry !== 'waiting') ||
+            !affectsTabBar(target, bar)
           )
             continue;
+          if (transitioning.some((element) => affectsTabBar(element, bar))) {
+            this.tabBarRetries.set(bar, 'waiting');
+            continue;
+          }
+          this.tabBarRetries.set(bar, 'pending');
           if (
             Array.from(
               bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
@@ -258,15 +275,27 @@ export class ViewSurface {
         }
         if (retryBars.size) {
           this.fit({ retryBars });
-          // Trying tab roles can start a transition in authored styles.
+          // A transition started by the retry can expand the same bar again.
           const restarted = transitioningElements(doc);
           for (const bar of retryBars) {
             if (restarted.some((element) => affectsTabBar(element, bar))) {
-              this.tabBarsBeforeResize.delete(bar);
+              this.tabBarRetries.set(bar, 'suppressed');
             }
           }
-          return;
+        } else {
+          settle();
         }
+        // A bar that stays active after its own transitions can recover again later.
+        for (const bar of doc.body.querySelectorAll(ACTIVE_TAB_BAR)) {
+          if (
+            this.tabBarRetries.get(bar) === 'suppressed' &&
+            !retryBars.has(bar) &&
+            affectsTabBar(target, bar) &&
+            !transitioning.some((element) => affectsTabBar(element, bar))
+          )
+            this.tabBarRetries.delete(bar);
+        }
+        return;
       }
       // A group hidden at mount has no active tabs for settleTabs to inspect.
       if (
@@ -494,12 +523,22 @@ export class ViewSurface {
     }
     const redrawIcons = patches.some((patch) => patch.kind !== 'value');
     const focusedTab = findTabButton(focusedViewElement(body.ownerDocument));
-    this.applyTo(body, patches);
+    this.applyTo(body, patches, (element) => {
+      const bar = element.closest(TAB_BAR);
+      if (bar) this.tabBarRetries.set(bar, 'pending');
+      for (const child of element.querySelectorAll(TAB_BAR)) {
+        this.tabBarRetries.set(child, 'pending');
+      }
+    });
     this.fit({ redrawIcons, focusedTab });
     return { kind: 'applied', inputs: this.inputs() };
   }
 
-  private applyTo(body: HTMLElement, patches: UiPatch[]): void {
+  private applyTo(
+    body: HTMLElement,
+    patches: UiPatch[],
+    onHtml?: (element: HTMLElement) => void,
+  ): void {
     // Reserve the element budget for authored content before adding decorations.
     if (patches.some((patch) => patch?.kind !== 'value')) clearIcons(body);
     for (const patch of patches) {
@@ -527,6 +566,7 @@ export class ViewSurface {
           if (nextCount > MAX_NODES)
             throw new Error('The view contains too many elements.');
           element.replaceChildren(fragment);
+          onHtml?.(element);
           break;
         }
         case 'value':
@@ -562,7 +602,9 @@ export class ViewSurface {
     if (!body || !view || this.stopped) return;
     const width = this.layoutWidth();
     if (width !== this.fittedWidth) {
-      this.tabBarsBeforeResize = new WeakSet(body.querySelectorAll(TAB_BAR));
+      this.tabBarRetries = new WeakMap(
+        Array.from(body.querySelectorAll(TAB_BAR), (bar) => [bar, 'pending']),
+      );
     }
     this.fittedWidth = width;
     const laidOut = this.fittedWidth > 0;
@@ -570,15 +612,22 @@ export class ViewSurface {
 
     this.tabs.layout(
       body,
-      { laidOut, selection, focusedTab, retryBars },
+      {
+        laidOut,
+        selection,
+        focusedTab,
+        retryBars,
+        onUnavailable: this.rememberUnavailableTabBar,
+      },
       (changed) => {
         this.layout(body, redrawIcons || changed);
         redrawIcons = false;
       },
     );
     // Keep transition retries for bars left expanded after fitting.
-    for (const bar of body.querySelectorAll(`${TAB_BAR}[role=tablist]`)) {
-      this.tabBarsBeforeResize.delete(bar);
+    for (const bar of body.querySelectorAll(ACTIVE_TAB_BAR)) {
+      if (!retryBars || this.tabBarRetries.get(bar) !== 'suppressed')
+        this.tabBarRetries.delete(bar);
     }
   }
 

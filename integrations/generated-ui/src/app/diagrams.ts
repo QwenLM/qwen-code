@@ -186,11 +186,9 @@ function canUseTabBar(selected: HTMLButtonElement) {
   const rtl = style.direction === 'rtl';
   for (const button of tabButtons(list)) {
     if (!isAvailableTab(button, true)) {
-      if (
-        button === selected ||
-        (!button.matches(':disabled') && isVisibleTab(button))
-      )
-        return false;
+      if (!button.matches(':disabled') && isVisibleTab(button))
+        return 'unavailable';
+      if (button === selected) return false;
       continue;
     }
     const box = button.getBoundingClientRect();
@@ -336,7 +334,13 @@ export function settleTabs(
     laidOut = true,
     stopped = false,
     focus,
-  }: { laidOut?: boolean; stopped?: boolean; focus?: TabFocus } = {},
+    onUnavailable,
+  }: {
+    laidOut?: boolean;
+    stopped?: boolean;
+    focus?: TabFocus;
+    onUnavailable?: (list: Element) => void;
+  } = {},
 ): void {
   if (!focus) {
     const tab = findTabButton(focusedViewElement(body.ownerDocument));
@@ -350,10 +354,12 @@ export function settleTabs(
       for (const button of body.querySelectorAll<HTMLButtonElement>(
         '.gu-tabs > [role=tablist] > button[aria-selected=true]',
       )) {
+        if (!originals.has(button)) continue;
+        const usable = !stopped && canUseTabBar(button);
+        if (usable === true) continue;
         const list = button.parentElement!;
-        if (!originals.has(button) || (!stopped && canUseTabBar(button)))
-          continue;
         restoreTabs(list, laidOut);
+        if (usable === 'unavailable') onUnavailable?.(list);
         expanded = true;
       }
     }
@@ -372,7 +378,7 @@ function showTabs(
   laidOut: boolean,
   preferred: HTMLElement | undefined,
   keepFocus: boolean,
-): HTMLButtonElement | undefined {
+): HTMLButtonElement | 'unavailable' | undefined {
   if (buttons.length !== panels.length) return;
 
   remember(list, 'role', 'style');
@@ -396,7 +402,20 @@ function showTabs(
     preferredButton && reachable.includes(preferredButton)
       ? preferredButton
       : reachable[0];
-  if (!current || (keepFocus && current !== preferredButton)) return;
+  if (!current || (keepFocus && current !== preferredButton)) {
+    const required = keepFocus && preferredButton ? [preferredButton] : buttons;
+    if (
+      laidOut &&
+      required.some(
+        (button) =>
+          !reachable.includes(button) &&
+          !button.matches(':disabled') &&
+          isVisibleTab(button),
+      )
+    )
+      return 'unavailable';
+    return;
+  }
 
   buttons.forEach((button, i) => {
     const panel = panels[i];
@@ -495,11 +514,13 @@ export class DiagramTabs {
       selection,
       focusedTab,
       retryBars,
+      onUnavailable,
     }: {
       laidOut: boolean;
       selection?: TabSelection;
       focusedTab?: TabSelection;
       retryBars?: ReadonlySet<Element>;
+      onUnavailable?: (list: Element) => void;
     },
     fitContents: (visibilityChanged: boolean) => void,
   ): void {
@@ -543,8 +564,12 @@ export class DiagramTabs {
         chosen ?? editing ?? previous,
         !chosen && !!editing,
       );
-      if (button) open.set(button, group);
-      else restoreTabs(list, laidOut);
+      if (button && button !== 'unavailable') {
+        open.set(button, group);
+      } else {
+        restoreTabs(list, laidOut);
+        if (button === 'unavailable') onUnavailable?.(list);
+      }
       if (focus && (focusKey === key || focusKey === previousKey)) {
         nextFocus = selection
           ? { kind: 'selection', group: element }
@@ -556,7 +581,7 @@ export class DiagramTabs {
     }
 
     fitContents(visibilityChanged);
-    settleTabs(body, fitContents, { laidOut, focus: nextFocus });
+    settleTabs(body, fitContents, { laidOut, focus: nextFocus, onUnavailable });
 
     for (const [button, group] of open) {
       if (originals.has(button)) {

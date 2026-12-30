@@ -781,6 +781,76 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     ).toEqual(['Timeouts']);
   }, 30_000);
 
+  it('restores tabs when the last pending transition is canceled', async () => {
+    const { page, view } = await openDiagram(
+      `#bar { opacity: 1; background-color: #eef6ff; transition: opacity 150ms 250ms, background-color 1600ms }
+       @media (max-width: 420px) { #bar { opacity: 0; background-color: #fff } }
+       #bar:hover { transition-property: opacity }`,
+      380,
+    );
+    await page.locator('iframe').evaluate((frame) => {
+      const element = frame as HTMLIFrameElement;
+      const bar = element.contentDocument!.getElementById('bar')!;
+      bar.addEventListener('transitioncancel', (event) => {
+        if (event.propertyName === 'background-color')
+          bar.setAttribute('data-color-canceled', '');
+      });
+      return new Promise<void>((resolve) => {
+        bar.addEventListener('transitionend', () => resolve(), { once: true });
+        element.style.width = '760px';
+      });
+    });
+    await view.locator('#bar > button:last-child').hover();
+    await view.locator('#bar[data-color-canceled]').waitFor({ timeout: 4000 });
+    await view.getByRole('tab', { name: 'Timeouts' }).click({ timeout: 4000 });
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+  }, 30_000);
+
+  it('restores the selected topic after a same-width HTML redraw fades in', async () => {
+    const topics = (id: string) =>
+      `<div id="${id}"><button>Paths</button><button>Timeouts</button></div>
+       <section id="paths">Paths</section><section id="timeouts">Timeouts</section>`;
+    const script = singleCard({
+      title: 'Request topics',
+      summary: 'Compare paths and timeouts.',
+      html: `<button id="refresh">Refresh topics</button>
+        <button id="refresh-labels">Refresh labels</button>
+        <div class="gu-tabs" id="topics">${topics('original-bar')}</div>`,
+      css: `#new-bar, #new-bar > button { opacity: 1; transition: opacity 150ms 160ms }
+        @starting-style { #new-bar, #new-bar > button { opacity: 0 } }`,
+      javascript: `ui.on('refresh', 'click', function () {
+        ui.html('topics', ${JSON.stringify(topics('new-bar'))});
+      });
+      ui.on('refresh-labels', 'click', function () {
+        ui.html('new-bar', '<button>Updated paths</button><button>Updated timeouts</button>');
+      });`,
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Compare paths and timeouts.');
+    const { view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    await view.getByRole('tab', { name: 'Timeouts' }).click();
+    await view.getByRole('button', { name: 'Refresh topics' }).click();
+    const bar = view.locator('#new-bar');
+    await bar
+      .getByRole('tab', { name: 'Timeouts', selected: true })
+      .waitFor({ timeout: 4000 });
+    await bar.getByRole('tab', { name: 'Paths' }).click();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+    ]);
+    await view.getByRole('button', { name: 'Refresh labels' }).click();
+    await bar
+      .getByRole('tab', { name: 'Updated paths', selected: true })
+      .waitFor({ timeout: 4000 });
+    await bar.getByRole('tab', { name: 'Updated timeouts' }).click();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Timeouts',
+    ]);
+  }, 600_000);
+
   it.each([false, true])(
     'restores clipped tabs and the focused panel after staggered fades (hover: %s)',
     async (onHover) => {
@@ -843,6 +913,60 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await expect.poll(visible).toEqual(['Paths', 'Details', 'Timeouts']);
     await view.getByRole('tab', { name: 'Details' }).tap({ timeout: 4000 });
     expect(await visible()).toEqual(['Details']);
+  }, 30_000);
+
+  it('restores tabs after editing stops blocking one tab', async () => {
+    const { view } = await openDiagram(
+      `#editor button:last-child { opacity: 1; transition: opacity 180ms }
+       body:has(#filter:focus) #editor button:last-child { opacity: 0.5; pointer-events: none }`,
+      760,
+      ['Paths', 'Timeouts'],
+      `<div class="gu-tabs"><div id="editor"><button>Overview</button><button>Details</button></div>
+        <section><label>Filter <input id="filter"></label></section><section id="details">Details</section></div>
+        <button id="done">Done</button>`,
+    );
+    await view.getByRole('textbox', { name: 'Filter' }).focus();
+    await view.locator('#details').waitFor();
+    await view.getByRole('button', { name: 'Done' }).click();
+    await view.getByRole('tab', { name: 'Details' }).click({ timeout: 4000 });
+    expect(
+      await view.locator('#editor ~ section:visible').allTextContents(),
+    ).toEqual(['Details']);
+  }, 30_000);
+
+  it('stops retrying when a tab role starts another transition', async () => {
+    const { page, view } = await openDiagram(
+      `#bar button:last-child { transition: opacity 160ms, pointer-events 160ms allow-discrete }
+       body:has(#limit:checked) #bar[role=tablist] button:last-child { opacity: 0.55; pointer-events: none }`,
+      760,
+      ['Paths', 'Timeouts'],
+      '<label><input type="checkbox" id="limit">Limit navigation</label>',
+    );
+    const activations = await page.locator('iframe').evaluate((frame) => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const bar = doc.getElementById('bar')!;
+      return new Promise<number>((resolve) => {
+        let count = 0;
+        const observer = new MutationObserver((changes) => {
+          count += changes.filter((change) => change.oldValue === null).length;
+        });
+        observer.observe(bar, {
+          attributeFilter: ['role'],
+          attributeOldValue: true,
+        });
+        doc.getElementById('limit')!.click();
+        setTimeout(() => {
+          observer.disconnect();
+          resolve(count);
+        }, 1000);
+      });
+    });
+    expect(activations).toBeLessThanOrEqual(1);
+    expect(await view.locator('#bar').getAttribute('role')).toBeNull();
+    expect(await view.locator('section:visible').allTextContents()).toEqual([
+      'Paths',
+      'Timeouts',
+    ]);
   }, 30_000);
 
   it('retries when a later transition moves the tab bar into view', async () => {
