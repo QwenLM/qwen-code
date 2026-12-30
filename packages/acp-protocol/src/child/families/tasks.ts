@@ -184,6 +184,14 @@ export interface ServeSessionSavedWorkflowDetail {
   script: string;
   /** Parsed meta block, or null when the script declares none or it is malformed. */
   meta: ServeSavedWorkflowMeta | null;
+  /** Unvalidated literal meta.inputs for the launch form, never executed. */
+  inputs?: unknown;
+  preview?: {
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
+  };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
 }

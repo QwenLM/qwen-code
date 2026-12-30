@@ -1,0 +1,165 @@
+package com.alibaba.qwen.code.managedagent.session;
+
+import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=${mysql.url}",
+        "spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
+        "spring.datasource.username=${mysql.user}",
+        "spring.datasource.password=${mysql.password:}",
+        "qwen.managed-agent.harness.enabled=false"
+})
+class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
+    private static final int ROUNDS = 12;
+
+    @Test
+    void aStopWaitsForTheDispatchThatIsAheadOfIt() throws Exception {
+        String session = delegating();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<Boolean> stop = new TransactionTemplate(transactions).execute(status -> {
+                create(session);
+                return waiting(pool, () -> stop(session));
+            });
+            assertThat(stop.get(30, TimeUnit.SECONDS)).isFalse();
+        }
+        Row row = delegations.find(tenant, session, RUN);
+        assertThat(sessionsOf("ws-b")).containsExactly(row.targetSessionId());
+    }
+
+    @Test
+    void aStopTakesOverFromADispatchThatFails() throws Exception {
+        String session = delegating();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<Boolean> stop = new TransactionTemplate(transactions).execute(status -> {
+                create(session);
+                status.setRollbackOnly();
+                return waiting(pool, () -> stop(session));
+            });
+            assertThat(stop.get(30, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(delegations.find(tenant, session, RUN).hasTarget()).isFalse();
+        assertThat(sessionsOf("ws-b")).isEmpty();
+    }
+
+    @Test
+    void aDispatchLeavesNothingBehindAStopThatIsAheadOfIt() throws Exception {
+        String session = delegating();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<?> creation = new TransactionTemplate(transactions).execute(status -> {
+                assertThat(stop(session)).isTrue();
+                return waiting(pool, () -> {
+                    create(session);
+                    return null;
+                });
+            });
+            assertThatThrownBy(() -> creation.get(30, TimeUnit.SECONDS)).cause()
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode())
+                            .isEqualTo(SessionDelegationStore.ALREADY_RECORDED));
+        }
+        assertThat(sessionsOf("ws-b")).isEmpty();
+        assertThat(dispatches.settle(tenant, session, RUN).hasTarget()).isFalse();
+    }
+
+    @Test
+    void competingDispatchesAndAStopAgreeOnOneAnswer() throws Exception {
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        int targets = 0;
+        for (int round = 0; round < ROUNDS; round++) {
+            String session = delegating();
+            boolean stops = round % 2 == 0;
+            List<Object> answers = race(() -> dispatches.settle(tenant, session, RUN),
+                    () -> dispatches.settle(tenant, session, RUN),
+                    () -> stops ? stop(session) : dispatches.settle(tenant, session, RUN));
+            Row row = delegations.find(tenant, session, RUN);
+            targets += row.hasTarget() ? 1 : 0;
+            assertThat(sessionsOf("ws-b")).hasSize(targets);
+            if (row.hasTarget()) {
+                assertThat(sessionsOf("ws-b")).contains(row.targetSessionId());
+            }
+            assertThat(answers).filteredOn(Row.class::isInstance).allSatisfy(answer ->
+                    assertThat(((Row) answer).targetSessionId()).isEqualTo(row.targetSessionId()));
+        }
+        assertThat(targets).isGreaterThanOrEqualTo(ROUNDS / 2);
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+    }
+
+    @Test
+    void oppositeDelegationsDoNotDeadlock() throws Exception {
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        for (int round = 0; round < ROUNDS; round++) {
+            List<Callable<Object>> work = new ArrayList<>();
+            for (int each = 0; each < 2; each++) {
+                String forth = session("ws-a", "default");
+                delegate(forth, RUN, "ws-b", "sent", promptOf(forth));
+                String back = session("ws-b", "default");
+                delegate(back, RUN, "ws-a", "sent", promptOf(back));
+                work.add(() -> dispatches.settle(tenant, forth, RUN));
+                work.add(() -> dispatches.settle(tenant, back, RUN));
+            }
+            assertThat(race(work.toArray(Callable[]::new))).allSatisfy(answer ->
+                    assertThat(((Row) answer).hasTarget()).isTrue());
+        }
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+    }
+
+    private void create(String session) {
+        sessions.createDelegatedSession(tenant, OWNER, new DelegationOrigin(session, RUN, Set.of()), "ws-b",
+                "Title", "Prompt", "default");
+    }
+
+    private boolean stop(String session) {
+        return delegations.recordWithoutTarget(tenant, session, RUN, SessionDelegationStore.STOP_REQUESTED, null);
+    }
+
+    /** Starts {@code work} and returns once it waits for a lock of the calling transaction. */
+    private <T> Future<T> waiting(ExecutorService pool, Callable<T> work) {
+        Future<T> result = pool.submit(work);
+        try {
+            MySqlLockProbe.awaitLockWaits(jdbc, jdbc.queryForObject("SELECT DATABASE()", String.class), 1,
+                    "the other side of the delegation");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(error);
+        }
+        return result;
+    }
+
+    @SafeVarargs
+    private static List<Object> race(Callable<Object>... work) throws Exception {
+        var start = new CyclicBarrier(work.length);
+        try (var pool = Executors.newFixedThreadPool(work.length)) {
+            List<Future<Object>> running = new ArrayList<>();
+            for (Callable<Object> each : work) {
+                running.add(pool.submit(() -> {
+                    start.await();
+                    return each.call();
+                }));
+            }
+            List<Object> answers = new ArrayList<>();
+            for (Future<Object> each : running) {
+                answers.add(each.get(60, TimeUnit.SECONDS));
+            }
+            return answers;
+        }
+    }
+}
