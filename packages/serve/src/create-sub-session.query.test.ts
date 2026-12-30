@@ -473,6 +473,12 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       status: 'failed',
       lostContact: true,
     },
+    {
+      stopReason: 'incomplete',
+      result: 'partial',
+      status: 'failed',
+      lostContact: true,
+    },
   ] as const)(
     'keeps a confirmed linked first-turn $stopReason outcome when the stream ends before settled',
     async ({ stopReason, result, status, lostContact }) => {
