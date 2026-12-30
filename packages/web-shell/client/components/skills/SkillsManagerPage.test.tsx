@@ -9,8 +9,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonCommandInfo,
+  DaemonWorkspaceSkillStatus,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import { mapSupportedCommands } from '../../daemon/session/mappers';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -18,6 +22,7 @@ const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
   connectionState: {
     current: {
       clientId: 'client-1',
+      commands: undefined as DaemonCommandInfo[] | undefined,
       skills: undefined as string[] | undefined,
       sessionId: undefined as string | undefined,
       workspaceCwd: '/workspace/demo' as string | undefined,
@@ -171,6 +176,7 @@ beforeEach(() => {
   ];
   workspaceState.current.capabilities.limits = undefined;
   connectionState.current.sessionId = undefined;
+  connectionState.current.commands = undefined;
   connectionState.current.skills = undefined;
   connectionState.current.workspaceCwd = '/workspace/demo';
   workspaceState.current.client = {};
@@ -179,6 +185,11 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('qwen:skill-shortcuts:daemon:')) {
+      localStorage.removeItem(key);
+    }
+  }
 });
 
 describe('SkillsManagerPage', () => {
@@ -697,7 +708,47 @@ describe('SkillsManagerPage', () => {
         .click(),
     );
     expect(JSON.parse(localStorage.getItem(key)!).favorites).toEqual([]);
-    localStorage.removeItem(key);
+  });
+
+  it.each([
+    { source: 'skill-dir-command', isSkill: false },
+    { source: 'builtin-command' },
+  ])('hides a favorite shadowed by $source', async (meta) => {
+    skillsState.current.skills = [manual];
+    const connection = connectionState.current;
+    connection.sessionId = 'session';
+    const catalog = (_meta: Record<string, unknown>) =>
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session',
+        availableSkills: [manual.name],
+        availableCommands: [{ name: manual.name, input: null, _meta }],
+      });
+    Object.assign(connection, catalog({ source: 'skill-dir-command' }));
+    await renderPage();
+    await openSkill(manual.name);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Favorites"]')!
+        .click(),
+    );
+    await act(async () => root.render(null));
+    Object.assign(connection, catalog(meta));
+    await renderPage();
+    const favorite = () =>
+      container.querySelector('[aria-label="Reference skill: /manual"]');
+    expect(favorite()).toBeNull();
+    await openSkill(manual.name);
+    expect(runButton()?.disabled).toBe(true);
+    Object.assign(
+      connection,
+      catalog({ source: 'skill-dir-command', isSkill: true }),
+    );
+    await renderPage();
+    expect(runButton()?.disabled).toBe(false);
+    await act(async () => root.render(null));
+    await renderPage();
+    expect(favorite()).not.toBeNull();
   });
 
   it('limits recent shortcuts to successful current-session calls in reverse order', async () => {
@@ -705,6 +756,9 @@ describe('SkillsManagerPage', () => {
     connectionState.current.sessionId = 'session';
     const names = [
       'manual',
+      'oldest',
+      'fourth',
+      'third',
       'second',
       'failed',
       'hidden',
@@ -712,8 +766,20 @@ describe('SkillsManagerPage', () => {
       'absent',
       'disabled',
       'other',
+      'nested',
+      'shadowed',
     ];
-    connectionState.current.skills = names.filter((name) => name !== 'absent');
+    Object.assign(
+      connectionState.current,
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session',
+        availableSkills: names.filter((name) => name !== 'absent'),
+        availableCommands: [
+          { name: 'shadowed', input: null, _meta: { isSkill: false } },
+        ],
+      }),
+    );
     skillsState.current.skills = names.map((name) => ({
       ...manual,
       name,
@@ -732,6 +798,7 @@ describe('SkillsManagerPage', () => {
             args: { skill, args: 'private' },
             status: skill === 'failed' ? 'failed' : 'completed',
             wasCancelled: skill === 'cancelled',
+            parentToolCallId: skill === 'nested' ? 'parent' : undefined,
           })),
         },
       ],
@@ -743,7 +810,12 @@ describe('SkillsManagerPage', () => {
           'section[aria-label="Recently used"] button',
         ),
       );
-    expect(recent().map((b) => b.textContent)).toEqual(['/manual', '/second']);
+    expect(recent().map((b) => b.textContent)).toEqual([
+      '/manual',
+      '/second',
+      '/third',
+      '/fourth',
+    ]);
     recent()[1].click();
     expect(use).toHaveBeenCalledWith('second');
     await renderPage(undefined, use, { ...composer, workspaceCwd: '/other' });
@@ -810,11 +882,6 @@ describe('SkillsManagerPage', () => {
     expect(enabled!.disabled).toBe(false);
     enabled!.click();
     expect(use).toHaveBeenCalledWith('manual');
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('qwen:skill-shortcuts:daemon:')) {
-        localStorage.removeItem(key);
-      }
-    }
   });
 
   it('does not run a Skill from a workspace other than the active session', async () => {

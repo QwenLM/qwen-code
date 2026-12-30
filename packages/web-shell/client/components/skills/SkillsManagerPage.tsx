@@ -23,6 +23,7 @@ import {
   useWorkspace,
   type DaemonWorkspaceSkillStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { isExplicitNonSkillCommand } from '../../daemon/session/mappers';
 import { useI18n } from '../../i18n';
 import type { DaemonSkillMutationResult } from '@qwen-code/sdk/daemon';
 import {
@@ -263,6 +264,15 @@ export function SkillsManagerPage({
     () => filterSkills(displayedSkills, query, levelFilter, statusFilter),
     [displayedSkills, levelFilter, query, statusFilter],
   );
+  const nonSkillCommands = useMemo(
+    () =>
+      new Set(
+        connection.commands
+          ?.filter(isExplicitNonSkillCommand)
+          .map((command) => command.name),
+      ),
+    [connection.commands],
+  );
   const isSkillInScope = (skill: DaemonWorkspaceSkillStatus) =>
     !!targetWorkspaceCwd &&
     (skillComposer
@@ -270,6 +280,7 @@ export function SkillsManagerPage({
       : targetsActiveWorkspace) &&
     (!connection.sessionId ||
       (targetsActiveWorkspace &&
+        !nonSkillCommands.has(skill.name) &&
         (connection.skills === undefined ||
           connection.skills.includes(skill.name)))) &&
     skill.status === 'ok' &&
