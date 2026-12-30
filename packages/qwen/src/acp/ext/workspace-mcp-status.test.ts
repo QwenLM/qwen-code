@@ -53,6 +53,30 @@ describe('workspace MCP status projections', () => {
     expect(sanitizeUrlCredentials('https://example.com/mcp')).toBe(
       'https://example.com/mcp',
     );
+    expect(
+      sanitizeUrlCredentials('https://user:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(sanitizeUrlCredentials('https://user:s3cret@${HOST}/mcp')).toBe(
+      'https://${HOST}/mcp',
+    );
+    expect(
+      sanitizeUrlCredentials('https://${USER}:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://${USER}:${PASS}@example.com:${PORT}/mcp'),
+    ).toBe('https://${USER}:${PASS}@example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://example.com:${PORT}/a@b?to=c@d'),
+    ).toBe('https://example.com:${PORT}/a@b?to=c@d');
+    expect(sanitizeUrlCredentials('git@github.com:org/repo.git')).toBe(
+      'git@github.com:org/repo.git',
+    );
+    expect(sanitizeUrlCredentials('local:my-plugin@1.0.0')).toBe(
+      'local:my-plugin@1.0.0',
+    );
+    expect(sanitizeUrlCredentials('mailto:alice@example.com')).toBe(
+      'mailto:alice@example.com',
+    );
     const config = new MCPServerConfig(
       'npx',
       ['-y', '@demo/mcp'],

@@ -5,7 +5,8 @@
  */
 
 import { timingSafeEqual } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 import {
   RequestError,
   type CancelNotification,
@@ -40,7 +41,9 @@ import {
   META_KEYS,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   REQUESTED_SESSION_ID_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   CHILD_NOTIFICATIONS,
   MID_TURN_SEND_NOW_METHOD,
@@ -1531,10 +1534,16 @@ export class QwenAcpServer extends AcpServer {
   override async newSession(
     params: NewSessionRequest,
   ): Promise<NewSessionResponse> {
-    const sessionId = requestedSessionId(params);
+    const initialCwd = await this.resolveInitialCwd(params);
+    const effectiveParams =
+      initialCwd !== undefined ? { ...params, cwd: initialCwd } : params;
+    const sessionId = requestedSessionId(effectiveParams);
     if (sessionId === undefined) {
-      const response = await super.newSession(params);
-      return this.normalizeSessionStateResponse(response.sessionId, response);
+      const response = await super.newSession(effectiveParams);
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(response.sessionId, response),
+        initialCwd,
+      );
     }
     if (
       this.startingSessionIds.has(sessionId) ||
@@ -1544,11 +1553,20 @@ export class QwenAcpServer extends AcpServer {
     }
     this.startingSessionIds.add(sessionId);
     try {
-      if (await exists(getSessionTranscriptPath(params.cwd, sessionId))) {
+      if (
+        (await exists(
+          getSessionTranscriptPath(effectiveParams.cwd, sessionId),
+        )) ||
+        (effectiveParams.cwd !== params.cwd &&
+          (await exists(getSessionTranscriptPath(params.cwd, sessionId))))
+      ) {
         throw sessionIdConflict(sessionId, 'already exists');
       }
-      const response = await super.newSession(params);
-      return this.normalizeSessionStateResponse(response.sessionId, response);
+      const response = await super.newSession(effectiveParams);
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(response.sessionId, response),
+        initialCwd,
+      );
     } finally {
       this.startingSessionIds.delete(sessionId);
     }
@@ -1557,9 +1575,25 @@ export class QwenAcpServer extends AcpServer {
   override async loadSession(
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
+    const initialCwd = await this.resolveInitialCwd(params);
+    const effectiveCwd = await this.resolveRestoreEffectiveCwd(
+      params.cwd,
+      params.sessionId,
+      initialCwd,
+    );
+    const effectiveParams =
+      effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     try {
-      const response = await super.loadSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const response = await super.loadSession(effectiveParams);
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        params.sessionId,
+        initialCwd,
+        effectiveCwd === initialCwd,
+      );
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(params.sessionId, response),
+        appliedInitialCwd,
+      );
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -1568,9 +1602,25 @@ export class QwenAcpServer extends AcpServer {
   override async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
+    const initialCwd = await this.resolveInitialCwd(params);
+    const effectiveCwd = await this.resolveRestoreEffectiveCwd(
+      params.cwd,
+      params.sessionId,
+      initialCwd,
+    );
+    const effectiveParams =
+      effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     try {
-      const response = await super.resumeSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const response = await super.resumeSession(effectiveParams);
+      const appliedInitialCwd = await this.confirmAppliedInitialCwd(
+        params.sessionId,
+        initialCwd,
+        effectiveCwd === initialCwd,
+      );
+      return withInitialCwdMeta(
+        this.normalizeSessionStateResponse(params.sessionId, response),
+        appliedInitialCwd,
+      );
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -2714,6 +2764,177 @@ export class QwenAcpServer extends AcpServer {
     entry.unsubscribe();
   }
 
+  private async resolveInitialCwd(params: {
+    cwd: string;
+    _meta?: Record<string, unknown> | null;
+  }): Promise<string | undefined> {
+    if (
+      this.options.parentCapability === undefined ||
+      this.parentState !== 'accepted'
+    ) {
+      return undefined;
+    }
+    const meta = params._meta;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      return undefined;
+    }
+    const raw = meta[SESSION_INITIAL_CWD_META_KEY];
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"]\` must be an object`,
+      );
+    }
+    const record = raw as Record<string, unknown>;
+    const rawPath = record['path'];
+    if (
+      typeof rawPath !== 'string' ||
+      rawPath.trim().length === 0 ||
+      rawPath.includes('\0')
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"].path\` must be a non-empty path`,
+      );
+    }
+    const rawAllowedRoots = record['allowedRoots'];
+    let allowedRoots: string[] | undefined;
+    if (rawAllowedRoots !== undefined) {
+      if (
+        !Array.isArray(rawAllowedRoots) ||
+        rawAllowedRoots.length === 0 ||
+        !rawAllowedRoots.every(
+          (root): root is string =>
+            typeof root === 'string' &&
+            root.trim().length > 0 &&
+            !root.includes('\0'),
+        )
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"].allowedRoots\` must be a non-empty array of paths`,
+        );
+      }
+      allowedRoots = rawAllowedRoots;
+    }
+
+    const canonicalWorkspace = await realpath(params.cwd).catch(() =>
+      path.resolve(params.cwd),
+    );
+    const targetPath = path.resolve(params.cwd, rawPath);
+    let stats;
+    try {
+      stats = await stat(targetPath);
+    } catch {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Directory not found: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+    if (!stats.isDirectory()) {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Not a directory: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+    let canonicalPath: string;
+    try {
+      canonicalPath = await realpath(targetPath);
+    } catch {
+      throw new RequestError(
+        -32002,
+        truncateUtf8(
+          `Directory not found: ${targetPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_found', path: targetPath },
+      );
+    }
+
+    if (allowedRoots !== undefined) {
+      const canonicalRoots = await Promise.all(
+        allowedRoots.map((root) =>
+          realpath(root).catch(() => path.resolve(root)),
+        ),
+      );
+      if (!canonicalRoots.some((root) => isWithinRoot(canonicalPath, root))) {
+        throw new RequestError(
+          -32004,
+          truncateUtf8(
+            `Path outside allowed roots: ${canonicalPath}`,
+            MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+          ),
+          { errorKind: 'containment_violation', path: canonicalPath },
+        );
+      }
+    }
+
+    if (
+      canonicalPath !== canonicalWorkspace &&
+      !this.isWorkspaceTrusted(canonicalPath)
+    ) {
+      throw new RequestError(
+        -32001,
+        truncateUtf8(
+          `Directory not trusted: ${canonicalPath}`,
+          MAX_JSON_RPC_ERROR_MESSAGE_BYTES,
+        ),
+        { errorKind: 'directory_not_trusted', path: canonicalPath },
+      );
+    }
+
+    return canonicalPath;
+  }
+
+  private async resolveRestoreEffectiveCwd(
+    workspaceCwd: string,
+    sessionId: string,
+    initialCwd: string | undefined,
+  ): Promise<string> {
+    if (initialCwd === undefined || initialCwd === workspaceCwd) {
+      return initialCwd ?? workspaceCwd;
+    }
+    // Prefer initialCwd when the transcript lives in its bucket; if the
+    // transcript only exists under workspaceCwd (e.g. a legacy non-git session
+    // created at root), keep workspaceCwd so Harness can find it.
+    const inInitial = await exists(
+      getSessionTranscriptPath(initialCwd, sessionId),
+    ).catch(() => false);
+    if (inInitial) return initialCwd;
+    const inWorkspace = await exists(
+      getSessionTranscriptPath(workspaceCwd, sessionId),
+    ).catch(() => false);
+    return inWorkspace ? workspaceCwd : initialCwd;
+  }
+
+  private async confirmAppliedInitialCwd(
+    sessionId: string,
+    initialCwd: string | undefined,
+    openedInInitialCwd: boolean,
+  ): Promise<string | undefined> {
+    if (initialCwd === undefined) return undefined;
+    const config = this.getLiveSessionConfig(sessionId);
+    const liveDir = config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+    if (!liveDir) {
+      return openedInInitialCwd ? initialCwd : undefined;
+    }
+    const canonicalLive = await realpath(liveDir).catch(() =>
+      path.resolve(liveDir),
+    );
+    return canonicalLive === initialCwd ? initialCwd : undefined;
+  }
+
   private verifyParent(supplied: unknown): void {
     if (this.parentState === 'pending') {
       this.parentState = matchesCapability(
@@ -2730,6 +2951,21 @@ export class QwenAcpServer extends AcpServer {
       );
     }
   }
+}
+
+function withInitialCwdMeta<
+  T extends { _meta?: Record<string, unknown> | null },
+>(response: T, initialCwd: string | undefined): T {
+  if (initialCwd === undefined) return response;
+  return {
+    ...response,
+    _meta: {
+      ...(response._meta && typeof response._meta === 'object'
+        ? response._meta
+        : {}),
+      [SESSION_INITIAL_CWD_META_KEY]: initialCwd,
+    },
+  };
 }
 
 function readInvocationContext(

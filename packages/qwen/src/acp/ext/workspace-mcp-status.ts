@@ -200,9 +200,37 @@ export interface WorkspaceMcpHost {
   getExcludedServerNames?: (workspaceCwd: string) => readonly string[];
 }
 
+// Locate the authority in the original text so redaction works even on
+// templated URLs (e.g. `${HOST}` or `:${PORT}`) where `new URL()` throws.
+const URL_AUTHORITY_RE =
+  // eslint-disable-next-line no-control-regex
+  /^([\x00-\x20]*(?:(?:[a-z][a-z\d+.\x00\t\r\n-]*|\$(?:\{\w+\}|\w+)):|\$(?:\{\w+\}|\w+))?[\\/\x00\t\r\n]*)([^\\/?#]*)/i;
+const URL_PLACEHOLDER_USERINFO_RE = /^\$\{\w+\}(?::\$\{\w+\})?$/;
+
+const URL_SPECIAL_SCHEME_PREFIX_RE =
+  // eslint-disable-next-line no-control-regex
+  /^[\x00-\x20]*(?:https?|wss?|ftp):/i;
+
 export function sanitizeUrlCredentials(raw: string): string {
+  const [, prefix = '', authority = ''] = URL_AUTHORITY_RE.exec(raw) ?? [];
+  const at = authority.lastIndexOf('@');
+  const hasAuthorityPrefix =
+    prefix.length > 0 &&
+    (/[\\/]{2}/.test(prefix) || URL_SPECIAL_SCHEME_PREFIX_RE.test(prefix));
+  if (hasAuthorityPrefix && at >= 0) {
+    const userinfo = authority.slice(0, at);
+    if (
+      !userinfo ||
+      userinfo === ':' ||
+      URL_PLACEHOLDER_USERINFO_RE.test(userinfo)
+    ) {
+      return raw;
+    }
+    return `${prefix}${raw.slice(prefix.length + at + 1)}`;
+  }
   try {
-    const parsed = new URL(raw);
+    // eslint-disable-next-line no-control-regex
+    const parsed = new URL(raw.replace(/[\r\n\x00]/g, ''));
     if (!parsed.username && !parsed.password) return raw;
     parsed.username = '';
     parsed.password = '';
