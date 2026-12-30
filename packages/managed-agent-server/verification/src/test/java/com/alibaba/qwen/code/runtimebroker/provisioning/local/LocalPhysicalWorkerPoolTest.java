@@ -1058,7 +1058,7 @@ class LocalPhysicalWorkerPoolTest {
     @Test
     void withSeedSerializesSameSeedAllowsCollidingSiblingAndCleansUpEntries() throws Exception {
         LocalPhysicalWorkerPool pool = new LocalPhysicalWorkerPool(
-                () -> new ProcessBuilder("true"), temporary, false, null, List.of());
+                () -> new ProcessBuilder("true"), temporary, false, null, List.of(), null);
         RuntimeProvisionSeed seedA = new RuntimeProvisionSeed("binding-seed-Aa:1", "binding-seed-Aa",
                 "binding-seed-Aa:1", "lease-seed-Aa", 1, "token-seed-Aa");
         RuntimeProvisionSeed seedB = new RuntimeProvisionSeed("binding-seed-BB:1", "binding-seed-BB",
