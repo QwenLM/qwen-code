@@ -141,10 +141,7 @@ export function copyFiles({ root = process.cwd() } = {}) {
       'ci',
       'ephemeral-runner',
     );
-    copyRunnerAssets(
-      path.join(root, 'dist'),
-      fs.existsSync(runnerSource) ? runnerSource : undefined,
-    );
+    copyRunnerAssets(path.join(root, 'dist'), runnerSource);
 
     // Copy example extensions into the bundle.
     const examplesSource = path.join(

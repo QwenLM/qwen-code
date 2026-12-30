@@ -1092,10 +1092,11 @@ export function copyGeneratedUiAssets({
   }
 }
 
-export function copyRunnerAssets(
-  distDir,
-  sourceDir = join(__dirname, 'ci', 'ephemeral-runner'),
-) {
+export function copyRunnerAssets(distDir, sourceDir) {
+  if (!existsSync(sourceDir)) {
+    console.warn('Warning: Runner directory not found at ' + sourceDir);
+    return;
+  }
   const target = join(distDir, 'ephemeral-runner');
   // Standalone archives include this entire generated directory.
   fs.rmSync(target, { recursive: true, force: true });
@@ -1116,10 +1117,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
 
   copyGeneratedUiAssets({ root, distDir });
   const runnerSource = join(root, 'scripts', 'ci', 'ephemeral-runner');
-  copyRunnerAssets(
-    distDir,
-    existsSync(runnerSource) ? runnerSource : undefined,
-  );
+  copyRunnerAssets(distDir, runnerSource);
 
   // Find and copy all .sb files from packages to the root of the dist directory
   const sbFiles = glob.sync('packages/**/*.sb', { cwd: root });

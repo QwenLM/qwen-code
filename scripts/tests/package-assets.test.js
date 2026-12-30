@@ -684,10 +684,30 @@ describe('package asset scripts', () => {
     }
   });
 
+  it('keeps existing runner assets when the selected source tree has no runner', () => {
+    const rootDir = createFixtureRoot();
+    const cliDir = path.join(rootDir, 'packages', 'cli');
+    const asset = 'dist/ephemeral-runner/fleet.mjs';
+    const source = path.join(rootDir, 'scripts/ci/ephemeral-runner');
+    for (const root of [cliDir, rootDir]) writeFile(root, asset, '// retained');
+    stubConsole();
+    copyFiles({ root: cliDir });
+    copyBundleAssets({ root: rootDir });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(source));
+    for (const root of [cliDir, rootDir]) {
+      expect(readFileSync(path.join(root, asset), 'utf8')).toBe('// retained');
+      expect(readdirSync(path.dirname(path.join(root, asset)))).toEqual([
+        'fleet.mjs',
+      ]);
+    }
+  });
+
   it('ships only the unchanged runner modules in both CLI layouts', () => {
     const rootDir = createFixtureRoot();
     const cliDir = path.join(rootDir, 'packages', 'cli');
     const fixtureRunnerDir = path.join(rootDir, 'scripts/ci/ephemeral-runner');
+    writeFile(fixtureRunnerDir, 'manager.test.mjs', '// test fixture');
+    writeFile(fixtureRunnerDir, 'config.example.json', '{}');
     for (const file of ['fleet.mjs', 'manager.mjs']) {
       writeFile(rootDir, `scripts/ci/ephemeral-runner/${file}`, `// ${file}\n`);
     }
