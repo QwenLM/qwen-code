@@ -1460,6 +1460,16 @@ describe('SkillManager', () => {
       expect(manager.isSkillActive(tsx)).toBe(true);
     });
 
+    it('preserves activations only while the source and paths still match', async () => {
+      await loadConditionalFixture();
+      await manager.matchAndActivateByPath('/test/project/src/App.tsx');
+      await manager.refreshCache({ preserveActivations: true });
+      expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(true);
+      mockOneSkill('tsx-helper', fm(TSX_FM.replace('src/', 'other/')));
+      await manager.refreshCache({ preserveActivations: true });
+      expect(manager.getActivatedSkillNames().has('tsx-helper')).toBe(false);
+    });
+
     it('does not re-notify listeners on subsequent matches of the same skill', async () => {
       await loadConditionalFixture();
 

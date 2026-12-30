@@ -61,9 +61,8 @@ export function splitConditionalSkills(skills: readonly SkillConfig[]): {
  *
  * Once activated, a skill stays active for the rest of the registry's
  * lifetime. A new registry is constructed on every `refreshCache()` so that
- * edits to skill files (adding/removing `paths`) take effect; prior
- * activations do not carry over across rebuilds (same as
- * ConditionalRulesRegistry).
+ * edits to skill files (adding/removing `paths`) take effect; callers may
+ * explicitly seed activations that still match the refreshed source.
  */
 /**
  * Optional callback invoked by the registry when picomatch rejects a

@@ -7572,6 +7572,7 @@ describe('Gemini Client (client.ts)', () => {
           ...compactedHistory,
         ],
         undefined,
+        { reconcileSkills: true },
       );
       expect(client['lastDeliveredMemoryTreeRevision']).toBeUndefined();
     });

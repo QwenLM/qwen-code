@@ -934,17 +934,15 @@ export async function applySkillSideEffects(
 }
 
 /**
- * Conservatively drop ALL loaded-skill tracking after a destructive
- * history rewrite (compaction, truncation, orphan stripping). The rewrite
- * may have removed a skill body; the dedup guard must not leave that
- * skill permanently unreloadable behind "already loaded in context".
- * Over-clearing is the safe direction: a still-resident body costs at
- * most one duplicate injection on the next invoke, while a stale entry
- * makes the body unrecoverable until session restart.
+ * Drop loaded-skill tracking after a destructive history rewrite when the
+ * caller cannot prove a complete resident body remains. The rewrite may have
+ * removed a skill body; the dedup guard must not leave that skill permanently
+ * unreloadable behind "already loaded in context".
  *
  * Duck-typed (mirroring `clearCommand`'s existing `clearLoadedSkills`
  * call) so history-rewrite sites don't need a runtime import of the
- * SkillTool class.
+ * SkillTool class. Reconciliation-capable callers use the SkillTool directly
+ * and retain this fallback for older or custom registries.
  */
 export function clearLoadedSkillTracking(
   toolRegistry: ToolRegistry | undefined,
