@@ -82,7 +82,7 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - `LlmChat.getEarlierUserIntent(recentWindowSize = MAX_TRANSCRIPT_MESSAGES)` calls `extractEarlierUserIntent(this.history, recentWindowSize)` in place with zero deep cloning of tool results or model turns.
 - `LlmClient.getEarlierUserIntent(recentWindowSize)` returns `EMPTY_EARLIER_USER_INTENT` when `!this.isInitialized()` and otherwise forwards via optional chaining `this.getChat().getEarlierUserIntent?.(recentWindowSize) ?? EMPTY_EARLIER_USER_INTENT`, so uninitialized clients and mock chats without the method never throw.
 - `prepareAutoModeEvaluation` reads `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` and `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)` synchronously against the same history snapshot (returning `earlierUserIntent` when non-empty and keeping test doubles without `getEarlierUserIntent` fully compatible).
-- Both `tool-call-permission.ts` and ACP `Session.ts` forward `...classifierCtx` from `prepareAutoModeEvaluation` directly into `evaluateAutoMode`. The earlier intent travels with the request, independently of the messages array identity.
+- **Covering both `CoreToolScheduler` and ACP `Session`**: `tool-call-permission.ts` spreads `...classifierCtx` from `prepareAutoModeEvaluation` directly into `evaluateAutoMode`, forwarding `earlierUserIntent` explicitly. The ACP session Auto-approval helper (`session-auto-approval.ts`) similarly destructures `{ actionFingerprint, fallback, ...classifierCtx }` and spreads `...classifierCtx` into `evaluateAutoMode`, so both production paths forward `earlierUserIntent` explicitly with no hidden side channel. Callers that construct `evaluateAutoMode` inputs from only `messages` must forward `earlierUserIntent` themselves.
 - `EvaluateAutoModeInput` and `ClassifierInput` both accept optional `earlierUserIntent?: EarlierUserIntentSnapshot`, and `classifyAction` forwards it unchanged as the 5th argument to `buildClassifierContents`.
 
 ## Files affected
@@ -92,13 +92,15 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - `packages/core/src/core/client.ts`: `getEarlierUserIntent` forwarding with mock-chat fallback.
 - `packages/core/src/permissions/classifier.ts`: optional `earlierUserIntent` on `ClassifierInput` forwarded to `buildClassifierContents`.
 - `packages/core/src/permissions/autoMode.ts`: `earlierUserIntent` on `EvaluateAutoModeInput`, `prepareAutoModeEvaluation` capture, forwarding to `classifyAction`.
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, security exclusions, redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, `CoreToolScheduler`/ACP `prepareAutoModeEvaluation -> evaluateAutoMode` paths, and missing-method test doubles.
+- `packages/cli/src/acp-integration/session/session-auto-approval.ts`: forwards the prepared classifier context (including `earlierUserIntent`) unchanged and keeps runtime-import/async-cancellation typing aligned with `Session`.
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, security exclusions, redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
 - `docs/design/auto-mode-long-session-intent.md` & `docs/design/auto-mode-long-session-intent.zh-CN.md`: bilingual design documentation.
 
 ## Risks and tradeoffs
 
 - **Compaction drops raw pre-compaction prompts**: after chat compaction replaces early history with a model-authored summary, the original raw prompt no longer exists in `LlmChat.history`. By design, this change does **not** promote the model-authored summary as user authorization; fail-closed safety takes precedence over convenience.
 - **Middle out-of-window turns can be omitted past 4 messages**: if a user gave 6 out-of-window messages and narrowed scope in message #2 (followed by 3 unrelated messages #4–#6), message #2 is omitted. The explicit omission marker instructs the classifier not to assume earlier permissions remained unchanged.
+- **Explicit forwarding requirement**: `prepareAutoModeEvaluation` returns `earlierUserIntent` alongside `messages`; callers must forward it to `evaluateAutoMode`. Both current production paths spread the prepared context, and any future caller that selects fields manually must include `earlierUserIntent`.
 
 ## Validation and acceptance criteria
 
@@ -110,7 +112,7 @@ All retained entries are strictly bounded by exported constants in `classifier-t
   4. Mid-turn user constraints attached to a `functionResponse` entry are retained while the tool result is stripped.
   5. Entry count, per-entry character (including UTF-16 surrogate safety), and aggregate character budgets are enforced, prioritizing newest constraints and initial task request.
   6. Later out-of-window and in-window user revocations appear in clear chronological order after earlier authorization.
-  7. End-to-end wiring through `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` covers explicit forwarding with original and copied message arrays, plus backwards compatibility when `llmClient` or `chat` test doubles omit `getEarlierUserIntent`.
+  7. End-to-end wiring through `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` forwards `earlierUserIntent` through the shared spread path and explicit input, has no hidden side channel for messages-only calls, and remains backwards-compatible when `llmClient` or `chat` test doubles omit `getEarlierUserIntent`.
 - Full `npm run build`, `npm run typecheck`, Prettier, Oxlint, and ESLint pass cleanly on all modified and newly created files.
 
 ## Open questions

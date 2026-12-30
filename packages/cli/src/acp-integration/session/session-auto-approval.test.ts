@@ -47,10 +47,7 @@ import { classifySessionAutoMode } from './session-auto-approval.js';
 type ResponseShape = { hookContext: string };
 
 function makeInput(options: {
-  cancelBeforeExecution: () =>
-    | ResponseShape
-    | undefined
-    | Promise<ResponseShape | undefined>;
+  cancelBeforeExecution: () => Promise<ResponseShape> | undefined;
 }) {
   const review = {
     begin: vi.fn(),
@@ -97,7 +94,7 @@ describe('classifySessionAutoMode cancellation', () => {
     };
     const cancelBeforeExecution = vi.fn(
       () =>
-        new Promise<ResponseShape | undefined>((resolve) => {
+        new Promise<ResponseShape>((resolve) => {
           queueMicrotask(() => resolve(cancellation));
         }),
     );
@@ -121,7 +118,7 @@ describe('classifySessionAutoMode cancellation', () => {
     const cancelBeforeExecution = vi.fn(() => {
       calls += 1;
       if (calls === 1) return undefined;
-      return new Promise<ResponseShape | undefined>((resolve) => {
+      return new Promise<ResponseShape>((resolve) => {
         queueMicrotask(() => resolve(hookCancellation));
       });
     });

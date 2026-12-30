@@ -745,7 +745,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     );
   });
 
-  it('forwards earlierUserIntent with original and copied message arrays', async () => {
+  it('forwards earlierUserIntent from prepareAutoModeEvaluation through the shared spread path', async () => {
     const longHistory: Content[] = [
       userText('Initial task: update build scripts and verify.'),
       modelText('Starting build script update.'),
@@ -763,7 +763,6 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       command: toolParams.command,
     };
 
-    // 1. CoreToolScheduler / tool-call-permission.ts style (...classifierCtx spread)
     const {
       actionFingerprint: _fp1,
       denialState: _ds1,
@@ -794,97 +793,44 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       'Constraint: do not push tags or branches.',
     );
 
-    runSideQueryMock.mockClear();
-    const {
-      fallback: fallback2,
-      messages,
-      trustedUserAnswers,
-      earlierUserIntent,
-    } = prepareAutoModeEvaluation(config, ToolNames.SHELL, toolParams);
-
-    await evaluateAutoMode({
-      ctx,
-      pmForcedAsk: false,
-      toolParams,
-      messages: [...messages],
-      trustedUserAnswers,
-      earlierUserIntent,
-      config,
-      signal: new AbortController().signal,
-      skipClassifierReason: fallback2.fallback ? fallback2.reason : undefined,
-    });
-
-    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
-    const acpContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
-      | Content[]
-      | undefined;
-    const acpFirstText = acpContents?.[0]?.parts?.[0]?.text ?? '';
-    expect(acpFirstText).toContain(
-      'Initial task: update build scripts and verify.',
-    );
-    expect(acpFirstText).toContain('Constraint: do not push tags or branches.');
-
+    // Passing messages without earlierUserIntent has no hidden side channel.
     runSideQueryMock.mockClear();
     await evaluateAutoMode({
       ctx,
       pmForcedAsk: false,
       toolParams,
-      messages,
-      trustedUserAnswers,
-      earlierUserIntent: EMPTY_EARLIER_USER_INTENT,
+      messages: classifierCtx.messages,
+      trustedUserAnswers: classifierCtx.trustedUserAnswers,
       config,
       signal: new AbortController().signal,
     });
-    const overriddenContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
+    expect(
+      JSON.stringify(runSideQueryMock.mock.calls[0]?.[1]?.contents),
+    ).not.toContain('Initial task: update build scripts and verify.');
+
+    // Explicit forwarding remains supported.
+    runSideQueryMock.mockClear();
+    await evaluateAutoMode({
+      ctx,
+      pmForcedAsk: false,
+      toolParams,
+      messages: classifierCtx.messages,
+      trustedUserAnswers: classifierCtx.trustedUserAnswers,
+      earlierUserIntent: classifierCtx.earlierUserIntent,
+      config,
+      signal: new AbortController().signal,
+    });
+    const explicitContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
       | Content[]
       | undefined;
-    expect(JSON.stringify(overriddenContents)).not.toContain(
+    expect(explicitContents?.[0]?.parts?.[0]?.text).toContain(
       'Initial task: update build scripts and verify.',
     );
   });
 
-  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent and isolates intent on reused arrays', async () => {
-    const sharedTail: Content[] = [userText('Current turn message')];
-    let hasEarlier = true;
-    const reusableClient = {
-      getHistoryTail: () => sharedTail,
-      getEarlierUserIntent: () =>
-        hasEarlier
-          ? ({
-              totalCount: 1,
-              entries: [{ ordinal: 1, text: 'Stale earlier task' }],
-            } satisfies EarlierUserIntentSnapshot)
-          : EMPTY_EARLIER_USER_INTENT,
-    };
-    const configWithReuse = makeMockConfig({ llmClient: reusableClient });
+  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent', async () => {
     const toolParams = { command: 'npm test && ls' };
     const ctx = { toolName: ToolNames.SHELL, command: toolParams.command };
-
-    // First prepare associates sharedTail with stale earlier intent.
-    prepareAutoModeEvaluation(configWithReuse, ToolNames.SHELL, toolParams);
-
-    // Second prepare on the same reused array with empty intent must clear it.
-    hasEarlier = false;
-    const { messages } = prepareAutoModeEvaluation(
-      configWithReuse,
-      ToolNames.SHELL,
-      toolParams,
-    );
-    await evaluateAutoMode({
-      ctx,
-      pmForcedAsk: false,
-      toolParams,
-      messages,
-      config: configWithReuse,
-      signal: new AbortController().signal,
-    });
-    const secondContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
-      | Content[]
-      | undefined;
-    expect(JSON.stringify(secondContents)).not.toContain('Stale earlier task');
-
-    // Minimal test double with ONLY getHistoryTail must not throw.
-    runSideQueryMock.mockClear();
     const minimalClient = {
       getHistoryTail: () => [userText('Only tail available')],
     };

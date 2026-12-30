@@ -82,7 +82,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `LlmChat.getEarlierUserIntent(recentWindowSize = MAX_TRANSCRIPT_MESSAGES)` 原地只读扫描 `this.history` 并调用 `extractEarlierUserIntent(this.history, recentWindowSize)`，零克隆工具结果或模型大载荷。
 - `LlmClient.getEarlierUserIntent(recentWindowSize)` 在 `!this.isInitialized()` 时直接返回 `EMPTY_EARLIER_USER_INTENT`，已初始化时再通过可选链 `this.getChat().getEarlierUserIntent?.(recentWindowSize) ?? EMPTY_EARLIER_USER_INTENT` 转发，保证未初始化客户端或缺少该方法的 mock chat 均不抛错。
 - `prepareAutoModeEvaluation` 在同一同步执行点连续读取 `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` 与 `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)`，并在非空时随结果返回；对缺少 `getEarlierUserIntent` 的 `llmClient` 测试替身完全向后兼容。
-- `tool-call-permission.ts` 与 ACP `Session.ts` 均将 `prepareAutoModeEvaluation` 的 `...classifierCtx` 直接传给 `evaluateAutoMode`。窗口外意图随请求传递，不依赖消息数组的对象身份。
+- **同时覆盖 `CoreToolScheduler` 与 ACP `Session`**：`tool-call-permission.ts` 将 `prepareAutoModeEvaluation` 的剩余字段通过 `...classifierCtx` 直接透传给 `evaluateAutoMode`；ACP 会话的 Auto 审批辅助函数（`session-auto-approval.ts`）同样解构 `{ actionFingerprint, fallback, ...classifierCtx }` 并将 `...classifierCtx` 展开传入 `evaluateAutoMode`，两条生产路径都显式透传 `earlierUserIntent`，不存在隐藏侧信道。若未来调用方仅凭 `messages` 手工构造 `evaluateAutoMode` 入参，必须自行透传 `earlierUserIntent`。
 - `EvaluateAutoModeInput` 与 `ClassifierInput` 均新增可选字段 `earlierUserIntent?: EarlierUserIntentSnapshot`，`classifyAction` 将其原样透传为 `buildClassifierContents` 的第 5 参数。
 
 ## 涉及文件
@@ -91,14 +91,16 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `packages/core/src/core/llm-chat.ts`：新增原地扫描的 `getEarlierUserIntent`。
 - `packages/core/src/core/client.ts`：新增兼容 mock chat 的 `getEarlierUserIntent` 转发。
 - `packages/core/src/permissions/classifier.ts`：`ClassifierInput` 增加可选 `earlierUserIntent` 并转发给 `buildClassifierContents`。
-- `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集窗口外意图，`evaluateAutoMode` 转发给 `classifyAction`。
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、安全排除、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、`CoreToolScheduler`/ACP 两条 `prepareAutoModeEvaluation -> evaluateAutoMode` 路径及缺方法测试替身。
+- `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集并转发给 `classifyAction`。
+- `packages/cli/src/acp-integration/session/session-auto-approval.ts`：原样透传已准备的分类器上下文（含 `earlierUserIntent`），并修正与 `Session` 对齐的运行时导入及异步取消类型。
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、安全排除、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
 ## 风险与权衡
 
 - **会话压缩会移除压缩前的原始用户消息**：压缩后早期历史被模型生成的摘要替换，原始用户输入已不在 `LlmChat.history` 中。本方案刻意**不**将模型摘要冒充为用户授权，宁可 fail-closed 也不引入模型自我授权通道。
 - **窗口外超过 4 条时中间条目会被省略**：若用户在窗口外发过 6 条消息且在第 2 条收紧了范围（随后是第 4–6 条无关消息），第 2 条会被省略；对应的显式省略提示会提醒分类器不得假定早期授权未被修改。
+- **显式透传约束**：`prepareAutoModeEvaluation` 会与 `messages` 一并返回 `earlierUserIntent`，调用方必须将其传给 `evaluateAutoMode`。当前两条生产路径都展开透传已准备上下文；若未来调用方手工选择字段，必须包含 `earlierUserIntent`。
 
 ## 验证与验收标准
 
@@ -110,7 +112,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
   4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
   5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
   6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
-  7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线覆盖原始和复制后的消息数组显式传递窗口外意图，以及 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容。
+  7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线通过共享展开路径与显式入参透传 `earlierUserIntent`，仅传 `messages` 时不存在隐藏侧信道，并保持 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容。
 - `npm run build`、`npm run typecheck`、Prettier、Oxlint 与 ESLint 对所有改动和新增文件全部通过。
 
 ## 未决问题

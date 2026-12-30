@@ -1161,7 +1161,6 @@ export async function evaluateAutoMode(
   }
 
   input.signal.throwIfAborted();
-  const { earlierUserIntent } = input;
   const classify = () =>
     classifyAction({
       review: input.review,
@@ -1169,7 +1168,9 @@ export async function evaluateAutoMode(
       toolParams: input.toolParams,
       messages: input.messages,
       trustedUserAnswers: input.trustedUserAnswers,
-      ...(earlierUserIntent ? { earlierUserIntent } : {}),
+      ...(input.earlierUserIntent
+        ? { earlierUserIntent: input.earlierUserIntent }
+        : {}),
       config: input.config,
       signal: input.signal,
     });

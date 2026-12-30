@@ -95,6 +95,7 @@ vi.mock('@opentui/react', () => ({ useRenderer: () => mocks.renderer }));
 
 import { OpenTuiTranscriptView } from './transcript-view.js';
 import type { LiveToolItem } from './live-session-model.js';
+import { ToolCallStatus, type HistoryItem } from '../types.js';
 
 const toolItem = (overrides: Partial<LiveToolItem> = {}): LiveToolItem => ({
   kind: 'tool',
@@ -107,6 +108,53 @@ const toolItem = (overrides: Partial<LiveToolItem> = {}): LiveToolItem => ({
 });
 
 describe('OpenTuiTranscriptView autoApproval', () => {
+  it('summarizes only compact rows and keeps individual details on expansion', () => {
+    const names = ['ReadFile', 'ReadFile', 'ReadFile', 'Shell'];
+    const group: HistoryItem = {
+      type: 'tool_group',
+      id: 1,
+      tools: names.map((name, i) => ({
+        name,
+        callId: `t${i}`,
+        description: `file${i}`,
+        status: ToolCallStatus.Success,
+        resultDisplay: '',
+        confirmationDetails: undefined,
+      })),
+    };
+    const items = group.tools.map(({ name, callId }, i) => ({
+      ...toolItem({
+        id: callId,
+        tool: name,
+        title: name,
+        done: true,
+        autoApproval:
+          i === 1
+            ? undefined
+            : {
+                id: callId,
+                source: 'classifier',
+                stages: [],
+                result: i === 2 ? 'fallback' : 'approved',
+              },
+      }),
+      canonicalHistoryItem: group,
+    }));
+    const view = render(<OpenTuiTranscriptView items={items} />);
+    expect(view.container.textContent).toContain(
+      'Auto · 2/3 · 1 fallback · 1 approved',
+    );
+    expect(view.container.textContent?.match(/classifier/g)).toHaveLength(1);
+    view.rerender(<OpenTuiTranscriptView items={items} thoughtsExpanded />);
+    expect(
+      view.container.textContent?.match(/Auto · approved · classifier/g),
+    ).toHaveLength(2);
+    expect(view.container.textContent).toContain(
+      'Auto · fallback · classifier',
+    );
+    view.unmount();
+  });
+
   it('shows delayed Auto review status and terminal metadata within a narrow width', () => {
     vi.useFakeTimers();
     const now = Date.now();

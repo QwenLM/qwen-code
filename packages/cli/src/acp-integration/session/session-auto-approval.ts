@@ -18,7 +18,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import type { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type { HookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
-import type { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 
 type CancellationResponse<T> = T | undefined;
 
@@ -35,9 +35,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
   isPlanShellCall: boolean;
   createReview: () => AutoApprovalReview;
   wrapAutoReview: <T>(fn: () => Promise<T>) => Promise<T>;
-  cancelBeforeExecution: () =>
-    | CancellationResponse<TResponse>
-    | Promise<CancellationResponse<TResponse>>;
+  cancelBeforeExecution: () => Promise<TResponse> | undefined;
   validatePlanShellContext: () => Promise<CancellationResponse<TResponse>>;
   earlyErrorResponse: (
     error: Error,
@@ -76,8 +74,8 @@ export async function classifySessionAutoMode<TResponse>(input: {
         skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
       }),
     );
-    const cancellation = await input.cancelBeforeExecution();
-    if (cancellation) return { response: cancellation };
+    const cancellation = input.cancelBeforeExecution();
+    if (cancellation) return { response: await cancellation };
 
     if (isStalePlanRead(input.config, input.flow)) {
       return {
@@ -86,7 +84,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
           input.toolName,
           {
             status: 'error',
-            errorType: 'EXECUTION_DENIED' as ToolErrorType,
+            errorType: ToolErrorType.EXECUTION_DENIED,
             executionStatus: 'not_started',
           },
         ),
@@ -107,8 +105,8 @@ export async function classifySessionAutoMode<TResponse>(input: {
         actionFingerprint,
       ),
     );
-    const hookCancellation = await input.cancelBeforeExecution();
-    if (hookCancellation) return { response: hookCancellation };
+    const hookCancellation = input.cancelBeforeExecution();
+    if (hookCancellation) return { response: await hookCancellation };
     review.finish(decision, outcome);
     return { outcome, denialState };
   } finally {

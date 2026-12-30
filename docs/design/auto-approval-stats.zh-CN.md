@@ -53,7 +53,7 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 查询返回防御性复制的会话快照，包含：
 
 - `reviewCount`
-- `fastPathCount`，统计 `source: 'fast-path:non-shell'`
+- `fastPathCount`，统计 `fast-path:shell` 和 `fast-path:non-shell` 两种来源
 - `noModelCount`，统计 fast-path 以及没有 stages 的 policy/allow-rule 审查
 - `classifierStageCounts`，统计存在于最新快照中的 `fast`、`thinking`、`main` stage
 - `blocked`、`fallback`、`cancelled`、`unavailable` 结果计数

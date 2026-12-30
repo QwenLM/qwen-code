@@ -4592,6 +4592,7 @@ ${v.url}`
         'autoApproval.source.allow-rule': '許可ルール',
         'autoApproval.source.classifier': '自動評価',
         'autoApproval.source.fallback': '手動フォールバック',
+        'autoApproval.source.fast-path:shell': 'シェル高速パス',
         'autoApproval.source.fast-path:non-shell': 'ワークスペース高速パス',
         'autoApproval.source.blocked:destructive-command': '破壊的コマンド保護',
         'autoApproval.reasonLabel': '理由',

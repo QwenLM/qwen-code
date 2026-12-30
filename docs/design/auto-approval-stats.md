@@ -53,7 +53,7 @@ The session ID selects the session-owned store; the stored record retains the to
 The query returns a defensive session snapshot with:
 
 - `reviewCount`
-- `fastPathCount` for `source: 'fast-path:non-shell'`
+- `fastPathCount` for both `fast-path:shell` and `fast-path:non-shell`
 - `noModelCount` for fast-path and policy/allow-rule reviews with no stages
 - `classifierStageCounts` for `fast`, `thinking`, and `main`, counting stages present in the latest snapshot
 - result counters for `blocked`, `fallback`, `cancelled`, and `unavailable`

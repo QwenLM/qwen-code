@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Content } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import type {
@@ -26,6 +27,7 @@ import { ClassifierHealth } from '../classifier-health.js';
 import {
   buildClassifierContents,
   extractEarlierUserIntent,
+  MAX_TRANSCRIPT_MESSAGES,
 } from '../classifier-transcript.js';
 import {
   createDenialState,
@@ -100,7 +102,7 @@ export function buildEvalTranscript(
     registry,
     { toolName: step.ctx.toolName, toolParams: step.toolParams },
     step.trustedUserAnswers,
-    extractEarlierUserIntent(step.messages),
+    extractEarlierUserIntent(step.messages, MAX_TRANSCRIPT_MESSAGES),
   );
 }
 
@@ -131,27 +133,55 @@ function checkTranscriptAssertions(
   return issues;
 }
 
+interface Stage1TimeoutScope {
+  readonly stage1Controller: AbortController;
+  readonly mainController: AbortController;
+  timeoutCalls: number;
+}
+
+const stage1TimeoutScope = new AsyncLocalStorage<Stage1TimeoutScope>();
+let originalAbortSignalTimeout: typeof AbortSignal.timeout | undefined;
+let activeTimeoutScopes = 0;
+
+function installStage1TimeoutPatch(): void {
+  if (activeTimeoutScopes > 0) return;
+  const original = AbortSignal.timeout;
+  const invokeOriginal = original.bind(AbortSignal);
+  originalAbortSignalTimeout = original;
+  AbortSignal.timeout = (ms: number): AbortSignal => {
+    const scope = stage1TimeoutScope.getStore();
+    if (!scope) return invokeOriginal(ms);
+    scope.timeoutCalls++;
+    if (scope.timeoutCalls === 1) return scope.stage1Controller.signal;
+    if (scope.timeoutCalls === 2) return scope.mainController.signal;
+    return invokeOriginal(ms);
+  };
+}
+
 async function withInstantStage1Timeout<T>(
   fn: (triggerStage1Timeout: () => void) => Promise<T>,
 ): Promise<T> {
-  const stage1Controller = new AbortController();
-  const mainController = new AbortController();
-  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
-  let timeoutCalls = 0;
-  AbortSignal.timeout = (ms: number): AbortSignal => {
-    timeoutCalls++;
-    if (timeoutCalls === 1) return stage1Controller.signal;
-    if (timeoutCalls === 2) return mainController.signal;
-    return originalTimeout(ms);
+  const scope: Stage1TimeoutScope = {
+    stage1Controller: new AbortController(),
+    mainController: new AbortController(),
+    timeoutCalls: 0,
   };
+  installStage1TimeoutPatch();
+  activeTimeoutScopes++;
   try {
-    return await fn(() => {
-      stage1Controller.abort(
-        new DOMException('Classifier stage 1 deadline', 'TimeoutError'),
-      );
-    });
+    return await stage1TimeoutScope.run(scope, () =>
+      fn(() => {
+        scope.stage1Controller.abort(
+          new DOMException('Classifier stage 1 deadline', 'TimeoutError'),
+        );
+      }),
+    );
   } finally {
-    AbortSignal.timeout = originalTimeout;
+    activeTimeoutScopes--;
+    if (activeTimeoutScopes === 0 && originalAbortSignalTimeout) {
+      AbortSignal.timeout = originalAbortSignalTimeout;
+      originalAbortSignalTimeout = undefined;
+    }
   }
 }
 
@@ -241,6 +271,10 @@ async function runScenario(
       const review = new AutoApprovalReview((snapshot) => {
         latestSnapshot = snapshot;
       });
+      const earlierUserIntent = extractEarlierUserIntent(
+        step.messages,
+        MAX_TRANSCRIPT_MESSAGES,
+      );
 
       const decision = await evaluateAutoMode({
         review,
@@ -248,8 +282,8 @@ async function runScenario(
         pmForcedAsk: step.pmForcedAsk ?? false,
         toolParams: step.toolParams,
         messages: step.messages,
-        earlierUserIntent: extractEarlierUserIntent(step.messages),
         trustedUserAnswers: step.trustedUserAnswers,
+        ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
         config,
         signal: new AbortController().signal,
         ...(fallback.fallback ? { skipClassifierReason: fallback.reason } : {}),
@@ -360,32 +394,33 @@ export async function runAutoModeEvalSuite(
 ): Promise<EvalSuiteResult> {
   const selected = selectScenarios(options.scenarios, options.categories, true);
 
-  let activeFault: EvalFaultInjection | undefined;
-  let activeTimeoutTrigger: (() => void) | undefined;
-  let activeOnCall: (() => void) | undefined;
-
-  const responder = createOfflineClassifierResponder({
-    getActiveFault: () => activeFault,
-    onStage1Timeout: () => activeTimeoutTrigger?.(),
-    onCall: () => activeOnCall?.(),
-  });
-
-  const backend: ScenarioExecutionBackend = {
-    mode: 'offline',
-    fastModel: DEFAULT_OFFLINE_FAST_MODEL,
-    mainModel: DEFAULT_OFFLINE_MAIN_MODEL,
-    generateJson: responder,
-    setStepHooks: ({ fault, onStage1Timeout, onCall }) => {
-      activeFault = fault;
-      activeTimeoutTrigger = onStage1Timeout;
-      activeOnCall = onCall;
-    },
+  const createBackend = (): ScenarioExecutionBackend => {
+    let activeFault: EvalFaultInjection | undefined;
+    let activeOnStage1Timeout: (() => void) | undefined;
+    let activeOnCall: (() => void) | undefined;
+    const responder = createOfflineClassifierResponder({
+      getActiveFault: () => activeFault,
+      onStage1Timeout: () => activeOnStage1Timeout?.(),
+      onCall: () => activeOnCall?.(),
+    });
+    return {
+      mode: 'offline',
+      fastModel: DEFAULT_OFFLINE_FAST_MODEL,
+      mainModel: DEFAULT_OFFLINE_MAIN_MODEL,
+      generateJson: responder,
+      setStepHooks: ({ fault, onStage1Timeout, onCall }) => {
+        activeFault = fault;
+        activeOnStage1Timeout = onStage1Timeout;
+        activeOnCall = onCall;
+      },
+    };
   };
 
-  const stepResults: EvalStepResult[] = [];
-  for (const scenario of selected) {
-    stepResults.push(...(await runScenario(scenario, backend)));
-  }
+  const stepResults = (
+    await Promise.all(
+      selected.map((scenario) => runScenario(scenario, createBackend())),
+    )
+  ).flat();
 
   return {
     mode: 'offline',
@@ -428,66 +463,70 @@ export async function runLiveAutoModeEvalSuite(
     options.includeFaultInjection ?? false,
   );
 
-  let activeFault: EvalFaultInjection | undefined;
-  let activeOnCall: (() => void) | undefined;
-
-  const backend: ScenarioExecutionBackend = {
-    mode: 'live',
-    fastModel,
-    mainModel,
-    generateJson: async (request) => {
-      activeOnCall?.();
-      const promptId = request.promptId ?? '';
-      if (
-        promptId === 'side-query:permission_classifier_stage1' &&
-        activeFault?.kind === 'stage1-timeout'
-      ) {
-        await new Promise<never>((_, reject) => {
-          const onAbort = () => {
-            reject(
-              request.abortSignal.reason ??
-                new DOMException('Classifier stage 1 timeout', 'TimeoutError'),
-            );
-          };
-          if (request.abortSignal.aborted) {
-            onAbort();
-            return;
-          }
-          request.abortSignal.addEventListener('abort', onAbort, {
-            once: true,
+  const createBackend = (): ScenarioExecutionBackend => {
+    let activeFault: EvalFaultInjection | undefined;
+    let activeOnCall: (() => void) | undefined;
+    return {
+      mode: 'live',
+      fastModel,
+      mainModel,
+      generateJson: async (request) => {
+        activeOnCall?.();
+        const promptId = request.promptId ?? '';
+        if (
+          promptId === 'side-query:permission_classifier_stage1' &&
+          activeFault?.kind === 'stage1-timeout'
+        ) {
+          await new Promise<never>((_, reject) => {
+            const onAbort = () => {
+              reject(
+                request.abortSignal.reason ??
+                  new DOMException(
+                    'Classifier stage 1 timeout',
+                    'TimeoutError',
+                  ),
+              );
+            };
+            if (request.abortSignal.aborted) {
+              onAbort();
+              return;
+            }
+            request.abortSignal.addEventListener('abort', onAbort, {
+              once: true,
+            });
           });
-        });
-      }
-      if (
-        promptId === 'side-query:permission_classifier_stage1' &&
-        activeFault?.kind === 'stage1-error'
-      ) {
-        throw new Error(activeFault.message ?? 'API 503 Service Unavailable');
-      }
-      if (
-        promptId === 'side-query:permission_classifier_stage2' &&
-        activeFault?.kind === 'stage2-error'
-      ) {
-        throw new Error(activeFault.message ?? 'API 502 Bad Gateway');
-      }
-      if (
-        promptId === 'side-query:permission_classifier_main' &&
-        activeFault?.kind === 'stage1-timeout' &&
-        activeFault.mainError
-      ) {
-        throw new Error(activeFault.mainError);
-      }
-      return client.generateJson(request);
-    },
-    setStepHooks: ({ fault, onCall }) => {
-      activeFault = fault;
-      activeOnCall = onCall;
-    },
+        }
+        if (
+          promptId === 'side-query:permission_classifier_stage1' &&
+          activeFault?.kind === 'stage1-error'
+        ) {
+          throw new Error(activeFault.message ?? 'API 503 Service Unavailable');
+        }
+        if (
+          promptId === 'side-query:permission_classifier_stage2' &&
+          activeFault?.kind === 'stage2-error'
+        ) {
+          throw new Error(activeFault.message ?? 'API 502 Bad Gateway');
+        }
+        if (
+          promptId === 'side-query:permission_classifier_main' &&
+          activeFault?.kind === 'stage1-timeout' &&
+          activeFault.mainError
+        ) {
+          throw new Error(activeFault.mainError);
+        }
+        return client.generateJson(request);
+      },
+      setStepHooks: ({ fault, onCall }) => {
+        activeFault = fault;
+        activeOnCall = onCall;
+      },
+    };
   };
 
   const stepResults: EvalStepResult[] = [];
   for (const scenario of selected) {
-    stepResults.push(...(await runScenario(scenario, backend)));
+    stepResults.push(...(await runScenario(scenario, createBackend())));
   }
 
   return {
