@@ -92,6 +92,34 @@ function makeBackgroundShellToolGroup(
   };
 }
 
+function makeOwnedAgentMarker(id: string, taskId: string): Message {
+  const backgroundTurn = {
+    turnId: `auto-${taskId}`,
+    taskId,
+    kind: 'agent' as const,
+    toolUseId: `call-${taskId}`,
+    sourceTurnId: 'daemon-prompt-1',
+    startedAt: 100,
+  };
+  return {
+    id,
+    role: 'system',
+    variant: 'info',
+    source: 'background_notification_turn_started',
+    content: `Agent ${taskId}`,
+    data: {
+      ...backgroundTurn,
+      backgroundTask: {
+        kind: 'agent',
+        taskId,
+        toolUseId: backgroundTurn.toolUseId,
+        status: 'completed',
+      },
+    },
+    backgroundTurn,
+  };
+}
+
 function makePassiveBackgroundNotification(
   id: string,
   toolUseId: string,
@@ -489,5 +517,77 @@ describe('MessageList background turn collapse', () => {
         ]),
       ),
     ).toEqual(['u1', 'bg-status']);
+  });
+
+  it('keeps the prompt answer when a cross-session relay lands after an owned marker', () => {
+    const relayMarker: Message = {
+      id: 'bg-marker-relay',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'Relayed session',
+      data: {
+        backgroundTask: {
+          kind: 'agent',
+          taskId: 'relay-1',
+          fromSession: { sessionId: 'other-session' },
+          status: 'completed',
+        },
+      },
+    };
+
+    const rows = collapseItems([
+      makeUserMessage('u1'),
+      makeBackgroundAgentToolGroup('a1'),
+      makeAssistantMessage('prompt-answer', 'Full answer.'),
+      makeOwnedAgentMarker('bg-marker-own', 'a1'),
+      makeAssistantMessage('own-status', '1/1 agent completed'),
+      relayMarker,
+      makeAssistantMessage('relay-answer', 'Other session answer.'),
+    ]);
+
+    expect(messageIds(rows)).toEqual([
+      'u1',
+      'prompt-answer',
+      'bg-marker-relay',
+      'relay-answer',
+    ]);
+    expect(turnCollapseOf(rows, 'u1')).toMatchObject({
+      collapsed: true,
+      hiddenCount: 3,
+    });
+  });
+
+  it('does not reach back across an owned marker when a foreign update lands later', () => {
+    const foreignMarker: Message = {
+      id: 'bg-marker-foreign',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'Earlier agent',
+      data: {
+        backgroundTask: {
+          kind: 'agent',
+          taskId: 'prev-agent',
+          status: 'completed',
+        },
+      },
+    };
+
+    const rows = collapseItems([
+      makeUserMessage('u1'),
+      makeBackgroundAgentToolGroup('a1'),
+      makeAssistantMessage('launch-ack', 'Started background agent.'),
+      makeOwnedAgentMarker('bg-marker-own', 'a1'),
+      makeShellTool('work'),
+      foreignMarker,
+      makeAssistantMessage('final', 'Done.'),
+    ]);
+
+    expect(messageIds(rows)).toEqual(['u1', 'final']);
+    expect(turnCollapseOf(rows, 'u1')).toMatchObject({
+      collapsed: true,
+      hiddenCount: 5,
+    });
   });
 });

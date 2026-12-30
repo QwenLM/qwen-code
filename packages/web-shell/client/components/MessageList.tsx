@@ -2001,6 +2001,7 @@ export function applyTurnCollapse(
         exchangeAnswers.push([findAnswerStartIndex(items, from, idx), idx]);
       }
     };
+    let promptAnswerEnd = start;
     let exchangeStart = start;
     let exchangeFromSession = false;
     let segmentOwnedByTurn = true;
@@ -2034,15 +2035,18 @@ export function applyTurnCollapse(
                   backgroundShellTaskId(tool) === taskId),
             ),
         );
-      if (
-        segmentOwnedByTurn &&
-        !exchangeFromSession &&
-        (nextFromSession || !owned)
-      ) {
-        keepExchangeAnswer(start, i - 1, false);
+      if (exchangeStart === start) promptAnswerEnd = i - 1;
+      if (segmentOwnedByTurn && !exchangeFromSession) {
+        if (nextFromSession) {
+          // A relay only takes over the prompt segment, so an owned marker's
+          // own status row must not displace that segment's answer.
+          keepExchangeAnswer(start, promptAnswerEnd, false);
+        } else if (!owned) {
+          keepExchangeAnswer(exchangeStart, i - 1, false);
+        }
       }
       if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
-      segmentOwnedByTurn = nextFromSession || owned;
+      segmentOwnedByTurn = owned;
       exchangeStart = i;
       exchangeFromSession = nextFromSession;
     }
