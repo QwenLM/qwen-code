@@ -282,7 +282,9 @@ test('Worker management preserves the new task directory and Plan mode @smoke', 
   );
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
-  await editor.fill('inspect this package');
+  await editor.click();
+  await page.keyboard.type('inspect this package');
+  await expect(editor).toContainText('inspect this package');
   await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await page.getByText('Working directory', { exact: true }).click();
   await page.locator('#managed-workspace-cwd').fill('packages/web-shell');
