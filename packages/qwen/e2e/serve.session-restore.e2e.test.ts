@@ -233,6 +233,54 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
 });
 
 describe('qwen serve with a session that 0.x recorded', () => {
+  it('keeps the configured endpoint when the old record only identifies the protocol', async () => {
+    const sandbox = await newSandbox();
+    const [configured, implicit] = await Promise.all([
+      startFakeModel([reply('configured endpoint')]),
+      startFakeModel([reply('implicit endpoint')]),
+    ]);
+    onTestFinished(async () => {
+      await Promise.all([configured.close(), implicit.close()]);
+    });
+    await sandbox.writeUserSettings({
+      security: {
+        auth: {
+          selectedType: 'openai',
+          apiKey: 'test',
+          baseUrl: implicit.baseUrl,
+        },
+      },
+      modelProviders: {
+        openai: [
+          { id: 'fake-model', baseUrl: configured.baseUrl },
+          { id: 'fake-model' },
+        ],
+      },
+      model: { name: 'fake-model', baseUrl: configured.baseUrl },
+    });
+    const id = await sandbox.seedLegacySession('text');
+    const serve = await startServe(sandbox);
+    const session = `${serve.url}/session/${id}`;
+    const loaded = await until('POST /session/:id/load', async () => {
+      const res = await request(`${session}/load`, 'POST', {});
+      return res.status === 503 ? undefined : res;
+    });
+    expect(loaded.status).toBe(200);
+
+    const prompted = await request(`${session}/prompt`, 'POST', {
+      prompt: [{ type: 'text', text: 'next question' }],
+    });
+    expect(prompted.status).toBe(202);
+    const sent = await until(
+      'the next model request',
+      () => configured.requests[0] ?? implicit.requests[0],
+    );
+    expect(configured.requests).toContain(sent);
+    expect(implicit.requests).toHaveLength(0);
+    expect(sent.model).toBe('fake-model');
+    expect(JSON.stringify(sent.messages)).toContain('FIRST-REPLY');
+  });
+
   it('continues it with its context, model and approval mode', async () => {
     const sandbox = await newSandbox();
     const marker = path.join(sandbox.project, 'ran-without-asking');

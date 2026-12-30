@@ -467,7 +467,7 @@ export function readLegacySession(
   }
 
   const { modelId: executionModelId, authType } = executionContext ?? {};
-  const inferredAuthType =
+  const inferredProtocol =
     typeof latestModel?.modelId === 'string' &&
     executionModelId !== undefined &&
     normalizeLegacyModelId(latestModel.modelId) ===
@@ -484,8 +484,7 @@ export function readLegacySession(
     title: resolvedTitle,
     model: latestModel && {
       ...latestModel,
-      ...(sessionModel ??
-        (inferredAuthType ? { authType: inferredAuthType } : {})),
+      ...(sessionModel ?? (inferredProtocol ? { inferredProtocol } : {})),
     },
     approvalMode: latestApprovalMode,
     workflowMode: latestWorkflowMode,

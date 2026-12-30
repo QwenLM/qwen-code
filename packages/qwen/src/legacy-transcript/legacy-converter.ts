@@ -257,11 +257,12 @@ function buildEntryBase(
   };
 }
 
-/** The kernel's id for a model a session recorded, if a provider has it. */
+/** The kernel's model key, or an empty string to keep the configured model. */
 export type ResolveLegacyModelId = (model: {
   readonly modelId: string;
   readonly authType?: string;
   readonly baseUrl?: string;
+  readonly inferredProtocol?: string;
 }) => string | undefined;
 
 /**
@@ -814,11 +815,9 @@ export function convertLegacySession(
   }
 
   if (parsed.model) {
-    const { modelId, authType, baseUrl } = parsed.model;
+    const { modelId, contextWindow, timestampMs, ...route } = parsed.model;
     const lookup = options.resolveModelId;
-    const resolved = modelId
-      ? lookup?.({ modelId, authType, baseUrl })
-      : undefined;
+    const resolved = modelId ? lookup?.({ modelId, ...route }) : undefined;
     // An empty model keeps the kernel's default. An absent model falls back
     // to the last reply, whose 0.x id could name a different kernel provider.
     const model =
@@ -828,10 +827,8 @@ export function convertLegacySession(
       type: 'runtime-config',
       sessionId: parsed.sessionId,
       ...(model === undefined ? {} : { model }),
-      ...(parsed.model.contextWindow
-        ? { contextWindow: parsed.model.contextWindow }
-        : {}),
-      timestamp: parsed.model.timestampMs,
+      ...(contextWindow ? { contextWindow } : {}),
+      timestamp: timestampMs,
     });
   }
 

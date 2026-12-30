@@ -141,6 +141,7 @@ export interface ParsedLegacySession {
     readonly modelId?: string;
     readonly authType?: string;
     readonly baseUrl?: string;
+    readonly inferredProtocol?: string;
     readonly contextWindow?: number;
     readonly timestampMs: number;
   };

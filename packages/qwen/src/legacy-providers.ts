@@ -427,14 +427,19 @@ export function findRecordedModel(
     readonly modelId: string;
     readonly authType?: string;
     readonly baseUrl?: string;
+    readonly inferredProtocol?: string;
   },
 ): string | undefined {
   const modelId = normalizeLegacyModelId(recorded.modelId);
   if (!recorded.authType) {
     // A reply contains the full 0.x model id, which can itself contain a slash.
+    const protocol = normalizeProtocol(recorded.inferredProtocol);
     const candidates = Object.entries(providers).filter(
       (entry): entry is [string, SettingsRoot] =>
-        isRecord(entry[1]) && providerHasModel(entry[1], modelId),
+        isRecord(entry[1]) &&
+        providerHasModel(entry[1], modelId) &&
+        (!protocol ||
+          (normalizeProtocol(entry[1]['protocol']) ?? 'openai') === protocol),
     );
     const endpoint = recorded.baseUrl?.trim();
     const exact = endpoint
@@ -442,6 +447,7 @@ export function findRecordedModel(
       : undefined;
     const match =
       exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+    if (!match && protocol && candidates.length > 1) return '';
     return match && `${match[0]}/${modelId}`;
   }
 
