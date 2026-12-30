@@ -333,6 +333,10 @@ it sends the launch, then maps B's stream:
   B marks the settled
   task `lostContact` and A carries that optional flag, preserving an unknown
   final state rather than claiming the child ended.
+- **Partial replies.** A returns the text received so far when the first-turn
+  wait times out or its stream ends early. A later `settled` event carries
+  no reply text. If it confirms completion, a subsequent result query reports
+  `resultUnavailable: true` and leaves out the partial text.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. A request that never connected (refused,

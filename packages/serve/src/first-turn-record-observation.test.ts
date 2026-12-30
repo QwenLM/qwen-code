@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getEventListeners } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { preferConfirmedFirstTurnOutcome } from './first-turn-record-observation.js';
 
@@ -26,6 +27,27 @@ describe('preferConfirmedFirstTurnOutcome', () => {
     });
   });
 
+  it('keeps a foreground confirmation queued immediately after abort', async () => {
+    const ac = new AbortController();
+    const outcome = { result: 'done', stopReason: 'end_turn' };
+    let confirm!: () => void;
+    const firstTurn = new Promise<typeof outcome>((resolve) => {
+      confirm = () => resolve(outcome);
+    });
+    const pending = preferConfirmedFirstTurnOutcome(
+      firstTurn,
+      never<never>(),
+      ac.signal,
+    );
+    ac.abort();
+    queueMicrotask(confirm);
+    await expect(pending).resolves.toEqual({
+      status: 'completed',
+      result: 'done',
+      lostContact: false,
+    });
+  });
+
   it('prefers dispatch failure over a rejected foreground wait', async () => {
     await expect(
       preferConfirmedFirstTurnOutcome(
@@ -41,13 +63,15 @@ describe('preferConfirmedFirstTurnOutcome', () => {
   });
 
   it('returns undefined when the foreground outcome is only a timeout', async () => {
+    const { signal } = new AbortController();
     await expect(
       preferConfirmedFirstTurnOutcome(
         Promise.resolve({ result: '', stopReason: 'timeout' }),
         never<never>(),
-        new AbortController().signal,
+        signal,
       ),
     ).resolves.toBeUndefined();
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
   });
 
   it('cancels promptly when both outcomes stay pending and the signal aborts', async () => {

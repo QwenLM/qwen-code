@@ -48,6 +48,7 @@ export async function preferConfirmedFirstTurnOutcome(
   });
   try {
     await Promise.race([firstDone, dispatchDone, aborted]);
+    // A synchronous abort can win just before a queued foreground confirmation.
     await Promise.resolve();
   } finally {
     if (onAbort) followSignal.removeEventListener('abort', onAbort);

@@ -422,6 +422,32 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     expect(snapshot).not.toHaveProperty('tasks.0.result');
   });
 
+  it('does not cache an incomplete linked reply when only the background observer sees completion', async () => {
+    let subscriptions = 0;
+    const { url } = await linkedTarget({
+      events: (pid) =>
+        ++subscriptions === 1
+          ? [chunk('partial')]
+          : [chunk('partial answer'), turnComplete(pid)],
+    });
+    const { launcherA } = linkedCaller(url);
+    const launch = await launcherA.launch(launchInfo('first-turn'));
+    expect(launch).toMatchObject({
+      result: 'partial',
+      stopReason: 'incomplete',
+    });
+    const snapshot = await launcherA.queryOutgoing(
+      { callerSessionId: 'caller', taskIds: [launch.sessionId] },
+      new AbortController().signal,
+    );
+    expect(snapshot.tasks[0]).toMatchObject({
+      status: 'completed',
+      resultUnavailable: true,
+      unavailableReason: 'not_recorded',
+    });
+    expect(snapshot.tasks[0]).not.toHaveProperty('result');
+  });
+
   it('marks a linked first-turn observation timeout as lost contact', async () => {
     const { url, streams } = await heldTarget();
     const { launcherA } = linkedCaller(url);
@@ -453,7 +479,8 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     streams[0]!.write(
       'event: first_turn\ndata: {"result":"done","stopReason":"end_turn"}\n\n',
     );
-    await expect(launch).resolves.toMatchObject({ result: 'done' });
+    const { sessionId, result } = await launch;
+    expect(result).toBe('done');
     streams[0]!.end('event: settled\ndata: {"status":"completed"}\n\n');
     await vi.waitFor(() =>
       expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
@@ -461,6 +488,14 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
       'lostContact',
     );
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [sessionId] },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ status: 'completed', result: 'done' }],
+    });
   });
 
   it('wakes concurrent any/all waits on distinct changes after a timeout', async () => {
