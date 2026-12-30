@@ -247,9 +247,9 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     }
   });
 
-  it('folds www.github.com only for GitHub PR identity', () => {
+  it('folds www.github.com only for GitHub binding identity', () => {
     expect(canonicalSessionPrUrl('https://www.github.com/o/r/pull/42/')).toBe(
-      'https://github.com/o/r/pull/42',
+      'https://www.github.com/o/r/pull/42',
     );
     expect(
       canonicalSessionPrBindingUrl('https://www.github.com/o/r/pull/42/files'),

@@ -954,12 +954,14 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
       { sessionId: 's', label: 'Bound task' },
     ]);
+    expect(result.current.stackSessions?.[0]?.prs).toHaveLength(1);
 
     rerender({ refreshNonce: 1 });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
+    expect(result.current.stackSessions?.[0]?.prs).toEqual([]);
   });
 
   it('caps session page walks and keeps the stack catalog unavailable', async () => {

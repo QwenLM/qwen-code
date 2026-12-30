@@ -275,6 +275,14 @@ export function useWorkspacePrSessionLinks(
               known.add(session.sessionId);
             }
             sessionCatalogRef.current = merged;
+            setSnapshot((prev) =>
+              prev &&
+              prev.client === client &&
+              prev.workspaceCwd === workspaceCwd &&
+              prev.complete === true
+                ? { ...prev, sessions: merged }
+                : prev,
+            );
           }
           sessionLinksRef.current = indexPrLinksFromSessions(
             sessionCatalogRef.current,

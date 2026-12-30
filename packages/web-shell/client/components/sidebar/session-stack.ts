@@ -317,9 +317,19 @@ function explicitDeclarationPlan(
   const validPrs = declaring.filter(
     (pr) => exactDeclaredDependency(pr) !== undefined,
   );
+  const targetOwnedRefs = new Set(
+    sessionPrs(session)
+      .filter(isDelivery)
+      .map((pr) => prBindingIdentity(pr)?.url)
+      .filter((url): url is string => Boolean(url)),
+  );
   const suppressBranch = validPrs.some((pr) => {
     const declared = exactDeclaredDependency(pr);
-    return Boolean(declared && hasOwner(declared.refKey));
+    return Boolean(
+      declared &&
+        !targetOwnedRefs.has(declared.refKey) &&
+        hasOwner(declared.refKey),
+    );
   });
   return { suppressBranch, validPrs };
 }
@@ -543,7 +553,9 @@ export function collectStackCandidates(
     const declaration = explicitDeclarationPlan(session, (refKey) =>
       Boolean(
         session.workspaceCwd &&
-          prOwners.get(`${session.workspaceCwd}\u0000${refKey}`)?.length,
+          prOwners
+            .get(`${session.workspaceCwd}\u0000${refKey}`)
+            ?.some((owner) => owner !== downstream),
       ),
     );
     if (!declaration.suppressBranch) {

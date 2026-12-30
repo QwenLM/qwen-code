@@ -932,6 +932,14 @@ describe('PR layer diff', () => {
     ).toHaveLength(3);
   });
 
+  it('accepts an uppercase HTTPS scheme on the selected PR URL', () => {
+    const upperPr = {
+      ...pr,
+      url: pr.url.replace('https://', 'HTTPS://'),
+    };
+    expect(detail([up, down], upperPr)?.querySelectorAll('a')).toHaveLength(3);
+  });
+
   it('accepts a www.github.com repo selector without hiding the full diff', () => {
     for (const selectedUrl of [
       'https://github.com/o/r/pull/2',

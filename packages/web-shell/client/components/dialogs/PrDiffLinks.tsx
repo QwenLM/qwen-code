@@ -29,7 +29,7 @@ function identity(pr: { number: number; url: string }) {
   if (
     !parsed ||
     parsed.number !== pr.number ||
-    !pr.url.startsWith('https://') ||
+    !/^https:\/\//i.test(pr.url.trim()) ||
     pr.url.includes('\\')
   )
     return;
