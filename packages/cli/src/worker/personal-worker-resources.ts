@@ -65,20 +65,23 @@ export function diskFreeBytes(directory: string) {
 
 async function memory() {
   const total = os.totalmem();
-  const limit = process.constrainedMemory();
+  const limit = process.constrainedMemory?.() ?? 0;
   const totalMemoryBytes = limit > 0 ? Math.min(total, limit) : total;
-  let available = process.availableMemory();
+  // Keep the static total even when the runtime cannot report free memory.
+  let available = process.availableMemory?.();
   if (process.platform === 'linux') {
     const info = await bestEffort(() => fs.readFile('/proc/meminfo', 'utf8'));
     const kb = info?.match(/^MemAvailable:\s+(\d+) kB/m)?.[1];
     if (kb) {
       const host = Number(kb) * 1024;
-      available = limit > 0 ? Math.min(host, available) : host;
+      available = limit > 0 ? Math.min(host, available ?? host) : host;
     }
   }
   return {
     totalMemoryBytes,
-    availableMemoryBytes: Math.min(totalMemoryBytes, available),
+    ...(available === undefined
+      ? {}
+      : { availableMemoryBytes: Math.min(totalMemoryBytes, available) }),
   };
 }
 

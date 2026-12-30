@@ -74,6 +74,22 @@ it.each([
   },
 );
 
+it('keeps total memory when the runtime cannot report available memory', async () => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'linux' },
+      constrainedMemory: { value: () => 0 },
+      availableMemory: { value: () => undefined },
+    }),
+  );
+  vi.spyOn(os, 'totalmem').mockReturnValue(8192);
+  vi.spyOn(fs, 'readFile').mockRejectedValue(new Error('no meminfo'));
+  const resources = await new WorkerResourceSampler().sample([]);
+  expect(resources.totalMemoryBytes).toBe(8192);
+  expect(resources).not.toHaveProperty('availableMemoryBytes');
+});
+
 it('omits unavailable observations without delaying presence indefinitely', async () => {
   vi.useFakeTimers();
   vi.spyOn(fs, 'statfs').mockImplementation(() => new Promise<never>(() => {}));
