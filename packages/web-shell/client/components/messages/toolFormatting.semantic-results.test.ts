@@ -7,7 +7,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types.js';
 import { getTranslator } from '../../i18n.js';
-import { getCollapsedToolResult } from './toolFormatting.js';
+import {
+  collapsedReadDescription,
+  getCollapsedToolResult,
+} from './toolFormatting.js';
 
 const shell = {
   type: 'shell_result',
@@ -43,6 +46,23 @@ function summary(
 }
 
 describe('collapsed single-tool evidence', () => {
+  it('moves only a matching machine suffix out of the shrinking path', () => {
+    const tool: ACPToolCall = {
+      callId: 'read',
+      toolName: 'read_file',
+      status: 'completed',
+      args: { file_path: 'probe.txt', offset: 10, limit: 4 },
+    };
+    const title = 'probe.txt (lines 11-14)';
+    const path = collapsedReadDescription(tool, title);
+    expect(path).toBe('probe.txt');
+    expect(summary('read_file', tool, path)).toBe('L11–14');
+    expect(
+      collapsedReadDescription({ ...tool, titleIsMachine: false }, title),
+    ).toBe(title);
+    const other = 'probe.txt (lines 11-15)';
+    expect(collapsedReadDescription(tool, other)).toBe(other);
+  });
   it('shows the requested range once, without estimating from output', () => {
     const args = { offset: 0, limit: 10 };
     expect(summary('read_file', { args })).toBe('L1–10');

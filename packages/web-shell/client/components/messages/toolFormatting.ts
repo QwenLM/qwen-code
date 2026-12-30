@@ -791,6 +791,18 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
+export function collapsedReadDescription(
+  tool: ACPToolCall,
+  description: string,
+  workspaceCwd?: string,
+): string {
+  const suffix = ` ${readFileTitleSuffix(tool.args)}`;
+  return description.endsWith(suffix) &&
+    isMachineToolDescription(tool, description, workspaceCwd)
+    ? description.slice(0, -suffix.length)
+    : description;
+}
+
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }

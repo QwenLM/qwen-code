@@ -97,6 +97,7 @@ import {
   isMachineToolDescription,
   getAdvisorDisplayText,
   getToolSummaryDescription,
+  collapsedReadDescription,
   getCollapsedToolResult,
   getToolResultSummary,
   isAdvisorToolName,
@@ -1151,10 +1152,15 @@ function SingleToolSummary({
   }
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
-  const result =
-    import.meta.env.MODE !== 'transcript' &&
-    showResult &&
-    getCollapsedToolResult(tool, baseInfo.description, t);
+  let result = '';
+  if (import.meta.env.MODE !== 'transcript' && showResult) {
+    const description =
+      baseInfo.kind === 'read'
+        ? collapsedReadDescription(tool, baseInfo.description, workspaceCwd)
+        : baseInfo.description;
+    result = getCollapsedToolResult(tool, description, t);
+    if (result) baseInfo.description = description;
+  }
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
     ? {
