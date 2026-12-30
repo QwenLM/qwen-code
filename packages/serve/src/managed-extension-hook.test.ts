@@ -52,8 +52,6 @@ describe('executeManagedExtensionCommandHook executionPolicy', () => {
         cwd: '/mnt/workspace/sessions/s1',
         hook_event_name: HookEventName.PreToolUse,
         timestamp: new Date().toISOString(),
-        tool_name: 'Bash',
-        tool_input: {},
       },
       new AbortController().signal,
       { PATH: '/usr/bin:/bin' },
