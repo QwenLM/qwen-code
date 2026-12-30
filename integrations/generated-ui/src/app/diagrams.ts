@@ -124,7 +124,7 @@ function tabButtons(list: Element) {
   );
 }
 
-function selectedTab(list: Element) {
+export function selectedTab(list: Element) {
   return list.querySelector<HTMLButtonElement>(
     ':scope > button[role=tab][aria-selected=true]',
   );
@@ -272,7 +272,7 @@ export function animatingTabElements(doc: Document) {
 
 // Test the actual hit target after fitting the frame. The only off-screen
 // buttons we keep are in the document's scroll area or a native tab scroller.
-function canUseTabBar(selected: HTMLButtonElement) {
+export function canUseTabBar(selected: HTMLButtonElement) {
   const list = selected.parentElement!;
   const doc = list.ownerDocument;
   const view = doc.defaultView!;

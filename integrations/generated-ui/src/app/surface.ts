@@ -9,6 +9,7 @@ import {
   TAB_BAR,
   DiagramTabs,
   animatingTabElements,
+  canUseTabBar,
   clearIcons,
   drawIcons,
   findTabButton,
@@ -17,6 +18,7 @@ import {
   isActiveTabBar,
   isAvailableTab,
   selectTab,
+  selectedTab,
   settleTabs,
   type TabSelection,
 } from './diagrams.js';
@@ -255,18 +257,23 @@ export class ViewSurface {
       const bars = Array.from(doc.body.querySelectorAll(TAB_BAR));
       const inactiveBars = bars.filter((bar) => !isActiveTabBar(bar));
       const target = event.target as Element;
-      if (event.type === 'animationend' && inactiveBars.length) {
+      if (event.type === 'animationend') {
         const animatedBar = target.closest(TAB_BAR);
-        // An effect outside the bars can change where their buttons are hittable.
-        if (!animatedBar) {
-          this.fit();
-        } else {
-          // Finishing one fade must not restart a different bar's entrance.
-          this.fit({ retryBars: new Set([animatedBar]) });
-          if (isActiveTabBar(animatedBar))
-            this.tabBarRetries.delete(animatedBar);
+        if (animatedBar?.matches('[role=tablist]')) {
+          const selected = selectedTab(animatedBar);
+          if (!selected || canUseTabBar(selected) !== true) {
+            // Let an unavailable bar settle without restarting its neighbors.
+            this.fit({ retryBars: new Set([animatedBar]) });
+            if (isActiveTabBar(animatedBar))
+              this.tabBarRetries.delete(animatedBar);
+            return;
+          }
         }
-        return;
+        // Other effects can make an expanded group's buttons reachable again.
+        if (inactiveBars.length) {
+          this.fit();
+          return;
+        }
       }
       const starting =
         event.type === 'transitionrun' || event.type === 'animationstart';

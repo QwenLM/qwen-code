@@ -807,51 +807,104 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     30_000,
   );
 
-  it('ends both tab entrances when their lower rows are clipped', async () => {
-    const labels = ['Paths', 'Retries', 'Workers', 'Limits', 'Delivery'];
+  it.each(['fade', 'narrow'])(
+    'ends both tab animations when their lower rows are clipped (%s)',
+    async (effect) => {
+      const narrowing = effect === 'narrow';
+      const labels = narrowing
+        ? ['Paths', 'Timeouts']
+        : ['Paths', 'Retries', 'Workers', 'Limits', 'Delivery'];
+      const css = narrowing
+        ? `@media (max-width:600px) {
+             .gu-tabs > div { max-height: 44px; overflow: hidden }
+             .gu-tabs > div > button { flex: none; width: 120px; height: 44px }
+             .gu-tabs > [role=tablist] { animation: narrow 600ms both }
+             #bar[role=tablist] { animation-duration: 200ms }
+           }
+           @keyframes narrow { from { width: 480px } to { width: 200px } }`
+        : `@media (max-width:420px) {
+             .gu-tabs > div { max-height: 44px; overflow: hidden }
+             .gu-tabs > div > button { min-width: 140px }
+             .gu-tabs > [role=tablist] { animation: fade 180ms 60ms linear both }
+           }
+           @keyframes fade { from { opacity: 0 } }`;
+      const { page, view } = await openDiagram(
+        css,
+        760,
+        labels,
+        '<div class="gu-tabs"><div id="other">' +
+          labels.map((label) => `<button>${label}</button>`).join('') +
+          '</div>' +
+          labels.map((label) => `<section>${label}</section>`).join('') +
+          '</div>',
+      );
+      await view.locator('#other[role=tablist]').waitFor();
+      const running = await page.locator('iframe').evaluate(
+        async (frame, width) => {
+          const element = frame as HTMLIFrameElement;
+          const doc = element.contentDocument!;
+          const finished = Array.from(
+            doc.querySelectorAll('#bar,#other'),
+            (bar) =>
+              new Promise<void>((resolve) => {
+                bar.addEventListener('animationend', () => resolve(), {
+                  once: true,
+                });
+              }),
+          );
+          element.style.width = `${width}px`;
+          await Promise.all(finished);
+          await new Promise(requestAnimationFrame);
+          return doc
+            .getAnimations()
+            .some(
+              (animation) =>
+                animation.pending || animation.playState === 'running',
+            );
+        },
+        narrowing ? 560 : 308,
+      );
+      expect(running).toBe(false);
+      expect(await view.getByRole('tab').count()).toBe(0);
+      expect(await view.locator('section:visible').allTextContents()).toEqual([
+        ...labels,
+        ...labels,
+      ]);
+    },
+    30_000,
+  );
+
+  it('restores the neighboring tabs when a bar finishes narrowing', async () => {
     const { page, view } = await openDiagram(
-      `@media (max-width:420px) {
-         .gu-tabs > div { max-height: 44px; overflow: hidden }
-         .gu-tabs > div > button { min-width: 140px }
-         .gu-tabs > [role=tablist] { animation: fade 180ms 60ms linear both }
-       }
-       @keyframes fade { from { opacity: 0 } }`,
+      `body { display: flex }
+       .gu-tabs:first-child { flex: none }
+       .gu-tabs:last-child { flex: 1; min-width: 0 }
+       #bar { width: 160px }
+       #neighbor { display: flex; flex-wrap: wrap; max-height: 44px; overflow: hidden }
+       #neighbor button { flex: none; width: 120px }
+       @media (max-width:600px) { #bar { animation: make-room 220ms 180ms both } }
+       @keyframes make-room { from { width: 360px } }`,
       760,
-      labels,
-      '<div class="gu-tabs"><div id="other">' +
-        labels.map((label) => `<button>${label}</button>`).join('') +
-        '</div>' +
-        labels.map((label) => `<section>${label}</section>`).join('') +
-        '</div>',
+      ['Paths', 'Timeouts'],
+      '<div class="gu-tabs"><div id="neighbor"><button>Routes</button><button>Retries</button></div><section>Routes</section><section>Retries</section></div>',
     );
-    await view.locator('#other[role=tablist]').waitFor();
-    const running = await page.locator('iframe').evaluate(async (frame) => {
+    await view.getByRole('tab', { name: 'Routes', selected: true }).waitFor();
+    await page.locator('iframe').evaluate((frame) => {
       const element = frame as HTMLIFrameElement;
       const doc = element.contentDocument!;
-      const finished = Array.from(
-        doc.querySelectorAll('#bar,#other'),
-        (bar) =>
-          new Promise<void>((resolve) => {
-            bar.addEventListener('animationend', () => resolve(), {
-              once: true,
-            });
-          }),
-      );
-      element.style.width = '308px';
-      await Promise.all(finished);
-      await new Promise(requestAnimationFrame);
-      return doc
-        .getAnimations()
-        .some(
-          (animation) => animation.pending || animation.playState === 'running',
-        );
+      const bar = doc.getElementById('bar')!;
+      const neighbor = doc.getElementById('neighbor')!;
+      bar.addEventListener('animationstart', () => {
+        if (!neighbor.hasAttribute('role'))
+          bar.setAttribute('data-neighbor-clipped', '');
+      });
+      element.style.width = '560px';
     });
-    expect(running).toBe(false);
-    expect(await view.getByRole('tab').count()).toBe(0);
-    expect(await view.locator('section:visible').allTextContents()).toEqual([
-      ...labels,
-      ...labels,
-    ]);
+    await view.locator('#bar[data-neighbor-clipped]').waitFor();
+    await view.getByRole('tab', { name: 'Retries' }).tap({ timeout: 4000 });
+    expect(
+      await view.locator('#neighbor ~ section:visible').allTextContents(),
+    ).toEqual(['Retries']);
   }, 30_000);
 
   it('clears a canceled tab role when the entrance leaves the bar hidden', async () => {
@@ -1323,27 +1376,32 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['Details']);
   }, 30_000);
 
-  it('selects a visible tab after the selected label finishes fading out', async () => {
-    const { page, view } = await openDiagram(
-      `@media (max-width:600px) { #bar button:last-child { animation: leave 180ms 60ms both } }
-       @keyframes leave { to { opacity: 0 } }`,
-      760,
-      ['Paths', 'Limits', 'Timeouts'],
-      '<div class="gu-tabs"><div><button disabled>Other</button></div><section>Other</section></div>',
-    );
-    await view.getByRole('tab', { name: 'Timeouts' }).click();
-    await page.locator('iframe').evaluate((frame) => {
-      (frame as HTMLIFrameElement).style.width = '560px';
-    });
-    await view
-      .getByRole('tab', { name: 'Paths', selected: true })
-      .waitFor({ timeout: 4000 });
-    await page.keyboard.press('ArrowRight');
-    expect(await view.locator('section:visible').allTextContents()).toEqual([
-      'Limits',
-      'Other',
-    ]);
-  }, 30_000);
+  it.each([false, true])(
+    'selects a visible tab after the selected label finishes fading out (another group: %s)',
+    async (anotherGroup) => {
+      const { page, view } = await openDiagram(
+        `@media (max-width:600px) { #bar button:last-child { animation: leave 180ms 60ms both } }
+         @keyframes leave { to { opacity: 0 } }`,
+        760,
+        ['Paths', 'Limits', 'Timeouts'],
+        anotherGroup
+          ? '<div class="gu-tabs"><div><button disabled>Other</button></div><section>Other</section></div>'
+          : '',
+      );
+      await view.getByRole('tab', { name: 'Timeouts' }).click();
+      await page.locator('iframe').evaluate((frame) => {
+        (frame as HTMLIFrameElement).style.width = '560px';
+      });
+      await view
+        .getByRole('tab', { name: 'Paths', selected: true })
+        .waitFor({ timeout: 4000 });
+      await page.keyboard.press('ArrowRight');
+      expect(await view.locator('section:visible').allTextContents()).toEqual(
+        anotherGroup ? ['Limits', 'Other'] : ['Limits'],
+      );
+    },
+    30_000,
+  );
 
   it.each(['button', 'bar', 'color transition', 'same checkbox'])(
     'restores tabs after an editing transition (%s)',
