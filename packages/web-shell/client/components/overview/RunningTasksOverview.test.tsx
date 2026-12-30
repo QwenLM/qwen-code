@@ -21,6 +21,7 @@ const workspaces: DaemonWorkspaceCapability[] = ['a', 'b'].map((id) => ({
   trusted: true,
   primary: id === 'a',
 }));
+const NO_EXCLUSIONS: ReadonlySet<string> = new Set();
 function TaskPanel(
   props: Omit<ComponentProps<typeof RunningTasksOverview>, 'type' | 'setType'>,
 ) {
@@ -90,7 +91,7 @@ async function mountTasks(
   const canStop = vi.fn(() => true);
   const render = async (
     refreshVersion = 0,
-    excluded = new Set<string>(),
+    excluded: ReadonlySet<string> = NO_EXCLUSIONS,
     search = options.search ?? '',
   ) => {
     await act(async () =>
@@ -679,9 +680,18 @@ it('restores trigger focus when refresh clears an armed stop and falls back when
   const stop = buttons()[1]!;
   await click(1);
   expect(document.activeElement).toBe(buttons()[2]);
+  expect(buttons()[2]!.className).toContain('min-h-11');
+  expect(buttons()[2]!.className).toContain('sm:min-h-8');
   await render(1);
   expect(document.activeElement).toBe(stop);
   expect(buttons()).toHaveLength(2);
+  const escape = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    cancelable: true,
+    bubbles: true,
+  });
+  document.activeElement!.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(false);
   await vi.waitFor(() =>
     expect(buttons()[0]?.getAttribute('aria-disabled')).toBe('false'),
   );

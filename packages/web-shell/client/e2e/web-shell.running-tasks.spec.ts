@@ -66,7 +66,7 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
     label: 'Check output',
     status: 'running',
     startTime: Date.now() - 1000,
-    runtimeMs: 9000,
+    runtimeMs: 90000,
   }));
   const cancels: Array<{ path: string; body: unknown }> = [];
   await page.route('**/session/parent-beta/tasks/*/cancel', async (route) => {
@@ -109,7 +109,7 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
   await page.getByLabel('Task type', { exact: true }).selectOption('monitor');
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText(SANITIZED_SECONDARY_WORKSPACE);
-  await expect(rows).toContainText('9s');
+  await expect(rows.locator('[data-running-duration]')).toHaveText('1m 30s');
   const stop = rows.getByRole('button', { name: 'Stop', exact: true });
   await expect(stop).toBeVisible();
   for (const [width, colorScheme] of [

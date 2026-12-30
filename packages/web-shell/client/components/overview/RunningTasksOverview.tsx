@@ -252,7 +252,9 @@ export function RunningTasksOverview({
             <div id={description} className="min-w-0 flex-1 basis-64">
               <div className="font-medium">
                 {kinds[task.kind]} · {t(`tasks.${task.status}`)} ·{' '}
-                <span className="tabular-nums">{duration}</span>
+                <span data-running-duration="" className="tabular-nums">
+                  {duration}
+                </span>
               </div>
               <div>
                 {'label' in task && task.label ? `${task.label} · ` : ''}
