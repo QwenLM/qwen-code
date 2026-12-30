@@ -30,6 +30,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -37,10 +38,13 @@ import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStor
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
@@ -136,7 +140,10 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
             assertThat(summary(context).gitOperations()).containsExactly("preview", "stage");
             assertThat(capabilities.workspace("tenant", "other", workspace, "src")).isEmpty();
             assertThat(capabilities.workspace("tenant", "actor", workspace, ".")).isEmpty();
-            assertThatThrownBy(() -> inspect(context, "refs")).isInstanceOf(ManagedAgentException.class);
+            assertThatThrownBy(() -> inspect(context, "refs")).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(409);
+                assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+            });
             var status = new MockHttpServletRequest();
             status.setContent(json.writeValueAsBytes(Map.of("operation", "cloneStatus", "jobId", "a".repeat(32))));
             assertThatThrownBy(() -> context.getBean(ManagedWorkspaceGitController.class)
@@ -155,7 +162,10 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                             error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
             when(supervisor.exclusive(any(), anyString())).thenReturn(false);
             assertThat(summary(context).gitOperations()).isEmpty();
-            assertThatThrownBy(() -> inspect(context, "preview")).isInstanceOf(ManagedAgentException.class);
+            assertThatThrownBy(() -> inspect(context, "preview")).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(409);
+                assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+            });
             verifyNoInteractions(runner, verifier);
             when(supervisor.exclusive(any(), anyString())).thenReturn(true);
             when(runner.inspect(argThat(target -> target != null && root.equals(target.root())),
@@ -170,13 +180,70 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                     Map.of("v", 1, "head", "a".repeat(40), "refsVersion", "b".repeat(64), "branches", List.of(), "remotes", List.of())));
             assertThat(inspect(context, "refs").path("operation").asText()).isEqualTo("refs");
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
-                    Map.of("operation", "switchBranch"))).isInstanceOf(ManagedAgentException.class);
+                    Map.of("operation", "switchBranch"))).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                    });
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
                     Map.of("sessionId", "session-1", "operation", "preview"))).isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+            clearInvocations(runner);
             when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("preview"))).thenReturn(2);
             assertThat(summary(context).gitOperations()).isEmpty();
-            assertThatThrownBy(() -> inspect(context, "preview")).isInstanceOf(ManagedAgentException.class);
+            assertThatThrownBy(() -> inspect(context, "preview")).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(409);
+                assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+            });
+            verifyNoInteractions(runner);
+        }
+    }
+
+    @Test
+    void malformedLocatorArgumentsReturnProtocolInvalidRequest() {
+        try (var context = context("none")) {
+            var commands = context.getBean(WorkspaceGitCommands.class);
+            assertThatThrownBy(() -> commands.handle("tenant", "actor",
+                    Map.of("workspaceId", 123, "cwdRelative", "src", "operation", "preview")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                    });
+            assertThatThrownBy(() -> commands.handle("tenant", "actor",
+                    Map.of("workspaceId", workspace, "cwdRelative", "../outside", "operation", "preview")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                    });
+            verifyNoInteractions(runner);
+        }
+    }
+
+    @Test
+    void grantedWritePassesAdmissionAndReachesRunnerBegin() throws Exception {
+        try (var context = context("none")) {
+            var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, "src").binding()).resolve("src");
+            git(root, "init", "-b", "main");
+            git(root, "commit", "--allow-empty", "-m", "base");
+            when(runner.inspect(argThat(target -> target != null && root.equals(target.root())),
+                    eq(Map.of("operation", "preview")))).thenReturn(Map.of("operation", "preview", "data",
+                    Map.of("v", 1, "head", "a".repeat(40), "previewId", "b".repeat(64), "files", List.of(), "stagedPatch", "")));
+            var locator = new Locator(null, workspace, "src");
+            when(supervisor.exclusive(any(), anyString())).thenReturn(true);
+            when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("preview"))).thenReturn(1);
+            when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("stage"))).thenReturn(1);
+            var commands = context.getBean(WorkspaceGitCommands.class);
+            var preview = (Map<?, ?>) commands.handle("tenant", "actor",
+                    Map.of("workspaceId", workspace, "cwdRelative", "src", "operation", "preview")).get("data");
+            var request = new HashMap<String, Object>(Map.of("workspaceId", workspace, "cwdRelative", "src",
+                    "operation", "stage", "requestId", "granted-stage-1", "target", preview.get("target"),
+                    "expectedHead", preview.get("head"), "previewId", preview.get("previewId"),
+                    "files", List.of(Map.of("path", "a.txt", "version", "d".repeat(64)))));
+            when(runner.begin(anyString(), anyLong(), any(), any()))
+                    .thenThrow(new ManagedAgentException(503, "runner_reached", "reached begin"));
+            assertThatThrownBy(() -> commands.handle("tenant", "actor", request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("runner_reached"));
+            verify(runner).begin(anyString(), anyLong(), any(), any());
         }
     }
 
