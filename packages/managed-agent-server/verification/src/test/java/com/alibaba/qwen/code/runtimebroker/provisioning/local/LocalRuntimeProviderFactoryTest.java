@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,6 +26,24 @@ class LocalRuntimeProviderFactoryTest {
         assertThat(settings.getRuntimeBroker().isTrustedLocalRebootRecovery()).isTrue();
         assertThat(settings.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
         factory.validate(settings);
+        assertThat(temporary.resolve("not-created")).doesNotExist();
+    }
+
+    @Test
+    void validatesPhysicalPoolIdleLimitBeforeOpeningLocalState() {
+        var factory = new LocalRuntimeProviderFactory();
+        var settings = settings();
+        var broker = settings.getRuntimeBroker();
+        String key = "physical-worker-pool-max-idle";
+        for (String invalid : List.of("-1", "", "1.5", "2147483648")) {
+            broker.setProviderOptions(Map.of(key, invalid));
+            assertThatThrownBy(() -> factory.validate(settings))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining(key);
+        }
+        for (String valid : List.of("0", "1", "2147483647")) {
+            broker.setProviderOptions(Map.of(key, valid));
+            factory.validate(settings);
+        }
         assertThat(temporary.resolve("not-created")).doesNotExist();
     }
 

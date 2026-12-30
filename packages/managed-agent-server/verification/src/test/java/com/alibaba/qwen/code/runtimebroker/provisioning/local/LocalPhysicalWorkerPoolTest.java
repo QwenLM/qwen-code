@@ -24,6 +24,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -124,8 +127,10 @@ class LocalPhysicalWorkerPoolTest {
         });
     }
 
-    @Test
-    void durablePoolSharesOnePhysicalPidAndStopDrainedFencesOnlyClosedWorkspace() throws Exception {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = {0, 1})
+    void durablePoolSharesOnePhysicalPidAndStopDrainedFencesOnlyClosedWorkspace(Integer limit) throws Exception {
         Path root = temporary.toRealPath();
         Path stateDir = root.resolve("state");
         Path wsA = Files.createDirectories(root.resolve("ws-a"));
@@ -141,7 +146,7 @@ class LocalPhysicalWorkerPoolTest {
 
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
                 List.of("node", script.toString()), stateDir, TRANSPORT, null, store)
-                .withPhysicalWorkerPool(true)) {
+                .withPhysicalWorkerPool(true, limit)) {
             RuntimeResourceHandle handleA = join(provisioner.ensureResource(reqA, seedA, null));
             RuntimeResourceHandle handleB = join(provisioner.ensureResource(reqB, seedB, null));
             RuntimeLease leaseA = join(provisioner.provision(reqA, seedA));
@@ -185,9 +190,45 @@ class LocalPhysicalWorkerPoolTest {
                     RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
                     Instant.now(), Instant.now());
             assertTrue(join(provisioner.stopDrained(drainingB)).matches(drainingB));
-            workspace.trimIdleWorker(drainingB);
+            if (limit == null || limit > 0) {
+                assertTrue(worker.isAlive());
+                workspace.trimIdleWorker(drainingB);
+            }
             worker.onExit().get(5, TimeUnit.SECONDS);
             assertFalse(worker.isAlive());
+        }
+    }
+
+    @Test
+    void drainsRecordedPlacementWithoutInMemoryReservation() throws Exception {
+        Path root = temporary.toRealPath();
+        Path state = root.resolve("state");
+        var store = new LocalRuntimeStore(state, DurableLocalProcessRuntimeProvisionerTest.HOST);
+        var a = managedRequest("a", Files.createDirectory(root.resolve("a")), "storage:a");
+        var b = managedRequest("b", Files.createDirectory(root.resolve("b")), "storage:b");
+        var seedA = RuntimeProvisionSeed.create("binding-a", 1);
+        var seedB = RuntimeProvisionSeed.create("binding-b", 1);
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        try (var provider = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), state,
+                TRANSPORT, null, store).withPhysicalWorkerPool(true, 0)) {
+            var handleA = join(provider.ensureResource(a, seedA, null));
+            var lease = join(provider.provision(a, seedA));
+            var active = store.locked(a, seedA, handleA, false, (r, reg) -> reg);
+            spawnedWorkers.add(active.process());
+            var handleB = join(provider.ensureResource(b, seedB, null));
+            store.locked(b, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.REGISTERED,
+                        active.pid(), active.started(), active.endpoint(), true));
+                return null;
+            });
+            var draining = new RuntimeBindingRecord("binding-b", b, seedB, 1, RuntimeBindingRecord.State.DRAINING,
+                    null, handleB, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
+            assertTrue(join(provider.stopDrained(draining)).matches(draining));
+            join(provider.confirm(a, lease));
+            var last = new RuntimeBindingRecord("binding-a", a, seedA, 1, RuntimeBindingRecord.State.DRAINING,
+                    lease, handleA, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
+            assertTrue(join(provider.stopDrained(last)).matches(last));
+            spawnedWorkers.getFirst().onExit().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -318,6 +359,60 @@ class LocalPhysicalWorkerPoolTest {
             now.removeAll(before);
             return now.isEmpty();
         });
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = {0, 1})
+    void boundsEmptyProcessesAcrossTenants(Integer limit) throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        List<String> command = List.of("node", script.toString());
+        Set<Long> before = childPids();
+        try (var provider = new LocalProcessRuntimeProvisioner(command, root.resolve("state"), TRANSPORT)
+                .withPhysicalWorkerPool(true, limit)) {
+            assertEquals(before, childPids());
+            List<RuntimeProvisionRequest> requests = new ArrayList<>();
+            List<RuntimeLease> leases = new ArrayList<>();
+            for (int i = 0; i <= LocalPhysicalWorkerPool.MAX_SLOTS_PER_WORKER; i++) {
+                String id = "ws-" + i;
+                var scope = new RuntimeScope("tenant-" + (i % 2), id, "1", Files.createDirectory(root.resolve(id)).toString(),
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+                var request = new RuntimeProvisionRequest(scope, "harness-" + id, RuntimeProviderKinds.LOCAL_PROCESS, "storage:" + id);
+                requests.add(request);
+                leases.add(join(provider.provision(request, RuntimeProvisionSeed.create("binding-" + id, 1))));
+            }
+            Set<Long> original = childPids();
+            original.removeAll(before);
+            assertEquals(2, original.size());
+            assertEquals(leases.getFirst().getEndpoint(), leases.get(1).getEndpoint());
+            assertNotEquals(leases.getFirst().getEndpoint(), leases.getLast().getEndpoint());
+            join(provider.release(requests.getFirst(), leases.getFirst()));
+            join(provider.confirm(requests.get(1), leases.get(1)));
+            List<CompletableFuture<Void>> releases = new ArrayList<>();
+            for (int i = 1; i < leases.size(); i++) {
+                int index = i;
+                releases.add(CompletableFuture.runAsync(() -> provider.release(requests.get(index), leases.get(index))
+                        .toCompletableFuture().join()));
+            }
+            join(CompletableFuture.allOf(releases.toArray(CompletableFuture[]::new)));
+            int expected = limit == null ? 2 : limit;
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().size() == before.size() + expected);
+            Set<Long> retained = childPids();
+            retained.removeAll(before);
+            assertTrue(original.containsAll(retained));
+            var next = join(provider.provision(requests.getFirst(), RuntimeProvisionSeed.create("binding-next", 1)));
+            join(provider.confirm(requests.getFirst(), next));
+            Set<Long> after = childPids();
+            after.removeAll(before);
+            if (expected == 0) {
+                assertEquals(1, after.size());
+                assertTrue(after.stream().noneMatch(original::contains));
+            } else {
+                assertEquals(retained, after);
+            }
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
     }
 
     @Test

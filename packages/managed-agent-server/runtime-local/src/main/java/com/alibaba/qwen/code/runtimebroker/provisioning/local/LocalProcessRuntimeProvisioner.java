@@ -307,6 +307,10 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     public LocalProcessRuntimeProvisioner withPhysicalWorkerPool(boolean enabled) {
+        return withPhysicalWorkerPool(enabled, null);
+    }
+
+    LocalProcessRuntimeProvisioner withPhysicalWorkerPool(boolean enabled, Integer maxIdle) {
         lifecycle.lock();
         try {
             if (enabled && store != null && store.hasConfinement()) {
@@ -319,7 +323,7 @@ public final class LocalProcessRuntimeProvisioner
             }
             if (enabled && physicalWorkerPool == null) {
                 physicalWorkerPool = new LocalPhysicalWorkerPool(
-                        () -> workerProcess(true), workingDirectory, store != null, readers, poolRecoveryKeys);
+                        () -> workerProcess(true), workingDirectory, store != null, readers, poolRecoveryKeys, maxIdle);
             }
             physicalWorkerPoolEnabled = enabled;
         } finally {
@@ -674,7 +678,7 @@ public final class LocalProcessRuntimeProvisioner
                     RuntimeProvisionSeed seed = binding.getProvisionSeed();
                     if (worker != null && registration.state() != LocalRuntimeStore.State.RETIRED) {
                         if (pooledActive) {
-                            physicalWorkerPool.unregisterContext(registration.endpoint(), seed);
+                            physicalWorkerPool.unregisterContext(registration.endpoint(), seed, registration);
                         } else {
                             LocalPhysicalWorkerPool.retireDetached(registration, seed, poolRecoveryKeys);
                         }
@@ -684,6 +688,10 @@ public final class LocalProcessRuntimeProvisioner
                                 seed.getLeaseId(), seed.getEpoch(), seed.getToken()));
                     }
                     resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                    if (pooledActive) {
+                        // A prior atomic rename may have succeeded even if the directory sync failed.
+                        physicalWorkerPool.finishRetirement(seed, registration);
+                    }
                     return new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                             seed.getProvisionRequestId(), registration.handle(), Instant.now(), mode, proofScope);
                 }

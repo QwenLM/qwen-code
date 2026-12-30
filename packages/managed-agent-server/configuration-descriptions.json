@@ -793,8 +793,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-broker.provider-options": {
-      "en": "Provider-specific string settings passed to the selected Runtime factory, configured as a YAML map. Their meaning and validation belong to that provider; built-in backends continue to use their existing settings. Defaults to an empty map.",
-      "zh": "传递给选中 Runtime 工厂的专用字符串配置，以 YAML 映射设置。其含义及校验由该 provider 决定；内置后端继续使用原有配置项。默认为空映射。",
+      "en": "Provider-specific string settings validated by the selected Runtime factory, configured as a YAML map (default empty). For `local-process` with physical pooling enabled, `physical-worker-pool-max-idle` optionally limits the number of confirmed empty processes retained per pool across tenants. Use a nonnegative decimal integer: `0` keeps none, `1` keeps at most one without prewarming. Omit for unchanged reuse without a count limit. Explicit trim still applies.",
+      "zh": "由选中 Runtime 工厂校验的专用字符串配置，以 YAML 映射设置（默认空映射）。`local-process` 启用物理池时，可用 `physical-worker-pool-max-idle` 限制每个池跨租户保留的已确认空进程数。取非负十进制整数：`0` 不保留，`1` 最多保留一个，不预热。省略则维持原有不限数量的复用行为。显式 trim 仍有效。",
       "default": "{}"
     },
     "qwen.managed-agent.runtime-broker.provisioner": {
