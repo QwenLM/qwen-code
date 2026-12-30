@@ -27,7 +27,8 @@ import java.util.TreeSet;
  */
 public final class CronSlots {
     private static final long MINUTE_MS = 60_000L;
-    private static final int MAX_NEXT_SEARCH_MINUTES = 8 * 366 * 24 * 60;
+    // Weekdays and leap days repeat together every 400 Gregorian years.
+    private static final int MAX_NEXT_SEARCH_MINUTES = (146_097 + 1) * 24 * 60;
     /** The offset probe behind a candidate instant; no zone folds twice in it. */
     private static final int FOLD_PROBE_MINUTES = 180;
     private static final int[][] BOUNDS = {{0, 59}, {0, 23}, {1, 31}, {1, 12},
@@ -199,6 +200,10 @@ public final class CronSlots {
     private static int minutesToCandidate(Matcher matcher, LocalDateTime wall) {
         int hour = wall.getHour();
         int minute = wall.getMinute();
+        if (!matcher.month().contains(wall.getMonthValue())) {
+            return ((wall.toLocalDate().lengthOfMonth() - wall.getDayOfMonth() + 1)
+                    * 24 - hour) * 60 - minute;
+        }
         if (matchesDate(matcher, wall)) {
             if (matcher.hour().contains(hour)) {
                 for (int next = minute + 1; next < 60; next++) {

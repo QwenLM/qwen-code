@@ -29,6 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
@@ -254,7 +255,7 @@ public class AutomationScanner {
         // takes from the claim time — happens inside its own task, so a
         // queued task never holds an expiring lease, and two tasks racing
         // one row meet the same atomic claim guard two nodes do. The tick
-        // joins before returning, so fixedDelay still never overlaps ticks.
+        // joins before returning. Scheduled scans use submit() instead.
         Map<FutureTask<Integer>, ScheduleRow> pending = new LinkedHashMap<>();
         Set<String> submitted = new HashSet<>();
         for (ScheduleRow row : store.findArmed(SCAN_LIMIT)) {
@@ -272,14 +273,32 @@ public class AutomationScanner {
                 pending.put(new FutureTask<>(() -> claimed(row, now, false)), row);
             }
         }
+        int accepted = 0;
+        RejectedExecutionException rejection = null;
         for (FutureTask<Integer> task : pending.keySet()) {
-            executor.execute(task);
+            try {
+                executor.execute(task);
+                accepted++;
+            } catch (RejectedExecutionException rejected) {
+                rejection = rejected;
+                break;
+            }
         }
         int fired = 0;
         Throwable failure = null;
         int additionalFailures = 0;
         List<String> failureSample = new ArrayList<>();
         for (Map.Entry<FutureTask<Integer>, ScheduleRow> task : pending.entrySet()) {
+            // A synchronous caller can finish the overflow after joining the pool.
+            if (accepted-- <= 0) {
+                if (executor instanceof ExecutorService pool && pool.isShutdown()) {
+                    if (failure == null) {
+                        failure = rejection;
+                    }
+                    break;
+                }
+                task.getKey().run();
+            }
             try {
                 fired += task.getKey().get();
             } catch (InterruptedException error) {
@@ -389,11 +408,11 @@ public class AutomationScanner {
                         Math.max(0, clock.get() - firing.createdAt()), firing.attempts());
                 if (fireSpan(row, firing.occurrenceKey(), firing.trigger()).root()
                         .link(firing.traceContext())
-                        .call(span -> fire(row, firing, owner, fence, now))) {
+                        .call(span -> fire(row, firing, owner, fence, clock.get()))) {
                     fired++;
                 }
             } catch (RuntimeException error) {
-                defer(row, firing, owner, fence, error, now);
+                defer(row, firing, owner, fence, error, clock.get());
             }
         }
         return fired;
@@ -467,7 +486,7 @@ public class AutomationScanner {
         var next = CronSlots.nextSlotAfter(matcher, zone, covered);
         if (next.isEmpty()) {
             store.block(row.tenantId(), row.scheduleId(), owner, fence, row.definitionRevision(),
-                    "cron has no slot within the next eight years", now);
+                    "cron has no matching date in a Gregorian calendar cycle", now);
             return fired;
         }
         store.advanceWatermark(row.tenantId(), row.scheduleId(), owner, fence,
@@ -568,10 +587,10 @@ public class AutomationScanner {
                 return false;
             }
             try {
-                return fire(row, occurrence.get(), owner, fence, now);
+                return fire(row, occurrence.get(), owner, fence, clock.get());
             } catch (RuntimeException error) {
                 span.recordSafeError(error);
-                defer(row, occurrence.get(), owner, fence, error, now);
+                defer(row, occurrence.get(), owner, fence, error, clock.get());
                 return false;
             }
         });

@@ -30,7 +30,6 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@EnabledIfSystemProperty(named = "managed.automation.capacity.enabled", matches = "true")
 class ManagedAutomationCapacityMySqlIT {
     private static final String PREFIX = "managed.automation.capacity.";
     private static final long T0 = Instant.parse("2026-06-01T10:00:00Z").toEpochMilli();
@@ -40,6 +39,7 @@ class ManagedAutomationCapacityMySqlIT {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
+    @EnabledIfSystemProperty(named = "managed.automation.capacity.enabled", matches = "true")
     void measuresScannerDiscoveryRowPoolAndMultiScannerRace() throws Exception {
         List<Integer> sizes = sizes("schedule-sizes", "100,1000,5000", 100_000);
         List<Integer> pools = sizes("pool-sizes", "1,4,8", 32);
@@ -85,7 +85,6 @@ class ManagedAutomationCapacityMySqlIT {
             report.put("coldAnnual1000Ms", (System.nanoTime() - started) / 1e6);
             measureTenantBacklog(jdbc, report);
             verifyBlockedPage(jdbc);
-            verifyMixedPage(jdbc);
             verifyTenantIsolation(jdbc);
             report.set("backpressure", measureBackpressure(jdbc));
             report.set("concurrentPressure", measureConcurrentPressure(jdbc));
@@ -168,15 +167,20 @@ class ManagedAutomationCapacityMySqlIT {
                 .satisfies(row -> assertThat(row.scheduleId()).isEqualTo("schedule-0"));
     }
 
-    private void verifyMixedPage(JdbcTemplate jdbc) {
-        seed(jdbc, 120);
-        var store = new JdbcAutomationLedgerStore(jdbc);
-        jdbc.update("UPDATE ma_schedule SET next_fire_at = NULL WHERE cron = '0 12 * * *'");
-        var page = store.findArmed(NOW, PAGE);
-        assertThat(page).hasSize(PAGE);
-        assertThat(page.stream().filter(row -> row.nextFireAt() == null).count()).isEqualTo(10);
-        jdbc.update("UPDATE ma_schedule SET next_fire_at = NULL");
-        assertThat(store.findArmed(NOW, PAGE)).hasSize(PAGE);
+    @Test
+    void reservesTenSlotsForInitializationOnAFullDuePage() {
+        try (var db = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(db.source());
+            JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(db.source());
+            seed(jdbc, 120);
+            var store = new JdbcAutomationLedgerStore(jdbc);
+            jdbc.update("UPDATE ma_schedule SET next_fire_at = NULL WHERE cron = '0 12 * * *'");
+            var page = store.findArmed(NOW, PAGE);
+            assertThat(page).hasSize(PAGE);
+            assertThat(page.stream().filter(row -> row.nextFireAt() == null).count()).isEqualTo(10);
+            jdbc.update("UPDATE ma_schedule SET next_fire_at = NULL");
+            assertThat(store.findArmed(NOW, PAGE)).hasSize(PAGE);
+        }
     }
 
     private void verifyTenantIsolation(JdbcTemplate jdbc) {

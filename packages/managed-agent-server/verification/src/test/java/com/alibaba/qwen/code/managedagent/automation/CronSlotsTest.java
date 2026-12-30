@@ -87,6 +87,9 @@ class CronSlotsTest {
 
     @Test
     void jumpsOverShortMonthsAndTheNonLeapCentury() {
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("0 0 29 2 */7"),
+                ZoneOffset.UTC, at("2032-02-29T00:00:00Z")))
+                .hasValue(at("2060-02-29T00:00:00Z"));
         assertThat(CronSlots.nextSlotAfter(CronSlots.compile("0 0 29 2 *"),
                 ZoneOffset.UTC, at("2096-02-29T00:00:00Z")))
                 .hasValue(at("2104-02-29T00:00:00Z"));

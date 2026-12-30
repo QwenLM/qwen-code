@@ -391,8 +391,8 @@ public class JdbcAutomationLedgerStore
      * Records one occurrence decision under the writer's lease unless one exists: the row is
      * selected from the definition row the owner holds, so a writer whose lease another claim has
      * taken inserts nothing, and the unique business key keeps the first decision of a slot. Answers the row
-     * now held — the one written, or the earlier decision — or empty when another claim has taken
-     * the lease and no decision exists.
+     * now held, or empty if no decision exists and the lease, revision or scheduled admission
+     * checks refused the insert.
      */
     public Optional<OccurrenceRow> recordOccurrence(OccurrenceRow row,
             String owner) {

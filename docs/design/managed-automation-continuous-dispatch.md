@@ -12,20 +12,20 @@ The existing scanner uses a bounded row pool but joins every submitted row befor
 
 T2.1 therefore separates the caller contracts:
 
-- `tick(now)` remains synchronous and returns the number of fires after joining its submitted tasks.
+- `tick(now)` waits for all accepted tasks. If the pool fills, the caller then runs the remaining rows synchronously and includes them in the result. A shutdown rejection is reported after the accepted tasks finish.
 - scheduled `scan()` submits work and returns immediately.
 
 ## 2. Design
 
 `AutomationScanner` maintains a process-local in-flight key set containing `tenant_id + NUL + schedule_id`. A row enters the set before submission and leaves it in the task's `finally` block. The set spans scheduled scans, so an in-flight or queued row is not submitted again. The existing same-tick armed/firing deduplication remains in place.
 
-The production row executor has a finite queue. `automation-scanner-queue-capacity` defaults to 100 and is validated when automation is enabled. If the queue is full, the task is rejected before `claim()` and its in-flight key is removed; the durable schedule remains eligible for the next scan. Rejection is logged as bounded backpressure, not treated as a fired or missed occurrence.
+The production row executor has a finite queue. `scanner-queue-capacity` defaults to 100 and must be positive when automation is enabled. If a scheduled scan fills the queue, the executor rejects the task before `claim()` and the scanner removes its in-flight key. The scanner logs the rejection and leaves the schedule eligible for the next scan.
 
 Asynchronous row failures are logged by the row task. Synchronous `tick()` still observes and aggregates failures through its existing join path. The row task always releases its in-flight key even when claim, Harness, or settlement fails.
 
 ## 3. Reliability invariants
 
-1. A rejected or never-submitted task never claims a schedule and creates no occurrence.
+1. A row that `scan()` cannot submit takes no lease and creates no occurrence.
 2. A queued task has the same in-flight identity as a running task, so fixed-delay scans do not create duplicate queue entries.
 3. The in-flight set is only an optimization guard; lease, fence, occurrence uniqueness and Harness idempotency remain the correctness authority.
 4. Process restart clears the set and durable scan/firing state drives recovery.
@@ -39,6 +39,8 @@ Add `qwen.managed-agent.automation.scanner-queue-capacity`, defaulting to 100, a
 The scan delay remains fixed. Full pages can trigger another read within the page budget.
 
 ### T3.1 Durable handoff
+
+The scan time bounds the slot window. Delivery reads the clock again when it starts a fire and when an attempt fails, so time spent waiting in either queue or waiting for the Harness cannot consume the retry delay.
 
 For a single scheduled slot, `AutomationScanner` records the admitted `firing` decision and updates coverage before releasing the lease. A separate bounded executor in `ManagedArtifactConfiguration` uses the same thread and queue limits per pool. It claims again at execution time and delivers through the existing retry path. A rejected handoff or restart leaves the occurrence discoverable without consuming a retry. Scheduled recovery is submitted before new work. No new table or timer is needed.
 
@@ -60,7 +62,7 @@ On local MySQL 8.4.6 (READ-COMMITTED), five warmed JDBC samples per size gave me
 
 `ManagedAutomationCapacityMySqlIT` held delivery at a fixed clock. With one worker and one queue slot, four decisions remained pending and two definitions stayed eligible. After partial release, both recovery and new admissions progressed. With two scanner instances in one JVM reading the same empty snapshot, four workers and eight queue slots per node, pending reached 48 against a soft threshold of 24. It stayed at 48 for 20 blocked rounds. All 100 definitions delivered once after takeover, including replay of stale callbacks. This is an observed overshoot, not a cluster-wide maximum.
 
-`HostedAutomationSpringCrashIT` separately exercised real Spring and Harness processes. The watermark fixture now intercepts the hint-aware write only after a durable decision. Killing Spring there or before the Harness reply and restarting produced one committed run and one accepted input per tested slot.
+`HostedAutomationSpringCrashIT` separately exercised real Spring and Harness processes. The watermark fixture now intercepts the hint-aware write only after a durable decision. Killing Spring there or before the Harness reply and restarting produced one committed run and one accepted input per tested slot. For lease takeover, the test waits for the stale writer's release attempt before unblocking the new writer, then waits for a fired occurrence and a released delivery lease.
 
 Focused coverage:
 

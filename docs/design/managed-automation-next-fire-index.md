@@ -38,7 +38,7 @@ The scanner computes the hint with the existing Java cron evaluator and its DST 
 
 Resetting `armed_at` on cron/timezone changes prevents a new definition from replaying slots covered under an earlier definition while retaining the monotonic watermark and fence.
 
-A schedule with no future slot is not silently excluded by a non-null future hint. T1 keeps the hint nullable and treats an empty next-slot result as a blocked definition with a durable reason, using the existing blocked-row exclusion path.
+The search covers a full 400-year Gregorian cycle, with one extra day for UTC offset changes. A weekday constraint on February 29 can put two slots 28 years apart, as in `0 0 29 2 */7` between 2032 and 2060. The scanner skips unselected months while still checking every offset transition. If the full search finds no slot, the scanner leaves the hint null and records a durable blocking reason.
 
 ## 4. Correctness invariants
 

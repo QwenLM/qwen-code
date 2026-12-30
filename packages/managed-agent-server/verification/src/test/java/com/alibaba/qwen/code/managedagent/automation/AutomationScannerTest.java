@@ -482,7 +482,9 @@ class AutomationScannerTest {
     @Test
     void revisedCronRejectsOldCoverageAndBlockUnderTheSameLease() {
         var item = define("0 8 * * *", "allow", "none", null, true);
+        assertThat(scanner.tick(T0)).isZero();
         var original = ledger.findSchedule(tenant, item.id()).orElseThrow();
+        assertThat(original.nextFireAt()).isEqualTo(T0 + Duration.ofHours(22).toMillis());
         long revision = original.definitionRevision();
         long fence = ledger.claim(tenant, item.id(), "old", MINUTE, T0);
         assertThat(fence).isNotNegative();
@@ -499,7 +501,7 @@ class AutomationScannerTest {
         var revised = ledger.findSchedule(tenant, item.id()).orElseThrow();
         assertThat(revised.definitionRevision()).isGreaterThan(revision);
         assertThat(revised.nextFireAt()).isNull();
-        assertThat(revised.watermarkSlot()).isNull();
+        assertThat(revised.watermarkSlot()).isEqualTo(T0);
         assertThat(revised.blockedReason()).isNull();
         ledger.release(tenant, item.id(), "old", fence, T0);
         clock.set(T0 + MINUTE);
@@ -1271,6 +1273,22 @@ class AutomationScannerTest {
                 T0 + 2 * MINUTE, late + 2)).isFalse();
         assertThat(ledger.findSchedule(tenant, id).orElseThrow()
                 .watermarkSlot()).isEqualTo(T0 + MINUTE);
+    }
+
+    @Test
+    void delayedDeliveryBacksOffFromFailureTime() {
+        var item = define("* * * * *", "allow", "none", null, true);
+        List<Runnable> held = new ArrayList<>();
+        clock.set(T0 + MINUTE + 1_000);
+        new AutomationScanner(ledger, connector, settings, clock::get, "queued",
+                Runnable::run, held::add).scan();
+        assertThat(held).hasSize(1);
+        clock.addAndGet(30_000);
+        fake.failNextFire = new HarnessFailure("answer lost");
+        held.getFirst().run();
+        var failed = occurrence(item.id(), CronSlots.occurrenceKey(T0 + MINUTE));
+        assertThat(failed.attempts()).isOne();
+        assertThat(failed.nextRetryAt()).isEqualTo(clock.get() + 2_000);
     }
 
     @Test
@@ -2950,19 +2968,24 @@ class AutomationScannerTest {
 
     @Test
     void aBacklogDeeperThanThePoolStillCompletesWithinTheTick() {
-        // More candidates than threads queue inside the executor (up to
-        // 2×SCAN_LIMIT by construction), and the join leaves none of them
-        // outstanding when the tick answers.
+        // Keep the first worker busy until the third submission is rejected.
         PublicAutomation firstAutomation = define("* * * * *", "allow",
                 "none", null, true);
         PublicAutomation secondAutomation = define("* * * * *", "allow",
                 "none", null, true);
         PublicAutomation thirdAutomation = define("* * * * *", "allow",
                 "none", null, true);
-        ThreadPoolTaskExecutor rows = rowPool(2);
+        CountDownLatch rejected = new CountDownLatch(1);
+        HookedConnector hooked = new HookedConnector(fake);
+        hooked.onFire = body -> awaitLatch(rejected);
+        ThreadPoolTaskExecutor rows = rowPool(1, 1);
         try {
-            AutomationScanner pooled = scanner("scanner-backlog",
-                    rows.getThreadPoolExecutor());
+            rows.getThreadPoolExecutor().setRejectedExecutionHandler((task, pool) -> {
+                rejected.countDown();
+                throw new java.util.concurrent.RejectedExecutionException();
+            });
+            AutomationScanner pooled = new AutomationScanner(ledger, hooked,
+                    settings, clock::get, "scanner-backlog", rows.getThreadPoolExecutor());
             clock.set(T0 + MINUTE + 1_000);
             // The join is what drains the backlog: the tick answers with
             // every submitted task's result, so a tick that returned after
@@ -2970,6 +2993,7 @@ class AutomationScannerTest {
             // read here — the executor's counters move after a task's future
             // unparks this joiner, so any of them can lag the answer.
             assertThat(pooled.tick(clock.get())).isEqualTo(3);
+            assertThat(rejected.getCount()).isZero();
         } finally {
             rows.destroy();
         }
@@ -3012,42 +3036,26 @@ class AutomationScannerTest {
     }
 
     @Test
-    void scheduledScansReturnAndDeduplicateAnInFlightRow() throws Exception {
-        PublicAutomation automation = define("* * * * *", "allow", "none", null,
-                true);
-        CountDownLatch entered = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicInteger calls = new AtomicInteger();
-        HookedConnector hooked = new HookedConnector(fake);
-        hooked.onFire = body -> {
-            calls.incrementAndGet();
-            entered.countDown();
-            try {
-                assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(error);
-            }
-        };
-        ThreadPoolTaskExecutor rows = rowPool(1);
-        try {
-            AutomationScanner scheduled = new AutomationScanner(ledger, hooked,
-                    settings, clock::get, "scanner-continuous",
-                    rows.getThreadPoolExecutor());
-            clock.set(T0 + MINUTE + 1_000);
-            scheduled.scan();
-            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            scheduled.scan();
-            assertThat(calls).hasValue(1);
-            release.countDown();
-            for (int attempt = 0; attempt < 50 && fake.fires() == 0; attempt++) {
-                Thread.sleep(20);
-            }
-            assertThat(fake.fires()).isEqualTo(1);
-        } finally {
-            release.countDown();
-            rows.destroy();
-        }
+    void scheduledScansReturnAndDeduplicateAnInFlightRow() {
+        define("* * * * *", "allow", "none", null, true);
+        List<Runnable> rows = new ArrayList<>();
+        List<Runnable> deliveries = new ArrayList<>();
+        var scheduled = new AutomationScanner(ledger, connector, settings,
+                clock::get, "scanner-continuous", rows::add, deliveries::add);
+        clock.set(T0 + MINUTE + 1_000);
+        scheduled.scan();
+        scheduled.scan();
+        assertThat(rows).hasSize(1);
+        rows.removeFirst().run();
+        scheduled.scan();
+        assertThat(rows).isEmpty();
+        assertThat(deliveries).hasSize(1);
+        assertThat(fake.fires()).isZero();
+        deliveries.removeFirst().run();
+        assertThat(fake.fires()).isOne();
+        clock.addAndGet(MINUTE);
+        scheduled.scan();
+        assertThat(rows).hasSize(1);
     }
 
     @Test

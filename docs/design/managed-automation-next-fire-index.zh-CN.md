@@ -38,7 +38,7 @@ Scanner 使用现有 Java cron evaluator 及其 DST 语义计算 hint。不在 S
 
 Cron/timezone 变化时重置 `armed_at`，避免新定义重放旧定义已经覆盖的 slot，同时保持 watermark 单调和 Fence 语义。
 
-没有未来 slot 的 schedule 不能通过一个未来的非 null hint 被静默排除。T1 保持 hint nullable，并将空 next-slot 结果记录为带持久化 reason 的 blocked 定义，复用现有 blocked 排除路径。
+搜索覆盖完整的 400 年公历周期，并多留一天以容纳 UTC 偏移变化。对 2 月 29 日再限定星期时，相邻两次触发可能相隔 28 年，例如 `0 0 29 2 */7` 在 2032 年和 2060 年的触发。扫描器跳过未选中的月份，仍检查每个时区偏移切换点。完整搜索仍找不到时间槽时，扫描器将提示保留为空，并持久化阻塞原因。
 
 ## 4. 正确性不变量
 

@@ -12,20 +12,20 @@
 
 因此 T2.1 分离调用契约：
 
-- `tick(now)` 保持同步，在等待提交的 task 完成后返回 fire 数；
+- `tick(now)` 等待所有已接收的任务完成。线程池满时，调用方随后同步处理剩余规则并计入结果。线程池关闭导致的拒绝会在已接收任务结束后报告。
 - scheduled `scan()` 只提交工作，立即返回。
 
 ## 2. 设计
 
 `AutomationScanner` 维护一个进程内 in-flight key 集合，key 为 `tenant_id + NUL + schedule_id`。行在提交前进入集合，在 task 的 `finally` 中移除。该集合跨 scheduled scan 生效，因此运行中或排队中的 row 不会重复提交。同一 tick 内原有的 armed/firing 去重仍然保留。
 
-生产 row executor 使用有限队列。`automation-scanner-queue-capacity` 默认 100，并在 automation 开启时校验为正数。队列满时，task 在 `claim()` 之前被拒绝，并移除 in-flight key；持久 schedule 仍保持可处理状态，下一轮 scan 会重试。拒绝记录为有界背压，不记录为 fired 或 missed。
+生产环境的工作线程池使用有界队列。`scanner-queue-capacity` 默认为 100，开启自动化时必须为正数。定时扫描遇到满队列时，线程池会在 `claim()` 前拒绝任务。扫描器移除对应的在途标记并记录日志，该规则在下轮扫描时仍可被选中。
 
 异步 row failure 由 row task 记录日志。同步 `tick()` 仍然通过既有 join 路径观察并聚合 failure。无论 claim、Harness 或 settle 如何失败，row task 都必须释放 in-flight key。
 
 ## 3. 可靠性不变量
 
-1. 被拒绝或从未提交的 task 不会 claim schedule，也不会生成 Occurrence。
+1. `scan()` 未能提交的任务不会认领租约，也不会生成执行记录。
 2. 排队 task 与运行 task 使用同一个 in-flight identity，固定延迟 scan 不会创建重复队列项。
 3. In-flight 集合只是优化守卫；lease、Fence、Occurrence 唯一性和 Harness 幂等仍是正确性权威。
 4. 进程重启会清空集合，持久化的 scan/firing 状态负责恢复。
@@ -39,6 +39,8 @@
 扫描间隔仍为固定值。读满一页时可以在页数预算内继续查询。
 
 ### T3.1 持久化后交接
+
+扫描时刻决定时间槽窗口的上界。投递开始和调用失败时分别重新读取时钟，确保排队和等待 Harness 答复的时间不会消耗重试退避时间。
 
 对于单个定时时间槽，`AutomationScanner` 先记录准入后的 `firing` 决策、更新覆盖位置，再释放租约。`ManagedArtifactConfiguration` 提供独立的有界投递池，两个池分别使用相同的线程及队列上限。投递任务执行时重新认领，复用已有重试路径。交接被拒或进程重启后，记录仍可发现，不消耗重试次数。定时扫描先提交恢复任务再处理新任务，无需新增表或定时器。
 
@@ -60,7 +62,7 @@
 
 `ManagedAutomationCapacityMySqlIT` 固定时钟并暂停投递。配置一个工作线程、一个队列位置时，四条决策待投递，两条规则保持可扫描。释放部分任务后，恢复和新准入均有进展。同一 JVM 内两个扫描器读到相同的空积压快照时，每个节点配置四线程、八个队列位置，软阈值 24，实际积压达 48，阻塞 20 轮保持 48。接管后重放迟到的回调，100 条规则仍各投递一次。该峰值是本次实测值，不是集群上限。
 
-`HostedAutomationSpringCrashIT` 另行运行真实 Spring 和 Harness 进程。覆盖位置故障注入现在只在决策落账后拦截带时间提示的写入。在此时或 Harness 答复到达前杀掉 Spring，再重启，每个受测时间槽都只有一条已提交的运行记录和一次已接收输入。
+`HostedAutomationSpringCrashIT` 另行运行真实 Spring 和 Harness 进程。覆盖位置故障注入现在只在决策落账后拦截带时间提示的写入。在此时或 Harness 答复到达前杀掉 Spring，再重启，每个受测时间槽都只有一条已提交的运行记录和一次已接收输入。租约接管测试先等待旧写入方尝试释放租约，再放行新写入方，最后等待执行记录进入 `fired` 状态且投递租约已释放。
 
 定向覆盖：
 

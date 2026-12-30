@@ -77,6 +77,7 @@ public final class HostedAutomationCrashFixtureMain {
             new CountDownLatch(1);
     private static final CountDownLatch RECORD_RELEASE =
             new CountDownLatch(1);
+    private static final AtomicBoolean RECORD_FINISHED = new AtomicBoolean();
     private static final AtomicReference<String> PUT_HOLD_MODE =
             new AtomicReference<>("");
     private static final AtomicBoolean PUT_HELD = new AtomicBoolean();
@@ -255,10 +256,10 @@ public final class HostedAutomationCrashFixtureMain {
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
         });
-        control.createContext("/control/record-reached", exchange -> {
-            byte[] body = ("{\"reached\":"
-                    + (RECORD_REACHED.getCount() == 0) + "}")
-                    .getBytes(StandardCharsets.UTF_8);
+        control.createContext("/control/record-status", exchange -> {
+            byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "reached", RECORD_REACHED.getCount() == 0,
+                    "finished", RECORD_FINISHED.get()));
             exchange.getResponseHeaders().set("Content-Type",
                     "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -306,6 +307,8 @@ public final class HostedAutomationCrashFixtureMain {
     // occurrence and its answer produces, without touching the wire.
     // Ignore empty-window initialization: only park after a durable firing decision.
     static class HoldStore extends JdbcAutomationLedgerStore {
+        private volatile long heldFence = -1;
+
         HoldStore(JdbcTemplate jdbc) {
             super(jdbc);
         }
@@ -314,6 +317,7 @@ public final class HostedAutomationCrashFixtureMain {
         public Optional<OccurrenceRow> recordOccurrence(OccurrenceRow row,
                 String owner) {
             if (ARM_RECORD.compareAndSet(true, false)) {
+                heldFence = row.fence();
                 RECORD_REACHED.countDown();
                 try {
                     RECORD_RELEASE.await(180, TimeUnit.SECONDS);
@@ -322,6 +326,15 @@ public final class HostedAutomationCrashFixtureMain {
                 }
             }
             return super.recordOccurrence(row, owner);
+        }
+
+        @Override
+        public void release(String tenantId, String scheduleId, String owner,
+                long fence, long now) {
+            super.release(tenantId, scheduleId, owner, fence, now);
+            if (fence == heldFence) {
+                RECORD_FINISHED.set(true);
+            }
         }
 
         @Override

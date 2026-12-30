@@ -34,7 +34,7 @@ Managed Agent 已经覆盖 automation 认领、Fence、Harness 答复丢失、�
 
 新增 `packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/automation/ManagedAutomationCapacityMySqlIT.java`。
 
-该类只有在 `managed.automation.capacity.enabled=true` 时才启用。每次运行通过 `IsolatedManagedSchemaMySqlTestDatabase` 创建一个专用 schema，切换数据集时重置测试租户的规则和触发记录，结束时先关闭连接池再删除库。每完成一轮并发测试或一档查询，就向 `<filename>.jsonl` 追加一份累计快照。只有最终 JSON 表示运行完成。两个文件均不覆盖。
+常规 MySQL 集成测试会验证到期规则足够填满一页时，100 个位置中仍有 10 个留给待初始化规则。只有容量压测需要设置 `managed.automation.capacity.enabled=true`。每次压测通过 `IsolatedManagedSchemaMySqlTestDatabase` 创建一个专用 schema，切换数据集时重置测试租户的规则和触发记录，结束时先关闭连接池再删除库。每完成一轮并发测试或一档查询，就向 `<filename>.jsonl` 追加一份累计快照。只有最终 JSON 表示运行完成。两个文件均不覆盖。
 
 ### 4.0 本地观测
 
