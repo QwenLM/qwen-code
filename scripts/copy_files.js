@@ -133,7 +133,18 @@ export function copyFiles({ root = process.cwd() } = {}) {
   }
 
   if (packageName === 'cli') {
-    copyRunnerAssets(path.join(root, 'dist'));
+    const runnerSource = path.resolve(
+      root,
+      '..',
+      '..',
+      'scripts',
+      'ci',
+      'ephemeral-runner',
+    );
+    copyRunnerAssets(
+      path.join(root, 'dist'),
+      fs.existsSync(runnerSource) ? runnerSource : undefined,
+    );
 
     // Copy example extensions into the bundle.
     const examplesSource = path.join(
