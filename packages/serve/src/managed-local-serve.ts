@@ -25,6 +25,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { translateWindowsWorkspaceForPosixSandbox } from '@qwen-code/acp-bridge/workspacePaths';
 import {
   writeStderrLine,
+  writeStderrLineSafe,
   writeStdoutLine,
 } from './support/utils/stdioHelpers.js';
 import {
@@ -663,13 +664,13 @@ export async function runManagedLocalServe(
       options.resetLocalStorage
     )
       throw error;
-    writeStderrLine(
+    writeStderrLineSafe(
       `Managed runtime preflight error: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
     const recovered = await recover(recoveryStamp);
-    writeStderrLine(
+    writeStderrLineSafe(
       'Managed runtime preflight failed; restarting the previous installation.',
     );
     const recoveryEnv: NodeJS.ProcessEnv = {

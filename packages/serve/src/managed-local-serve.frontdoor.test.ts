@@ -110,6 +110,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
+  writeStderrLineSafe: vi.fn(),
 }));
 
 function stubWorkerGatewayEnv(values: Record<string, string>): void {

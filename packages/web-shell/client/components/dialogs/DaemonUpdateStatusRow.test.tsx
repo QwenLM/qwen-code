@@ -336,6 +336,36 @@ describe('DaemonUpdateStatusRow', () => {
     );
   });
 
+  it('surfaces an explicit check failure while the row shows installing', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValueOnce(available);
+    client.prepareDaemonUpdate.mockResolvedValueOnce({
+      ...available,
+      state: 'installing',
+      canInstall: false,
+    });
+    client.daemonUpdateStatus.mockRejectedValueOnce(new Error('offline'));
+    const container = render(client);
+    await flushReact();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-prepare]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Preparing update 0.31.0');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-daemon-update-check]')!
+        .click();
+    });
+    await flushReact();
+    expect(container.textContent).toContain('Update check failed');
+    expect(
+      container.querySelector('[data-daemon-update-status="unavailable"]'),
+    ).not.toBeNull();
+  });
+
   it('keeps polling through a transient status request failure', async () => {
     vi.useFakeTimers();
     const client = makeClient();

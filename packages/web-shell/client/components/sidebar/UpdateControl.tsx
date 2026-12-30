@@ -482,7 +482,7 @@ export function UpdateControl({
       onClick={
         showOptions
           ? undefined
-          : canRetry || retryGaveUp
+          : canRetry
             ? () => {
                 triggerCheckRef.current?.(true);
               }

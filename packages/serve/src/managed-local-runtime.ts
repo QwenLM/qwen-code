@@ -794,7 +794,10 @@ export async function resolveManagedLocalRuntime(
         if ((installedError as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw installedError;
         }
-        if (options?.preferBundledCacheFallback) {
+        if (
+          options?.preferBundledCacheFallback &&
+          runtimeTarget.pinnedServerSha256 === undefined
+        ) {
           const cached = await findCompatibleCachedRuntime({
             runtimeRoot,
             target,

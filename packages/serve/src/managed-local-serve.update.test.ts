@@ -115,6 +115,13 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: mocks.writeStderr,
+  writeStderrLineSafe: (line: string) => {
+    try {
+      mocks.writeStderr(line);
+    } catch {
+      // Mirror the production safe writer when stderr is closed.
+    }
+  },
 }));
 
 function sampleState(): ManagedLocalState {
@@ -467,7 +474,7 @@ describe('runManagedLocalServe update restart wiring', () => {
   );
 
   it('recovers once before state opens and logs the original preflight failure', async () => {
-    const start = async (fails: boolean) => {
+    const start = async (fails: boolean, stderrThrows = false) => {
       const started = new Date(Date.now() - 30 * 60_000).toISOString();
       vi.stubEnv(
         DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
@@ -496,6 +503,14 @@ describe('runManagedLocalServe update restart wiring', () => {
       mocks.resolveRuntime.mockRejectedValueOnce(
         new Error('runtime preflight broke'),
       );
+      if (stderrThrows) {
+        const closedStderr = () => {
+          throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' });
+        };
+        mocks.writeStderr
+          .mockImplementationOnce(closedStderr)
+          .mockImplementationOnce(closedStderr);
+      }
       if (fails) recover.mockRejectedValueOnce(new Error('rollback blocked'));
       else mocks.execve.mockReturnValue(undefined as never);
       await expect(
@@ -537,6 +552,8 @@ describe('runManagedLocalServe update restart wiring', () => {
     await start(false);
     vi.clearAllMocks();
     await start(true);
+    vi.clearAllMocks();
+    await start(false, true);
   });
 
   it.each([false, true] as const)(

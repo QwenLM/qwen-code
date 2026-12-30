@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -107,6 +107,7 @@ describe('daemon-update managed-local extensions', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     setServeHost({ getVersion: async () => 'unknown' });
   });
 
@@ -542,7 +543,98 @@ describe('daemon-update managed-local extensions', () => {
     expect(rollbackAdoption).not.toHaveBeenCalled();
   });
 
-  it('keeps the committed adoption marker when restart fails on an npm-like target', async () => {
+  it('stages a managed npm target with runtime metadata and hands off its npm pin', async () => {
+    const launcherDir = await mkdtemp(join(tmpdir(), 'managed-npm-launcher-'));
+    onTestFinished(() => rm(launcherDir, { recursive: true, force: true }));
+    const bootstrap = join(launcherDir, 'cli-entry.js');
+    await writeFile(bootstrap, '');
+    await writeFile(
+      join(launcherDir, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code' }),
+    );
+    const launcher = await realpath(bootstrap);
+    const pin = JSON.stringify({
+      bootstrap: launcher,
+      updateRoot: join(launcherDir, 'updates'),
+      version: '2.0.0',
+    });
+    vi.stubEnv('QWEN_CODE_CLI', bootstrap);
+    vi.stubEnv(
+      'QWEN_CODE_MANAGED_NPM_PIN',
+      JSON.stringify({
+        bootstrap: launcher,
+        updateRoot: join(launcherDir, 'updates'),
+        version: '1.0.0',
+      }),
+    );
+    mocks.installation.mockResolvedValue({
+      isStandalone: false,
+      isGlobal: true,
+      packageManager: 'npm',
+    });
+    const runtimeTarget = {
+      runtimeVersion: '1.9.0',
+      serverSha256: 'a'.repeat(64),
+    };
+    const activate = vi.fn(async () => {});
+    const cleanup = vi.fn();
+    mocks.stageNpm.mockResolvedValueOnce({
+      npmPin: pin,
+      managedRuntimeTarget: runtimeTarget,
+      activate,
+      cleanup,
+    });
+    mocks.restart.mockResolvedValueOnce(undefined);
+    const prepare = vi.fn(async () => {});
+    const recheck = vi.fn(async () => {});
+    const commit = vi.fn(async () => undefined);
+    const { app, token } = makeIsolatedApp({
+      managedUpdate: {
+        dataDir: '/data',
+        needsConsent: false,
+        prepare,
+        recheck,
+        commit,
+      },
+      manualOnlyInstructions: () => ['manual'],
+    });
+    const auth = `Bearer ${token}`;
+    const check = await request(app)
+      .get('/daemon/update')
+      .set('Authorization', auth)
+      .expect(200);
+    expect(check.body).toMatchObject({ state: 'available', canInstall: true });
+    expect(mocks.stageNpm).not.toHaveBeenCalled();
+    await request(app)
+      .post('/daemon/update/prepare')
+      .set('Authorization', auth)
+      .send({})
+      .expect(202);
+    await vi.waitFor(async () => {
+      const response = await request(app)
+        .get('/daemon/update')
+        .set('Authorization', auth);
+      expect(response.body.state).toBe('ready');
+    });
+    expect(mocks.stageNpm).toHaveBeenCalledExactlyOnceWith(
+      '2.0.0',
+      launcher,
+      'installed',
+    );
+    expect(prepare).toHaveBeenCalledWith(runtimeTarget);
+    await request(app)
+      .post('/daemon/update/restart')
+      .set('Authorization', auth)
+      .send({})
+      .expect(202);
+    await vi.waitFor(() => expect(mocks.restart).toHaveBeenCalledOnce());
+    expect(mocks.restart).toHaveBeenCalledExactlyOnceWith(launcher, pin);
+    expect(recheck).toHaveBeenCalledWith(runtimeTarget);
+    expect(commit).toHaveBeenCalledWith(runtimeTarget);
+    expect(activate).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the committed adoption marker when restart fails on a standalone target', async () => {
     const standaloneDir = await mkdtemp(join(tmpdir(), 'managed-update-'));
     await mkdir(join(standaloneDir, 'bin'));
     await writeFile(join(standaloneDir, 'bin', 'qwen'), '', { mode: 0o700 });

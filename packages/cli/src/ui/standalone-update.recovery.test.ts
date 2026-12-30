@@ -117,6 +117,38 @@ describe.skipIf(process.platform === 'win32')('recoverManagedUpdate', () => {
     expect(fs.existsSync(previous)).toBe(true);
   });
 
+  it('preserves a legacy failed directory whose manifest omits target', () => {
+    const failed = `${root}.failed`;
+    writeInstall(failed, '0.33.0');
+    const manifestPath = path.join(failed, 'manifest.json');
+    const legacy = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    delete legacy['target'];
+    fs.writeFileSync(manifestPath, JSON.stringify(legacy));
+    fs.writeFileSync(path.join(failed, 'keep.txt'), 'keep');
+    recoverManagedUpdate(stamp);
+    expect(fs.readFileSync(path.join(failed, 'keep.txt'), 'utf8')).toBe('keep');
+    const preserved = fs
+      .readdirSync(path.dirname(root))
+      .filter((entry) => entry.startsWith('.qwen-failed-'));
+    expect(preserved).toHaveLength(1);
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(
+            path.dirname(root),
+            preserved[0]!,
+            'bundle',
+            'manifest.json',
+          ),
+          'utf8',
+        ),
+      ).version,
+    ).toBe('0.35.0');
+  });
+
   it('rejects an adoption marker outside the versioned runtime cache before restoring', () => {
     const outside = path.join(temp, 'outside', '.adopted-runtime');
     fs.mkdirSync(path.dirname(outside), { recursive: true });

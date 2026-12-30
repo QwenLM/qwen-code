@@ -42,7 +42,7 @@ import {
   type ManagedRuntimeTarget,
 } from '../utils/managed-runtime-target.js';
 import { loadUndici } from '../utils/load-undici.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { verifySignature } from '../utils/standalone-update-verify.js';
 import { updateEventEmitter } from '../utils/updateEventEmitter.js';
 import { t } from '../i18n/index.js';
@@ -1268,6 +1268,37 @@ function isProcessProvablyGone(pid: number): boolean {
   }
 }
 
+function setAsideUnrecognizedBackup(
+  standaloneDir: string,
+  oldDir: string,
+): void {
+  let destinationRoot: string | undefined;
+  let destination: string;
+  try {
+    destinationRoot = fs.mkdtempSync(
+      path.join(path.dirname(standaloneDir), '.qwen-backup-'),
+    );
+    destination = path.join(destinationRoot, 'bundle');
+    fs.renameSync(oldDir, destination);
+  } catch (error) {
+    if (destinationRoot) {
+      try {
+        fs.rmdirSync(destinationRoot);
+      } catch {
+        // Keep the directory if it could not be removed.
+      }
+    }
+    throw new Error(
+      `Cannot move unrecognized backup at ${oldDir} aside: ${
+        error instanceof Error ? error.message : String(error)
+      }. Move it outside the installation directory and retry.`,
+    );
+  }
+  writeStderrLineSafe(
+    `Warning: Moved unrecognized backup at ${oldDir} aside to ${destination}.`,
+  );
+}
+
 function atomicReplace(
   standaloneDir: string,
   newDir: string,
@@ -1281,19 +1312,32 @@ function atomicReplace(
   assertManagedStandaloneNoOverlap(standaloneDir);
   if (fs.lstatSync(oldDir, { throwIfNoEntry: false })) {
     const { target, runtime, aot, managedLocal } = installation;
+    let recognized = false;
     if (managedLocal) {
-      managedBundleIdentity(oldDir, target);
+      try {
+        managedBundleIdentity(oldDir, target);
+        recognized = true;
+      } catch {
+        recognized = false;
+      }
     } else {
-      const previous = readStandaloneBackupManifest(oldDir);
-      if (
-        previous?.target !== target ||
-        previous.runtime !== runtime ||
-        previous.aot !== aot ||
-        !hasStandaloneArchiveLayout(oldDir, target, runtime, aot)
-      )
-        throw new Error('Invalid standalone backup');
+      try {
+        const previous = readStandaloneBackupManifest(oldDir, detectTarget());
+        recognized =
+          previous?.target === target &&
+          previous.runtime === runtime &&
+          previous.aot === aot &&
+          previous.managedLocal === managedLocal &&
+          hasStandaloneArchiveLayout(oldDir, target, runtime, aot);
+      } catch {
+        recognized = false;
+      }
     }
-    removeTreeSync(oldDir);
+    if (recognized) {
+      removeTreeSync(oldDir);
+    } else {
+      setAsideUnrecognizedBackup(standaloneDir, oldDir);
+    }
   }
 
   if (os.platform() === 'win32') {
@@ -1939,15 +1983,24 @@ function standaloneDirectoryIdentity(standaloneDir: string) {
   return { dev, ino, birthtimeMs };
 }
 
-function downloadedStandaloneManifest(standaloneDir: string) {
+function downloadedStandaloneManifest(
+  standaloneDir: string,
+  fallbackTarget?: string,
+) {
   const manifest: unknown = JSON.parse(
     fs.readFileSync(path.join(standaloneDir, 'manifest.json'), 'utf8'),
   );
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('Invalid downloaded standalone manifest');
   }
-  const { name, version, target, runtime, flavor, managedLocal } =
-    manifest as Record<string, unknown>;
+  const {
+    name,
+    version,
+    target: manifestTarget,
+    runtime,
+    flavor,
+    managedLocal,
+  } = manifest as Record<string, unknown>;
   if (
     name !== '@qwen-code/qwen-code' ||
     typeof version !== 'string' ||
@@ -1955,6 +2008,7 @@ function downloadedStandaloneManifest(standaloneDir: string) {
   ) {
     throw new Error('Invalid downloaded standalone name or version');
   }
+  const target = manifestTarget === undefined ? fallbackTarget : manifestTarget;
   if (typeof target !== 'string') {
     throw new Error(
       'Downloaded standalone manifest requires an explicit target',
@@ -2025,14 +2079,17 @@ function recoveryStamp(current: string, previous: string) {
     .digest('hex');
 }
 
-function readStandaloneBackupManifest(directory: string) {
+function readStandaloneBackupManifest(
+  directory: string,
+  fallbackTarget?: string,
+) {
   try {
     if (
       !fs.lstatSync(directory).isDirectory() ||
       !fs.lstatSync(path.join(directory, 'manifest.json')).isFile()
     )
       return undefined;
-    return downloadedStandaloneManifest(directory);
+    return downloadedStandaloneManifest(directory, fallbackTarget);
   } catch {
     return undefined;
   }
@@ -2069,7 +2126,7 @@ function restoreManagedPair(
       fs.renameSync(failed, root);
       throw error;
     }
-    writeStderrLine(`Preserved failed Managed installation at ${failed}.`);
+    writeStderrLineSafe(`Preserved failed Managed installation at ${failed}.`);
   } finally {
     releaseLock(lock);
   }
@@ -2114,7 +2171,7 @@ export function recoverManagedUpdate(handoff: string): {
     try {
       rollbackManagedAdoptionMarker(parsed.adoptionMarker);
     } catch (error) {
-      writeStderrLine(
+      writeStderrLineSafe(
         `Managed runtime adoption marker rollback skipped: ${
           error instanceof Error ? error.message : String(error)
         }`,
@@ -2223,7 +2280,7 @@ export function recoverManagedUpdate(handoff: string): {
         }
       }
     } catch (error) {
-      writeStderrLine(
+      writeStderrLineSafe(
         `Failed to repair Managed recovery launcher: ${
           error instanceof Error ? error.message : String(error)
         }`,

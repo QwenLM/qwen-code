@@ -127,7 +127,7 @@ function DaemonUpdateStatusRowInner({
           return;
         }
         setState((prev) =>
-          prev.status?.state === 'installing'
+          silent && prev.status?.state === 'installing'
             ? prev
             : { phase: 'unavailable', status: null, checkFailed: true },
         );

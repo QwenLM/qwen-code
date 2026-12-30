@@ -540,6 +540,16 @@ describe('UpdateControl', () => {
         'disabled',
       ),
     ).toBe(false);
+    expect(client.restartDaemonForUpdate).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    expect(client.restartDaemonForUpdate).toHaveBeenCalledTimes(2);
+    expect(
+      getByRole(container, 'button', { name: 'Restarting…' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
   });
 
   it('surfaces a background prepare rejection and pauses retries for the same version', async () => {

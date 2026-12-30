@@ -114,6 +114,34 @@ esac
       });
     }
 
+    function movedBackupPath(...segments: string[]) {
+      const entries = fs
+        .readdirSync(path.dirname(installed))
+        .filter((entry) => entry.startsWith('.qwen-backup-'));
+      expect(entries).toHaveLength(1);
+      return path.join(
+        path.dirname(installed),
+        entries[0]!,
+        'bundle',
+        ...segments,
+      );
+    }
+
+    function stagedPackagePath() {
+      const entries = fs
+        .readdirSync(path.dirname(installed))
+        .filter((entry) => entry.startsWith('.qwen-code-update-'));
+      expect(entries).toHaveLength(1);
+      return path.join(
+        path.dirname(installed),
+        entries[0]!,
+        'extracted',
+        'qwen-code',
+        'lib',
+        'package.json',
+      );
+    }
+
     it('verifies the dedicated archive before returning, swaps the whole bundle and leaves PATH alone', async () => {
       await publish(true);
       const update = await prepareStandaloneUpdate(installed, 'v2.0.0');
@@ -277,6 +305,73 @@ esac
       ).toBe(false);
     });
 
+    it('rejects runtime metadata changed between prepare and activation', async () => {
+      fs.writeFileSync(
+        path.join(installed, 'manifest.json'),
+        JSON.stringify({ ...manifest, managedLocal: undefined }),
+      );
+      fs.writeFileSync(
+        path.join(bundle, 'lib', 'package.json'),
+        JSON.stringify({
+          managedRuntimeAdoption: 1,
+          managedRuntimeVersion: '1.9.0',
+          managedRuntimeServerSha256: 'd'.repeat(64),
+        }),
+      );
+      await publish(false);
+      const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+        managedRuntime: 'installed',
+      });
+      const packagePath = stagedPackagePath();
+      const stagedPackage = JSON.parse(
+        fs.readFileSync(packagePath, 'utf8'),
+      ) as Record<string, unknown>;
+      fs.writeFileSync(
+        packagePath,
+        JSON.stringify({ ...stagedPackage, managedRuntimeVersion: '9.9.9' }),
+      );
+      await expect(update.activate()).rejects.toThrow(
+        'Target CLI runtime metadata changed during download',
+      );
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
+        ).version,
+      ).toBe('1.0.0');
+    });
+
+    it('rejects adoption support removed between prepare and activation', async () => {
+      fs.writeFileSync(
+        path.join(installed, 'manifest.json'),
+        JSON.stringify({ ...manifest, managedLocal: undefined }),
+      );
+      fs.writeFileSync(
+        path.join(bundle, 'lib', 'package.json'),
+        JSON.stringify({
+          managedRuntimeAdoption: 1,
+          managedRuntimeVersion: '1.9.0',
+        }),
+      );
+      await publish(false);
+      const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+        managedRuntime: 'explicit',
+      });
+      const packagePath = stagedPackagePath();
+      const stagedPackage = JSON.parse(
+        fs.readFileSync(packagePath, 'utf8'),
+      ) as Record<string, unknown>;
+      delete stagedPackage['managedRuntimeAdoption'];
+      fs.writeFileSync(packagePath, JSON.stringify(stagedPackage));
+      await expect(update.activate()).rejects.toThrow(
+        'does not support Managed runtime adoption',
+      );
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
+        ).version,
+      ).toBe('1.0.0');
+    });
+
     it.each(['installed', 'explicit'] as const)(
       'stages %s beside the install and preserves unrelated backups',
       async (managedRuntime) => {
@@ -297,19 +392,93 @@ esac
         );
         fs.mkdirSync(`${installed}.old`);
         fs.writeFileSync(`${installed}.old/data`, 'keep');
-        await expect(update.activate()).rejects.toThrow();
-        expect(fs.readFileSync(`${installed}.old/data`, 'utf8')).toBe('keep');
+        await expect(update.activate()).resolves.toBe('done');
+        expect(fs.readFileSync(movedBackupPath('data'), 'utf8')).toBe('keep');
+        expect(
+          JSON.parse(
+            fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
+          ).version,
+        ).toBe('2.0.0');
       },
     );
 
-    it('does not delete an unrelated rollback path', async () => {
+    it('moves an unrelated rollback path aside without deleting it', async () => {
       await publish(true);
       fs.writeFileSync(`${installed}.old`, 'unrelated');
-      await expect(
-        performStandaloneUpdate(installed, '2.0.0'),
-      ).rejects.toThrow();
-      expect(jar(installed)).toBe('old');
-      expect(fs.readFileSync(`${installed}.old`, 'utf8')).toBe('unrelated');
+      await expect(performStandaloneUpdate(installed, '2.0.0')).resolves.toBe(
+        'done',
+      );
+      expect(jar(installed)).toBe('new');
+      expect(fs.readFileSync(movedBackupPath(), 'utf8')).toBe('unrelated');
+    });
+
+    it('moves a backup without a manifest aside without deleting it', async () => {
+      await publish(true);
+      fs.mkdirSync(`${installed}.old`);
+      fs.writeFileSync(path.join(`${installed}.old`, 'keep.txt'), 'keep');
+      const stderr = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        await expect(performStandaloneUpdate(installed, '2.0.0')).resolves.toBe(
+          'done',
+        );
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /Warning: Moved unrecognized backup at .+\.old aside to .+\.qwen-backup-.+\/bundle\./u,
+          ),
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+      expect(jar(installed)).toBe('new');
+      expect(fs.readFileSync(movedBackupPath('keep.txt'), 'utf8')).toBe('keep');
+    });
+
+    it('continues when stderr is closed while moving an unrecognized backup', async () => {
+      await publish(true);
+      fs.mkdirSync(`${installed}.old`);
+      fs.writeFileSync(path.join(`${installed}.old`, 'keep.txt'), 'keep');
+      const stderr = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => {
+          throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' });
+        });
+      try {
+        await expect(performStandaloneUpdate(installed, '2.0.0')).resolves.toBe(
+          'done',
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+      expect(jar(installed)).toBe('new');
+      expect(fs.readFileSync(movedBackupPath('keep.txt'), 'utf8')).toBe('keep');
+    });
+
+    it('rotates a legacy backup whose manifest omits target', async () => {
+      const backup = await publishWithBackup(false);
+      const manifestPath = path.join(backup, 'manifest.json');
+      const legacy = JSON.parse(
+        fs.readFileSync(manifestPath, 'utf8'),
+      ) as Record<string, unknown>;
+      delete legacy['target'];
+      fs.writeFileSync(manifestPath, JSON.stringify(legacy));
+      fs.writeFileSync(path.join(backup, 'keep.txt'), 'keep');
+      const update = await prepareStandaloneUpdate(installed, '2.0.0', {
+        managedRuntime: 'installed',
+      });
+      await expect(update.activate()).resolves.toBe('done');
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
+        ).version,
+      ).toBe('2.0.0');
+      expect(
+        fs
+          .readdirSync(path.dirname(installed))
+          .filter((entry) => entry.startsWith('.qwen-backup-')),
+      ).toEqual([]);
+      expect(fs.existsSync(path.join(backup, 'keep.txt'))).toBe(false);
     });
 
     async function publishWithBackup(
@@ -387,21 +556,24 @@ esac
       { managed: true, name: manifest.name, version: 'invalid' },
       { managed: false, name: '@other/unrelated', version: '0.9.0' },
     ])(
-      'rejects a Node backup with invalid package identity %j',
+      'moves a Node backup with invalid package identity aside %j',
       async ({ managed, name, version }) => {
         const backup = await publishWithBackup(false, name, version);
-        const sentinel = path.join(backup, 'keep.txt');
-        fs.writeFileSync(sentinel, 'keep');
+        fs.writeFileSync(path.join(backup, 'keep.txt'), 'keep');
         const update = await prepareStandaloneUpdate(
           installed,
           '2.0.0',
           managed ? { managedRuntime: 'installed' } : undefined,
         );
-        await expect(update.activate()).rejects.toThrow(
-          'Invalid standalone backup',
+        await expect(update.activate()).resolves.toBe('done');
+        expect(fs.readFileSync(movedBackupPath('keep.txt'), 'utf8')).toBe(
+          'keep',
         );
-        expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
-        expect(jar(installed)).toBe('old');
+        expect(
+          JSON.parse(
+            fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
+          ).version,
+        ).toBe('2.0.0');
       },
     );
 
