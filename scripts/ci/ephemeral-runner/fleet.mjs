@@ -410,10 +410,7 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') {
-      if (signal.aborted) manager.stop();
-      await manager.start({ cleanupOnly: true });
-    }
+    if (state === 'draining') await manager.start({ cleanupOnly: true });
   }
 }
 
