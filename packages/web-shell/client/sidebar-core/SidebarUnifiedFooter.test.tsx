@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { BrandProvider } from '../brandContext';
+import styles from '../components/sidebar/WebShellSidebar.module.css';
 import { installSidebarDomShims } from '../test/sidebarHarness';
 import {
   SidebarUnifiedFooter,
@@ -69,7 +70,61 @@ describe('SidebarUnifiedFooter', () => {
     expect(dock.textContent).toContain('Qwen Code');
     expect(dock.textContent).toContain('v0.14.2');
     expect(dock.querySelector('[data-level="warning"]')).not.toBeNull();
-    expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+    expect(dock.querySelector('button[aria-label="Settings"]')).toBeNull();
+  });
+
+  it('renders a custom expanded primary without a More trigger', () => {
+    mount({
+      moreVisible: false,
+      expanded: {
+        primary: <span data-testid="primary-slot">Account</span>,
+      },
+      settings: (
+        <button type="button" data-testid="settings-placeholder">
+          Settings
+        </button>
+      ),
+    });
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+    const primary = host!.querySelector('[data-testid="primary-slot"]')!;
+    expect(primary.closest(`.${styles.unifiedPrimaryTrigger}`)).not.toBeNull();
+    expect(primary.closest(`.${styles.unifiedPrimaryStatic}`)).not.toBeNull();
+    expect(
+      host!.querySelector('[data-testid="settings-placeholder"]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps the default dock brand, version and status without a More trigger', () => {
+    mount({
+      moreVisible: false,
+      statusLevel: 'warning',
+      expanded: { versionLabel: 'v0.14.2' },
+      settings: (
+        <button type="button" data-testid="settings-placeholder">
+          Settings
+        </button>
+      ),
+    });
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+    expect(host!.textContent).toContain('Qwen Code');
+    expect(host!.textContent).toContain('v0.14.2');
+    expect(host!.querySelector('[data-level="warning"]')).not.toBeNull();
+  });
+
+  it('keeps a custom collapsed rail footer slot without a More trigger', () => {
+    mount({
+      moreVisible: false,
+      railFooterSlot: <span data-testid="rail-footer-slot">AC</span>,
+    });
+    expect(
+      host!.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+    const slot = host!.querySelector('[data-testid="rail-footer-slot"]')!;
+    expect(slot.closest(`.${styles.railBrandButton}`)).not.toBeNull();
   });
 
   it('keeps the status indicator and More hint with a custom collapsed mark', () => {

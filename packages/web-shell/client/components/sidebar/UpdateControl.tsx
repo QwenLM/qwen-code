@@ -28,6 +28,8 @@ interface UpdateControlProps {
   restartUnreachableCapMs?: number;
   /** Increment to trigger an immediate status poll when not restarting. */
   refreshTrigger?: number;
+  /** Parent visibility probe so menu triggers can omit an empty update section. */
+  onVisibilityChange?: (visible: boolean) => void;
 }
 
 function reloadPage(url: string) {
@@ -64,6 +66,7 @@ export function UpdateControl({
   portalContainer,
   restartUnreachableCapMs = RESTART_UNREACHABLE_CAP_MS,
   refreshTrigger = 0,
+  onVisibilityChange,
 }: UpdateControlProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<DaemonUpdateStatus | null>(null);
@@ -98,6 +101,8 @@ export function UpdateControl({
     t,
   });
   callbacks.current = { onError, onRestarted, onDaemonVersionChanged, t };
+  const onVisibilityChangeRef = useRef(onVisibilityChange);
+  onVisibilityChangeRef.current = onVisibilityChange;
 
   useEffect(() => {
     if (
@@ -299,13 +304,15 @@ export function UpdateControl({
     status.instructions?.length
       ? status.instructions
       : undefined;
-  if (
-    status?.state !== 'ready' &&
-    restarting === null &&
-    !manualInstructions &&
-    !gaveUp
-  )
-    return null;
+  const visible =
+    status?.state === 'ready' ||
+    restarting !== null ||
+    Boolean(manualInstructions) ||
+    gaveUp;
+  useEffect(() => {
+    onVisibilityChangeRef.current?.(visible);
+  }, [visible]);
+  if (!visible) return null;
   const label = t(restarting !== null ? 'update.restarting' : 'update.button');
   const Icon = restarting !== null ? LoaderCircleIcon : ArrowUpCircleIcon;
   const title =

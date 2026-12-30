@@ -4839,6 +4839,24 @@ button.livePendingSession:hover {
   );
 }
 
+.unifiedPrimaryStatic,
+.railBrandStatic {
+  cursor: default;
+}
+
+.unifiedPrimaryStatic:hover {
+  background: transparent;
+}
+
+.railBrandStatic:hover {
+  border-color: var(--sidebar-border);
+  background: color-mix(
+    in srgb,
+    var(--sidebar-foreground) 5%,
+    var(--sidebar-background)
+  );
+}
+
 .dockStatusDot {
   flex: 0 0 auto;
   width: 7px;

@@ -44,7 +44,11 @@ const client = {
 const onError = vi.fn();
 const onRestarted = vi.fn();
 
-function render(collapsed = false, language: 'en' | 'zh-CN' = 'en') {
+function render(
+  collapsed = false,
+  language: 'en' | 'zh-CN' = 'en',
+  onVisibilityChange?: (visible: boolean) => void,
+) {
   return mountReact(
     <I18nProvider language={language}>
       <UpdateControl
@@ -53,6 +57,7 @@ function render(collapsed = false, language: 'en' | 'zh-CN' = 'en') {
         currentVersion="0.24.4"
         onError={onError}
         onRestarted={onRestarted}
+        onVisibilityChange={onVisibilityChange}
       />
     </I18nProvider>,
   );
@@ -90,6 +95,18 @@ describe('UpdateControl', () => {
     const button = getByRole(container, 'button', { name: 'Update' });
     expect(button.title).toBe('Update to v0.24.6 and restart');
     expect(client.restartDaemonForUpdate).not.toHaveBeenCalled();
+  });
+
+  it('reports when the update action is actually visible', async () => {
+    const onVisibilityChange = vi.fn();
+    const container = render(false, 'en', onVisibilityChange);
+    await flushReact();
+    expect(onVisibilityChange).toHaveBeenLastCalledWith(false);
+    expect(queryByRole(container, 'button')).toBeNull();
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+    expect(onVisibilityChange).toHaveBeenLastCalledWith(true);
   });
 
   it.each(['up-to-date', 'unavailable', 'error', 'available'] as const)(

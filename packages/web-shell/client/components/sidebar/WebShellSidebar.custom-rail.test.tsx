@@ -300,9 +300,6 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     });
 
     expect(
-      container.querySelector('[data-web-shell-rail-settings]'),
-    ).toBeNull();
-    expect(
       container.querySelectorAll('[data-web-shell-settings-shortcut]'),
     ).toHaveLength(1);
     expect(
@@ -315,6 +312,72 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     });
     expect(onCustomSettings).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).not.toHaveBeenCalled();
+  });
+
+  it('hides Settings and More when Settings is disabled', () => {
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: { items: ['settings', 'collapse'] },
+      canOpenSettings: false,
+    });
+    expect(
+      container.querySelectorAll('[data-web-shell-settings-shortcut]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+  });
+
+  it('keeps custom trigger content visible without creating More when Settings is alone', () => {
+    const expanded = mountSidebar({
+      activePage: 'home',
+      canOpenSettings: true,
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: {
+        items: ['settings'],
+        slots: {
+          primary: () => (
+            <span data-testid="settings-only-primary">Account</span>
+          ),
+        },
+      },
+    });
+    expect(
+      expanded.container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+    const primary = expanded.container.querySelector(
+      '[data-testid="settings-only-primary"]',
+    )!;
+    expect(primary.closest(`.${styles.unifiedPrimaryTrigger}`)).not.toBeNull();
+    expect(
+      expanded.container.querySelectorAll('[data-web-shell-settings-shortcut]'),
+    ).toHaveLength(1);
+
+    const collapsed = mountSidebar({
+      activePage: 'plugins',
+      canOpenSettings: true,
+      primaryNav: { items: ['newTask', 'plugins'] },
+      footer: {
+        items: ['settings', 'collapse'],
+        slots: {
+          railFooter: () => (
+            <span data-testid="settings-only-rail-footer">AC</span>
+          ),
+        },
+      },
+    });
+    expect(
+      collapsed.container.querySelector('[data-web-shell-rail-more-trigger]'),
+    ).toBeNull();
+    const railFooter = collapsed.container.querySelector(
+      '[data-testid="settings-only-rail-footer"]',
+    )!;
+    expect(railFooter.closest(`.${styles.railBrandButton}`)).not.toBeNull();
+    expect(
+      collapsed.container.querySelectorAll(
+        '[data-web-shell-settings-shortcut]',
+      ),
+    ).toHaveLength(1);
   });
 
   it('folds overflowing custom rail items into the bottom More menu and highlights More when an overflowed item is active', () => {
@@ -515,7 +578,6 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(dock.querySelector('[data-testid="slot-above"]')).not.toBeNull();
     expect(dock.querySelector('[data-testid="slot-primary"]')).not.toBeNull();
     expect(dock.querySelector('[data-testid="slot-actions"]')).not.toBeNull();
-    expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
     expect(
       dock.querySelectorAll('[data-web-shell-settings-shortcut]'),
     ).toHaveLength(1);
@@ -532,8 +594,10 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(expandedTrigger.hasAttribute('data-has-overflow')).toBe(false);
     expect(expandedMenu.querySelector('[role="separator"]')).toBeNull();
     expect(
-      expandedMenu.querySelector('[data-web-shell-rail-settings]'),
-    ).toBeNull();
+      Array.from(expandedMenu.querySelectorAll('button')).some(
+        (button) => button.getAttribute('aria-label') === 'Settings',
+      ),
+    ).toBe(false);
     expect(
       expandedMenu.querySelector('[data-testid="slot-more-extra"]'),
     ).not.toBeNull();

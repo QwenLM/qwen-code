@@ -11,7 +11,7 @@ Keep the dual-column desktop layout, existing routes and saved widths. The phone
 ## Layout and interaction
 
 - Keep the toggle in the 53px header of the 56px rail. Align the collapsed header with the chat header. Keep Home and the main destinations below it. When the rail runs out of height, a count button opens the remaining destinations in More.
-- Span the expanded footer across both columns. Its brand row opens More. The collapsed rail uses one brand button for the same menu. Place enabled settings, views, local files, computer connection, appearance and version information there. Keep update and connection controls mounted outside the popover so closing it preserves their state.
+- Span the expanded footer across both columns. Its brand row opens More. The collapsed rail uses one brand button for the same menu. Place enabled settings, views, local files, computer connection, appearance and version information there. Keep update and connection controls mounted outside the popover so closing it preserves their state. Settings placement in More was later superseded by [sidebar-settings-s71](sidebar-settings-s71.md): the rail gear owns Settings and More omits the duplicate entry.
 - When resource readings are enabled and available, show load, memory and disk values with bars above the footer. On the collapsed rail, stack warnings and readings above the brand button. Warnings remain available with pinned readings off. Retain accessible names and inspection actions.
 
 ## Host integration

@@ -1188,6 +1188,7 @@ export function WebShellSidebar({
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
   const homeTriggerRef = useRef<HTMLButtonElement>(null);
   const [updateSlot, setUpdateSlot] = useState<HTMLDivElement | null>(null);
+  const [updateVisible, setUpdateVisible] = useState(false);
   const [desktopRelaySlot, setDesktopRelaySlot] =
     useState<HTMLDivElement | null>(null);
   const [localFilesSlot, setLocalFilesSlot] = useState<HTMLDivElement | null>(
@@ -9162,7 +9163,7 @@ export function WebShellSidebar({
       splitViewEntryVisible ||
       daemonStatusEntryVisible ||
       footerCustomItems.length ||
-      showUpdate ||
+      (showUpdate && updateVisible) ||
       (footerItems.has('version') && versionLabel && !settingsVersion) ||
       footerItems.has('fontScale') ||
       (!phoneNav && (themeControl || languageControl)) ||
@@ -10220,6 +10221,7 @@ export function WebShellSidebar({
                         : undefined
                     }
                     portalContainer={updateSlot}
+                    onVisibilityChange={setUpdateVisible}
                   />
                 )}
                 {footerItems.has('localFiles') &&

@@ -161,6 +161,23 @@ describe('SidebarRail', () => {
     },
   );
 
+  it.each([true, false])(
+    'does not create a More trigger for Settings alone (expanded: %s)',
+    (expanded) => {
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: true,
+        hasBaseMoreContent: false,
+      });
+      expect(
+        host!.querySelectorAll('[data-web-shell-settings-shortcut]'),
+      ).toHaveLength(1);
+      expect(
+        host!.querySelector('[data-web-shell-rail-more-trigger]'),
+      ).toBeNull();
+    },
+  );
+
   it('moves overflowing entries into the More popover', () => {
     stubRailHeight(130);
     host = document.createElement('div');

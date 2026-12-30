@@ -75,7 +75,11 @@ export function SidebarUnifiedFooter({
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
   const hasRow = Boolean(
-    moreVisible || primary || actions || (expanded && settings),
+    moreVisible ||
+      primary ||
+      actions ||
+      railFooterSlot ||
+      (expanded && settings),
   );
   if (!waterline && !above && !hasRow) return null;
 
@@ -95,11 +99,6 @@ export function SidebarUnifiedFooter({
         {versionLabel && (
           <span className={styles.dockVersion}>{versionLabel}</span>
         )}
-        <ChevronUpIcon
-          size={14}
-          className={styles.dockChevron}
-          aria-hidden="true"
-        />
       </>
     ))
   ) : (
@@ -121,6 +120,17 @@ export function SidebarUnifiedFooter({
       )}
     </>
   );
+  const staticLabel = expanded ? (
+    <div
+      className={`${styles.unifiedPrimaryTrigger} ${styles.unifiedPrimaryStatic}`}
+    >
+      {label}
+    </div>
+  ) : railFooterSlot != null ? (
+    <div className={`${styles.railBrandButton} ${styles.railBrandStatic}`}>
+      {label}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -163,6 +173,13 @@ export function SidebarUnifiedFooter({
                   data-has-overflow={overflowNav ? 'true' : undefined}
                 >
                   {label}
+                  {expanded && !primary && (
+                    <ChevronUpIcon
+                      size={14}
+                      className={styles.dockChevron}
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               </PopoverTrigger>
               <PopoverContent
@@ -198,7 +215,7 @@ export function SidebarUnifiedFooter({
               </PopoverContent>
             </Popover>
           ) : (
-            primary
+            staticLabel
           )}
           {expanded && settings}
           {actions && (

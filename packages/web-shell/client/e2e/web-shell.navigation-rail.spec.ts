@@ -77,7 +77,11 @@ test('a short rail keeps Settings on the rail and overflow pages in More', async
   const items = page.locator('[data-web-shell-rail-overflow-nav] button');
   await expect(items.first()).toBeVisible();
   await expect(overflow).toHaveText(`+${await items.count()}`);
-  await expect(page.locator('[data-web-shell-rail-settings]')).toHaveCount(0);
+  await expect(
+    page
+      .locator('[data-web-shell-sidebar-more]')
+      .getByRole('button', { name: 'Settings', exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.locator('[data-web-shell-settings-shortcut]'),
   ).toBeInViewport();

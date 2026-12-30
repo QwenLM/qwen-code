@@ -201,7 +201,7 @@ describe('SidebarFooter', () => {
     expect(
       footer.querySelector('[data-web-shell-more-section="settings"]'),
     ).toBeNull();
-    expect(footer.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+    expect(footer.querySelector('button[aria-label="Settings"]')).toBeNull();
     expect(
       footer.querySelector(
         '[data-web-shell-more-section="extra"] [data-testid="more-extra-slot"]',
