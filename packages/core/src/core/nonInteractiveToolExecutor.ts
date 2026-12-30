@@ -42,7 +42,8 @@ export async function executeToolCall(
 ): Promise<ToolCallResponseInfo> {
   await flushDeferredRecordingBarrier(config.getChatRecordingService());
   const execution =
-    options.modToolCall && (await modToolRequest(config, toolCallRequest));
+    options.modToolCall &&
+    (await modToolRequest(config, toolCallRequest, options.modToolCall.hears));
   if (execution && options.modToolCall) {
     const { response, completed } = await executeModTool(
       toolCallRequest,

@@ -89,6 +89,9 @@ public class ManagedChannelService {
     static final String CREATION_PREFIX = "chcr-";
     private static final int MAX_CLAIM_SESSIONS = 64;
     private static final int RECONCILE_LIMIT = 50;
+    private static final int MAX_ALLOWED_SENDERS = 1024;
+    private static final int MAX_ALLOWED_SENDER_LENGTH = 256;
+    private static final int MAX_POLICY_JSON_BYTES = 16_777_215;
     private static final String SEPARATOR = "\u0000";
 
     private final ChannelInstanceStore instances;
@@ -171,12 +174,27 @@ public class ManagedChannelService {
                             + " trailing spaces.");
         }
         requireNoTrailingSpace(request.accountId(), "The channel account");
+        if (request.policy() == null || request.policy().allowedSenders() == null
+                || request.policy().allowedSenders().size() > MAX_ALLOWED_SENDERS) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "The channel policy is invalid.");
+        }
+        for (String sender : request.policy().allowedSenders()) {
+            if (sender == null || sender.isBlank() || sender.length() > MAX_ALLOWED_SENDER_LENGTH) {
+                throw new ManagedAgentException(400, "invalid_request",
+                        "Each allowed sender must be 1-256 non-blank characters.");
+            }
+        }
         String policyJson;
         try {
             policyJson = mapper.writeValueAsString(request.policy());
         } catch (JsonProcessingException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The channel policy is not serializable.");
+        }
+        if (policyJson.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_JSON_BYTES) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "The channel policy exceeds the maximum size.");
         }
         String cwd = request.cwdRelative() == null
                 || request.cwdRelative().isBlank() ? "."
