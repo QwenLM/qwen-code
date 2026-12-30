@@ -684,11 +684,11 @@ describe('workspace git worktree routes', () => {
       prunable: 'gitdir file points to non-existent location',
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
-    // The listing the request reads; the one it re-reads when the removal
-    // fails (still there, so this is a real refusal); the one it reads to
-    // find the other stale registrations to shield; and the one after the
-    // prune (gone).
+    // The request listing, repository-key listing, locked revalidation,
+    // post-removal registration check, prune shield listing, and post-prune
+    // registration check.
     listMock
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
@@ -760,17 +760,14 @@ describe('workspace git worktree routes', () => {
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
     listMock
-      // The request's listing; the re-list after git refuses; the first
-      // shield pass, where a second registration has gone stale since; the
-      // second pass, where locking it has taken away its prunable mark; and
-      // the listing after the prune.
-      .mockResolvedValueOnce([MAIN, stale])
-      // The request's listing; the re-list after git refuses; the first
-      // shield pass, where a second registration has gone stale since; the
-      // second pass, where locking it has taken away its prunable mark; and
-      // the listing after the prune.
+      // Request listing, repository-key listing, locked revalidation, and
+      // the first shield pass, where a second registration has gone stale.
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
+      .mockResolvedValueOnce([MAIN, stale])
+      .mockResolvedValueOnce([MAIN, stale])
+      // The second pass sees the latecomer after locking changed the first
+      // pass, then the registration check after prune sees it gone.
       .mockResolvedValueOnce([MAIN, stale, latecomer])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN]);
@@ -830,6 +827,7 @@ describe('workspace git worktree routes', () => {
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN]);
     removeMock.mockRejectedValue(new Error('fatal: validation failed'));
     const app = mount([runtime('primary', ROOT, true)]);
@@ -850,6 +848,7 @@ describe('workspace git worktree routes', () => {
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
     listMock
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
@@ -1953,6 +1952,8 @@ describe('workspace git worktree routes', () => {
     // the registration gone and the directory on disk.
     listMock
       .mockResolvedValueOnce([MAIN, LINKED])
+      .mockResolvedValueOnce([MAIN, LINKED])
+      .mockResolvedValueOnce([MAIN, LINKED])
       .mockResolvedValueOnce([MAIN]);
     removeMock.mockRejectedValue(
       new Error("error: failed to delete '/x': Permission denied"),
@@ -2422,27 +2423,25 @@ describe('workspace git worktree routes', () => {
 
     const first = remove(0);
     await enteredAt.get(ROOT);
-    // Queued behind the first, and — this is the point — still queued when
-    // the first settles. `removeGitWorktree` is the last thing the route
-    // does before taking its turn, so waiting for that call is how the test
-    // knows the second removal has reached the queue rather than merely
-    // been sent.
+    // Queue a second removal while the first still owns the repository turn.
+    // Its initial listing proves it reached the route; the prune gate keeps it
+    // from entering the destructive flow until the first turn settles.
     const second = remove(1);
     await waitUntil(() =>
-      removeMock.mock.calls.some((call) => call[1] === stale[1].entry.path),
+      listMock.mock.calls.some((call) => call[0] === SECOND),
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(pruneMock).toHaveBeenCalledTimes(1);
     release.get(ROOT)!();
     expect((await first).status).toBe(200);
     await enteredAt.get(SECOND);
 
-    // Arrives while the second is still pruning: with the row dropped by the
-    // first's settle, this one starts its own prune beside it.
+    // A third removal queued while the second is pruning must also wait; the
+    // shared turn never permits two prune fallbacks to overlap.
     const third = remove(2);
     await waitUntil(() =>
-      removeMock.mock.calls.some((call) => call[1] === stale[2].entry.path),
+      listMock.mock.calls.some((call) => call[0] === THIRD),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(peak).toBe(1);
     release.get(SECOND)!();
     expect((await second).status).toBe(200);
     await enteredAt.get(THIRD);

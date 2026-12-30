@@ -572,6 +572,18 @@ async function inspectTarget(options: {
       error: 'A registered workspace lives in this worktree',
     };
   }
+  if (ownershipInfo.ownerWorkspaceCwd !== undefined) {
+    const [currentWorkspacePath, ownerWorkspacePath] = await Promise.all([
+      realpathOnDiskOrSelfAsync(runtime.workspaceCwd),
+      realpathOnDiskOrSelfAsync(ownershipInfo.ownerWorkspaceCwd),
+    ]);
+    if (currentWorkspacePath !== ownerWorkspacePath) {
+      return {
+        code: 'worktree_owned_by_workspace',
+        error: 'The worktree is owned by another workspace',
+      };
+    }
+  }
   for (const registered of registry.listAllEntries()) {
     const registeredPath = await realpathOnDiskOrSelfAsync(
       registered.workspaceCwd,
@@ -661,6 +673,20 @@ async function inspectTarget(options: {
     return {
       code: 'worktree_operation_in_progress',
       error: 'A Git operation is unfinished in this worktree',
+    };
+  }
+  if (!status.hasHead) {
+    return {
+      code: 'worktree_head_missing',
+      error: 'The worktree has no HEAD commit',
+    };
+  }
+  const statusChanges =
+    status.staged + status.unstaged + status.untracked + status.conflicted;
+  if (statusChanges > 0) {
+    return {
+      code: 'worktree_dirty',
+      error: 'The worktree has uncommitted changes',
     };
   }
 

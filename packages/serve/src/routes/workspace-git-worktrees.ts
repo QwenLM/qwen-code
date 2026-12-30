@@ -674,24 +674,25 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       };
       const body = safeBody(req);
       const force = body['force'] === true;
-      let entry: GitWorktreeEntry | null | undefined;
+      let entry: GitWorktreeEntry;
       try {
-        entry = await findWorktree(runtime, body['path']);
+        const foundEntry = await findWorktree(runtime, body['path']);
+        if (foundEntry === undefined) {
+          sendError(res, 400, 'invalid_path', 'path is required');
+          return;
+        }
+        if (foundEntry === null) {
+          sendError(
+            res,
+            404,
+            'worktree_not_found',
+            'No worktree of this repository has that path',
+          );
+          return;
+        }
+        entry = foundEntry;
       } catch (err) {
         await failWithGitError(err);
-        return;
-      }
-      if (entry === undefined) {
-        sendError(res, 400, 'invalid_path', 'path is required');
-        return;
-      }
-      if (entry === null) {
-        sendError(
-          res,
-          404,
-          'worktree_not_found',
-          'No worktree of this repository has that path',
-        );
         return;
       }
       // A shield lock this route left behind is not a user's lock, and git
@@ -998,19 +999,38 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           }
         }
         // Every probe above is a git process, and the workspace can be
-        // replaced while they run. Asking again here, right before git
-        // deletes anything, is what keeps a removal from happening in a
-        // repository the request no longer owns; asking only before the
-        // answer would report it after the fact.
-        runtime.generationGuard?.assertOpen();
+        // replaced while they run. Asking again inside the repository turn,
+        // right before git deletes anything, keeps a removal from happening
+        // in a repository the request no longer owns.
         try {
-          await removeGitWorktree(
-            runtime.workspaceCwd,
-            entry.path,
-            { force },
-            runtime.env.effectiveEnv,
-          );
+          const removed = await takePruneTurn(await repoTurnKey(), async () => {
+            runtime.generationGuard?.assertOpen();
+            const refreshed = await findWorktree(runtime, entry.path);
+            if (refreshed === undefined) {
+              sendError(res, 400, 'invalid_path', 'path is required');
+              return false;
+            }
+            if (refreshed === null) {
+              sendError(
+                res,
+                404,
+                'worktree_not_found',
+                'No worktree of this repository has that path',
+              );
+              return false;
+            }
+            entry = refreshed;
+            await removeGitWorktree(
+              runtime.workspaceCwd,
+              entry.path,
+              { force },
+              runtime.env.effectiveEnv,
+            );
+            return true;
+          });
+          if (!removed) return;
         } catch (removeError) {
+          if (sendGenerationClosedError(res, removeError)) return;
           // A rejection does not mean nothing happened: git deletes the
           // checkout and drops the registration as two steps, either can
           // fail, and a failed deletion does not stop the drop — so the

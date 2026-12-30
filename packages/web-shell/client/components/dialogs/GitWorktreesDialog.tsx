@@ -1669,12 +1669,14 @@ export function GitWorktreesContent({
       .catch((error: unknown) => {
         if (releaseRequestSeq.current !== id) return;
         const body = errorBody(error);
+        const blockReason =
+          typeof body?.['blockReason'] === 'string' ? body['blockReason'] : '';
         const code =
-          typeof body?.['code'] === 'string'
-            ? body['code']
-            : typeof body?.['blockReason'] === 'string'
-              ? body['blockReason']
-              : '';
+          blockReason === 'release_plan_stale'
+            ? blockReason
+            : typeof body?.['code'] === 'string'
+              ? body['code']
+              : blockReason;
         setRelease({
           path,
           phase: code.includes('stale') ? 'stale' : 'error',

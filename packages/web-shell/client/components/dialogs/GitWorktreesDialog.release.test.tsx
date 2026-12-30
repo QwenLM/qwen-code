@@ -197,8 +197,31 @@ describe('GitWorktreesDialog release build outputs', () => {
     await act(async () => button('worktree-release-execute')!.click());
     await act(async () => button('worktree-release-confirm')!.click());
 
-    expect(host.textContent).toContain('This preview is stale');
+    expect(host.textContent).toContain(
+      'This preview is stale. Preview again before executing.',
+    );
     expect(button('worktree-release-preview-again')).not.toBeNull();
+  });
+
+  it('prefers a stale block reason over a generic error code', async () => {
+    const onPreviewRelease = vi.fn().mockResolvedValue(preview());
+    const onExecuteRelease = vi.fn().mockRejectedValue(
+      Object.assign(new Error('plan changed'), {
+        body: {
+          code: 'conflict',
+          blockReason: 'release_plan_stale',
+        },
+      }),
+    );
+    await render({ onPreviewRelease, onExecuteRelease });
+    await act(async () => releaseTrigger().click());
+    await act(async () => button('worktree-release-execute')!.click());
+    await act(async () => button('worktree-release-confirm')!.click());
+
+    expect(host.textContent).toContain(
+      'This preview is stale. Preview again before executing.',
+    );
+    expect(host.textContent).not.toContain('Release failed: plan changed');
   });
 
   it('renders execute errors without changing remove semantics', async () => {
