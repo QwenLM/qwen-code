@@ -247,7 +247,8 @@ export async function cleanupRemovedSessionFiles(
         if (
           code !== 'ENOENT' &&
           code !== 'ENOTDIR' &&
-          code !== 'ENAMETOOLONG'
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
         ) {
           throw error;
         }
@@ -282,6 +283,7 @@ export async function cleanupRemovedSessionFiles(
       canHostPr(archived),
     ]);
     const commit = async (lockedPaths: string[]) => {
+      assertOwned?.();
       if (deletion && !(await deletion.commitTranscripts())) return;
       committed = true;
       assertOwned?.();
@@ -410,8 +412,14 @@ export async function cleanupRemovedSessionFiles(
         ).isDirectory();
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
+        ) {
           throw error;
+        }
         hasHarnessSessionDir = false;
       }
       assertOwned?.();
@@ -423,8 +431,14 @@ export async function cleanupRemovedSessionFiles(
             ?.isDirectory() ?? false;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG' &&
+          code !== 'ELOOP'
+        ) {
           throw error;
+        }
         hasHarnessSessionDir = false;
       }
     }

@@ -2069,9 +2069,10 @@ describe('SessionService', () => {
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
-      // hand-off (1), plus video tasks (1), plus one re-check per active /
-      // archived worktree sidecar cleanup step (2) and after PR lock acquisition (1).
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(22);
+      // hand-off (1), plus video tasks (1), plus the pre-commit check (1),
+      // one re-check per active / archived worktree sidecar cleanup step (2),
+      // and after PR lock acquisition (1).
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(23);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });
@@ -2084,12 +2085,14 @@ describe('SessionService', () => {
     it('stops committed deletion cleanup after writer ownership is lost', async () => {
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
       const ownershipLost = new Error('writer ownership lost');
+      let checks = 0;
 
       await expect(
         removeA({
           assertCanMutate: vi.fn(),
           assertCleanupOwned: () => {
-            throw ownershipLost;
+            checks += 1;
+            if (checks > 1) throw ownershipLost;
           },
         }),
       ).rejects.toBe(ownershipLost);

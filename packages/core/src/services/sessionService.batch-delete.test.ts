@@ -234,6 +234,51 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     });
   });
 
+  it('checks ownership after lock wait before removing the transcript', async () => {
+    const id = makeUuid(819);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const transcript = path.join(path.dirname(active), `${id}.jsonl`);
+    writeMinimalTranscript(transcript, id, workspaceCwd);
+    await upsertSessionPr(active, binding);
+    let releaseHolder!: () => void;
+    let signalReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      signalReady = resolve;
+    });
+    const holder = withSessionPrSidecarLock(active, async () => {
+      signalReady();
+      await new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+    });
+    await ready;
+    const lost = new SessionWriterLostError();
+    let owned = true;
+    const activeLockTarget = path.join(
+      await fs.realpath(path.dirname(active)),
+      path.basename(active),
+    );
+    const realLock = lockfile.lock;
+    vi.spyOn(lockfile, 'lock').mockImplementation(async (target, options) => {
+      if (String(target) === activeLockTarget && owned) {
+        owned = false;
+        releaseHolder();
+        await holder;
+      }
+      return realLock(target, options);
+    });
+    await expect(
+      service.removeSession(id, {
+        assertCleanupOwned: () => {
+          if (!owned) throw lost;
+        },
+      }),
+    ).rejects.toBe(lost);
+    await holder;
+    expect(fsSync.existsSync(transcript)).toBe(true);
+    expect(await readSessionPrs(active)).toHaveLength(1);
+  });
+
   it('reports lost ownership ahead of a lifecycle cleanup precheck error', async () => {
     const id = makeUuid(811);
     const file = service.getPrSessionPathForArchiveState(id, 'active');
