@@ -201,12 +201,6 @@ import {
   runWithTurnExtensionLease,
   UnsupportedTurnExtensionComponentError,
 } from '@qwen-code/qwen-code-core';
-import { ARGS_MAX_DEPTH } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
-import { scanWorkflowScriptShape } from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
-import {
-  resolveWorkflowSizeCaps,
-  resolveWorkflowSizeGuidelineSetting,
-} from '@qwen-code/qwen-code-core/agents/runtime/workflow-size.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
@@ -627,6 +621,7 @@ import {
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
+import { buildSavedWorkflowPreview } from './acp-agent-workflow-preview.js';
 import {
   ACP_PREFLIGHT_KINDS,
   STATUS_SCHEMA_VERSION,
@@ -920,8 +915,6 @@ const POSIX_TMP_LOCAL_READ_ROOT = '/tmp';
 const BTW_CHILD_TIMEOUT_MS = 55_000;
 const MCP_OAUTH_START_TIMEOUT_MS = 30_000;
 const SESSION_DRAIN_TIMEOUT_MS = 30_000;
-// The synchronous shape scan can revisit nested calls on a detail read.
-const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
 const SESSION_ID_RE = /^[0-9a-fA-F-]{32,36}$/;
 // Must be less than WORKSPACE_MEMORY_REMEMBER_TIMEOUT_MS (300s) in bridge.ts.
 const WORKSPACE_MEMORY_REMEMBER_CHILD_TIMEOUT_MS = 295_000;
@@ -10702,27 +10695,8 @@ class QwenAgent implements Agent {
     } catch (error) {
       metaError = error instanceof Error ? error.message : String(error);
     }
-    let preview: ServeSessionSavedWorkflowDetail['preview'];
-    if (
-      definition &&
-      Buffer.byteLength(definition.stripped) <= MAX_WORKFLOW_PREVIEW_BYTES
-    ) {
-      try {
-        const caps = resolveWorkflowSizeCaps(
-          config.getWorkflowSizeGuideline?.() ??
-            resolveWorkflowSizeGuidelineSetting(undefined),
-        );
-        preview = {
-          agentCallSites: scanWorkflowScriptShape(definition.stripped)
-            .agentCalls,
-          argsMaxDepth: ARGS_MAX_DEPTH,
-          warningAgents: caps.agentCap,
-          warningTokens: caps.tokenCap,
-        };
-      } catch {
-        debugLogger.debug('Saved workflow preview unavailable');
-      }
-    }
+    const preview =
+      definition && buildSavedWorkflowPreview(definition.stripped, config);
     return envelope({
       v: STATUS_SCHEMA_VERSION,
       sessionId,
