@@ -28,27 +28,23 @@ const record = z.object({
   elapsedMs: count.optional(),
 });
 
+function ownerOnly(stat: { uid: number; mode: number }) {
+  return (
+    process.platform === 'win32' ||
+    (stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0)
+  );
+}
+
 async function readPrivate(dir: string, name: string, limit: number) {
   const parent = await lstat(dir);
-  if (
-    !parent.isDirectory() ||
-    parent.uid !== process.getuid?.() ||
-    parent.mode & 0o077
-  )
-    return;
+  if (!parent.isDirectory() || !ownerOnly(parent)) return;
   const handle = await open(
     join(dir, name),
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
     const stat = await handle.stat();
-    if (
-      !stat.isFile() ||
-      stat.uid !== process.getuid?.() ||
-      stat.mode & 0o077 ||
-      stat.size > limit
-    )
-      return;
+    if (!stat.isFile() || !ownerOnly(stat) || stat.size > limit) return;
     return await handle.readFile('utf8');
   } finally {
     await handle.close();

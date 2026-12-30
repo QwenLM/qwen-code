@@ -382,19 +382,24 @@ export function validateInboxAutopilotResult(
   return value as unknown as DaemonInboxAutopilotResult;
 }
 
-export function inboxPrSettingsRequest(body?: {
-  revision: string;
-  enabled: boolean;
-  modelServiceId: string;
-  maxConcurrentTasks: number;
-  repositories: Record<string, string>;
-}) {
+export function inboxPrSettingsRequest(
+  body?: {
+    revision: string;
+    enabled: boolean;
+    modelServiceId: string;
+    maxConcurrentTasks: number;
+    repositories: Record<string, string>;
+    models?: string[];
+  },
+  signal?: AbortSignal,
+) {
   const path = '/daemon/inbox/github-pr-settings';
   return [
     path,
     `${body ? 'POST' : 'GET'} ${path}`,
     {
-      mode: 'rest',
+      mode: 'rest' as const,
+      signal,
       ...(body ? { method: 'POST' as const, body } : {}),
       validate: validatePrSettings,
     },
@@ -521,7 +526,7 @@ export function getInboxPrTasksRequest(
   ] as const;
 }
 
-interface TokenCounts {
+export interface TokenCounts {
   inputTokens: number | null;
   outputTokens: number | null;
   cachedTokens: number | null;
