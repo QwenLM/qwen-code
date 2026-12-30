@@ -449,7 +449,7 @@ export function managedLocalStandaloneArtifactName(
 
 function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
-  managedOnly: boolean | undefined,
+  { team, managedOnly }: ManagedLocalServeOptions,
   javaSource: 'bundled' | 'system' | undefined,
   cliEntry: string,
   bootstrap: string | undefined,
@@ -464,9 +464,11 @@ function buildManagedLocalManualUpdateInstructions(
       `External launcher points to a fixed CLI version. Update the startup script to use the stable qwen launcher and a matching Managed runtime for v${version}, then restart manually.`,
     ];
   }
-  const restartCmd = managedOnly
-    ? 'qwen serve --managed --managed-only'
-    : 'qwen serve --managed';
+  const restartCmd = team
+    ? 'qwen serve --managed --team with the original arguments, including any --managed-data-dir'
+    : managedOnly
+      ? 'qwen serve --managed --managed-only'
+      : 'qwen serve --managed';
   if (source === 'colocated') {
     return (latestVersion: string) => [
       `Download and extract ${managedLocalStandaloneArtifactName()} (v${latestVersion}), then restart ${restartCmd}.`,
@@ -1686,7 +1688,7 @@ export async function runManagedLocalServe(
     const daemonUpdateManualOnlyInstructions =
       buildManagedLocalManualUpdateInstructions(
         runtime.source,
-        options.managedOnly,
+        options,
         runtimeMetadata.javaSource,
         runtime.cliEntry,
         launcherBaseEnv['QWEN_CODE_CLI'],

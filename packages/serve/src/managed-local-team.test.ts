@@ -5,16 +5,55 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   openManagedLocalState,
   resetManagedLocalStorageBeforeStartup,
   resolveManagedLocalStateDirectory,
   validateManagedLocalState,
 } from './managed-local-state.js';
+
+it('keeps recovery advice scoped to the installation that failed', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'qwen-team-recovery-'));
+  vi.stubEnv('QWEN_HOME', home);
+  try {
+    for (const team of [false, true]) {
+      const local = await openManagedLocalState(undefined, {
+        team,
+        cliVersion: '1.0.0',
+        runtimeFingerprint: `sha256:${'a'.repeat(64)}`,
+      });
+      try {
+        const log = path.join(local.directory, 'logs', 'server.log');
+        await writeFile(log, 'Unsupported database file version');
+        const message = (await local.diagnoseJavaFailure(log))
+          ?.formattedMessage;
+        if (team) {
+          expect(message).toContain('qwen serve --managed --team');
+          expect(message).toContain(local.directory);
+          expect(message).not.toContain('--reset-local-storage');
+          await writeFile(log, 'Database may be already in use');
+          const locked = await local.diagnoseJavaFailure(log);
+          expect(locked?.formattedMessage).toContain(
+            'qwen serve --managed --team',
+          );
+        } else {
+          expect(message).toContain(
+            'qwen serve --managed --reset-local-storage',
+          );
+        }
+      } finally {
+        await local.release();
+      }
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 it('keeps the team administrator stable and rejects ambiguous or inactive identities', async () => {
   expect(resolveManagedLocalStateDirectory(undefined, true)).not.toEqual(

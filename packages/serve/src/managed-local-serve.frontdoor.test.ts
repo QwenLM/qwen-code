@@ -572,11 +572,17 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
-  it.each(['127.0.0.1', '::1', '[::1]', 'team'])(
-    'accepts trusted-local literal loopback host %s',
-    async (scenario) => {
-      const team = scenario === 'team';
-      const hostname = team ? '127.0.0.1' : scenario;
+  it.each([
+    ['127.0.0.1', undefined],
+    ['::1', undefined],
+    ['[::1]', undefined],
+    ['127.0.0.1', 'explicit'],
+    ['127.0.0.1', 'colocated'],
+    ['127.0.0.1', 'installed'],
+  ] as const)(
+    'accepts trusted-local host %s and preserves the team runtime %s on update',
+    async (hostname, source) => {
+      const team = source !== undefined;
       const actorId = '57d801aa-007f-45ad-bfbf-5d8131d417da';
       vi.stubEnv(
         'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
@@ -591,6 +597,7 @@ describe('runManagedLocalServe front-door parity', () => {
           java: '/package/java',
           serverJar: '/package/server.jar',
           cliEntry: '/package/cli.js',
+          source,
         });
         mocks.loadModels.mockReturnValue({ models: [] });
         mocks.openState.mockResolvedValue({
@@ -642,6 +649,12 @@ describe('runManagedLocalServe front-door parity', () => {
           expect(mocks.stdout).not.toHaveBeenCalledWith(
             expect.stringContaining('#token='),
           );
+          const instructions =
+            mocks.startWeb.mock.calls[0]![0].daemonUpdateManualOnlyInstructions(
+              '2.0.0',
+            );
+          expect(instructions[0]).toContain('qwen serve --managed --team');
+          expect(instructions[0]).toContain('--managed-data-dir');
         }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
           team,

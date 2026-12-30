@@ -274,7 +274,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         requiresArg: true,
         description:
-          'Private persistent data directory for --managed; defaults to <Qwen home>/managed-local.',
+          'Private persistent data directory for --managed. Defaults to <Qwen home>/managed-local, or <Qwen home>/managed-local-team with --team.',
       })
       .option('managed-approval-mode', {
         type: 'string',
@@ -472,7 +472,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'boolean',
         default: false,
         description:
-          'Open the Web Shell with bearer authentication on loopback. Reuse --token or QWEN_SERVER_TOKEN, or generate a temporary 256-bit token and deliver it in the URL fragment. In headless environments, print the fragment URL for manual opening.',
+          'Open the Web Shell with bearer authentication on loopback. Reuse --token or QWEN_SERVER_TOKEN, or generate a temporary 256-bit token and deliver it in the URL fragment. In headless environments, print the fragment URL for manual opening unless --team is set.',
       })
       .option('token-qr', {
         type: 'boolean',
@@ -1032,7 +1032,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         );
         const handle = await runManagedLocalServe(managedOptions, launchDeps);
         await maybeOpenWebShellBrowser(
-          handle,
+          { ...handle, sensitiveUrl: managedOptions.team },
           argv.open || argv['open-with-auth'],
           argv['open-with-auth'],
         );

@@ -1242,6 +1242,7 @@ export async function openManagedLocalState(
       ) =>
         diagnoseManagedLocalStartupFailure({
           dataDirectory: canonical,
+          team: state.schemaVersion === 2,
           logPath,
           logStartOffset,
           runtimeFingerprint,
