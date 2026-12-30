@@ -17,11 +17,16 @@ import os from 'node:os';
 import path from 'node:path';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import { ToolConfirmationOutcome, type Config } from '@qwen-code/core';
+import {
+  DELETE_TOOL_NAME,
+  ToolConfirmationOutcome,
+  type Config,
+} from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonSessionAccessPlugin,
   hasSessionAccess,
+  isPathWithinRoot,
   resolveAccessScope,
   resolveCanonicalPath,
 } from './daemon-session-access.js';
@@ -672,5 +677,68 @@ describe('DaemonSessionAccessPlugin (#22417)', () => {
     });
     expect(dirtyRes).toMatchObject({ decision: 'ask' });
     expect((dirtyRes as { reason?: string }).reason).not.toMatch(/\p{Cc}/u);
+
+    // R2-1: Canonical Delete tool matches the PreToolUse regex, asks, strips ProceedPersist, and offers scoped grant.
+    expect(isPathWithinRoot(path.join(workDir, '..cache', 'x'), workDir)).toBe(
+      true,
+    );
+    expect(new RegExp(hook!.matcher!).test(DELETE_TOOL_NAME)).toBe(true);
+    const deleteExtMethod = vi.fn(async () => ({ root: outsideDir }));
+    plugin.connect(
+      { extMethod: deleteExtMethod },
+      { isTrustedParent: () => true, getSessionConfig: () => config },
+    );
+    const delRes = await hook!.action({
+      hook_event_name: 'PreToolUse',
+      session_id: 'sess-1',
+      transcript_path: '/t.jsonl',
+      cwd: workDir,
+      tool_use_id: 'call-delete-ext',
+      tool_name: DELETE_TOOL_NAME,
+      tool_input: { file_path: outsideFile },
+    });
+    expect(delRes).toMatchObject({ decision: 'ask' });
+    await plugin.interceptPermission(
+      {
+        sessionId: 'sess-1',
+        options: [
+          {
+            optionId: ToolConfirmationOutcome.ProceedPersist,
+            name: 'Always allow Delete',
+            kind: 'allow_always',
+          },
+          {
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+            name: 'Allow',
+            kind: 'allow_once',
+          },
+          {
+            optionId: ToolConfirmationOutcome.Cancel,
+            name: 'Reject',
+            kind: 'reject_once',
+          },
+        ],
+        toolCall: {
+          toolCallId: 'call-delete-ext',
+          status: 'pending',
+          title: 'Delete external file',
+          content: [],
+          _meta: { toolName: DELETE_TOOL_NAME },
+        },
+      },
+      async (req) => {
+        expect(req.options.map((o) => o.optionId)).toEqual([
+          ToolConfirmationOutcome.ProceedOnce,
+          ToolConfirmationOutcome.Cancel,
+          'allow_session_directory',
+        ]);
+        return {
+          outcome: {
+            outcome: 'selected',
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+          },
+        };
+      },
+    );
   });
 });

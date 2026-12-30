@@ -16,11 +16,20 @@ import type {
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import {
+  DELETE_TOOL_NAME,
+  EDIT_TOOL_NAME,
   getCwd,
   getOriginalCwd,
   getSessionTranscriptPath,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
   isFsTouchUnsafePath,
+  NOTEBOOK_EDIT_TOOL_NAME,
+  POWERSHELL_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+  SHELL_TOOL_NAME,
   ToolConfirmationOutcome,
+  WRITE_FILE_TOOL_NAME,
   type Config,
 } from '@qwen-code/core';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
@@ -33,20 +42,29 @@ type AccessHook = Extract<
 type AccessHookInput = Parameters<AccessHook['action']>[0];
 
 const ACCESS_CHECKED_TOOLS = [
-  'Read',
-  'Edit',
-  'Write',
-  'NotebookEdit',
-  'DeleteFile',
-  'Glob',
-  'Grep',
-  'Bash',
-  'PowerShell',
+  READ_FILE_TOOL_NAME,
+  EDIT_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
+  NOTEBOOK_EDIT_TOOL_NAME,
+  DELETE_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
+  SHELL_TOOL_NAME,
+  POWERSHELL_TOOL_NAME,
 ] as const;
 
-const WRITE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
-const READ_OR_SEARCH_TOOLS = new Set(['Read', 'Glob', 'Grep', 'DeleteFile']);
-const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+const WRITE_TOOLS = new Set<string>([
+  EDIT_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
+  NOTEBOOK_EDIT_TOOL_NAME,
+]);
+const READ_OR_SEARCH_TOOLS = new Set<string>([
+  READ_FILE_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
+  DELETE_TOOL_NAME,
+]);
+const SHELL_TOOLS = new Set<string>([SHELL_TOOL_NAME, POWERSHELL_TOOL_NAME]);
 
 const OPTION_ALLOW_SESSION_WORKSPACE = 'allow_session_workspace';
 const OPTION_ALLOW_SESSION_DIRECTORY = 'allow_session_directory';
@@ -89,7 +107,10 @@ export function isPathWithinRoot(candidate: string, root: string): boolean {
     normalizeForCompare(root),
     normalizeForCompare(candidate),
   );
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
 }
 
 /**
@@ -243,7 +264,7 @@ function extractToolTarget(
 ): { target: string; allowMissingFile: boolean } | undefined {
   if (WRITE_TOOLS.has(toolName)) {
     const raw =
-      toolName === 'NotebookEdit'
+      toolName === NOTEBOOK_EDIT_TOOL_NAME
         ? toolInput?.['notebook_path']
         : toolInput?.['file_path'];
     if (typeof raw !== 'string' || !raw.trim()) return undefined;
@@ -252,7 +273,7 @@ function extractToolTarget(
       allowMissingFile: true,
     };
   }
-  if (toolName === 'Glob') {
+  if (toolName === GLOB_TOOL_NAME) {
     const rawPattern = toolInput?.['pattern'];
     if (typeof rawPattern === 'string' && rawPattern.trim()) {
       const fromPattern = resolveAbsoluteGlobBaseDir(rawPattern, sessionCwd);
@@ -269,7 +290,7 @@ function extractToolTarget(
   }
   if (READ_OR_SEARCH_TOOLS.has(toolName)) {
     const raw =
-      toolName === 'Read' || toolName === 'DeleteFile'
+      toolName === READ_FILE_TOOL_NAME || toolName === DELETE_TOOL_NAME
         ? toolInput?.['file_path']
         : toolInput?.['path'];
     if (typeof raw !== 'string' || !raw.trim()) return undefined;

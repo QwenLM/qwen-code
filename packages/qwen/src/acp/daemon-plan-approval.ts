@@ -27,7 +27,6 @@ import {
 import {
   describeApprovalMode,
   isDaemonApprovalMode,
-  normalizeKernelModeIdToDaemon,
 } from './ext/session-approval-mode.js';
 import { normalizeSessionId } from './session-id.js';
 
@@ -89,6 +88,20 @@ function parseNonPlanDaemonMode(value: unknown): NonPlanDaemonMode | undefined {
   const trimmed = value.trim();
   if (!isDaemonApprovalMode(trimmed) || trimmed === 'plan') return undefined;
   return trimmed as NonPlanDaemonMode;
+}
+
+const EXPLICIT_PLAN_EXIT_MODES: Readonly<Record<string, NonPlanDaemonMode>> = {
+  default: 'default',
+  acceptEdits: 'auto-edit',
+  'auto-edit': 'auto-edit',
+  auto: 'auto',
+  yolo: 'yolo',
+};
+
+function parseExplicitExitMode(value: string): NonPlanDaemonMode | undefined {
+  return Object.hasOwn(EXPLICIT_PLAN_EXIT_MODES, value)
+    ? EXPLICIT_PLAN_EXIT_MODES[value]
+    : undefined;
 }
 
 const PLAN_FILE_PREFIX = 'Plan file: ';
@@ -407,9 +420,7 @@ export class DaemonPlanApprovalController {
     } else if (isRestoreChoice) {
       targetMode = livePlanMode ?? 'default';
     } else {
-      targetMode = parseNonPlanDaemonMode(
-        normalizeKernelModeIdToDaemon(chosen),
-      );
+      targetMode = parseExplicitExitMode(chosen);
       if (!targetMode) {
         return { outcome: { outcome: 'cancelled' } };
       }

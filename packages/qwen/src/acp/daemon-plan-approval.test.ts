@@ -277,6 +277,14 @@ describe('DaemonPlanApprovalController (#22386 & #22839)', () => {
       })),
     ).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yolo' } });
     expect(controller.consumePendingExitMode(SESSION_ID)).toBe('yolo');
+
+    // Unrecognized optionIds must cancel instead of coercing to 'default'.
+    await expect(
+      controller.interceptPermission(makeExitPlanRequest(), async () => ({
+        outcome: { outcome: 'selected', optionId: 'unknown_option' },
+      })),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(controller.consumePendingExitMode(SESSION_ID)).toBeUndefined();
   });
 
   it('launches sub-session, emits plan_summary tool_call_update, suppresses follow-up update, and interrupts parent turn', async () => {
