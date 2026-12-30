@@ -9,7 +9,7 @@ A slash spelling does not identify a skill. Commands can shadow each other and t
 ## Design
 
 - CLI dispatchers tag successful skill expansions from the selected command. `skillActivation.trigger` is `manual`; `source` is `bundled`, `project`, `user` or `extension` only when known. A stack shares a prompt and does not claim one source for multiple skills.
-- Core user recording keeps the projection on the existing user turn with its `promptId`. Ink and OpenTUI update the echoed item and hide the redundant invocation on replay. Headless uses the submitted text. Do not copy arguments, paths or instructions into metadata.
+- Core user recording keeps the projection on the existing user turn with its `promptId`. Ink and OpenTUI update the echoed item. On replay only a recorded skill turn with the same prompt ID replaces the unsent invocation and becomes rewindable. An interrupted invocation stays visible. Portable sessions retain the validated attribution. Headless uses the submitted text. Do not copy arguments, paths or instructions into metadata.
 - ACP Session records the resolved input once, preserving pre-action recording for session rotation. Return metadata on the prompt response, not a second user chunk. The bridge restores it from the recorded payload, preferring the daemon prompt ID.
 - A `skill` tool request with a nonblank `skill` and no `query` identifies an invocation, not discovery. CLI tool projections and ACP start updates use `auto` with the existing call ID and input. This marks invocation, not success. Source is unknown until the separate tool-result integration.
 

@@ -741,6 +741,33 @@ describe('handleSlashCommand', () => {
     }
   });
 
+  it('records before a non-skill action can rotate the session', async () => {
+    const beforeNonSkillAction = vi.fn();
+    const action = vi.fn().mockResolvedValue({
+      type: 'message',
+      messageType: 'info',
+      content: 'cleared',
+    });
+    mockGetCommands.mockReturnValue([
+      {
+        name: 'clear',
+        kind: CommandKind.BUILT_IN,
+        supportedModes: ['acp', 'non_interactive'],
+        action,
+      },
+    ]);
+    await handleSlashCommand(
+      '/clear',
+      abortController,
+      mockConfig,
+      mockSettings,
+      { beforeNonSkillAction },
+    );
+    expect(beforeNonSkillAction).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
+    expect(beforeNonSkillAction).toHaveBeenCalledBefore(action);
+  });
+
   it.each(['bundled', 'user', 'project', 'extension'])(
     'uses the resolved %s skill, not slash text',
     async (source) => {
@@ -757,12 +784,15 @@ describe('handleSlashCommand', () => {
           }),
         },
       ]);
+      const beforeNonSkillAction = vi.fn();
       const result = await handleSlashCommand(
         '/probe private',
         abortController,
         mockConfig,
         mockSettings,
+        { beforeNonSkillAction },
       );
+      expect(beforeNonSkillAction).not.toHaveBeenCalled();
       expect(result.type === 'submit_prompt' && result.skillActivation).toEqual(
         { trigger: 'manual', source },
       );

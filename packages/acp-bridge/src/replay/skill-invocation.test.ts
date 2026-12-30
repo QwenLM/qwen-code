@@ -95,7 +95,7 @@ it('matches live and replay call identity without labelling skill discovery', ()
     args,
     metadata: { title: 'Skill', kind: 'other', locations: [] },
   });
-  const [restored, query] = createTranscriptReplayMachine().project({
+  const [restored, query, mixed] = createTranscriptReplayMachine().project({
     uuid: 'assistant-1',
     parentUuid: null,
     sessionId: 's',
@@ -105,6 +105,13 @@ it('matches live and replay call identity without labelling skill discovery', ()
       parts: [
         { functionCall: { name: 'skill', id: 'c1', args } },
         { functionCall: { name: 'skill', id: 'c2', args: { query: 'probe' } } },
+        {
+          functionCall: {
+            name: 'skill',
+            id: 'c3',
+            args: { skill: 'probe', query: 'probe' },
+          },
+        },
       ],
     },
   });
@@ -113,4 +120,5 @@ it('matches live and replay call identity without labelling skill discovery', ()
     expect(update._meta?.['skillActivation']).toEqual({ trigger: 'auto' });
   }
   expect(query.update._meta).not.toHaveProperty('skillActivation');
+  expect(mixed.update._meta).not.toHaveProperty('skillActivation');
 });

@@ -4082,27 +4082,31 @@ describe('useSlashCommandProcessor', () => {
         expect(result.current.slashCommands.length).toBeGreaterThan(0),
       );
 
+      const skillActivation = { trigger: 'manual', source: 'project' };
+      const text = '/review-skill';
+      const id = 'prompt-1';
+      const send = result.current.handleSlashCommand;
       await act(async () => {
-        const outcome = await result.current.handleSlashCommand(
-          '/review-skill',
-          undefined,
-          undefined,
-          undefined,
-          'prompt-1',
-        );
+        const outcome = await send(text, undefined, undefined, undefined, id);
         expect(outcome).toMatchObject({
-          skillInvocation: {
-            displayText: '/review-skill',
-            skillActivation: { trigger: 'manual', source: 'project' },
-          },
+          skillInvocation: { displayText: text, skillActivation },
         });
       });
       expect(mockUpdateItem).toHaveBeenCalledWith(expect.any(Number), {
         sentToModel: true,
-        promptId: 'prompt-1',
-        skillActivation: { trigger: 'manual', source: 'project' },
+        promptId: id,
+        skillActivation,
       });
-
+      const recorder = mockConfig.getChatRecordingService();
+      expect(recorder?.recordSlashCommand).toHaveBeenCalledWith(
+        {
+          phase: 'invocation',
+          rawCommand: text,
+          hiddenInvocation: false,
+          sentToModel: false,
+        },
+        id,
+      );
       expect(recordSkillInvocation).toHaveBeenCalledWith(mockConfig, {
         skillName: 'review-skill',
         success: true,
@@ -4417,6 +4421,10 @@ describe('useSlashCommandProcessor', () => {
   });
 
   describe('Stacked Skill Invocations', () => {
+    const stack = (displayText: string) => ({
+      displayText,
+      skillActivation: { trigger: 'manual' },
+    });
     const createSkillCommand = (name: string, body: string): SlashCommand =>
       createTestCommand(
         {
@@ -4461,10 +4469,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
-        skillInvocation: {
-          displayText: '/feat-dev /e2e-testing implement X',
-          skillActivation: { trigger: 'manual' },
-        },
+        skillInvocation: stack('/feat-dev /e2e-testing implement X'),
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:feat-dev:feature workflow' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4499,10 +4504,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
-        skillInvocation: {
-          displayText: '/remember-skill /e2e-testing implement X',
-          skillActivation: { trigger: 'manual' },
-        },
+        skillInvocation: stack('/remember-skill /e2e-testing implement X'),
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:remember-skill' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4767,10 +4769,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
-        skillInvocation: {
-          displayText: '/feat-dev /review do it',
-          skillActivation: { trigger: 'manual' },
-        },
+        skillInvocation: stack('/feat-dev /review do it'),
         content: expect.anything(),
         modelOverride: 'gemini-2.5-pro',
       });

@@ -1324,12 +1324,16 @@ export class OpenTuiSlashDispatcher {
         !SLASH_COMMANDS_SKIP_RECORDING.has(primaryCommand);
       try {
         if (shouldRecord) {
-          chatRecordingService?.recordSlashCommand({
-            phase: 'invocation',
-            rawCommand: trimmed,
-            sentToModel: invocationSentToModel,
-            hiddenInvocation: hideInvocation || !!invocation,
-          });
+          // A skill can still be interrupted before the user turn is recorded.
+          chatRecordingService?.recordSlashCommand(
+            {
+              phase: 'invocation',
+              rawCommand: trimmed,
+              sentToModel: invocationSentToModel && !invocation,
+              hiddenInvocation: hideInvocation,
+            },
+            ...(invocation && invocationPromptId ? [invocationPromptId] : []),
+          );
           const outputItems = recordedItems
             .filter((item) => item.type !== 'user')
             .map(serializeHistoryItemForRecording);
