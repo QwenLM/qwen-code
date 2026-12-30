@@ -1335,6 +1335,7 @@ export interface ManagedAgentWorkspace {
     rename?: boolean;
     remove?: boolean;
     sharedStorage?: boolean;
+    blocked?: boolean;
   };
   defaultCwdRelative?: string;
   canSelectDirectory?: boolean;

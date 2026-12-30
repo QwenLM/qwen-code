@@ -1052,6 +1052,43 @@ describe('Managed workspace navigation', () => {
     expect(document.body.textContent).toContain('shared storage');
   });
 
+  it('explains busy removal instead of offering it', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { remove: false, blocked: true } }],
+    });
+    await render();
+    await toggle();
+    expect(item('Remove workspace')).toBeUndefined();
+    expect(document.body.textContent).toContain(
+      'Close open sessions and finish running work',
+    );
+  });
+
+  it('returns focus to the removed list after a successful removal', async () => {
+    Object.assign(provider.workspaceBinding!, {
+      removeWorkspace: vi.fn(),
+      restoreWorkspace: vi.fn(),
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+    });
+    list.mockResolvedValue({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [{ ...workspace, capabilities: { remove: true } }],
+    });
+    await render();
+    await choose('Remove workspace');
+    await act(async () => submit().click());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const removed = Array.from(document.querySelectorAll('button')).find(
+      (element) => element.textContent === 'Removed workspaces',
+    );
+    expect(document.activeElement).toBe(removed);
+  });
+
   it('scopes expansion preferences to the provider even for the same workspace ID', async () => {
     await render({ active: false });
     await act(async () =>

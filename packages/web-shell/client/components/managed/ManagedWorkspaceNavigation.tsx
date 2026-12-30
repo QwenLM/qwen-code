@@ -155,12 +155,30 @@ export function ManagedWorkspaceNavigation({
   } | null>(null);
   useLayoutEffect(() => {
     scope.current = { provider, clientId };
+    setDataScope(undefined);
     setRemoved([]);
     setShowRemoved(false);
     return () => {
       scope.current = null;
     };
   }, [provider, clientId]);
+  const removedButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusAfterMutation = () => {
+    setTimeout(() => {
+      const removed = removedButtonRef.current;
+      if (removed?.isConnected) removed.focus();
+      else
+        document
+          .querySelector<HTMLElement>('[data-managed-workspace-menu]')
+          ?.focus();
+    }, 0);
+  };
+  const [dataScope, setDataScope] = useState<{
+    provider: ManagedAgentProvider;
+    clientId: string;
+  }>();
+  const currentDataScope =
+    dataScope?.provider === provider && dataScope.clientId === clientId;
   const [nextCursor, setNextCursor] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [workspacePage, setWorkspacePage] =
@@ -243,6 +261,7 @@ export function ManagedWorkspaceNavigation({
         ]);
         setNextCursor(page.nextCursor);
         setWorkspacePage(page);
+        setDataScope({ provider, clientId });
         setPrScope({
           provider,
           clientId,
@@ -313,6 +332,7 @@ export function ManagedWorkspaceNavigation({
       ]);
       setNextCursor(page.nextCursor);
       setWorkspacePage(page);
+      setDataScope({ provider, clientId });
       setPrScope({
         provider,
         clientId,
@@ -398,9 +418,10 @@ export function ManagedWorkspaceNavigation({
             sharedStorage={
               group.workspace?.capabilities?.sharedStorage === true
             }
+            blocked={group.workspace?.capabilities?.blocked === true}
             rename={
               id &&
-              currentScope &&
+              currentDataScope &&
               supported &&
               group.workspace?.capabilities?.rename === true &&
               binding.renameWorkspace
@@ -423,7 +444,7 @@ export function ManagedWorkspaceNavigation({
             }
             remove={
               id &&
-              currentScope &&
+              currentDataScope &&
               supported &&
               group.workspace?.capabilities?.sharedStorage !== true &&
               group.workspace?.capabilities?.remove === true &&
@@ -441,6 +462,7 @@ export function ManagedWorkspaceNavigation({
                     );
                     mutationRevision.current++;
                     callbacks.current.onWorkspaceRemoved?.(id);
+                    restoreFocusAfterMutation();
                   }
                 : undefined
             }
@@ -507,13 +529,14 @@ export function ManagedWorkspaceNavigation({
           label={`${t('managed.more')} · ${t('managed.workspaceLabel')}`}
         />
       )}
-      {currentScope &&
+      {currentDataScope &&
         supported &&
         workspacePage.canRestoreWorkspace === true &&
         binding.listRemovedWorkspaces &&
         binding.restoreWorkspace && (
           <>
             <Button
+              ref={removedButtonRef}
               variant="ghost"
               size="sm"
               className="text-muted-foreground"
@@ -525,7 +548,10 @@ export function ManagedWorkspaceNavigation({
               <ManagedWorkspaceRestore
                 binding={binding}
                 clientId={clientId}
-                onClose={() => setShowRemoved(false)}
+                onClose={() => {
+                  setShowRemoved(false);
+                  setTimeout(() => removedButtonRef.current?.focus(), 0);
+                }}
                 onRestored={(item) => {
                   mutationRevision.current++;
                   setWorkspaces((items) => [
@@ -533,6 +559,7 @@ export function ManagedWorkspaceNavigation({
                     item,
                   ]);
                   setShowRemoved(false);
+                  setTimeout(() => removedButtonRef.current?.focus(), 0);
                   callbacks.current.onWorkspaceRestored?.(item.workspaceId);
                 }}
               />
@@ -545,6 +572,7 @@ export function ManagedWorkspaceNavigation({
 
 function ManagedWorkspaceGroup({
   sharedStorage,
+  blocked,
   state,
   rename,
   remove,
@@ -570,6 +598,7 @@ function ManagedWorkspaceGroup({
   renderSessionActions,
 }: {
   sharedStorage: boolean;
+  blocked?: boolean;
   state?: string;
   rename?: (name: string) => Promise<void>;
   remove?: () => Promise<void>;
@@ -788,6 +817,7 @@ function ManagedWorkspaceGroup({
                 className={sidebarStyles.workspaceHeaderAction}
                 aria-label={`${t('sidebar.workspaceActions')}: ${label}`}
                 title={t('sidebar.workspaceActions')}
+                data-managed-workspace-menu=""
               >
                 <EllipsisIcon size={16} aria-hidden="true" />
               </DropdownMenuTrigger>
@@ -874,6 +904,14 @@ function ManagedWorkspaceGroup({
                     className="max-w-64 whitespace-normal"
                   >
                     {t('managed.workspaceSharedStorage')}
+                  </DropdownMenuItem>
+                )}
+                {blocked && (
+                  <DropdownMenuItem
+                    disabled
+                    className="max-w-64 whitespace-normal"
+                  >
+                    {t('managed.workspaceRemoveBlocked')}
                   </DropdownMenuItem>
                 )}
                 {remove && (

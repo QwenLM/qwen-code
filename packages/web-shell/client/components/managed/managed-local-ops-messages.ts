@@ -56,6 +56,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Restore this workspace with its original ID, name and session history?',
   'managed.workspaceSharedStorage':
     'Workspaces with shared storage cannot be removed.',
+  'managed.workspaceRemoveBlocked':
+    'Close open sessions and finish running work before removing this workspace.',
   'managed.workspaceDetails': 'Workspace details',
   'managed.workspaceCopyId': 'Copy workspace ID',
   'managed.workspaceCopyFailed': 'Could not copy workspace ID',
@@ -320,6 +322,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     '元の ID と名前でワークスペースとセッション履歴を復元しますか？',
   'managed.workspaceSharedStorage':
     '共有ストレージを使用するワークスペースは削除できません。',
+  'managed.workspaceRemoveBlocked':
+    '開いているセッションを閉じ、実行中の処理を完了してから削除してください。',
   'managed.workspaceDetails': 'ワークスペースの詳細',
   'managed.workspaceCopyId': 'ワークスペース ID をコピー',
   'managed.workspaceCopyFailed': 'ワークスペース ID をコピーできませんでした',
@@ -587,6 +591,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.workspaceRestoreConfirm':
     '使用原 ID 和名称恢复此工作区及其会话历史记录？',
   'managed.workspaceSharedStorage': '使用共享存储的工作区无法移除。',
+  'managed.workspaceRemoveBlocked':
+    '请先关闭打开的会话并等待运行中的任务结束，再移除此工作区。',
   'managed.workspaceDetails': '工作区详情',
   'managed.workspaceCopyId': '复制工作区 ID',
   'managed.workspaceCopyFailed': '无法复制工作区 ID',
@@ -841,6 +847,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.workspaceRestoreConfirm':
     '使用原始 ID 和名稱還原此工作區及其工作階段歷程記錄？',
   'managed.workspaceSharedStorage': '無法移除使用共用儲存空間的工作區。',
+  'managed.workspaceRemoveBlocked':
+    '請先關閉開啟的工作階段並等待執行中的任務結束，再移除此工作區。',
   'managed.workspaceDetails': '工作區詳細資訊',
   'managed.workspaceCopyId': '複製工作區 ID',
   'managed.workspaceCopyFailed': '無法複製工作區 ID',
@@ -1099,6 +1107,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Восстановить рабочую область с исходным ID, названием и историей сеансов?',
   'managed.workspaceSharedStorage':
     'Нельзя удалить рабочую область с общим хранилищем.',
+  'managed.workspaceRemoveBlocked':
+    'Закройте открытые сеансы и дождитесь завершения работы, прежде чем удалять рабочую область.',
   'managed.workspaceDetails': 'Сведения о рабочей области',
   'managed.workspaceCopyId': 'Копировать ID рабочей области',
   'managed.workspaceCopyFailed': 'Не удалось скопировать ID рабочей области',
@@ -1367,6 +1377,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'استعادة مساحة العمل بمعرّفها واسمها الأصليين وسجل جلساتها؟',
   'managed.workspaceSharedStorage':
     'لا يمكن إزالة مساحة عمل تستخدم تخزينًا مشتركًا.',
+  'managed.workspaceRemoveBlocked':
+    'أغلق الجلسات المفتوحة وأنهِ العمل الجاري قبل إزالة مساحة العمل هذه.',
   'managed.workspaceDetails': 'تفاصيل مساحة العمل',
   'managed.workspaceCopyId': 'نسخ معرّف مساحة العمل',
   'managed.workspaceCopyFailed': 'تعذّر نسخ معرّف مساحة العمل',

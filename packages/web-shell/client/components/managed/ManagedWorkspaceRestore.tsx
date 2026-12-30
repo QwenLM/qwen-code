@@ -137,6 +137,15 @@ export function ManagedWorkspaceRestore({
       setPending(false);
     }
   }
+  const [previouslyFocused] = useState(
+    () => document.activeElement as HTMLElement | null,
+  );
+  useEffect(
+    () => () => {
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    },
+    [previouslyFocused],
+  );
   return (
     <Dialog
       open
