@@ -1437,11 +1437,11 @@ export default {
   'Switch the model for this session (--fast for suggestion model, [model-id] to switch immediately).':
     'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, [model-id] für sofortigen Wechsel).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Spracherkennungsmodell, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, --vision für das Vision-Bridge-Modell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Spracherkennungsmodell, --vision für das Vision-Bridge-Modell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Diktatmodell, --vision für das Vision-Bridge-Modell, --compaction für das Modell zur Chat-Komprimierung, --image für das Bildgenerierungsmodell, --video für das Videogenerierungsmodell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Spracherkennungsmodell, --vision für das Vision-Bridge-Modell, --compaction für das Modell zur Chat-Komprimierung, --image für das Bildgenerierungsmodell, --video für das Videogenerierungsmodell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "Ein einmaliger Modellwechsel per Inline-Prompt wird in diesem Modus nicht unterstützt. Führen Sie zuerst '/model {{model}}' aus und senden Sie dann Ihren Prompt.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1451,7 +1451,7 @@ export default {
   'Set a lighter model for prompt suggestions and speculative execution':
     'Leichteres Modell für Eingabevorschläge und spekulative Ausführung festlegen',
   'Toggle voice dictation input': 'Spracheingabe per Diktat umschalten',
-  'Set the model for voice transcription': 'Diktatmodell festlegen',
+  'Set the model for voice transcription': 'Spracherkennungsmodell festlegen',
   'Set the image-capable model used to transcribe images for a text-only main model':
     'Bildfähiges Modell festlegen, das Bilder für ein reines Text-Hauptmodell in Text umsetzt',
   'Set the model used to generate images':
@@ -1475,7 +1475,7 @@ export default {
     'Wählen Sie mit /model --video eine eindeutige Videoroute. Legen Sie in modelProviders videoOnly, videoProtocol, eine HTTPS-baseUrl und envKey fest.',
   'Select Image Model': 'Bildmodell auswählen',
   'Select Compaction Model': 'Komprimierungsmodell auswählen',
-  'Select Voice Model': 'Diktatmodell auswählen',
+  'Select Voice Model': 'Spracherkennungsmodell auswählen',
   'Vision Model': 'Vision-Modell',
   'Image Model': 'Bildmodell',
   'Compaction Model': 'Komprimierungsmodell',
@@ -1487,26 +1487,26 @@ export default {
     'nicht gesetzt (verwendet das Hauptmodell)',
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Konfigurieren Sie Modelle in settings.modelProviders und stellen Sie sicher, dass die erforderlichen Umgebungsvariablen gesetzt sind. Führen Sie im interaktiven Modus /auth aus, um Anbieter zu konfigurieren oder zu wechseln, oder /model --compaction ohne Modell, um aus den konfigurierten Modellen zu wählen.',
-  'Voice Model': 'Diktatmodell',
+  'Voice Model': 'Spracherkennungsmodell',
   'No voice detected. Please start speaking':
     'Keine Stimme erkannt. Bitte sprechen',
   'Selected compaction model is unavailable.':
     'Das ausgewählte Komprimierungsmodell ist nicht verfügbar.',
   'Selected voice model is unavailable.':
-    'Das ausgewählte Diktatmodell ist nicht verfügbar.',
+    'Das ausgewählte Spracherkennungsmodell ist nicht verfügbar.',
   'Selected image model is unavailable.':
     'Das ausgewählte Bildmodell ist nicht verfügbar.',
   "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.":
-    "Das Diktatmodell '{{model}}' ist mehrfach konfiguriert. Entfernen Sie doppelte Modell-IDs, bevor Sie es für die Sprachtranskription auswählen.",
+    "Das Spracherkennungsmodell '{{model}}' ist mehrfach konfiguriert. Entfernen Sie doppelte Modell-IDs, bevor Sie es für die Sprachtranskription auswählen.",
   'Voice dictation: {{status}} (mode: {{mode}}, {{modelText}}).':
     'Sprachdiktat: {{status}} (Modus: {{mode}}, {{modelText}}).',
   'model: {{voiceModel}}': 'Modell: {{voiceModel}}',
-  'no voice model selected': 'kein Diktatmodell ausgewählt',
+  'no voice model selected': 'kein Spracherkennungsmodell ausgewählt',
   'Voice dictation disabled.': 'Sprachdiktat deaktiviert.',
   'Usage: /voice [hold|tap|off|status]':
     'Verwendung: /voice [hold|tap|off|status]',
   'No voice model selected. Run /model --voice to choose one before enabling voice dictation.':
-    'Kein Diktatmodell ausgewählt. Wählen Sie mit /model --voice eines aus, bevor Sie das Sprachdiktat aktivieren.',
+    'Kein Spracherkennungsmodell ausgewählt. Wählen Sie mit /model --voice eines aus, bevor Sie das Sprachdiktat aktivieren.',
   'Voice dictation enabled (tap mode). Tap Space at an empty prompt to start, tap again or pause to stop and submit, using {{voiceModel}}.':
     'Sprachdiktat aktiviert (Tippmodus). Bei leerem Prompt zum Starten die Leertaste drücken; erneut drücken oder eine Sprechpause machen, um zu stoppen und zu senden. Modell: {{voiceModel}}.',
   'Voice dictation enabled (hold mode). Hold Space at an empty prompt to dictate with {{voiceModel}}.':
@@ -1516,11 +1516,11 @@ export default {
   'Configure a unique model id in settings.modelProviders or run /model --voice to select an available model.':
     'Konfigurieren Sie eine eindeutige Modell-ID in settings.modelProviders oder wählen Sie mit /model --voice ein verfügbares Modell aus.',
   "Voice model '{{modelName}}' is not configured.":
-    "Das Diktatmodell '{{modelName}}' ist nicht konfiguriert.",
+    "Das Spracherkennungsmodell '{{modelName}}' ist nicht konfiguriert.",
   "Voice model '{{modelName}}' cannot be used for transcription.":
-    "Das Diktatmodell '{{modelName}}' kann nicht für die Transkription verwendet werden.",
+    "Das Spracherkennungsmodell '{{modelName}}' kann nicht für die Transkription verwendet werden.",
   "Voice model '{{modelName}}' cannot be used for transcription. Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.":
-    "Das Diktatmodell '{{modelName}}' kann nicht für die Transkription verwendet werden. Konfigurieren Sie ein OpenAI-kompatibles Modell mit baseUrl in settings.modelProviders.",
+    "Das Spracherkennungsmodell '{{modelName}}' kann nicht für die Transkription verwendet werden. Konfigurieren Sie ein OpenAI-kompatibles Modell mit baseUrl in settings.modelProviders.",
   'Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.':
     'Konfigurieren Sie ein OpenAI-kompatibles Modell mit baseUrl in settings.modelProviders.',
   'Microphone access is denied. Enable it for your terminal in System Settings → Privacy & Security → Microphone, then restart voice dictation.':
@@ -1929,7 +1929,7 @@ export default {
   video: 'Video',
   'not set': 'nicht gesetzt',
   'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.':
-    'Aktuelles Diktatmodell: {{voiceModel}}\nMit "/model --voice <model-id>" das Diktatmodell festlegen.',
+    'Aktuelles Spracherkennungsmodell: {{voiceModel}}\nMit "/model --voice <model-id>" das Spracherkennungsmodell festlegen.',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     'Aktuelles Vision-Modell: {{visionModel}}\nMit "/model --vision <model-id>" das Vision-Bridge-Modell festlegen.',
   'Set the vision bridge timeout in seconds (use with --vision)':
@@ -1948,7 +1948,7 @@ export default {
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     'Aktuelles Bildmodell: {{imageModel}}\nMit "/model --image <model-id>" das Bildgenerierungsmodell festlegen.',
   "Voice model '{{modelName}}' is ambiguous. Configure a unique model id before using /model --voice.":
-    "Das Diktatmodell '{{modelName}}' ist nicht eindeutig. Konfigurieren Sie eine eindeutige Modell-ID, bevor Sie /model --voice verwenden.",
+    "Das Spracherkennungsmodell '{{modelName}}' ist nicht eindeutig. Konfigurieren Sie eine eindeutige Modell-ID, bevor Sie /model --voice verwenden.",
   "Image model '{{modelName}}' matches multiple configured endpoints. Run /model --image without an argument and choose the exact endpoint.":
     "Das Bildmodell '{{modelName}}' passt zu mehreren konfigurierten Endpunkten. Führen Sie /model --image ohne Argument aus und wählen Sie den genauen Endpunkt.",
   "Image model '{{modelName}}' must declare a valid HTTPS baseUrl and credential environment variable.":
