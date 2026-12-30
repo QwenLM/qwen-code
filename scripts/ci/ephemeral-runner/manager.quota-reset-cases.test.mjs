@@ -182,7 +182,7 @@ test('short Retry-After shortens a preexisting synthetic window', async (t) => {
   gates[0].resolve();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quota.until, 1_015_000);
-  assert.equal(quota.resetAt, 1_015_000);
+  assert.equal(quota.resetAt, 1_030_000);
   assert.equal(quota.resetSynthetic, true);
   gates[1].resolve();
   await runs;

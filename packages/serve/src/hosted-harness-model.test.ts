@@ -843,10 +843,7 @@ describe('Hosted Harness model boundary', () => {
       );
       let route = { ...setChildModelRoute.mock.calls[0]![1] };
       if (scenario === 'legacy-explicit-same') {
-        expect(explicitRoute).toEqual({
-          ...route,
-          origin: { modelId: generation.model, ...route },
-        });
+        expect(explicitRoute).toEqual(route);
         expect(modelConfig).not.toHaveBeenCalled();
         expect(
           vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9],

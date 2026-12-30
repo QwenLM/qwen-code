@@ -38,7 +38,7 @@ function fixture(cleanup = async () => {}) {
   const stats = { managerCreations: 0 };
   const run = (responses, wait = async () => {}) =>
     runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(localConfig, { fleetNodeId }) {
         stats.managerCreations++;
         assert.equal(localConfig, config);
@@ -176,8 +176,11 @@ test('fleet accepts loopback http worker URLs', async (t) => {
     const shutdown = new AbortController();
     shutdown.abort();
     await runFleet(f.config, { ...worker, serverUrl }, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
-      makeManager: () => ({}),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
+      makeManager: () => ({
+        start: async () => {},
+        stop() {},
+      }),
       request: async () => {
         throw new Error('no request expected');
       },
@@ -282,16 +285,17 @@ test('fleet CLI reports the underlying startup error', async (t) => {
   assert.doesNotMatch(malformedManager.stderr, /secret_manager_value/);
 });
 
-test('pre-aborted fleet does not start a manager or send reports', async (t) => {
+test('pre-aborted fleet runs only startup cleanup and sends no reports', async (t) => {
   const f = await managerFixture(t);
   const shutdown = new AbortController();
   shutdown.abort();
   let starts = 0;
   const request = t.mock.fn();
   await runFleet(f.config, worker, shutdown.signal, {
-    statfs: async () => ({ bavail: 3, bsize: 4096 }),
+    statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
     makeManager: () => ({
-      start: async () => {
+      start: async (options) => {
+        assert.equal(options?.cleanupOnly, true);
         starts++;
       },
       stop() {},
@@ -299,7 +303,7 @@ test('pre-aborted fleet does not start a manager or send reports', async (t) => 
     request,
     wait: async () => {},
   });
-  assert.equal(starts, 0);
+  assert.equal(starts, 1);
   assert.equal(request.mock.callCount(), 0);
 });
 

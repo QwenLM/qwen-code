@@ -29,7 +29,7 @@ const worker = {
   deviceToken: 'device_secret',
 };
 
-test('a stalled disk check reports timeout rather than a disk error', async (t) => {
+test('a stalled disk check reports probe timeout rather than a disk error', async (t) => {
   const f = await managerFixture(t);
   const shutdown = new AbortController();
   const logs = [];
@@ -37,7 +37,7 @@ test('a stalled disk check reports timeout rather than a disk error', async (t) 
   const request = t.mock.fn();
   await runFleet(f.config, worker, shutdown.signal, {
     statfs: () => new Promise(() => {}),
-    reportTimeout: 25,
+    probeTimeoutMs: 25,
     makeManager: () => ({
       start: async () => {},
       stop() {},
@@ -48,7 +48,9 @@ test('a stalled disk check reports timeout rather than a disk error', async (t) 
     },
   });
   assert.ok(
-    logs.some((message) => message.includes('fleet: report failed (timeout)')),
+    logs.some((message) =>
+      message.includes('fleet: report failed (probe timeout)'),
+    ),
   );
   assert.equal(request.mock.callCount(), 0);
 });
@@ -63,7 +65,7 @@ test(
     let cleanups = 0;
     await assert.rejects(
       runFleet(config, worker, shutdown.signal, {
-        statfs: async () => ({ bavail: 3, bsize: 4096 }),
+        statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
         makeManager() {
           return {
             start(options) {
@@ -122,7 +124,7 @@ test(
     const shutdown = new AbortController();
     let managers = 0;
     await runFleet(f.config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(config, dependencies) {
         if (++managers === 1)
           return {
@@ -165,7 +167,7 @@ test(
     const requests = [];
     let cleanups = 0;
     await runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager() {
         return {
           start(options) {

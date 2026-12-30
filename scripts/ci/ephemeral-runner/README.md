@@ -306,8 +306,9 @@ sent before a window expired do not alter the new window's supply or cooldown;
 fresh non-2xx responses still honor Retry-After even when their reset header is stale.
 Confirmed rate-limit signals on a JIT failure whose status could still have
 created a registration (3xx/408/5xx) retain a rejected cleanup anchor instead
-of falling into the uncertain/lost-JIT fail-closed path. Multi-slot pools stagger post-reset wakes by up to 5 s; a single slot wakes at
-the reset time. Shutdown interrupts the wait. The pool reserves two requests per slot
+of falling into the uncertain/lost-JIT fail-closed path. Shared retry deadlines
+add up to 5 s of bounded post-reset wake jitter. Shutdown interrupts the wait.
+The pool reserves two requests per slot
 for reconciliation before requesting JIT or checking health. This estimate
 cannot account for other clients or guarantee enough pages for cleanup.
 At exhaustion keep the state directory intact: reconciliation retries after
@@ -431,9 +432,9 @@ and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
 reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
-schedule the next check within 6.5 seconds of a grant. The 15-second lease
-allows 3 seconds for the host check, 5 seconds for the report and half a
-second for scheduling delays. Busy hosts may
+schedule the next check within 6.5 seconds of a grant. The 15-second lease is
+re-armed after the host storage check and allows 8 seconds for the local probe,
+5 seconds for the report and scheduling slack. Busy hosts may
 report sooner to refresh runner identities, start a due job scan or
 publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
@@ -478,8 +479,11 @@ the pool draining until clean. After a sampling, budget or hard quota
 trip, inspect the host and cleanup alerts before restarting
 fleet to clear the latch. A saved grant alone cannot clear it.
 
-Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
-also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+Disable the node to drain. Local resource probes have a separate 8-second bound;
+the 15-second lease is re-armed when each report attempt begins, the 5-second
+report timeout starts after probes complete, and a probe timeout reports its own
+reason. A rejected, invalid or
+timed-out report also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.

@@ -19,6 +19,7 @@ function clock(t) {
 test('Core exhaustion pauses the pool for 515s then replenishes without restart', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const messages = [];
   t.mock.method(console, 'log', (message) => messages.push(message));
   await writeFile(
@@ -747,7 +748,7 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   const started = Date.now();
   await assert.rejects(manager.cycle(1), (error) => error.status === 429);
   assert.equal(quota.left, 0);
-  assert.equal(quota.resetAt, started + 15000);
+  assert.equal(quota.resetAt, started + 30000);
   assert.equal(quota.until, started + 15000);
 });
 
@@ -934,7 +935,7 @@ test('a retry-after above two hours falls back to bounded backoff', async (t) =>
     return true;
   });
   assert.equal(quota.left, 0);
-  assert.equal(quota.resetAt, started + 15000);
+  assert.equal(quota.resetAt, started + 30000);
   assert.equal(quota.until, started + 15000);
 });
 

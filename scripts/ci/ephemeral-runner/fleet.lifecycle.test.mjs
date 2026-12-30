@@ -35,7 +35,7 @@ test(
     let cleanupResolve;
     const cleanupStarted = Promise.withResolvers();
     await runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager() {
         const index = ++generations;
         let resolveRunning;
@@ -93,7 +93,7 @@ test(
     let cleanups = 0;
     let rejectCleanup;
     await runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(_localConfig, { knownRejected }) {
         sharedRejected.push(knownRejected);
         return {
@@ -142,7 +142,7 @@ test(
     const errors = t.mock.method(console, 'error', () => {});
     let cleanups = 0;
     await runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager() {
         return {
           start(options) {
@@ -182,7 +182,7 @@ test(
     const errors = t.mock.method(console, 'error', () => {});
     let cleanups = 0;
     await runFleet(config, worker, shutdown.signal, {
-      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager() {
         return {
           start(options) {

@@ -49,6 +49,7 @@ function quotaRefused(error) {
 // GitHub's primary window resets hourly; ignore implausible future deadlines.
 const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
 const MAX_RUNNER_PAGES = 1000;
+const REPO_PATTERN = /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/;
 
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
@@ -119,10 +120,9 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const response =
-          program === 'gh'
-            ? githubResponse(Buffer.concat(output).toString())
-            : null;
+        const raw =
+          program === 'gh' ? Buffer.concat(output).toString() : undefined;
+        const response = raw === undefined ? undefined : githubResponse(raw);
         const status =
           response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
@@ -130,15 +130,17 @@ export function command(
         );
         error.status = status;
         error.exitCode = code;
-        if (response) {
+        if (response?.status !== undefined) {
           error.remaining = response.remaining;
           error.reset = response.reset;
           error.retry = response.retry;
+        }
+        if (program === 'gh')
           error.limitMessage =
             /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit|secondary rate limit|abuse detection/i.test(
-              `${response.body}\n${stderr}`,
+              `${response?.body ?? raw}\n${stderr}`,
             );
-        } else error.stderr = stderr.slice(0, 8192);
+        error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
     });
@@ -189,7 +191,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
+    !REPO_PATTERN.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -663,7 +665,7 @@ export function createManager(config, dependencies = {}) {
       counts.busy &&
       !stopping &&
       (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') &&
-      /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(config.repo)
+      REPO_PATTERN.test(config.repo)
     ) {
       attachJobs(counts.busyRunners);
     }
@@ -832,7 +834,10 @@ export function createManager(config, dependencies = {}) {
       if (quota.resetAt === undefined) {
         quota.left = remaining;
         quota.resetAt =
-          resetAt || (remaining === 0 ? quota.until : now + 30000);
+          resetAt ||
+          (exhausted && quota.untilSynthetic === false
+            ? quota.until
+            : now + 30000);
         quota.resetSynthetic = !resetAt;
         if (!resetAt) quota.headerResetAt = undefined;
       } else {
@@ -891,13 +896,18 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
+  async function gh(args, input) {
+    return (await api(args, input, !args.includes('DELETE'))).body;
+  }
+
   const jobs = new Map();
-  let jobsExpireAt = 0;
+  let jobsExpireAt = -Infinity;
   let jobScan;
   let jobExpiry;
 
   function attachJobs(runners) {
-    const now = Date.now();
+    const now = storageNow();
+    const wallNow = Date.now();
     if (now < jobsExpireAt) {
       for (const runner of runners) {
         const match = jobs.get(runner.runnerId);
@@ -905,8 +915,9 @@ export function createManager(config, dependencies = {}) {
         const { started, ...job } = match;
         runner.job = {
           ...job,
-          validMs: jobsExpireAt - now,
-          ...(started >= 0 && started <= now && { elapsedMs: now - started }),
+          validMs: Math.floor(jobsExpireAt - now),
+          ...(started >= 0 &&
+            started <= wallNow && { elapsedMs: wallNow - started }),
         };
       }
       return;
@@ -924,7 +935,7 @@ export function createManager(config, dependencies = {}) {
     void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
       .catch((error) => {
         if ([401, 403, 404].includes(error.status))
-          quota.nextJobScan = Date.now() + 300_000;
+          quota.nextJobScan = storageNow() + 300_000;
       })
       .finally(() => {
         jobScan = undefined;
@@ -944,7 +955,7 @@ export function createManager(config, dependencies = {}) {
       if (
         stopping ||
         lostOwnership ||
-        Date.now() >= jobsExpireAt ||
+        storageNow() >= jobsExpireAt ||
         quota.left <= reserve + 1
       )
         return;
@@ -1026,15 +1037,11 @@ export function createManager(config, dependencies = {}) {
       !signal.aborted &&
       !stopping &&
       !lostOwnership &&
-      Date.now() < jobsExpireAt
+      storageNow() < jobsExpireAt
     ) {
       for (const [id, match] of matches) if (match) jobs.set(id, match);
       if (jobs.size) dependencies.onJobsReady?.();
     }
-  }
-
-  async function gh(args, input) {
-    return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
   async function writeState(path, state) {
@@ -2150,10 +2157,15 @@ export function createManager(config, dependencies = {}) {
                     'runner identity or online status unconfirmed',
                   );
               } catch (error) {
-                if (!error?.retryAt)
+                const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+                if (retryAt) {
+                  if (retryAt > Date.now())
+                    nextHealthCheck = Math.min(retryAt, Date.now() + 300000);
+                } else {
                   log(
                     `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
                   );
+                }
               }
             }
             if (
@@ -2185,7 +2197,8 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                if (refusal.retryAt && refusal.retryAt > Date.now())
+                  nextDrainCheck = refusal.retryAt;
                 else if (
                   [403, 404, 429].includes(refusal.status) ||
                   refusal.limitMessage ||
@@ -2527,26 +2540,23 @@ export function createManager(config, dependencies = {}) {
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
               const retryAt = error.retryAt ?? error.cause?.retryAt;
-              const retrySignal = (value) =>
-                Boolean(
-                  value?.limitMessage ||
-                    value?.remaining === 0 ||
-                    value?.retry > 0,
-                );
-              const rateLimited =
-                error.status === 429 ||
-                retrySignal(error) ||
-                retrySignal(error.cause);
-              const remaining = retryAt - Date.now();
-              const rateLimitWait = remaining > 0;
+              const rateLimited = [error, error.cause].some(
+                (cause) =>
+                  cause?.status === 429 ||
+                  cause?.limitMessage === true ||
+                  cause?.remaining === 0 ||
+                  cause?.retry > 0 ||
+                  (cause?.status === 403 && cause?.retry !== undefined),
+              );
+              const now = Date.now();
+              const rateLimitWait = retryAt > now;
               if (rateLimitWait) {
                 // Waiting out a GitHub quota reset is expected, not a stall.
                 stalledSince = Date.now();
                 stallAlerted = false;
               }
               const delay = rateLimitWait
-                ? remaining +
-                  (config.slots > 1 ? Math.floor(Math.random() * 5000) : 0)
+                ? retryAt - now + Math.round(Math.random() * 5000)
                 : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
