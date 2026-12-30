@@ -482,10 +482,17 @@ export class InboxEvents {
         const fresh =
           a.commentsObservedAt &&
           Date.parse(a.commentsObservedAt) >= Date.parse(a.observedAt);
+        const awaitingReview =
+          a.inboxAttention?.complete &&
+          a.inboxAttention.headSha === a.headSha &&
+          Date.parse(a.inboxAttention.validUntil) > Date.now() &&
+          a.inboxAttention.reasons.some(
+            (reason) => reason.kind === 'review' && reason.state === 'waiting',
+          );
         if (
           a.checks === 'failing' ||
           a.mergeable === 'conflicting' ||
-          a.reviewDecision === 'changes_requested' ||
+          (a.reviewDecision === 'changes_requested' && !awaitingReview) ||
           threads > 0 ||
           a.mergeStateStatus === 'behind'
         ) {
@@ -495,6 +502,10 @@ export class InboxEvents {
             'pr_attention',
             [
               a.headSha,
+              ...(a.inboxAttention?.reasons
+                .filter((reason) => reason.state === 'action')
+                .map((reason) => `${reason.kind}:${reason.key}`)
+                .sort() ?? []),
               a.checks,
               a.failingChecksTotal,
               a.failingChecks,
@@ -507,6 +518,7 @@ export class InboxEvents {
           );
         } else if (
           fresh &&
+          !awaitingReview &&
           !a.isDraft &&
           a.checks !== 'pending' &&
           a.reviewDecision !== 'review_required' &&
@@ -515,7 +527,11 @@ export class InboxEvents {
           this.clearResolvedPrAttention(id);
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
         } else {
-          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge') {
+          if (
+            fresh ||
+            awaitingReview ||
+            previous?.kind === 'pr_ready_to_merge'
+          ) {
             if (previous?.kind === 'pr_attention') {
               this.markResolvedPrAttention(id, previous.version);
             }

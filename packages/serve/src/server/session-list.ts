@@ -73,10 +73,12 @@ export type {
 };
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { mergeSummaryPrOverLive } from './session-list-pr-merge.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   readCatalogSnapshot,
@@ -1409,8 +1411,10 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
  * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
  * the live entry is frozen at bind-time — and only for the same PR (same
- * canonical url), whose live spelling (a query, a trailing slash) is kept.
- * A same-numbered entry at a DIFFERENT canonical url is another PR: the
+ * canonical url), whose live spelling (a query, a trailing slash) is kept
+ * unless an explicit dependency edge is published: the wire guard rejects a
+ * non-canonical URL beside an edge, so the sidecar's canonical URL replaces
+ * it in that case. A same-numbered entry at a DIFFERENT canonical url is another PR: the
  * sidecar-only writers (the shell hook, backfill) re-bind without touching
  * the live entry, so the persisted binding wins wholesale and no stale live
  * field survives; when a hand-edited sidecar holds two same-numbered
@@ -1437,34 +1441,25 @@ function mergeSummaryPrs(
       ordered.push(p);
       continue;
     }
+    const liveIdentity =
+      canonicalDependencyBindingUrl(liveEntry.url) ??
+      canonicalSessionPrUrl(liveEntry.url);
     const samePr =
-      canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(liveEntry.url);
+      (canonicalDependencyBindingUrl(p.url) ?? canonicalSessionPrUrl(p.url)) ===
+      liveIdentity;
     // Matched by url, not a number-keyed map: a hand-edited sidecar can
     // hold two same-numbered entries, and the live binding must attach to
     // its own entry, not whichever one comes last.
     const matchedTwinExists = persisted.some(
       (q) =>
         q.number === p.number &&
-        canonicalSessionPrUrl(q.url) === canonicalSessionPrUrl(liveEntry.url),
+        (canonicalDependencyBindingUrl(q.url) ??
+          canonicalSessionPrUrl(q.url)) === liveIdentity,
     );
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;
     consumedLive.add(p.number);
-    ordered.push(
-      samePr
-        ? {
-            ...liveEntry,
-            ...(p.state ? { state: p.state } : {}),
-            ...(p.activity ? { activity: p.activity } : {}),
-            ...(p.issues ? { issues: p.issues } : {}),
-            // Daemon-derived like activity and issues: the sweep writes them
-            // to the sidecar only, so a live binding that never carried them
-            // must still publish what the sweep learned.
-            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
-            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
-          }
-        : p,
-    );
+    ordered.push(samePr ? mergeSummaryPrOverLive(liveEntry, p) : p);
   }
   for (const liveEntry of live) {
     // Gate on the PERSISTED size: eviction only happens at the cap, so

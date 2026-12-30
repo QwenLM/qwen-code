@@ -94,6 +94,11 @@ const legacyCli: ChildUnderTest = {
     }),
     giveTitle: (input) => ({ name: 'respond_in_schema', input }),
     giveAgent: (input) => ({ name: 'respond_in_schema', input }),
+    giveImportPlan: ({ items }) => ({
+      name: 'respond_in_schema',
+      input: { items },
+    }),
+    useSkill: ({ name }) => ({ name: 'skill', input: { skill: name } }),
     startAgent: ({ background, ...input }) => ({
       name: 'agent',
       input: { ...input, run_in_background: background },

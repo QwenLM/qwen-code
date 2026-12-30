@@ -138,11 +138,11 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
+Headless runs with text input use the same startup defaults as interactive sessions. In these runs, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol.
+With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
 To run in Ask Permissions Mode explicitly:
 

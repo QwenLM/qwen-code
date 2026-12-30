@@ -330,7 +330,7 @@ assigned work. That gate is what covers the gap between the last idle probe and
 `docker rm -f` — a job assigned there would otherwise be killed by the removal.
 A refused retirement keeps the container draining and restarts the idle window:
 422 (GitHub still reports the runner busy) means a job may have just been
-assigned, 403/429 is an unknown answer subject to the same pool budget,
+assigned, 403/404/429 is an unknown answer subject to the same pool budget,
 and any other failure fails closed.
 The drain window is added to `shutdownGraceSeconds`, which remains the final
 forced-cleanup bound; keep the sum below the unit's `TimeoutStopSec` (the
@@ -371,6 +371,8 @@ never share or copy it between nodes. Use local Docker (`dockerHost` is
 rejected). Keep both scripts together. The repository, restricted
 runner group, labels, image and slot limit come only from the local manager
 configuration. Obtain operator approval before allowing real registration.
+
+Optional: set `"observeJobs": true` in the local manager JSON only if the existing GitHub.com authorization already permits **Actions: read** on the configured repository and the paired owner may see job names, PRs and branches. Default off. Busy slots share a scan per manager (at most six GETs every 30 seconds). Missing permission, insufficient budget, incomplete lists or ambiguous matches leave details unknown. The views link to GitHub; the manager never fetches job logs.
 
 For **Runner Fleet Smoke**, use an approved isolated repository and a runner
 group restricted to that workflow. Confirm the restriction with the operator
@@ -418,14 +420,59 @@ At startup and after shutdown of a manager, fleet takes the manager lock
 and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
-reports stopped. Reports normally run every 10 seconds. Check the node's
+reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
+schedule the next check within 6.5 seconds of a grant. The 15-second lease is
+re-armed after the host storage check and allows 8 seconds for the local probe,
+5 seconds for the report and scheduling slack. Busy hosts may
+report sooner to refresh runner identities, start a due job scan or
+publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
 Only an affirmative report response starts or renews the manager. Capacity
 is advisory: CPU, memory and free space on the local `stateDir` filesystem,
-not remote Docker capacity. The manager still checks the Docker disk itself.
+not remote Docker capacity. Docker root free bytes and free inodes are separate.
+Fleet checks `minDiskBytes` and optional positive `minFreeInodes` there before
+provisioning and on reports. Missing required readings or insufficient space
+block starts and drain the pool until recovery. Cleanup continues while blocked.
 
-Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
-also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"inodes":500000}`.
+Omit `storage` for observation only. Limits are positive integers per writable
+layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
+`--storage-opt size=<bytes>` at create, checking Docker's recorded value before
+start. Capability probe failures reject new starts and replenishment without draining
+already-running quota-verified slots or latching quota. A storage option
+refusal or a successful readback with a missing or mismatched size latches
+quota and stops the pool. Other create or inspect errors prevent that slot
+from starting and follow its normal retry policy. Once Docker root is
+readable, a low or missing host reserve still drains when the capability probe
+is unavailable.
+Configuration readback is not a write-to-exhaustion test. Inodes are always a
+soft budget. Neither policy covers logs or volumes.
+Both new options require `fleet.mjs`; standalone and SSH managers reject them.
+
+Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
+`du --inodes` on UpperDir are sampled about every 10 seconds by a per-slot timer
+with a one-second scheduler, independent of monitoring-loop network stalls. Missing GraphDriver
+reads null without discarding SizeRw; only an inode budget requires UpperDir.
+Inaccessible layers or slow scans can leave optional measurements unknown. With
+an inode budget, a failed scan retries after 250 ms. If GNU `du` then reports
+a vanished child under UpperDir, the final retry follows after 500 ms. Failed
+scans never contribute partial counts. Only one layer scan runs per slot
+at a time, so a hung scan cannot be renewed by later ticks. A replacement scan
+started while the prior sample is still valid extends that sample once through
+the scan. Required measurements (soft bytes or configured inodes) that are
+missing or expire after the latest scan start stop replenishment and drain, just
+like reaching a budget.
+Advisory metrics alone never trip this latch. Runtime single-slot cleanup failures retain their state
+and retry on that slot; startup and post-shutdown cleanup failures still keep
+the pool draining until clean. After a sampling, budget or hard quota
+trip, inspect the host and cleanup alerts before restarting
+fleet to clear the latch. A saved grant alone cannot clear it.
+
+Disable the node to drain. Local resource probes have a separate 8-second bound;
+the 15-second lease is re-armed when each report attempt begins, the 5-second
+report timeout starts after probes complete, and a probe timeout reports its own
+reason. A rejected, invalid or
+timed-out report also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a current grant revision and the manager
 starts only after cleanup completes. An expired report needs a fresh grant.
@@ -437,9 +484,11 @@ configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
 the host again. Label order and repository or pool ID casing do not affect approval.
 Recovery also cleans up slots above a reduced limit before starting new ones.
-Within a gateway tenant, the first enable permanently pairs a node with
-one repository and pool ID. Drain and revocation keep this binding. To replace
-a node or switch pools, use a new pairing and a new pool ID.
+To switch pools or replace a node, first disable the original node and wait
+for it to report `stopped` after cleanup with its original repository and pool
+ID. If you already changed the configuration, restore it for this step. Draining,
+report expiry and revocation alone keep the binding. If the node can no longer
+confirm cleanup, pair a new node with a new pool ID.
 
 Different tenants can use the same repository and pool ID. The dashboard
 shows the configured ID. In fleet mode the manager uses a stable
