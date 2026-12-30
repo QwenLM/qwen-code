@@ -4558,6 +4558,69 @@
             "type": "string",
             "pattern": "^[0-9a-fA-F]{7,64}$"
           },
+          "inboxAttention": {
+            "type": "object",
+            "description": "Advisory PR attention snapshot, not an execution or approval signal. Incomplete or expired evidence cannot establish resolution.",
+            "additionalProperties": false,
+            "required": [
+              "headSha",
+              "observedAt",
+              "validUntil",
+              "complete",
+              "reasons"
+            ],
+            "properties": {
+              "headSha": { "type": "string", "pattern": "^[0-9a-fA-F]{7,64}$" },
+              "observedAt": { "type": "string", "format": "date-time" },
+              "validUntil": { "type": "string", "format": "date-time" },
+              "complete": { "type": "boolean" },
+              "reasons": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "key", "state", "evidence"],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["review", "thread", "ci", "conflict", "behind"]
+                    },
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["action", "waiting", "unknown", "cleared"]
+                    },
+                    "evidence": {
+                      "type": "string",
+                      "enum": [
+                        "rerequested",
+                        "head_updated",
+                        "prior_review",
+                        "changes_requested",
+                        "recheck_requested",
+                        "review_resolved",
+                        "unresolved",
+                        "threads_resolved",
+                        "checks_failed",
+                        "checks_passed",
+                        "checks_pending",
+                        "conflicting",
+                        "mergeable",
+                        "behind",
+                        "up_to_date",
+                        "incomplete"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
           "isDraft": {
             "type": "boolean"
           },
@@ -4724,6 +4787,30 @@
             "items": {
               "$ref": "#/components/schemas/SessionIssue"
             }
+          },
+          "dependsOnPrs": {
+            "description": "Explicit upstream of this delivery PR. The canonical HTTPS pull URL must match the number and must not identify the delivery itself.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["number", "url"],
+              "properties": {
+                "number": { "type": "integer", "minimum": 1 },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^https://[\\w.-]+(:[0-9]+)?/[\\w.-]+/[\\w.-]+/pull/[1-9][0-9]*$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "dependsOnPrsUpdatedAt": {
+            "description": "Last explicit dependency set/clear write time; orders dependency state across stale snapshots.",
+            "type": "string",
+            "format": "date-time"
           },
           "headRefName": {
             "type": "string",
