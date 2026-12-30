@@ -3923,6 +3923,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'autoApproval.source.allow-rule': 'قاعدة السماح',
   'autoApproval.source.classifier': 'التقييم التلقائي',
   'autoApproval.source.fallback': 'تحويل يدوي',
+  'autoApproval.source.fast-path:shell': 'المسار السريع لأوامر الصدفة',
   'autoApproval.source.fast-path:non-shell': 'المسار السريع لمساحة العمل',
   'autoApproval.source.blocked:destructive-command': 'حماية الأوامر التدميرية',
   'autoApproval.reasonLabel': 'السبب',

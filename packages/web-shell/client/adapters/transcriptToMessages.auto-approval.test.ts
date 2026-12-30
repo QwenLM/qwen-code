@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
+import {
+  createDaemonTranscriptState,
+  type DaemonToolTranscriptBlock,
+  normalizeDaemonEvent,
+  reduceDaemonTranscriptEvents,
+} from '@qwen-code/sdk/daemon';
 import { transcriptBlocksToDaemonMessages } from './transcriptToMessages.js';
 
 function toolBlock(
@@ -30,6 +35,34 @@ function toolBlock(
 }
 
 describe('transcriptBlocksToDaemonMessages autoApproval', () => {
+  it('preserves shell fast-path metadata through normalization and projection', () => {
+    const autoApproval = {
+      id: '00000000-0000-4000-8000-000000000001',
+      source: 'fast-path:shell',
+      result: 'approved',
+      stages: [],
+    };
+    const events = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        sessionId: 'test',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'shell-1',
+          _meta: { toolName: 'run_shell_command', autoApproval },
+        },
+      },
+    });
+    const { blocks } = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      events,
+    );
+    expect(transcriptBlocksToDaemonMessages(blocks)).toMatchObject([
+      { role: 'tool_group', tools: [{ autoApproval }] },
+    ]);
+  });
+
   it('projects and replaces auto approval snapshots on one tool call', () => {
     const reviewing = {
       id: '00000000-0000-4000-8000-000000000001',

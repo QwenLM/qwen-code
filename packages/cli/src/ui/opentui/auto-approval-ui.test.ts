@@ -30,6 +30,13 @@ const snapshot = (
 });
 
 describe('autoApprovalDisplay', () => {
+  it('identifies shell fast-path approvals without classifier stages', () => {
+    expect(
+      autoApprovalDisplay(snapshot({ source: 'fast-path:shell', stages: [] }))
+        ?.detail,
+    ).toContain('shell fast path');
+  });
+
   it('maps each explicit terminal result without consulting execution state', () => {
     expect(autoApprovalDisplay(snapshot())?.label).toBe('Auto · approved');
     expect(

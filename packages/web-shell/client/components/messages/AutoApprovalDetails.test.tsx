@@ -190,6 +190,15 @@ describe('AutoApprovalDetails', () => {
     expect(container.textContent).toContain('0s');
   });
 
+  it('shows the shell fast path without a classifier stage', () => {
+    const container = render(
+      <AutoApprovalDetails
+        snapshot={snapshot({ source: 'fast-path:shell', stages: [] })}
+      />,
+    );
+    expect(container.textContent).toContain('Shell fast path');
+  });
+
   it('formats a real duration while retaining zero as known', () => {
     expect(formatAutoApprovalDuration(0)).toBe('0s');
     expect(formatAutoApprovalDuration(1250)).toBe('1s');

@@ -19,6 +19,8 @@ function sourceLabel(source: string): string {
   switch (source) {
     case 'classifier':
       return 'classifier';
+    case 'fast-path:shell':
+      return 'shell fast path';
     case 'fast-path:non-shell':
       return 'fast path';
     case 'blocked:destructive-command':

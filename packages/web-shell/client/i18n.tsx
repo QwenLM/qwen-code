@@ -4692,6 +4692,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'autoApproval.source.allow-rule': 'Allow rule',
         'autoApproval.source.classifier': 'Classifier',
         'autoApproval.source.fallback': 'Manual fallback',
+        'autoApproval.source.fast-path:shell': 'Shell fast path',
         'autoApproval.source.fast-path:non-shell': 'Workspace fast path',
         'autoApproval.source.blocked:destructive-command': 'Destructive guard',
         'autoApproval.reasonLabel': 'Reason',

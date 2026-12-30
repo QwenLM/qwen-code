@@ -15515,10 +15515,10 @@ export class Session implements SessionContext {
             (policyToolName === ToolNames.SHELL ||
               policyToolName === ToolNames.MONITOR);
 
-          const newAutoReview = () =>
-            new AutoApprovalReview((autoApproval) => {
+          const newAutoReview = () => {
+            const sessionId = this.config.getSessionId?.();
+            return new AutoApprovalReview((autoApproval) => {
               if (policyToolName === ToolNames.TODO_WRITE) return;
-              const sessionId = this.config.getSessionId?.();
               if (sessionId) {
                 uiTelemetryService?.recordAutoApproval?.(
                   sessionId,
@@ -15532,6 +15532,7 @@ export class Session implements SessionContext {
                 _meta: { toolName, autoApproval },
               }).catch(() => debugLogger.debug('AUTO update delivery failed'));
             });
+          };
           if (finalPermission === 'deny') {
             if (approvalMode === ApprovalMode.AUTO)
               newAutoReview().policy('blocked');

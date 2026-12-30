@@ -8,15 +8,17 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   applyAutoModeDecision,
   evaluateAutoMode,
-  isStalePlanRead,
   prepareAutoModeEvaluation,
   type AutoModeDecision,
   type AutoModeOutcome,
 } from '@qwen-code/qwen-code-core/permissions/autoMode.js';
-import type { PermissionFlowResult } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
+import {
+  isStalePlanRead,
+  type PermissionFlowResult,
+} from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import type { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type { HookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
-import type { ToolErrorType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 
 type CancellationResponse<T> = T | undefined;
 
@@ -33,7 +35,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
   isPlanShellCall: boolean;
   createReview: () => AutoApprovalReview;
   wrapAutoReview: <T>(fn: () => Promise<T>) => Promise<T>;
-  cancelBeforeExecution: () => CancellationResponse<TResponse>;
+  cancelBeforeExecution: () => Promise<TResponse> | undefined;
   validatePlanShellContext: () => Promise<CancellationResponse<TResponse>>;
   earlyErrorResponse: (
     error: Error,
@@ -73,7 +75,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
       }),
     );
     const cancellation = input.cancelBeforeExecution();
-    if (cancellation) return { response: cancellation };
+    if (cancellation) return { response: await cancellation };
 
     if (isStalePlanRead(input.config, input.flow)) {
       return {
@@ -82,7 +84,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
           input.toolName,
           {
             status: 'error',
-            errorType: 'EXECUTION_DENIED' as ToolErrorType,
+            errorType: ToolErrorType.EXECUTION_DENIED,
             executionStatus: 'not_started',
           },
         ),
@@ -104,7 +106,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
       ),
     );
     const hookCancellation = input.cancelBeforeExecution();
-    if (hookCancellation) return { response: hookCancellation };
+    if (hookCancellation) return { response: await hookCancellation };
     review.finish(decision, outcome);
     return { outcome, denialState };
   } finally {
