@@ -38,6 +38,7 @@ import type {
   ModToolNext,
   ModToolCheckResult,
   ModToolResult,
+  ModToolsHeard,
 } from './tool-events.js';
 import {
   MOD_END_TIMEOUT_MS,
@@ -173,6 +174,14 @@ const startupFacts = (
   identity: { kind: 'none', isVerified: false },
 });
 
+const BUILTIN_TOOLS: ReadonlySet<string> = new Set(Object.values(ToolNames));
+
+const validToolsHeard = (value: unknown): value is ModToolsHeard =>
+  record(value) &&
+  typeof value['others'] === 'boolean' &&
+  Array.isArray(value['names']) &&
+  value['names'].every((name) => typeof name === 'string');
+
 export class ModRuntime {
   private readonly worker: Worker;
   // The $.store calls the host is answering.
@@ -184,7 +193,7 @@ export class ModRuntime {
   private failure?: Error;
   private pending?: (reply: ModReply) => void;
   private commands: Array<ModCommand & { plugin: string }> = [];
-  private tools = false;
+  private tools: ModToolsHeard = { names: [], others: false };
   /** Why each Mod that did not load was left out, by plugin id. */
   failed: ReadonlyMap<string, string> = new Map();
   private readonly skippedByPlugin = new Map<string, readonly string[]>();
@@ -434,7 +443,7 @@ export class ModRuntime {
       const promptSubmit = record(result) ? result['promptSubmit'] : undefined;
       if (
         !record(result) ||
-        typeof result['tools'] !== 'boolean' ||
+        !validToolsHeard(result['tools']) ||
         typeof result['turnStart'] !== 'boolean' ||
         !names(promptSubmit) ||
         !names(turnComplete) ||
@@ -505,7 +514,14 @@ export class ModRuntime {
   }
 
   get hasToolHooks(): boolean {
-    return this.tools;
+    return this.tools.others || this.tools.names.length > 0;
+  }
+
+  /** Whether a hook on `tool.call` or `tool.check` may hear the tool. */
+  hearsTool(name: string): boolean {
+    return BUILTIN_TOOLS.has(name)
+      ? this.tools.names.includes(name)
+      : this.tools.others;
   }
 
   /** Whether `turn.start` has hooks, and the plugins `turn.complete` reaches. */

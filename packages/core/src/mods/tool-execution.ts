@@ -25,11 +25,27 @@ import {
   type ModToolCallInput,
   type ModToolCheck,
   type ModToolResult,
+  type ModToolRunner,
 } from './tool-events.js';
 
+/**
+ * Whether the Mods may hear a call of the batch. The tool behind a bridged call
+ * is known only when it runs, so such a call counts as heard.
+ */
+export const modsMayHear = (
+  requests: readonly ToolCallRequestInfo[],
+  hears: ModToolCall['hears'],
+): boolean =>
+  requests.some((request) => {
+    const name = canonicalToolName(request.name);
+    return name === ToolNames.TOOL_CALL || hears(name);
+  });
+
+/** The call as the Mods see it, or undefined where it runs without them. */
 export async function modToolRequest(
   config: Config,
   request: ToolCallRequestInfo,
+  hears: ModToolCall['hears'],
 ): Promise<ToolCallRequestInfo | undefined> {
   const name = canonicalToolName(request.name);
   if (
@@ -41,8 +57,9 @@ export async function modToolRequest(
   )
     return undefined;
   if (name !== ToolNames.TOOL_CALL)
-    return config.getToolRegistry().getTool(name) ||
-      config.getToolRegistry().getAllToolNames().includes(name)
+    return hears(name) &&
+      (config.getToolRegistry().getTool(name) ||
+        config.getToolRegistry().getAllToolNames().includes(name))
       ? { ...request, name }
       : undefined;
   const targetName = request.args['name'];
@@ -76,7 +93,8 @@ export async function modToolRequest(
   if (
     !target ||
     !registry.isDeferredAndHidden(target.name) ||
-    target.name === ToolNames.STRUCTURED_OUTPUT
+    target.name === ToolNames.STRUCTURED_OUTPUT ||
+    !hears(target.name)
   )
     return undefined;
   return { ...request, name: target.name, args };
@@ -85,7 +103,7 @@ export async function modToolRequest(
 export async function executeModTool(
   request: ToolCallRequestInfo,
   execution: ToolCallRequestInfo,
-  middleware: ModToolCall,
+  middleware: ModToolRunner,
   execute: (
     request: ToolCallRequestInfo,
     signal: AbortSignal,

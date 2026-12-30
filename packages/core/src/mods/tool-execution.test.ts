@@ -14,9 +14,14 @@ import {
   finalizeToolResponses,
   toolResponseTextLength,
 } from '../tools/tool-response-finalizer.js';
-import { executeModTool, modToolRequest } from './tool-execution.js';
+import {
+  executeModTool,
+  modsMayHear,
+  modToolRequest,
+} from './tool-execution.js';
 
 describe('Mod tool request projection', () => {
+  const hearsAll = () => true;
   const setup = () => {
     const config = makeFakeConfig({ chatRecording: false });
     const registry = new ToolRegistry(config);
@@ -37,7 +42,7 @@ describe('Mod tool request projection', () => {
 
   it('intercepts a registered lazy direct tool without executing its factory', async () => {
     const { config, request, load } = setup();
-    expect(await modToolRequest(config, request)).toEqual(request);
+    expect(await modToolRequest(config, request, hearsAll)).toEqual(request);
     expect(load).not.toHaveBeenCalled();
   });
 
@@ -48,7 +53,7 @@ describe('Mod tool request projection', () => {
       name: 'tool_call',
       args: { name: 'FIXTURE', arguments: JSON.stringify(request.args) },
     };
-    expect(await modToolRequest(config, wrapped)).toEqual(request);
+    expect(await modToolRequest(config, wrapped, hearsAll)).toEqual(request);
     expect(load).toHaveBeenCalledOnce();
     expect(wrapped.args).toEqual({
       name: 'FIXTURE',
@@ -62,23 +67,59 @@ describe('Mod tool request projection', () => {
       const { config, request, load } = setup();
       const goalContext = { goalId: 'goal', revision: 1, turnId: 'turn' };
       expect(
-        await modToolRequest(config, { ...request, name, goalContext }),
+        await modToolRequest(
+          config,
+          { ...request, name, goalContext },
+          hearsAll,
+        ),
       ).toBeUndefined();
       expect(load).not.toHaveBeenCalled();
     },
   );
 
+  it('leaves a tool no Mod hears to the native scheduler', async () => {
+    const { config, request } = setup();
+    const hears = vi.fn((tool: string) => tool !== 'fixture');
+    expect(await modToolRequest(config, request, hears)).toBeUndefined();
+    expect(
+      await modToolRequest(
+        config,
+        {
+          ...request,
+          name: 'tool_call',
+          args: { name: 'FIXTURE', arguments: {} },
+        },
+        hears,
+      ),
+    ).toBeUndefined();
+    expect(hears.mock.calls).toEqual([['fixture'], ['fixture']]);
+  });
+
+  it('counts a bridged call as heard until its tool is known', () => {
+    const { request } = setup();
+    const hears = (tool: string) => tool === 'edit';
+    const batch = (...names: string[]) =>
+      names.map((name) => ({ ...request, name }));
+    expect(modsMayHear(batch('read_file', 'fixture'), hears)).toBe(false);
+    expect(modsMayHear(batch('read_file', 'edit'), hears)).toBe(true);
+    expect(modsMayHear(batch('read_file', 'tool_call'), hears)).toBe(true);
+  });
+
   it('leaves unknown tools and invalid deferred inputs to the native scheduler', async () => {
     const { config, request, load } = setup();
     expect(
-      await modToolRequest(config, { ...request, name: 'unknown' }),
+      await modToolRequest(config, { ...request, name: 'unknown' }, hearsAll),
     ).toBeUndefined();
     expect(
-      await modToolRequest(config, {
-        ...request,
-        name: 'tool_call',
-        args: { name: 'fixture', arguments: '[' },
-      }),
+      await modToolRequest(
+        config,
+        {
+          ...request,
+          name: 'tool_call',
+          args: { name: 'fixture', arguments: '[' },
+        },
+        hearsAll,
+      ),
     ).toBeUndefined();
     expect(load).not.toHaveBeenCalled();
   });
@@ -89,14 +130,18 @@ describe('Mod tool request projection', () => {
       const { config, registry, request, load } = setup();
       registry.registerFactory(name, load);
       expect(
-        await modToolRequest(config, { ...request, name }),
+        await modToolRequest(config, { ...request, name }, hearsAll),
       ).toBeUndefined();
       expect(
-        await modToolRequest(config, {
-          ...request,
-          name: 'tool_call',
-          args: { name, arguments: {} },
-        }),
+        await modToolRequest(
+          config,
+          {
+            ...request,
+            name: 'tool_call',
+            args: { name, arguments: {} },
+          },
+          hearsAll,
+        ),
       ).toBeUndefined();
       expect(load).not.toHaveBeenCalled();
     },

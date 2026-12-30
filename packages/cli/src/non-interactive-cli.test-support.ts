@@ -351,6 +351,7 @@ export function useSharedLoopWithModToolHooks() {
     syncSession: vi.fn().mockResolvedValue(undefined),
     startTurn: () => ({ saw: vi.fn(), complete }),
     hasToolHooks: true,
+    hearsTool: () => true,
     toolCall: () => undefined,
     submitPrompt: vi.fn(async (text: string) => ({ text })),
     takeSubmittedPrompt: () => undefined,

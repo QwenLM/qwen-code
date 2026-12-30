@@ -8536,6 +8536,7 @@ describe('runNonInteractive', () => {
             // With Mod tool hooks the shared loop runs each call through
             // `executeToolCall`, which these tests mock.
             hasToolHooks: true,
+            hearsTool: () => true,
             toolCall: () => undefined,
             startTurn,
             submitPrompt,

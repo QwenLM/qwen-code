@@ -13,7 +13,7 @@ import {
   Kind,
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
+import type { ModToolRunner } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import {
   InteractiveModToolScheduler,
   type InteractiveToolCall,
@@ -53,7 +53,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
         execute,
       }),
     );
-    const middleware: ModToolCall = async (input, next, signal) => {
+    const middleware: ModToolRunner = async (input, next, signal) => {
       const first = await next(
         input,
         signal,
@@ -65,7 +65,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
     const controller = new AbortController();
     mocks.session.mockReturnValue({
       ready: Promise.resolve(),
-      toolCall: () => middleware,
+      toolCall: () => Object.assign(middleware, { hears: () => true }),
       captureToolSignal: () => controller.signal,
     });
     let current: InteractiveToolCall[] = [];
@@ -150,7 +150,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
           execute,
         }),
       );
-      const middleware: ModToolCall = async (input, next, signal) => {
+      const middleware: ModToolRunner = async (input, next, signal) => {
         let result = await next(
           input,
           signal,
@@ -169,7 +169,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
         mods
           ? {
               ready: Promise.resolve(),
-              toolCall: () => middleware,
+              toolCall: () => Object.assign(middleware, { hears: () => true }),
               captureToolSignal: () => generation.signal,
             }
           : undefined,
@@ -256,13 +256,13 @@ describe('interactive Mod adapter with the real native scheduler', () => {
           execute,
         }),
       );
-      const middleware: ModToolCall = (input, next, signal) =>
+      const middleware: ModToolRunner = (input, next, signal) =>
         next(input, signal, async (_input, verdict) => verdict);
       mocks.session.mockReturnValue(
         mods
           ? {
               ready: Promise.resolve(),
-              toolCall: () => middleware,
+              toolCall: () => Object.assign(middleware, { hears: () => true }),
               captureToolSignal: () => new AbortController().signal,
             }
           : undefined,

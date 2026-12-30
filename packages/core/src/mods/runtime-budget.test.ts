@@ -93,7 +93,7 @@ describe('ModRuntime root budget protocol', () => {
       {
         type: 'result',
         json: JSON.stringify({
-          tools: true,
+          tools: { names: [], others: true },
           turnStart: false,
           promptSubmit: [],
           turnComplete: [],
