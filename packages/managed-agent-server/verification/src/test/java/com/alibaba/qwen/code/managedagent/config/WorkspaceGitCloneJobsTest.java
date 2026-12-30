@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -75,6 +77,9 @@ class WorkspaceGitCloneJobsTest {
         assertThat(config.workspaceGitCloneChannel(grant, store)).isNull();
         assertThat(config.workspaceGitCloneStopVerifier(null)).isNull();
         when(store.enabled()).thenReturn(true);
+        authorized = false;
+        assertThat(config.workspaceGitCloneChannel(grant, store)).isNull();
+        authorized = true;
         var channel = config.workspaceGitCloneChannel(grant, store);
         assertThat(channel).isNotNull();
         assertThat(config.workspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), channel, journal)).isNotNull();
@@ -101,6 +106,37 @@ class WorkspaceGitCloneJobsTest {
             throw new IllegalStateException();
         });
         assertThat(unavailable.allows("t", "a")).isFalse();
+        var broken = new WorkspaceGitCloneJobs.Grant("t", "a", "v", supervisor, () -> {
+            throw new AssertionError("broken");
+        });
+        assertThat(broken.allows("t", "a")).isFalse();
+    }
+
+    @Test
+    void stopWaitsForInterruptedScanCleanup() throws Exception {
+        var started = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        when(journal.pending(32)).thenAnswer(invocation -> {
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException expected) {
+                Thread.sleep(300);
+            } finally {
+                finished.countDown();
+            }
+            return List.of();
+        });
+        var jobs = new WorkspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class),
+                mock(WorkspaceGitCloneChannel.class), journal);
+        jobs.start();
+        try {
+            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            jobs.stop();
+        }
+        assertThat(finished.getCount()).isZero();
+        assertThat(jobs.isRunning()).isFalse();
     }
 
     @Test

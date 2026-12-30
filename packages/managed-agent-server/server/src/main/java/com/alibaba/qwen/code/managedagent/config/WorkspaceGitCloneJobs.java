@@ -23,7 +23,7 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
         boolean allows(String callerTenant, String caller) {
             try {
                 return tenant.equals(callerTenant) && actor.equals(caller) && authorized.getAsBoolean() && supervisor.available();
-            } catch (RuntimeException unavailable) {
+            } catch (RuntimeException | AssertionError | LinkageError unavailable) {
                 return false;
             }
         }
@@ -73,11 +73,19 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
         }
     }
 
+    private void scanSafely() {
+        try {
+            scan();
+        } catch (RuntimeException | AssertionError | LinkageError unavailable) {
+            LOG.log(System.Logger.Level.WARNING, "Workspace Git Clone scan interrupted by an unexpected failure.", unavailable);
+        }
+    }
+
     @Override
     public synchronized void start() {
         if (scheduler == null) {
             scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("workspace-git-clone").factory());
-            scheduler.scheduleWithFixedDelay(this::scan, 1, 2, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(this::scanSafely, 1, 2, TimeUnit.SECONDS);
         }
     }
 

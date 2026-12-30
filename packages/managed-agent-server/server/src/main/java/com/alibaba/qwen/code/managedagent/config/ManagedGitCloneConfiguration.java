@@ -41,7 +41,7 @@ public class ManagedGitCloneConfiguration {
             var selected = new RuntimeProviderRegistry().require(broker.getProvisioner());
             return selected instanceof LocalGitCloneSupervisor.Factory factory
                     ? grant(settings, egress, capacity, factory) : null;
-        } catch (IOException | RuntimeException unavailable) {
+        } catch (IOException | RuntimeException | AssertionError | LinkageError unavailable) {
             return null;
         }
     }
