@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { I18nProvider } from '../../i18n';
+import { SubagentDetailsProvider } from '../../subagentDetailsContext';
+import { ToolLine } from './ToolGroup';
 import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
   AutoApprovalBadge,
@@ -72,6 +74,77 @@ function render(node: ReactNode): HTMLDivElement {
   mounted.push({ root, container });
   return container;
 }
+
+describe('agent launch approval', () => {
+  const tool = {
+    callId: 'agent-1',
+    toolName: 'agent',
+    status: 'completed' as const,
+    autoApproval: snapshot(),
+  };
+
+  it('shows a badge and expands the launch review inline', () => {
+    const view = render(<ToolLine tool={tool} />);
+    const badge = view.querySelector<HTMLElement>(
+      '[data-testid="auto-approval-status"]',
+    );
+    expect(badge).not.toBeNull();
+    expect(view.textContent).not.toContain('fast-model');
+    act(() => badge!.click());
+    expect(view.textContent).toContain('fast-model');
+  });
+
+  it.each([false, true])(
+    'keeps blocked launch details accessible without a child session (panel: %s)',
+    (panel) => {
+      const onOpen = vi.fn();
+      const row = (
+        <ToolLine
+          tool={{
+            ...tool,
+            status: 'failed',
+            subagentSessionReady: false,
+            autoApproval: snapshot({
+              result: 'blocked',
+              reasonCode: 'classifier_blocked',
+            }),
+          }}
+        />
+      );
+      const view = render(
+        panel ? (
+          <SubagentDetailsProvider onOpen={onOpen}>
+            {row}
+          </SubagentDetailsProvider>
+        ) : (
+          row
+        ),
+      );
+      const details = view.querySelector('details');
+      expect(details).not.toBeNull();
+      act(() => details!.querySelector('summary')!.click());
+      expect(details!.open).toBe(true);
+      expect(details!.textContent).toContain('Blocked by review');
+      expect(onOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the launch badge on the panel opener', () => {
+    const onOpen = vi.fn();
+    const view = render(
+      <SubagentDetailsProvider onOpen={onOpen}>
+        <ToolLine tool={tool} />
+      </SubagentDetailsProvider>,
+    );
+    const badge = view.querySelector<HTMLElement>(
+      'button [data-testid="auto-approval-status"]',
+    );
+    expect(badge).not.toBeNull();
+    act(() => badge!.click());
+    expect(onOpen).toHaveBeenCalledWith(tool);
+    expect(view.textContent).not.toContain('fast-model');
+  });
+});
 
 describe('AutoApprovalDetails', () => {
   it('maps result, source, reason, stage and stage status to stable translation keys', () => {

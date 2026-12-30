@@ -56,6 +56,72 @@ function toolCall(
   };
 }
 
+describe('<CompactToolGroupDisplay /> — Auto', () => {
+  it('waits for the review delay before adding the Auto row', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = [
+        toolCall({
+          name: 'ReadFile',
+          status: ToolCallStatus.Pending,
+          autoApproval: {
+            id: 'review',
+            source: 'classifier',
+            result: 'reviewing',
+            stages: [
+              {
+                stage: 'fast',
+                model: 'fast-model',
+                status: 'running',
+                startedAt: Date.now(),
+              },
+            ],
+          },
+        }),
+      ];
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      await vi.advanceTimersByTimeAsync(499);
+      expect(lastFrame()).not.toContain('Auto');
+      await vi.waitFor(() =>
+        expect(lastFrame()).toContain('Auto · reviewing · fast'),
+      );
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts known outcomes even when the first snapshot is missing', () => {
+    const calls = [
+      toolCall({ name: 'ReadFile' }),
+      toolCall({
+        name: 'ReadFile',
+        callId: 'b',
+        autoApproval: {
+          id: 'b',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      }),
+    ];
+    const { lastFrame, rerender } = render(
+      <CompactToolGroupDisplay toolCalls={calls} contentWidth={26} />,
+    );
+    expect(lastFrame()).toContain('Auto · 1/2 · 1 approved');
+    rerender(<CompactToolGroupDisplay toolCalls={calls} contentWidth={16} />);
+    expect(lastFrame()).toContain('Auto · 1/2');
+    expect(lastFrame()?.split('\n')).toHaveLength(2);
+    expect(estimateCompactToolGroupHeight(calls, 16)).toBe(2);
+    rerender(
+      <CompactToolGroupDisplay toolCalls={calls.slice(1)} contentWidth={60} />,
+    );
+    expect(lastFrame()).toContain('Auto · approved · classifier');
+  });
+});
+
 describe('<CompactToolGroupDisplay /> — shell timeout plumbing', () => {
   beforeEach(() => {
     vi.useFakeTimers();
