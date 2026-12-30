@@ -194,3 +194,40 @@ it('closes the page before running a wrapped navigation action', async () => {
     host.remove();
   }
 });
+
+it('closes when the bound session changes', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const request = vi.fn(async () => Response.json(workers([])));
+  function Probe({ session }: { session: string }) {
+    const nav = useLocalWorkersNavigation(() => {}, undefined, session);
+    return (
+      <>
+        {nav.entry}
+        {nav.page}
+      </>
+    );
+  }
+  const tree = (session: string) => (
+    <I18nProvider language="en">
+      <LocalWorkersContext.Provider value={request}>
+        <Probe session={session} />
+      </LocalWorkersContext.Provider>
+    </I18nProvider>
+  );
+  try {
+    await act(async () => root.render(tree('a')));
+    await click(host, 'Worker management');
+    expect(
+      host.querySelector('section[aria-label="Worker management"]'),
+    ).not.toBeNull();
+    await act(async () => root.render(tree('b')));
+    expect(
+      host.querySelector('section[aria-label="Worker management"]'),
+    ).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

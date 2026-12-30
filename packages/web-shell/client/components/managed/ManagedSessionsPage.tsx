@@ -542,9 +542,8 @@ function ManagedSessionsContent({
   const workersNav = useLocalWorkersNavigation(
     () => setSidebarOpen(false),
     () => pageRef.current?.focus({ preventScroll: true }),
+    sessionId,
   );
-  const closeWorkersRef = useRef(workersNav.close);
-  closeWorkersRef.current = workersNav.close;
   const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
@@ -1421,7 +1420,6 @@ function ManagedSessionsContent({
   useEffect(() => {
     if (previousOptimisticSessionIdRef.current !== sessionId) {
       previousOptimisticSessionIdRef.current = sessionId;
-      closeWorkersRef.current();
       setOptimisticMessage((current) =>
         current && current.sessionId !== sessionId ? undefined : current,
       );

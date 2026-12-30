@@ -69,11 +69,18 @@ export function workerLabels(language: WebShellLanguage) {
 export function useLocalWorkersNavigation(
   closeSidebar: () => void,
   onDismiss?: () => void,
+  sessionKey?: string,
 ) {
   const available = useContext(LocalWorkersContext);
   const { language } = useI18n();
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
+  const lastSession = useRef(sessionKey);
+  useEffect(() => {
+    if (lastSession.current === sessionKey) return;
+    lastSession.current = sessionKey;
+    setOpen(false);
+  }, [sessionKey]);
   const dismiss = () => {
     close();
     requestAnimationFrame(() => onDismiss?.());
