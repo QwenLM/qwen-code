@@ -1302,7 +1302,7 @@ export function RecentSessions({
         {visitRows.length > 0 && (
           <button
             type="button"
-            className="min-h-8 max-w-[45%] cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             disabled={editingRecent}
             onClick={() => setShowActivity(!showActivity)}
           >

@@ -260,7 +260,7 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     await flushSidebar();
 
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    expect(recent.textContent).toContain('Continue working');
+    expect(recent.textContent).toContain('Resume');
     const project = container.querySelector('[data-sidebar-workspace]')!;
     expect(
       recent.compareDocumentPosition(project) &

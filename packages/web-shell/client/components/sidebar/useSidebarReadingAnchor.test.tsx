@@ -88,6 +88,15 @@ describe('useSidebarReadingAnchor', () => {
     },
   );
 
+  it('does not chase a hovered row off screen after a bulk reorder at the top', async () => {
+    const { body, button, move } = setup();
+    fireEvent.pointerOver(button);
+    await move(3400);
+    expect(body.scrollTop).toBe(0);
+    await move(35);
+    expect(body.scrollTop).toBe(0);
+  });
+
   it('lets a click change layout and resumes at the resulting position', async () => {
     const { body, button, move } = setup();
     button.focus();

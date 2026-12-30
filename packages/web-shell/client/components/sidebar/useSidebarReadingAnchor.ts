@@ -69,7 +69,17 @@ function watchReadingPosition(body: HTMLDivElement) {
       capture();
       return;
     }
-    const delta = rect.top - body.getBoundingClientRect().top - top;
+    const bounds = body.getBoundingClientRect();
+    // A bulk reorder must not drag the top viewport after a passive hover.
+    if (
+      scroll === 0 &&
+      rect.top >= bounds.bottom &&
+      !row.contains(doc.activeElement)
+    ) {
+      anchor = undefined;
+      return;
+    }
+    const delta = rect.top - bounds.top - top;
     if (Math.abs(delta) >= 1) {
       body.scrollTop = scroll + delta;
       anchor.scroll = body.scrollTop;
