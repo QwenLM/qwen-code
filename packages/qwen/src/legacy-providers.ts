@@ -417,6 +417,29 @@ export function findRoutingProvider(
   return match && { id: match[0], modelId };
 }
 
+/**
+ * The kernel's id for the model a 0.x session was set to. As in 0.x, an
+ * endpoint that is gone falls back to the first provider of that type.
+ */
+export function findRecordedModel(
+  providers: SettingsRoot,
+  recorded: {
+    readonly modelId: string;
+    readonly authType?: string;
+    readonly baseUrl?: string;
+  },
+): string | undefined {
+  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
+  const selector = recorded.authType
+    ? `${recorded.authType}:${modelId}`
+    : modelId;
+  const match =
+    (recorded.baseUrl
+      ? findRoutingProvider(providers, `${selector}\0${recorded.baseUrl}`)
+      : undefined) ?? findRoutingProvider(providers, selector);
+  return match && `${match.id}/${match.modelId}`;
+}
+
 export const FAST_PURPOSES = ['utility', 'session_title', 'summary'] as const;
 
 /** compactionModel and fastModel -> providers.<id>.routing */

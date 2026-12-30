@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
+  LegacyApprovalMode,
   LegacyChatRecord,
   LegacyFileHistorySnapshot,
   LegacyTitleSidecar,
@@ -282,6 +283,16 @@ export function readLegacySession(
         readonly timestampMs: number;
       }
     | undefined;
+  // Replies name the model that served them, which can differ from the one the
+  // session is set to, so 0.x restores this record first.
+  let sessionModel:
+    | {
+        readonly modelId: string;
+        readonly authType?: string;
+        readonly baseUrl?: string;
+      }
+    | undefined;
+  let latestApprovalMode: LegacyApprovalMode | undefined;
   let latestWorkflowMode: 'coordinator' | 'normal' | undefined;
   let latestWorktree: LegacyWorktreeSidecar | undefined;
 
@@ -332,6 +343,14 @@ export function readLegacySession(
           typeof rec.systemPayload?.['contextWindowSize'] === 'number'
             ? rec.systemPayload['contextWindowSize']
             : rec.contextWindowSize;
+        if (modelId) {
+          const { authType, baseUrl } = rec.systemPayload ?? {};
+          sessionModel = {
+            modelId,
+            ...(typeof authType === 'string' ? { authType } : {}),
+            ...(typeof baseUrl === 'string' ? { baseUrl } : {}),
+          };
+        }
         if (modelId || contextWindow) {
           latestModel = {
             modelId,
@@ -339,6 +358,12 @@ export function readLegacySession(
             timestampMs: parseTimestampMs(rec.timestamp, fallbackMs),
           };
         }
+      } else if (
+        rec.type === 'system' &&
+        rec.subtype === 'session_approval_mode'
+      ) {
+        latestApprovalMode =
+          readApprovalMode(rec.systemPayload) ?? latestApprovalMode;
       } else if (
         rec.type === 'system' &&
         rec.subtype === 'session_workflow_mode'
@@ -429,11 +454,25 @@ export function readLegacySession(
     endedAtRewind,
     rewindTimestampMs,
     title: resolvedTitle,
-    model: latestModel,
+    model: latestModel && { ...latestModel, ...sessionModel },
+    approvalMode: latestApprovalMode,
     workflowMode: latestWorkflowMode,
     worktree: latestWorktree,
     fileHistorySnapshots,
   };
+}
+
+function readApprovalMode(
+  payload: Record<string, unknown> | undefined,
+): LegacyApprovalMode | undefined {
+  const mode = payload?.['mode'];
+  if (typeof mode !== 'string') return undefined;
+  if (mode !== 'plan') return { mode };
+  const planExecutionMode =
+    payload?.['planExecutionMode'] ?? payload?.['prePlanMode'];
+  return typeof planExecutionMode === 'string'
+    ? { mode, planExecutionMode }
+    : { mode };
 }
 
 function isValidLegacySnapshot(

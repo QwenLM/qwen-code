@@ -68,6 +68,7 @@ import {
   isInForkChild,
   isSafeSessionFileStem,
   mergeModelConfig,
+  runLogger,
   runSideQuestion,
   sessionIdContext,
   spawnForkSubtask,
@@ -75,6 +76,10 @@ import {
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
+import { findRecordedModel } from '../legacy-providers.js';
+import type { SettingsRoot } from '../legacy-settings-keys.js';
+import { materializeLegacySessionById } from '../legacy-transcript/index.js';
+import type { LegacyApprovalMode } from '../legacy-transcript/types.js';
 import {
   ActiveWorkReporter,
   evaluateSessionActiveWork,
@@ -104,6 +109,7 @@ import {
   describeApprovalMode,
   handleSessionApprovalMode,
   isDaemonApprovalMode,
+  type SessionApprovalModeHost,
 } from './ext/session-approval-mode.js';
 import {
   createSessionBackgroundNotificationController,
@@ -220,6 +226,7 @@ export interface QwenAcpServerOptions {
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
+  readonly readProviders?: () => SettingsRoot;
 }
 
 export class QwenAcpServer extends AcpServer {
@@ -281,6 +288,17 @@ export class QwenAcpServer extends AcpServer {
     sessionId?: string;
     failed?: boolean;
   }) => void;
+  private readonly approvalModeHost: SessionApprovalModeHost = {
+    isLive: (sessionId) => this.manager.isLive(sessionId),
+    config: (sessionId) =>
+      this.manager.requireSession(sessionId).requireConfig(),
+    setPlanMode: (sessionId, active) =>
+      this.manager.setPlanMode(
+        this.getCallContext(sessionId),
+        sessionId,
+        active,
+      ),
+  };
   private disposed = false;
 
   constructor(
@@ -1006,18 +1024,7 @@ export class QwenAcpServer extends AcpServer {
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
-        (request) =>
-          handleSessionApprovalMode(request, {
-            isLive: (sessionId) => this.manager.isLive(sessionId),
-            config: (sessionId) =>
-              this.manager.requireSession(sessionId).requireConfig(),
-            setPlanMode: (sessionId, active) =>
-              this.manager.setPlanMode(
-                this.getCallContext(sessionId),
-                sessionId,
-                active,
-              ),
-          }),
+        (request) => handleSessionApprovalMode(request, this.approvalModeHost),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionTitle,
@@ -1558,7 +1565,9 @@ export class QwenAcpServer extends AcpServer {
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
     try {
+      const approvalMode = this.convertLegacySession(params);
       const response = await super.loadSession(params);
+      await this.restoreLegacyApprovalMode(params.sessionId, approvalMode);
       return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
@@ -1569,7 +1578,9 @@ export class QwenAcpServer extends AcpServer {
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
     try {
+      const approvalMode = this.convertLegacySession(params);
       const response = await super.resumeSession(params);
+      await this.restoreLegacyApprovalMode(params.sessionId, approvalMode);
       return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
@@ -1580,10 +1591,62 @@ export class QwenAcpServer extends AcpServer {
     params: ForkSessionRequest,
   ): Promise<ForkSessionResponse> {
     try {
+      this.convertLegacySession(params);
       const response = await super.unstable_forkSession(params);
       return this.normalizeSessionStateResponse(response.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
+    }
+  }
+
+  /**
+   * The kernel only reads its own transcripts, so a session that 0.x recorded
+   * is converted before its first restore. The 0.x file stays as it is.
+   */
+  private convertLegacySession({
+    sessionId,
+    cwd,
+  }: {
+    sessionId: string;
+    cwd: string;
+  }): LegacyApprovalMode | undefined {
+    const { status, approvalMode } = materializeLegacySessionById(sessionId, {
+      cwd,
+      resolveModelId: (model) =>
+        findRecordedModel(this.options.readProviders?.() ?? {}, model),
+    });
+    if (status === 'managed') {
+      throw RequestError.invalidRequest(
+        { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId },
+        'This session was created with the managed engine of Qwen Code 0.x, which this version cannot continue.',
+      );
+    }
+    return approvalMode;
+  }
+
+  /**
+   * Only for the restore that converted the session: the kernel does not record
+   * later mode changes, so repeating this could undo a stricter choice.
+   */
+  private async restoreLegacyApprovalMode(
+    sessionId: string,
+    recorded: LegacyApprovalMode | undefined,
+  ): Promise<void> {
+    // Other clients would still read the previous mode in the response.
+    if (!recorded || !this.isDaemonChild()) return;
+    const { mode, planExecutionMode = 'default' } = recorded;
+    try {
+      await handleSessionApprovalMode(
+        mode === 'plan'
+          ? { sessionId, mode: planExecutionMode, planMode: true }
+          : { sessionId, mode },
+        this.approvalModeHost,
+      );
+    } catch (error) {
+      runLogger.warn(
+        `[legacy-session] approval mode ${mode} of ${sessionId} not restored:`,
+        error,
+      );
     }
   }
 
@@ -1633,12 +1696,7 @@ export class QwenAcpServer extends AcpServer {
       : normalizedId;
     await handleSessionApprovalMode(
       { sessionId, mode: params.modeId },
-      {
-        isLive: (id) => this.manager.isLive(id),
-        config: (id) => this.manager.requireSession(id).requireConfig(),
-        setPlanMode: (id, active) =>
-          this.manager.setPlanMode(this.getCallContext(id), id, active),
-      },
+      this.approvalModeHost,
     );
     const modes = buildSessionModesData(config);
     const models = await buildSessionModelsData(config);

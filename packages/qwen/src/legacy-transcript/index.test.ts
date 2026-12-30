@@ -12,6 +12,7 @@ import {
   filterMergedSessions,
   listMergedSessions,
   materializeCatalogItem,
+  materializeLegacySessionById,
   materializeLegacySessionByTarget,
   parseMigrationIntent,
   prepareLegacyTranscripts,
@@ -464,5 +465,129 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
     });
     expect(items.map((i) => i.sessionId)).toEqual([ownHarnessId]);
+  });
+
+  describe('materializeLegacySessionById', () => {
+    const id = 'abababab-abab-4bab-8bab-abababababab';
+    const env = () => ({ QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome });
+    const system = (
+      uuid: string,
+      subtype: string,
+      systemPayload: Record<string, unknown>,
+    ) => ({ uuid, sessionId: id, type: 'system', subtype, systemPayload });
+
+    function writeSession(cwd: string, records: Array<{ uuid: string }>) {
+      const dirs = resolveProjectTranscriptDirs(configHome, cwd);
+      const srcPath = path.join(dirs.legacyChatsDir, `${id}.jsonl`);
+      fs.mkdirSync(dirs.legacyChatsDir, { recursive: true });
+      const text = records
+        .map((record, i) =>
+          JSON.stringify({
+            parentUuid: records[i - 1]?.uuid ?? null,
+            cwd,
+            ...record,
+          }),
+        )
+        .join('\n');
+      fs.writeFileSync(srcPath, `${text}\n`);
+      return {
+        srcPath,
+        dstPath: path.join(dirs.harnessProjectDir, `${id}.jsonl`),
+      };
+    }
+
+    const turn = [
+      {
+        uuid: 'u1',
+        sessionId: id,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      },
+      {
+        uuid: 'a1',
+        sessionId: id,
+        type: 'assistant',
+        model: 'served-model',
+        message: { role: 'model', parts: [{ text: 'hello' }] },
+      },
+    ];
+
+    it('stores the resolved session model and reports the mode, once', () => {
+      const { srcPath, dstPath } = writeSession(projectCwd, [
+        system('s1', 'session_model', {
+          modelId: 'set-model',
+          authType: 'openai',
+          baseUrl: 'http://a/v1',
+        }),
+        system('m1', 'session_approval_mode', { mode: 'default' }),
+        ...turn,
+        system('m2', 'session_approval_mode', {
+          mode: 'plan',
+          prePlanMode: 'default',
+          planExecutionMode: 'yolo',
+        }),
+      ]);
+      const before = fs.readFileSync(srcPath, 'utf8');
+      const recorded: unknown[] = [];
+      const convert = () =>
+        materializeLegacySessionById(id, {
+          cwd: projectCwd,
+          env: env(),
+          argv: [],
+          resolveModelId: (model) => {
+            recorded.push(model);
+            return `openai/${model.modelId}`;
+          },
+        });
+
+      expect(convert()).toEqual({
+        status: 'migrated',
+        approvalMode: { mode: 'plan', planExecutionMode: 'yolo' },
+      });
+      // The model the session was set to, not the one that served the reply.
+      expect(recorded).toEqual([
+        { modelId: 'set-model', authType: 'openai', baseUrl: 'http://a/v1' },
+      ]);
+      const converted = fs.readFileSync(dstPath, 'utf8');
+      expect(converted).toContain('"model":"openai/set-model"');
+      expect(fs.readFileSync(srcPath, 'utf8')).toBe(before);
+
+      expect(convert()).toEqual({ status: 'none' });
+      expect(fs.readFileSync(dstPath, 'utf8')).toBe(converted);
+    });
+
+    it('keeps the recorded id of a model no provider has', () => {
+      const { dstPath } = writeSession(projectCwd, turn);
+      const { status } = materializeLegacySessionById(id, {
+        cwd: projectCwd,
+        env: env(),
+        argv: [],
+        resolveModelId: () => undefined,
+      });
+      expect(status).toBe('migrated');
+      expect(fs.readFileSync(dstPath, 'utf8')).toMatch(
+        /"type":"runtime-config",.*"model":"served-model"/,
+      );
+    });
+
+    it('leaves sessions it must not convert', () => {
+      const foreign = path.join(tmpDir, 'foo_bar');
+      const { dstPath } = writeSession(foreign, turn);
+      const convert = (sessionId: string) =>
+        materializeLegacySessionById(sessionId, {
+          cwd: projectCwd,
+          env: env(),
+          argv: [],
+        });
+      expect(convert(id)).toEqual({ status: 'none' });
+      expect(convert('hi')).toEqual({ status: 'none' });
+
+      writeSession(projectCwd, [
+        system('h1', 'managed_session_header_v1', {}),
+        ...turn,
+      ]);
+      expect(convert(id)).toEqual({ status: 'managed' });
+      expect(fs.existsSync(dstPath)).toBe(false);
+    });
   });
 });

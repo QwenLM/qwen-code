@@ -11,15 +11,20 @@ import {
   probeFirstRecordCwd,
   type MergedSessionCatalogItem,
 } from './legacy-catalog.js';
-import { materializeLegacySession } from './legacy-converter.js';
+import {
+  materializeLegacySession,
+  type ResolveLegacyModelId,
+} from './legacy-converter.js';
 import {
   belongsToCurrentProject,
   LEGACY_SESSION_FILE_PATTERN,
   resolveEffectiveCwd,
   resolveLegacyAndHarnessConfigHomes,
   resolveProjectTranscriptDirs,
+  sanitizeLegacyCwd,
 } from './legacy-paths.js';
 import { isManagedSessionFile } from './legacy-reader.js';
+import type { LegacyApprovalMode } from './types.js';
 
 export const DEFAULT_LARGE_SESSION_NOTICE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
@@ -317,6 +322,69 @@ export function materializeLegacySessionByTarget(
     sessionId: match.sessionId,
     migrated: res.status === 'migrated',
   };
+}
+
+/**
+ * Converts one 0.x session of `cwd` for an ACP client that restores it by id.
+ * Does nothing when the session is already converted, or is not a 0.x one.
+ */
+export function materializeLegacySessionById(
+  sessionId: string,
+  options: {
+    readonly cwd: string;
+    readonly resolveModelId?: ResolveLegacyModelId;
+    readonly argv?: readonly string[];
+    readonly env?: NodeJS.ProcessEnv;
+    readonly homeDir?: string;
+  },
+): {
+  readonly status: 'migrated' | 'none' | 'managed';
+  readonly approvalMode?: LegacyApprovalMode;
+} {
+  if (!UUID_PATTERN.test(sessionId)) return { status: 'none' };
+  const { cwd, env = process.env } = options;
+  const { legacyRuntimeDir, harnessConfigHomeDir } =
+    resolveLegacyAndHarnessConfigHomes(
+      options.argv ?? process.argv.slice(2),
+      env,
+      options.homeDir,
+      cwd,
+    );
+  const dirs = resolveProjectTranscriptDirs(
+    legacyRuntimeDir,
+    cwd,
+    process.platform,
+    harnessConfigHomeDir,
+  );
+  const srcPath = path.join(dirs.legacyChatsDir, `${sessionId}.jsonl`);
+  const dstPath = path.join(dirs.harnessProjectDir, `${sessionId}.jsonl`);
+  if (!fs.existsSync(srcPath)) return { status: 'none' };
+  // `foo-bar` and `foo_bar` share a directory. Another name means a worktree
+  // or a moved project, which 0.x keeps here on purpose.
+  const probe = probeFirstRecordCwd(srcPath);
+  if (
+    probe.kind === 'cwd' &&
+    sanitizeLegacyCwd(probe.cwd) === sanitizeLegacyCwd(cwd) &&
+    !belongsToCurrentProject(probe.cwd, cwd)
+  ) {
+    return { status: 'none' };
+  }
+  if (!fs.existsSync(dstPath) && isManagedSessionFile(srcPath)) {
+    return { status: 'managed' };
+  }
+  const result = materializeLegacySession({
+    sessionId,
+    srcPath,
+    dstPath,
+    legacyChatsDir: dirs.legacyChatsDir,
+    legacySubagentsDir: dirs.legacySubagentsDir,
+    harnessProjectDir: dirs.harnessProjectDir,
+    fallbackCwd: cwd,
+    resolveModelId: options.resolveModelId,
+  });
+  return result.status === 'migrated'
+    ? { status: 'migrated', approvalMode: result.approvalMode }
+    : { status: 'none' };
 }
 
 /**

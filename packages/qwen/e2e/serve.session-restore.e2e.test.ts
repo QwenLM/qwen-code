@@ -5,17 +5,18 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { reply, startFakeModel } from './helpers/fake-model.js';
+import { reply, startFakeModel, toolCall } from './helpers/fake-model.js';
 import {
   fakeProviderSettings,
   killGroup,
   newSandbox,
   qwen,
 } from './helpers/run-qwen.js';
-import type { Sandbox } from './helpers/sandbox.js';
+import { legacyChatsDir, type Sandbox } from './helpers/sandbox.js';
 
 const DELETED_ID = '4c8b15a9-f86e-45b2-8e4f-429f674349ea';
 const FOLLOWUP_ID = '5d9c26ba-f86e-45b2-8e4f-429f674349eb';
@@ -221,5 +222,104 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
     });
     expect(followup.status).toBe(200);
     expect(serve.output()).not.toContain('ndjson_invalid_message');
+  });
+});
+
+describe('qwen serve with a session that 0.x recorded', () => {
+  it('continues it with its context, model and approval mode', async () => {
+    const sandbox = await newSandbox();
+    const marker = path.join(sandbox.project, 'ran-without-asking');
+    const fake = await startFakeModel([
+      toolCall('Bash', { command: `touch '${marker}'`, description: 'touch' }),
+      reply('second answer'),
+      reply('third answer'),
+    ]);
+    onTestFinished(() => fake.close());
+    const entry = (id: string) => ({
+      id,
+      baseUrl: fake.baseUrl,
+      envKey: 'FAKE_KEY',
+    });
+    await sandbox.writeUserSettings({
+      env: { FAKE_KEY: 'test' },
+      modelProviders: { openai: [entry('other-model'), entry('fake-model')] },
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'other-model' },
+    });
+    const id = await sandbox.seedLegacySession('text');
+    const legacyFile = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const record = (subtype: string, systemPayload: object) => {
+      const last = readFileSync(legacyFile, 'utf8').trim().split('\n').at(-1)!;
+      const { uuid: parentUuid } = JSON.parse(last) as { uuid: string };
+      const uuid = randomUUID();
+      appendFileSync(
+        legacyFile,
+        `${JSON.stringify({ uuid, parentUuid, sessionId: id, cwd: sandbox.project, type: 'system', subtype, systemPayload })}\n`,
+      );
+    };
+    record('session_model', {
+      modelId: 'fake-model',
+      authType: 'openai',
+      baseUrl: fake.baseUrl,
+    });
+    record('session_approval_mode', { mode: 'yolo' });
+
+    const load = (url: string) =>
+      until('POST /session/:id/load', async () => {
+        const res = await request(`${url}/session/${id}/load`, 'POST', {});
+        return res.status === 503 ? undefined : res;
+      });
+    const prompt = async (url: string, text: string, answered: number) => {
+      const res = await request(`${url}/session/${id}/prompt`, 'POST', {
+        prompt: [{ type: 'text', text }],
+      });
+      expect(res.status).toBe(202);
+      await until(`the answer to ${text}`, async () => {
+        const status = await request(`${url}/session/${id}/status`, 'GET');
+        const body = (await status.json()) as { hasActivePrompt?: boolean };
+        return (
+          (body.hasActivePrompt === false &&
+            fake.requests.length >= answered) ||
+          undefined
+        );
+      });
+    };
+
+    const first = await startServe(sandbox);
+    const loaded = await load(first.url);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({
+      state: {
+        modes: { currentModeId: 'yolo' },
+        models: { currentModelId: 'openai/fake-model' },
+      },
+    });
+    await prompt(first.url, 'second question', 2);
+    expect(existsSync(marker)).toBe(true);
+    const [request1] = fake.requests;
+    expect(request1!.model).toBe('fake-model');
+    expect(request1!.messages.map(({ role }) => role)).toContain('assistant');
+
+    const exited = new Promise((resolve) => first.child.once('exit', resolve));
+    first.child.kill('SIGTERM');
+    await exited;
+
+    // The kernel's transcript carries the model and both turns from here on.
+    const second = await startServe(sandbox);
+    expect((await load(second.url)).status).toBe(200);
+    await prompt(second.url, 'third question', 3);
+    const last = fake.requests.at(-1)!;
+    expect(last.model).toBe('fake-model');
+    expect(JSON.stringify(last.messages)).toContain('second answer');
+
+    // Neither copy may bring the session back.
+    const deleted = await request(`${second.url}/sessions/delete`, 'POST', {
+      sessionIds: [id],
+    });
+    expect(await deleted.json()).toMatchObject({ removed: [id] });
+    expect(
+      findFilesBySuffix(path.join(sandbox.home, '.qwen'), `${id}.jsonl`),
+    ).toEqual([]);
+    expect((await load(second.url)).status).toBe(404);
   });
 });

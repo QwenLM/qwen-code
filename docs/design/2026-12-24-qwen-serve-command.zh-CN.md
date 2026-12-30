@@ -77,6 +77,16 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 
 在不受信任的目录里，内核拒绝执行交互式会话的所有 hook，而 daemon 的工具守卫就是一个 hook。子进程通过内核提供给产品的工厂安装自己的 hook runner，让内核和产品自带的 hook（例如 goal 循环和守卫）以及用户和用户插件的 hook 照常执行，与 0.x 一致。来源取自 hook 注册表，而不是 hook 自身，因为作者可以在 hook 里冒充其他来源。`agent` 类型的 hook 仍不执行，因为放行会延伸到它调用的工具。与 0.x 不同，agent 和 skill 定义的 hook 也不执行，包括用户自己的，因为内核不记录它们是否来自项目。
 
+### 0.x 记录的会话
+
+daemon 能列出 0.x 的会话并显示历史，但内核只读取自己的 transcript，所以恢复这些会话时会返回 404。现在，`session/load`、`session/resume` 或 `session/fork` 请求某个会话时，子进程会先转换它，用的是 `qwen --resume` 的转换器。
+
+- 只转换被请求的会话，且只转换一次。0.x 的文件不变，此后 daemon 读取转换后的文件。
+- **模型。** 0.x 记录的是模型 ID、认证类型和地址，内核则用 `<provider>/<model>` 表示模型。转换时按 0.x 的方式查找 provider：先找记录的地址，再找该类型的第一个 provider。会话设定的模型优先于最后一条回复实际使用的模型。没有 provider 提供该模型时，会话使用默认模型。
+- **审批模式。** 内核的 transcript 没有地方存放它。子进程只在完成转换的那一次恢复之后应用记录的模式：后续的切换没有记录，重复应用可能在用户改选 `default` 之后又恢复成 `yolo`。因目录不受信任而被拒绝时只写日志，会话保持默认模式。daemon 以外的客户端保持启动时的模式。
+- 0.x managed 引擎的会话无法转换，恢复时返回 `MANAGED_SESSION_NOT_SUPPORTED`，而不是 404。
+- `foo-bar` 和 `foo_bar` 共用一个 transcript 目录，属于另一个项目的会话不会被转换。
+
 ### 未捕获的错误
 
 终端在读取或调整大小时关闭，`node-pty` 会以未捕获异常的形式报告。和 0.x 入口一样，`serve` 会忽略这类异常，关闭 Web Shell 终端不会结束 daemon。其他未捕获异常会打印出来，并以状态码 1 退出。
@@ -86,6 +96,8 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 在内核版本跟随发布版本之前，`qwen --version` 和 daemon 显示的版本不同。
 - 依赖子进程尚未实现的私有方法的 daemon 功能会返回 `-32601`。
 - `--managed` 只把 `packages/cli` 下的入口识别为源码目录，因此从源码运行新 CLI 时，它的开发模式不生效。
+- daemon 重启后，会话会丢失审批模式，之前转换过的会话也一样。
+- 新 CLI 转换过的会话仍能在 0.x 里继续，但两份文件会各自变化，daemon 只显示转换后的那份。
 - 内核不读取 0.x 的系统设置文件，子进程只从中读取目录信任的开关。
 - 新 CLI 的 CI 会在 `packages/serve` 和 `packages/settings` 变化时运行，但只改动 `packages/serve` 所依赖的其他包时不会运行。
 
@@ -103,4 +115,5 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 打开目录信任后，没有决定或标为 `DO_NOT_TRUST` 的目录会以 `trust_gate` 拒绝 `yolo`，也不执行项目 hook，但 daemon 的工具守卫和用户的 hook 照常执行；受信任的目录两者都允许。
 - 设置里的渠道会给出提示，其余功能正常。
 - `qwen -p` 和 `qwen --acp` 除 worker 角色表和命令名之外不加载 daemon 代码。
+- 0.x 记录的会话能带着之前的消息、模型和审批模式继续。重启后消息和模型仍在，删除会话会同时删掉两份文件。
 - 服务停止后没有遗留进程。

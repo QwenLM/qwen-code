@@ -15,6 +15,7 @@ import type {
   HarnessEntryBase,
   HarnessTranscriptEntry,
   HarnessUsage,
+  LegacyApprovalMode,
   LegacyChatRecord,
   LegacyContent,
   LegacyPart,
@@ -256,6 +257,13 @@ function buildEntryBase(
   };
 }
 
+/** The kernel's id for a model a session recorded, if a provider has it. */
+export type ResolveLegacyModelId = (model: {
+  readonly modelId: string;
+  readonly authType?: string;
+  readonly baseUrl?: string;
+}) => string | undefined;
+
 /**
  * Pure converter: transforms a parsed Legacy session into an ordered list of
  * Harness JSONL entries that pass `entry-codec.ts`'s `decodeTranscriptLine()`.
@@ -265,6 +273,7 @@ export function convertLegacySession(
   options: {
     readonly fallbackCwd: string;
     readonly fallbackTimestampIso?: string;
+    readonly resolveModelId?: ResolveLegacyModelId;
   },
 ): HarnessTranscriptEntry[] {
   const sessionCwd = parsed.cwd || options.fallbackCwd;
@@ -805,10 +814,14 @@ export function convertLegacySession(
   }
 
   if (parsed.model) {
+    const { modelId, authType, baseUrl } = parsed.model;
+    const model =
+      modelId &&
+      (options.resolveModelId?.({ modelId, authType, baseUrl }) ?? modelId);
     entries.push({
       type: 'runtime-config',
       sessionId: parsed.sessionId,
-      ...(parsed.model.modelId ? { model: parsed.model.modelId } : {}),
+      ...(model ? { model } : {}),
       ...(parsed.model.contextWindow
         ? { contextWindow: parsed.model.contextWindow }
         : {}),
@@ -948,6 +961,8 @@ export interface MaterializeResult {
     | 'skipped-empty'
     | 'skipped-managed';
   readonly entryCount: number;
+  /** Set for `migrated`. The converted file cannot carry the mode. */
+  readonly approvalMode?: LegacyApprovalMode;
 }
 
 /**
@@ -965,6 +980,7 @@ export function materializeLegacySession(options: {
   readonly legacySubagentsDir?: string;
   readonly harnessProjectDir: string;
   readonly fallbackCwd: string;
+  readonly resolveModelId?: ResolveLegacyModelId;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
     if (options.legacySubagentsDir) {
@@ -991,6 +1007,7 @@ export function materializeLegacySession(options: {
   const entries = convertLegacySession(parsed, {
     fallbackCwd: options.fallbackCwd,
     fallbackTimestampIso: srcStat.mtime.toISOString(),
+    resolveModelId: options.resolveModelId,
   });
   if (entries.length === 0) {
     return { status: 'skipped-empty', entryCount: 0 };
@@ -1007,5 +1024,9 @@ export function materializeLegacySession(options: {
     );
   }
 
-  return { status: 'migrated', entryCount: entries.length };
+  return {
+    status: 'migrated',
+    entryCount: entries.length,
+    approvalMode: parsed.approvalMode,
+  };
 }

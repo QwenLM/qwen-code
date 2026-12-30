@@ -11,7 +11,11 @@ import {
   type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk';
 import { AcpServer } from '@qwen-code/cli/acp';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveProjectTranscriptDirs } from '../legacy-transcript/legacy-paths.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -146,5 +150,192 @@ describe('session/load and session/resume error normalization', () => {
     expect(rpcErr.code).toBe(-32603);
     expect(Buffer.byteLength(rpcErr.message, 'utf8')).toBeLessThanOrEqual(1024);
     expect(rpcErr.message.endsWith('...')).toBe(true);
+  });
+});
+
+describe('restoring a session that 0.x recorded', () => {
+  let root: string;
+  let cwd: string;
+  let dirs: ReturnType<typeof resolveProjectTranscriptDirs>;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-legacy-restore-'));
+    cwd = path.join(root, 'project');
+    const home = path.join(root, 'qwen-home');
+    vi.stubEnv('QWEN_HOME', home);
+    vi.stubEnv('QWEN_CONFIG_DIR', home);
+    vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
+    dirs = resolveProjectTranscriptDirs(home, cwd);
+    fs.mkdirSync(dirs.legacyChatsDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function record(mode: Record<string, unknown>, engine = 'legacy') {
+    const records = [
+      ['session_execution_engine', { version: 1, engine }],
+      ['session_model', { modelId: 'm', authType: 'openai' }],
+      ['session_approval_mode', mode],
+    ].map(([subtype, systemPayload], i) => ({
+      uuid: `s${i}`,
+      type: 'system',
+      cwd,
+      subtype,
+      systemPayload,
+    }));
+    fs.writeFileSync(
+      path.join(dirs.legacyChatsDir, `${SESSION_ID}.jsonl`),
+      [
+        ...records,
+        {
+          uuid: 'u',
+          type: 'user',
+          cwd,
+          message: { role: 'user', parts: [{ text: 'hi' }] },
+        },
+      ]
+        .map((entry, i, all) =>
+          JSON.stringify({ parentUuid: all[i - 1]?.uuid ?? null, ...entry }),
+        )
+        .join('\n'),
+    );
+  }
+
+  function setup({ daemonChild = true } = {}) {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: daemonChild ? 'secret' : undefined,
+      readProviders: () => ({
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'http://a/v1',
+          model: 'm',
+          models: [{ model: 'm' }],
+        },
+      }),
+    });
+    const state = { permission: 'default', plan: false };
+    const config = {
+      getPermissionMode: () => state.permission,
+      setPermissionMode: vi.fn((mode: string) => {
+        state.permission = mode;
+      }),
+      isPlanMode: () => state.plan,
+      isPlanEnabled: () => true,
+      getModel: () => 'openai/m',
+    };
+    manager['requireSession'] = () => ({
+      requireConfig: () => config,
+      persistSessionCheckpoint: async () => {},
+    });
+    manager['get'] = (id: string) =>
+      live.has(id) ? { requireConfig: () => config } : undefined;
+    manager['setPlanMode'] = async (_c: unknown, _i: string, on: boolean) => {
+      state.plan = on;
+    };
+    (server as unknown as { getCallContext: () => object }).getCallContext =
+      () => ({});
+    const convertedPath = path.join(
+      dirs.harnessProjectDir,
+      `${SESSION_ID}.jsonl`,
+    );
+    const kernelRestore = vi.fn(async () => {
+      expect(fs.existsSync(convertedPath)).toBe(true);
+      live.add(SESSION_ID);
+      return { modes: { currentModeId: 'default', availableModes: [] } };
+    });
+    const params = { sessionId: SESSION_ID, cwd, mcpServers: [] };
+    return { server, state, config, kernelRestore, params, convertedPath };
+  }
+
+  it.each(['loadSession', 'resumeSession'] as const)(
+    'converts it before %s and restores its model and mode',
+    async (method) => {
+      record({ mode: 'auto-edit' });
+      const t = setup();
+      vi.spyOn(AcpServer.prototype, method).mockImplementation(t.kernelRestore);
+
+      const response = await t.server[method](t.params);
+      expect(response.modes?.currentModeId).toBe('auto-edit');
+      expect(t.state).toEqual({ permission: 'acceptEdits', plan: false });
+      expect(fs.readFileSync(t.convertedPath, 'utf8')).toContain(
+        '"model":"openai/m"',
+      );
+    },
+  );
+
+  it('restores plan with the mode it returns to', async () => {
+    record({ mode: 'plan', prePlanMode: 'yolo' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+    const { modes } = await t.server.loadSession(t.params);
+    expect(modes).toMatchObject({
+      currentModeId: 'plan',
+      _meta: { planExecutionMode: 'yolo' },
+    });
+  });
+
+  it('does not bring the recorded mode back on a later restore', async () => {
+    record({ mode: 'yolo' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+    await t.server.loadSession(t.params);
+    expect(t.state.permission).toBe('yolo');
+
+    t.state.permission = 'default';
+    const { modes } = await t.server.loadSession(t.params);
+    expect(modes?.currentModeId).toBe('default');
+  });
+
+  it('still restores the session when the mode is refused', async () => {
+    record({ mode: 'yolo' });
+    const t = setup();
+    t.config.setPermissionMode.mockImplementation(() => {
+      throw new Error('Cannot enable privileged modes in an untrusted folder.');
+    });
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+    const { modes } = await t.server.loadSession(t.params);
+    expect(modes?.currentModeId).toBe('default');
+  });
+
+  it('converts it for other ACP clients without changing their mode', async () => {
+    record({ mode: 'yolo' });
+    const t = setup({ daemonChild: false });
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+    await t.server.loadSession(t.params);
+    expect(t.config.setPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('converts the source of a fork', async () => {
+    record({ mode: 'yolo' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'unstable_forkSession').mockImplementation(
+      async () => ({ sessionId: SESSION_ID, ...(await t.kernelRestore()) }),
+    );
+    await t.server.unstable_forkSession(t.params);
+    expect(t.kernelRestore).toHaveBeenCalledOnce();
+  });
+
+  it('says why a managed session cannot be restored', async () => {
+    record({ mode: 'yolo' }, 'managed');
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockImplementation(
+      t.kernelRestore,
+    );
+    await expect(t.server.loadSession(t.params)).rejects.toMatchObject({
+      message: expect.stringContaining('managed engine'),
+      data: { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId: SESSION_ID },
+    });
+    expect(t.kernelRestore).not.toHaveBeenCalled();
   });
 });

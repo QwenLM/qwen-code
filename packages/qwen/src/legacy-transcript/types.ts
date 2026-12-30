@@ -119,6 +119,13 @@ export interface LegacyWorktreeSidecar {
   enteredExisting?: boolean;
 }
 
+/** The approval mode a session was left in, by its 0.x name. */
+export interface LegacyApprovalMode {
+  readonly mode: string;
+  /** What `plan` returns to. */
+  readonly planExecutionMode?: string;
+}
+
 export interface ParsedLegacySession {
   readonly sessionId: string;
   readonly cwd?: string;
@@ -131,9 +138,12 @@ export interface ParsedLegacySession {
   };
   readonly model?: {
     readonly modelId?: string;
+    readonly authType?: string;
+    readonly baseUrl?: string;
     readonly contextWindow?: number;
     readonly timestampMs: number;
   };
+  readonly approvalMode?: LegacyApprovalMode;
   readonly workflowMode?: 'coordinator' | 'normal';
   readonly worktree?: LegacyWorktreeSidecar;
   readonly fileHistorySnapshots: readonly LegacyFileHistorySnapshot[];

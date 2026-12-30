@@ -77,6 +77,16 @@ A child the daemon started therefore decides trust by the 0.x rules: every folde
 
 In an untrusted folder the kernel refuses to run every hook of an interactive session, and the daemon's tool guard is a hook. The child installs its own hook runner, through the factory the kernel offers products, that still runs the kernel's and the product's own hooks, such as the goal loop and the guard, and the hooks of the user and their plugins, as 0.x does. The origin comes from the hook registry, not from the hook, whose author could claim another. `agent` hooks stay off, since the exemption would reach the tools they run. Unlike in 0.x, hooks that agents and skills define stay off too, including the user's: the kernel does not record whether they come from the project.
 
+### Sessions recorded by 0.x
+
+The daemon lists 0.x sessions and shows their history, but the kernel reads only its own transcripts, so restoring one answered 404. The child now converts the session when `session/load`, `session/resume` or `session/fork` asks for it, with the converter that `qwen --resume` uses.
+
+- Only the requested session is converted, once. The 0.x file is not changed, and from then on the daemon reads the converted one.
+- **Model.** 0.x records a model id, an auth type and an endpoint, while the kernel names a model `<provider>/<model>`. The conversion looks up the provider the way 0.x does: the recorded endpoint first, then the first provider of that type. The model the session was set to wins over the one that served its last reply. A model that no provider has leaves the session on the default model.
+- **Approval mode.** The kernel's transcript has no place for it. The child applies the recorded mode after the restore that converted the session, and only then: with no record of later changes, applying it again could bring back `yolo` after the user had chosen `default`. A mode refused because the folder is not trusted is logged and leaves the session in the default mode. A client other than the daemon keeps the mode it starts with.
+- A session of the 0.x managed engine cannot be converted. Restoring it fails with `MANAGED_SESSION_NOT_SUPPORTED` instead of 404.
+- `foo-bar` and `foo_bar` share a transcript directory. A session that belongs to the other project is not converted.
+
 ### Uncaught errors
 
 `node-pty` reports a terminal that closed during a read or resize as an uncaught exception. As in the 0.x entry, `serve` ignores those, so closing a Web Shell terminal does not end the daemon. Any other uncaught exception prints and exits with status 1.
@@ -86,6 +96,8 @@ In an untrusted folder the kernel refuses to run every hook of an interactive se
 - `qwen --version` and the daemon show different versions until the kernel version follows the release.
 - Daemon features built on private methods the child does not implement answer `-32601`.
 - `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
+- A session loses its approval mode when the daemon restarts, including one converted earlier.
+- 0.x can still continue a session that the new CLI has converted, but the two copies then differ, and the daemon shows only the converted one.
 - The kernel does not read the 0.x system settings files. The child takes only the folder trust switch from them.
 - The new CLI's CI runs for changes in `packages/serve` and `packages/settings`, but not for changes only in the other packages `packages/serve` builds on.
 
@@ -103,4 +115,5 @@ Acceptance:
 - With folder trust on, a folder without a decision or marked `DO_NOT_TRUST` refuses `yolo` with `trust_gate` and does not run project hooks, while the daemon's tool guard and the user's hooks still run; a trusted one allows both.
 - Channels in settings are reported and everything else works.
 - `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.
+- A session recorded by 0.x continues with its earlier messages, model and approval mode. After a restart it still has its messages and model, and deleting it removes both copies.
 - No process is left after the server stops.
