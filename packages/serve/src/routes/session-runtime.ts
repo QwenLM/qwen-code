@@ -44,6 +44,8 @@ export function requireSessionRuntime(opts: {
    * Defaults to false (strict live lookup returns 404).
    */
   allowPersistedPrimaryFallback?: boolean;
+  /** Also verify the live session when there is a single workspace. */
+  requireLiveOwner?: boolean;
 }): WorkspaceRuntime | undefined {
   const {
     sessionId,
@@ -54,7 +56,10 @@ export function requireSessionRuntime(opts: {
     details = {},
     allowPersistedPrimaryFallback = false,
   } = opts;
-  if (workspaceRegistry.listAllEntries().length === 1) {
+  if (
+    !opts.requireLiveOwner &&
+    workspaceRegistry.listAllEntries().length === 1
+  ) {
     return requirePrimarySessionRuntime(workspaceRegistry, res);
   }
 
