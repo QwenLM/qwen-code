@@ -19,7 +19,7 @@ import {
   type ToolDetailsLoader,
 } from './ToolDetailsContext';
 import { MessageList } from '../../MessageList';
-import { ToolGroup } from '../ToolGroup';
+import { MessageItem } from '../../MessageItem';
 import { ToolDetailsDrawerScope } from './ToolDetailsDrawer';
 
 vi.mock('../../../WebShellContexts', async () => {
@@ -82,7 +82,14 @@ function render(
                 sessionId={sessionId}
                 workspaceCwd={workspaceCwd}
               >
-                <ToolGroup tools={tools} sourceRecordIds={['message']} />
+                <MessageItem
+                  message={{
+                    role: 'tool_group',
+                    id: 'group',
+                    tools,
+                    sourceRecordIds: ['message'],
+                  }}
+                />
               </ToolDetailsDrawerScope>
             </ToolDetailsContext.Provider>
           </OpenTrajectory.Provider>
