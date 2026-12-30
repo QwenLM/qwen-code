@@ -3171,7 +3171,6 @@ export function createManager(config, dependencies = {}) {
     const fleet = Boolean(
       dependencies.fleetNodeId && (previous || !cleanupOnly),
     );
-    if (!previous && !archived && !fleet) return;
     // Either file may survive an interruption between writing the new
     // record and removing the old one. Merge both before retiring either.
     retiredPools = new Set([

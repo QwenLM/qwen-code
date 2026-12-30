@@ -118,6 +118,62 @@ test('losing ownership during a fleet marker write preserves the successor recor
   assert.ok(!f.calls.some((c) => c.args.includes('POST')));
 });
 
+test('downsized standalone takeover retires slot two before starting the same pool', async (t) => {
+  const f = await fixture(t);
+  const fleet = createManager(
+    { ...f.config, slots: 2 },
+    { ...f, fleetNodeId: 'worker' },
+  );
+  f.setFailRemove(true);
+  await assert.rejects(fleet.cycle(2), /docker unavailable/);
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const { repo, poolId } = JSON.parse(await readFile(marker, 'utf8'));
+  const slot = join(f.config.stateDir, 'slot-2.json');
+  const previous = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(previous.poolId, poolId);
+  assert.equal(previous.runnerName, f.runnerList()[0].name);
+  assert.equal(f.runnerList().length, 1);
+  f.setFailRemove(false);
+  const starts = [];
+  const standalone = createManager(
+    { ...f.config, repo, poolId, slots: 1 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (program === 'docker' && args[0] === 'start') {
+          starts.push(f.runnerList().map((runner) => runner.name));
+          standalone.stop();
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  const timeout = setTimeout(() => standalone.stop(), 5000);
+  try {
+    await standalone.start();
+  } finally {
+    clearTimeout(timeout);
+  }
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].length, 1);
+  assert.notEqual(starts[0][0], previous.runnerName);
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(await f.command('docker', ['ps']), '');
+});
+
+test('a cleanup probe leaves an unmarked state directory unclaimed', async (t) => {
+  const f = await fixture(t);
+  await createManager(f.config, { ...f, fleetNodeId: 'worker' }).start({
+    cleanupOnly: true,
+  });
+  await assert.rejects(readFile(join(f.config.stateDir, 'fleet-pool.json')), {
+    code: 'ENOENT',
+  });
+});
+
 test('standalone restarts prune only diagnostics inherited from the previous fleet', async (t) => {
   const f = await fixture(t);
   const poolId = 'fleet-' + 'a'.repeat(32);
