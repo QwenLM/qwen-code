@@ -712,6 +712,9 @@ public final class LocalProcessRuntimeProvisioner
                             seed.getProvisionRequestId(), registration.handle(), Instant.now(), mode, proofScope);
                 }
                 resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                if (physicalWorkerPool != null && neverStarted) {
+                    physicalWorkerPool.forgetUnstartedPlacement(binding.getProvisionSeed());
+                }
                 if (worker != null) {
                     worker.destroy();
                     waitForStop(registration, 5);
@@ -1297,7 +1300,8 @@ public final class LocalProcessRuntimeProvisioner
                         registration = pooledRegistration(original, worker);
                     } catch (RuntimeBrokerException failure) {
                         if ("runtime_pool_capacity".equals(failure.getCode())
-                                || "runtime_pool_slot_refused".equals(failure.getCode())) {
+                                || "runtime_pool_slot_refused".equals(failure.getCode())
+                                || physicalWorkerPool.isPlacementWriteFailure(failure)) {
                             resource.save(original);
                         }
                         throw failure;

@@ -28,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -39,7 +40,9 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -285,6 +288,111 @@ class LocalPhysicalWorkerPoolTest {
             assertTrue(join(provisioner.stopDrained(drainingC)).matches(drainingC));
             provisioner.trimIdleWorker(drainingC);
             recordA.process().onExit().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void failedPlacementRecordKeepsReservationUntilRetryOrDrain() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        AtomicInteger spawns = new AtomicInteger();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> {
+            spawns.incrementAndGet();
+            return new ProcessBuilder("node", script.toString());
+        }, root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-placement-failure", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            AtomicInteger saved = new AtomicInteger();
+            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed, worker -> {
+                saved.incrementAndGet();
+                throw new IOException("directory sync failed");
+            }));
+            var worker = pool.registerContext(boot, seed, ignored -> saved.incrementAndGet());
+            spawnedWorkers.add(worker.process().toHandle());
+            assertEquals(1, spawns.get());
+            assertEquals(2, saved.get());
+            pool.unregisterContext(worker.url(), seed, null);
+            pool.forgetUnstartedPlacement(seed);
+            worker.process().onExit().get(5, TimeUnit.SECONDS);
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void unstartedFailedPlacementCleanupEvictsUnderZeroLimit() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Set<Long> before = childPids();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> new ProcessBuilder("node", script.toString()),
+                root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-unstarted-failure", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
+                    worker -> { throw new IOException("directory sync failed"); }));
+            pool.forgetUnstartedPlacement(seed);
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void closeReclaimsUnrecordedPlacementWithoutLiveSiblings() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Set<Long> before = childPids();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> new ProcessBuilder("node", script.toString()),
+                root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-close-unrecorded", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
+                    worker -> { throw new IOException("directory sync failed"); }));
+            var closing = pool.snapshotProcessesAndClose();
+            assertEquals(1, closing.size());
+            closing.forEach(Process::destroy);
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
         }
     }
 
