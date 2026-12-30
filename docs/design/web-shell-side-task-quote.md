@@ -11,6 +11,7 @@ A side task has its own editor. Selection replies stay there, and copying an ans
 - `App.tsx` shares the restored panel's editor eligibility checks and owner guard. `ArtifactPanel.tsx` verifies the tab's parent and workspace. Only the connected matching `SideTaskPanel.tsx` session provides the action to `AssistantMessage.tsx` through local context. Keep ordinary quote and copy actions intact. Localize the button and source.
 - Append the task title and clicked answer with `formatReplyQuoteBodyAsBlockquote` and `insertText` at the end. Same-session reply links cannot identify a child transcript. Plain quoted text is editable, preserves selections and attachments, and quotes command-like lines too. Never submit, enqueue or interrupt.
 - Reveal the composer through the existing drawer/fullscreen path. Write synchronously, never on deferred focus. During switches or split view without the owning editor, hide the action rather than targeting the focused pane.
+- When a command draft (or the shell-mode race guard) refuses the quote while the action is visible, leave the draft untouched and show a localized status beside the action; clear it when focus or pointer interaction leaves the action, when the context becomes unavailable, or on a successful quote. Entering shell mode normally hides the action through the composer eligibility gate.
 
 ## Risks and acceptance
 

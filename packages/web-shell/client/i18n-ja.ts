@@ -3036,6 +3036,8 @@ ${v.url}`
   'sideTask.renameFailed': 'サイドタスクの名前を設定できませんでした',
   'sideTask.quoteToMain': 'メインチャットに引用',
   'sideTask.quoteSource': (v) => `サイドタスク：${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    '現在メインチャットに引用できません。コマンドまたはシェルの下書きを消去してから再試行してください。',
   'turnOutputs.preview': 'プレビュー',
   'turnOutputs.collapseFiles': 'ファイルを折りたたむ',
   'turnOutputs.showMoreFiles': (v) => `表示 ${v?.count ?? 0} 件のファイル`,

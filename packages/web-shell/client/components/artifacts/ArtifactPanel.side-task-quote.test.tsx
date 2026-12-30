@@ -120,13 +120,51 @@ function setup() {
 it.each(['/review', '  /compact', '!ls', '　！pwd'])(
   'leaves pending %s untouched',
   (draft) => {
-    const { editor, target, buttons } = setup();
+    const { editor, target, buttons, container } = setup();
     editor.getText.mockReturnValue(draft);
     act(() => buttons()[0]!.click());
     expect(editor.insertText).not.toHaveBeenCalled();
     expect(target.reveal).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
+    );
+    act(() => {
+      buttons()[0]!.focus();
+      buttons()[0]!.blur();
+    });
+    expect(container.querySelector('[role="status"]')).toBeNull();
   },
 );
+
+it('clears blocked feedback on pointer down outside the action', () => {
+  const { editor, buttons, container } = setup();
+  editor.getText.mockReturnValue('/review');
+  act(() => buttons()[0]!.click());
+  expect(container.querySelector('[role="status"]')).not.toBeNull();
+  act(() => {
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  });
+  expect(container.querySelector('[role="status"]')).toBeNull();
+});
+
+it('clears blocked feedback when context becomes unavailable and stays clear', () => {
+  const { editor, buttons, container, panel } = setup();
+  const original = { ...connection };
+  try {
+    editor.getText.mockReturnValue('/review');
+    act(() => buttons()[0]!.click());
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    connection.status = 'connecting';
+    rerenderReact(container, panel());
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    connection.status = original.status;
+    rerenderReact(container, panel());
+    expect(buttons()).toHaveLength(2);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  } finally {
+    Object.assign(connection, original);
+  }
+});
 
 it('keeps the same quote callback across transcript renders', () => {
   const { container, panel } = setup();
@@ -160,6 +198,9 @@ it('rejects unavailable, shell and disabled editors', () => {
   target.editor.current = editor;
   editor.isShellMode.mockReturnValueOnce(true);
   act(() => buttons()[0]!.click());
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
+  );
   target.enabled = false;
   act(() => buttons()[0]!.click());
   expect(editor.insertText).not.toHaveBeenCalled();

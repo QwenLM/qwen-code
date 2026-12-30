@@ -452,9 +452,9 @@ function SideTaskSession({
         !editor?.insertText ||
         editor.isShellMode()
       )
-        return;
+        return false;
       const draft = editor.getText();
-      if (isCommandPrefix(draft)) return;
+      if (isCommandPrefix(draft)) return false;
       const source = t('sideTask.quoteSource', {
         title: taskTitle.replace(/\s+/g, ' '),
       });
@@ -472,6 +472,7 @@ function SideTaskSession({
       };
       parentComposer.reveal?.(focus);
       requestAnimationFrame(focus);
+      return true;
     },
     [parentComposer, taskTitle, t],
   );

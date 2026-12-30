@@ -3100,6 +3100,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sideTask.renameFailed': 'Failed to name side task',
   'sideTask.quoteToMain': 'Quote to main chat',
   'sideTask.quoteSource': (v) => `Side task: ${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
   'turnOutputs.preview': 'Preview',
   'turnOutputs.collapseFiles': 'Collapse files',
   'turnOutputs.showMoreFiles': (v) => `Show ${v?.count ?? 0} more files`,

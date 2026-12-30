@@ -846,6 +846,8 @@ export const RU_PART3: Record<
   'sideTask.renameFailed': 'Не удалось задать имя побочной задачи',
   'sideTask.quoteToMain': 'Цитировать в основном чате',
   'sideTask.quoteSource': (v) => `Побочная задача: ${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    'Сейчас нельзя цитировать в основном чате. Очистите черновик команды или оболочки и повторите попытку.',
   'turnOutputs.preview': 'Превью',
   'turnOutputs.collapseFiles': 'Свернуть файлы',
   'turnOutputs.showMoreFiles': (v) =>

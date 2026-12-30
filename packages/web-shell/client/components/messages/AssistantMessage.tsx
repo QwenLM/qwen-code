@@ -126,6 +126,22 @@ export const AssistantMessage = memo(function AssistantMessage({
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
   const quoteToMain = useContext(SideTaskQuoteContext);
+  const [quoteBlocked, setQuoteBlocked] = useState(false);
+  const quoteButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!quoteToMain) setQuoteBlocked(false);
+  }, [quoteToMain]);
+  useEffect(() => {
+    if (!quoteBlocked) return;
+    const clearIfOutside = (event: PointerEvent) => {
+      if (!quoteButtonRef.current?.contains(event.target as Node | null)) {
+        setQuoteBlocked(false);
+      }
+    };
+    document.addEventListener('pointerdown', clearIfOutside, true);
+    return () =>
+      document.removeEventListener('pointerdown', clearIfOutside, true);
+  }, [quoteBlocked]);
   const documentMode = renderMode === 'document';
   const { renderAssistantTurnFooter } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -340,21 +356,32 @@ export const AssistantMessage = memo(function AssistantMessage({
                   renderMode === 'interactive' &&
                   !agentMessage &&
                   !isBlankAgentText(displayContent) && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          className={`${styles.copyButton} ${styles.quoteButton}`}
-                          aria-label={t('sideTask.quoteToMain')}
-                          onClick={() => quoteToMain(displayContent)}
-                        >
-                          <QuoteIcon />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="top" variant="black">
-                        {t('sideTask.quoteToMain')}
-                      </TooltipContent>
-                    </Tooltip>
+                    <>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            ref={quoteButtonRef}
+                            type="button"
+                            className={`${styles.copyButton} ${styles.quoteButton}`}
+                            aria-label={t('sideTask.quoteToMain')}
+                            onClick={() =>
+                              setQuoteBlocked(!quoteToMain(displayContent))
+                            }
+                            onBlur={() => setQuoteBlocked(false)}
+                          >
+                            <QuoteIcon />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" variant="black">
+                          {t('sideTask.quoteToMain')}
+                        </TooltipContent>
+                      </Tooltip>
+                      {quoteBlocked && (
+                        <span role="status" className={styles.quoteBlocked}>
+                          {t('sideTask.quoteBlocked')}
+                        </span>
+                      )}
+                    </>
                   )}
                 <ReadAloudButton
                   content={displayContent}

@@ -26,8 +26,14 @@ for (const width of [1440, 390]) {
       await expect(editor).toHaveText('/review');
       await quote.first().click();
       await expect(editor).toHaveText('/review');
+      const blockedStatus = page.getByRole('status').filter({
+        hasText:
+          "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
+      });
+      await expect(blockedStatus).toBeVisible();
       expect(writes()).toEqual(beforeCommand);
       await editor.fill('Run parent check');
+      await expect(blockedStatus).toHaveCount(0);
       await parent.locator('[data-web-shell-composer-submit]').click();
       await expect(
         page.getByRole('button', { name: 'esc to cancel' }).first(),
