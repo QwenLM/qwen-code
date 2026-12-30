@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -121,9 +121,17 @@ describe('serve fast path folder trust migration', () => {
     },
   );
 
-  it.each([{}, { featureEnabled: true }])(
-    'keeps a nested folder-trust object ahead of the feature alias: %j',
-    (folderTrust) => {
+  it.each([
+    { nested: {}, legacy: { folderTrustFeature: true } },
+    { nested: { featureEnabled: true }, legacy: { folderTrustFeature: true } },
+    { nested: {}, legacy: { folderTrust: true } },
+    {
+      nested: { featureEnabled: true },
+      legacy: { folderTrust: false, folderTrustFeature: true },
+    },
+  ])(
+    'keeps a nested folder-trust object ahead of legacy settings: %j',
+    ({ nested, legacy }) => {
       const qwenHome = useTempQwenHome();
       tempWorkspace = realpathSync(
         mkdtempSync(join(os.tmpdir(), 'qws-fast-path-nested-trust-')),
@@ -131,8 +139,8 @@ describe('serve fast path folder trust migration', () => {
       writeFileSync(
         join(qwenHome, 'settings.json'),
         JSON.stringify({
-          security: { folderTrust },
-          folderTrustFeature: true,
+          security: { folderTrust: nested },
+          ...legacy,
         }),
       );
 
