@@ -1482,6 +1482,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   );
   try {
     let result: unknown;
+    let toolsHeard: ModToolsHeard | undefined;
     if (request.type === 'load') {
       if (realms.length) throw new Error('Mods already loaded.');
       surface = request.surface;
@@ -1572,13 +1573,15 @@ port.on('message', async (request: ModWorkerRequest) => {
                 ),
               )
               .map((realm) => realm.plugin.name);
+      const heardNames = new Set(realms.flatMap((realm) => realm.tools.names));
+      toolsHeard = {
+        names: modToolNames().filter((name) => heardNames.has(name)),
+        others: realms.some((realm) => realm.tools.others),
+      };
       result = {
         failed: [...failed],
         commands: [...commands.values()],
-        tools: {
-          names: [...new Set(realms.flatMap((realm) => realm.tools.names))],
-          others: realms.some((realm) => realm.tools.others),
-        },
+        tools: hooked('tool.call').length + hooked('tool.check').length > 0,
         turnStart: hooked('turn.start').length > 0,
         promptSubmit: hooked('prompt.submit'),
         turnComplete: hooked('turn.complete'),
@@ -1718,7 +1721,11 @@ port.on('message', async (request: ModWorkerRequest) => {
       await Promise.allSettled([...notifications]);
     }
     assertLive();
-    send({ type: 'result', json: JSON.stringify(result) });
+    send({
+      type: 'result',
+      json: JSON.stringify(result),
+      ...(toolsHeard && { toolsHeard }),
+    });
   } catch (error) {
     send({ type: 'error', message: String(error).slice(0, 4000) });
   } finally {

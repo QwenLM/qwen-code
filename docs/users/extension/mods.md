@@ -398,6 +398,10 @@ batch holds such a call, the whole batch runs one call at a time, in order. To
 leave the other tools at full speed, name the tools in the matcher instead of
 checking `e.tool` inside the hook.
 
+For batch scheduling, `tool_search` and `search_memory` count as unheard. A
+Goal, fixed-policy, or structured-output request can keep a batch serial if its
+tool name matches a hook. The request itself runs natively.
+
 ### Opt into Claude tool inputs
 
 To run a Mod that consumes the supported Claude input fields or passes through

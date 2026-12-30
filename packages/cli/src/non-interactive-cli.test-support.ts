@@ -341,7 +341,9 @@ export async function createNonInteractiveCliTestFixture() {
 
 // With Mod tool hooks the shared loop runs each call through
 // `executeToolCall`, which these tests mock.
-export function useSharedLoopWithModToolHooks() {
+export function useSharedLoopWithModToolHooks(
+  hearsTool: (name: string) => boolean = () => true,
+) {
   const complete = vi.fn().mockResolvedValue(undefined);
   vi.spyOn(ModSession, 'create').mockReturnValue({
     initialize: vi.fn().mockResolvedValue(undefined),
@@ -351,7 +353,7 @@ export function useSharedLoopWithModToolHooks() {
     syncSession: vi.fn().mockResolvedValue(undefined),
     startTurn: () => ({ saw: vi.fn(), complete }),
     hasToolHooks: true,
-    hearsTool: () => true,
+    hearsTool,
     toolCall: () => undefined,
     submitPrompt: vi.fn(async (text: string) => ({ text })),
     takeSubmittedPrompt: () => undefined,

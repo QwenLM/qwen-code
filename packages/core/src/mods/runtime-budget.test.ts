@@ -92,8 +92,9 @@ describe('ModRuntime root budget protocol', () => {
     worker.reply(
       {
         type: 'result',
+        toolsHeard: { names: [], others: true },
         json: JSON.stringify({
-          tools: { names: [], others: true },
+          tools: true,
           turnStart: false,
           promptSubmit: [],
           turnComplete: [],

@@ -2445,6 +2445,8 @@ export async function runNonInteractive(
           run: async (requests, signal, hooks) => {
             if (!modsMayHear(requests, modHears))
               return nativeExecutor.run(requests, signal, hooks);
+            // The per-call schedulers do not update the native retry counts.
+            validationRetryCounts.clear();
             const settled: AgentLoopSettledCall[] = [];
             const planModeEntry = findPlanModeEntryBatchBoundaryIndex(
               requests.map((request) => request.name),

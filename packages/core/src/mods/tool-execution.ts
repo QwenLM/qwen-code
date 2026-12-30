@@ -28,6 +28,9 @@ import {
   type ModToolRunner,
 } from './tool-events.js';
 
+const isToolOrMemorySearch = (name: string): boolean =>
+  name === ToolNames.TOOL_SEARCH || name === ToolNames.SEARCH_MEMORY;
+
 /**
  * Whether the Mods may hear a call of the batch. The tool behind a bridged call
  * is known only when it runs, so such a call counts as heard.
@@ -38,7 +41,10 @@ export const modsMayHear = (
 ): boolean =>
   requests.some((request) => {
     const name = canonicalToolName(request.name);
-    return name === ToolNames.TOOL_CALL || hears(name);
+    return (
+      !isToolOrMemorySearch(name) &&
+      (name === ToolNames.TOOL_CALL || hears(name))
+    );
   });
 
 /** The call as the Mods see it, or undefined where it runs without them. */
@@ -51,8 +57,7 @@ export async function modToolRequest(
   if (
     request.goalContext ||
     name === ToolNames.STRUCTURED_OUTPUT ||
-    name === ToolNames.TOOL_SEARCH ||
-    name === ToolNames.SEARCH_MEMORY ||
+    isToolOrMemorySearch(name) ||
     request.executionOrigin?.kind === 'fixed_policy'
   )
     return undefined;
@@ -80,8 +85,7 @@ export async function modToolRequest(
   if (
     typeof resolved !== 'string' ||
     resolved === ToolNames.TOOL_CALL ||
-    resolved === ToolNames.TOOL_SEARCH ||
-    resolved === ToolNames.SEARCH_MEMORY
+    isToolOrMemorySearch(resolved)
   )
     return undefined;
   let target;
@@ -93,9 +97,12 @@ export async function modToolRequest(
   if (
     !target ||
     !registry.isDeferredAndHidden(target.name) ||
-    target.name === ToolNames.STRUCTURED_OUTPUT ||
-    !hears(target.name)
+    target.name === ToolNames.STRUCTURED_OUTPUT
   )
+    return undefined;
+  // The permission check canonicalizes the name after bridge resolution.
+  const checkName = canonicalToolName(target.name);
+  if (!hears(target.name) && (checkName === target.name || !hears(checkName)))
     return undefined;
   return { ...request, name: target.name, args };
 }

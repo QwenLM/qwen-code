@@ -22,17 +22,15 @@ import {
 
 describe('Mod tool request projection', () => {
   const hearsAll = () => true;
-  const setup = () => {
+  const setup = (name = 'fixture') => {
     const config = makeFakeConfig({ chatRecording: false });
     const registry = new ToolRegistry(config);
     vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-    const load = vi.fn(
-      async () => new MockTool({ name: 'fixture', shouldDefer: true }),
-    );
-    registry.registerFactory('fixture', load);
+    const load = vi.fn(async () => new MockTool({ name, shouldDefer: true }));
+    registry.registerFactory(name, load);
     const request: ToolCallRequestInfo = {
       callId: 'call',
-      name: 'fixture',
+      name,
       args: { value: 'original' },
       isClientInitiated: false,
       prompt_id: 'prompt',
@@ -59,6 +57,17 @@ describe('Mod tool request projection', () => {
       name: 'FIXTURE',
       arguments: JSON.stringify(request.args),
     });
+  });
+
+  it('includes the tool name used by a bridged permission check', async () => {
+    const { config, request } = setup('search_file_content');
+    const wrapped = {
+      ...request,
+      name: 'tool_call',
+      args: { name: 'SEARCH_FILE_CONTENT', arguments: request.args },
+    };
+    const hears = (name: string) => name === 'grep_search';
+    expect(await modToolRequest(config, wrapped, hears)).toEqual(request);
   });
 
   it.each(['fixture', 'tool_call', 'structured_output'])(
@@ -129,6 +138,7 @@ describe('Mod tool request projection', () => {
     async (name) => {
       const { config, registry, request, load } = setup();
       registry.registerFactory(name, load);
+      expect(modsMayHear([{ ...request, name }], hearsAll)).toBe(false);
       expect(
         await modToolRequest(config, { ...request, name }, hearsAll),
       ).toBeUndefined();

@@ -41,15 +41,15 @@ Non-goals:
 
 An expression is tried only on the built-in names, because MCP tools can appear after the Mod has loaded. All tools that are not built in share one answer, and the matcher in the worker still decides.
 
-**The report has a fixed upper size.** It holds built-in names and one flag. A list of every name the matchers hold would grow with the Mod and could exceed the size limit of a reply, so a Mod that loads today would stop loading.
+**The report has a fixed upper size.** It holds built-in names and one flag. The worker sends it separately from the capped JSON load reply, so loading a large set of command declarations leaves room for the report.
 
 **The host keeps the union.** The worker joins the answers of all hooks of all loaded Mods. A Mod that uses the Claude tool dialect is translated to native names first; it can hear only the shell, edit and write tools, since the dialect shows its hooks nothing else.
 
-**One name decides.** The tool name of a call is pinned through the chain, so a hook cannot turn one tool's call into another's. The name also is the same for `tool.call` and `tool.check`, so one check before the call covers both.
+**Tool names.** A hook cannot change which tool the call names. A direct call uses the canonical name. For a bridged call, the prefilter considers both the resolved name and the canonical name used for `tool.check`.
 
-**Batches.** If no call of a batch can be heard, the whole batch goes to the native scheduler in one piece. Otherwise the calls run one at a time, in order, as before; those that no hook can hear still run without the Mods. A mixed batch is not split into parallel groups, so a hook that rewrites a write cannot race with a later read.
+**Batches.** A batch with no possible match goes to the native scheduler in one piece. Other batches run in request order, one call at a time, so a write rewritten by a hook finishes before a later read starts. Unmatched calls in either batch run natively. Tool and memory searches count as unheard when classifying the batch. Goal calls, fixed-policy calls, and structured output can make their batch run serially based on their names, and each such call runs natively.
 
-**Bridged calls.** A deferred tool is called through `tool_call`, and its target is known only when the call is resolved. Such a call counts as heard when the batch is judged, and the resolved name decides whether it goes through the Mods.
+**Bridged calls.** A deferred tool is called through `tool_call`. It counts as a possible match when the batch is classified. After resolving the target, Qwen applies the per-call check to the two tool names described above.
 
 ## Failure behavior
 

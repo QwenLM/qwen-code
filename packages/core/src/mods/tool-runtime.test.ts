@@ -81,6 +81,29 @@ describe('Mod tool host operations through the real worker', () => {
     ).toEqual(heard);
   });
 
+  it('reports a registered tool hook even if it matches no calls', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.call', { tool: [] }, ($, e, next) => next(e));
+    }`);
+    expect(runtime.hasToolHooks).toBe(true);
+    expect(runtime.hearsTool('read_file')).toBe(false);
+  });
+
+  it('can load a tool summary alongside large command declarations', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.call', ($, e, next) => next(e));
+      on('session.start', async ($, e, next) => {
+        const description = '文'.repeat(1962);
+        for (let i = 0; i < 44; i++) {
+          await $.command.register({ name: 'tool' + i, description });
+        }
+        return next(e);
+      });
+    }`);
+    expect(runtime.getCommands()).toHaveLength(44);
+    expect(runtime.hearsTool('read_file')).toBe(true);
+  });
+
   it('hears for every Mod of the group, in native names', async () => {
     const plugin = (id: string, matcher: string, toolDialect?: 'claude') => ({
       id,
