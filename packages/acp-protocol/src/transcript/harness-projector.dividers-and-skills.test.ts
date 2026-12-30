@@ -185,6 +185,80 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
     expect(projected.records.map((r) => r.uuid)).toEqual(['u-1', 'a-1', 'u-3']);
   });
 
+  it('keeps runtime-config written before an abandoned rewound prompt in effect', () => {
+    const entries: Array<Record<string, unknown>> = [
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
+      },
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant(
+        'a-1',
+        'u-1',
+        'reply 1',
+        'model-a',
+        '2026-04-01T10:00:02.000Z',
+      ),
+      // Model switched before sending u-2, which is later rewound back to a-1.
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:03.000Z'),
+      },
+      makeUser('u-2', 'a-1', 'abandoned', '2026-04-01T10:00:04.000Z'),
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:05.000Z'),
+      },
+      makeUser(
+        'u-3',
+        'a-1',
+        'continued on model-b',
+        '2026-04-01T10:00:06.000Z',
+      ),
+      makeAssistant(
+        'a-3',
+        'u-3',
+        'reply 3',
+        'model-b',
+        '2026-04-01T10:00:07.000Z',
+      ),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:08.000Z'),
+      },
+    ];
+
+    const projected = projectHarnessTranscript(entries);
+    const modelRecords = projected.records.filter(
+      (r) => r.subtype === 'session_model',
+    );
+    expect(modelRecords.map((r) => r.systemPayload)).toEqual([
+      {
+        modelId: 'model-b',
+        previousModelId: 'model-a',
+        reasoningEffort: 'medium',
+      },
+      {
+        modelId: 'model-a',
+        previousModelId: 'model-b',
+        reasoningEffort: 'medium',
+      },
+    ]);
+  });
+
   it('infers default effort transition only when effort is reset on the same model', () => {
     const entries: Array<Record<string, unknown>> = [
       {

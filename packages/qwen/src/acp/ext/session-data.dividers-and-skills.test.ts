@@ -560,5 +560,189 @@ describe('session-data divider and skill metadata projection', () => {
     ).toEqual(['c-u1']);
     expect(hiddenPaged.anchorRecordId).toBe('c-u1');
     expect(hiddenPaged.hasMore).toBeUndefined();
+
+    // Paging older records via handleSessionTranscript also honors hideInheritedHistory.
+    const hiddenChildMessages: Array<Record<string, unknown>> = [
+      ...liveMessages,
+      {
+        type: 'user',
+        uuid: 'c-u2',
+        parentUuid: 'c-u1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:04.000Z',
+        message: { role: 'user', content: 'child question 2' },
+      },
+    ];
+    const hiddenHost = makeInMemoryHost(hiddenChildMessages, {
+      shouldHideInheritedHistory: () => true,
+    });
+    const pagedBulk = await buildSessionLoadReplayPayload(
+      { sessionId: SESSION_ID, hideInheritedHistory: true, pageSize: 1 },
+      hiddenHost,
+    );
+    expect(pagedBulk.anchorRecordId).toBe('c-u2');
+    expect(pagedBulk.hasMore).toBe(true);
+
+    const older = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        beforeRecordId: pagedBulk.anchorRecordId,
+        limit: 10,
+      },
+      hiddenHost,
+      randomBytes(32),
+    );
+    const olderRecordIds = (
+      older['events'] as Array<{ data: { _meta?: Record<string, unknown> } }>
+    ).map((e) => e.data._meta?.[META_KEYS.recordId]);
+    expect(olderRecordIds).toEqual(['c-u1']);
+    expect(older['hasMore']).toBe(false);
+  });
+
+  it('never opens a trimmed bulk replay page with an orphaned tool_call_update', async () => {
+    const liveMessages: Array<Record<string, unknown>> = [
+      {
+        type: 'user',
+        uuid: 'u-0',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:00.000Z',
+        message: { role: 'user', content: 'start' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'u-0',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: {
+          id: 'msg-a1',
+          role: 'assistant',
+          model: 'test-model',
+          content: [
+            { type: 'text', text: 'A'.repeat(2_000) },
+            {
+              type: 'tool_use',
+              id: 'call-1',
+              name: 'read_file',
+              input: { path: '/repo/a.ts' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-1',
+        parentUuid: 'a-1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call-1',
+              content: 'ok',
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-2',
+        parentUuid: 'u-1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:03.000Z',
+        message: { role: 'user', content: 'follow up' },
+      },
+    ];
+
+    const host = makeInMemoryHost(liveMessages);
+    // Budget fits u-1 + u-2 (~1,000 bytes) but NOT a-1 (>2,000 bytes).
+    const replay = await buildSessionLoadReplayPayload(
+      { sessionId: SESSION_ID, maxBytes: 1_500 },
+      host,
+    );
+    expect(replay.updates[0]?.sessionUpdate).not.toBe('tool_call_update');
+    expect(
+      replay.updates.map((u) => [
+        u.sessionUpdate,
+        u._meta?.[META_KEYS.recordId],
+      ]),
+    ).toEqual([['user_message_chunk', 'u-2']]);
+    expect(replay.anchorRecordId).toBe('u-2');
+    expect(replay.hasMore).toBe(true);
+  });
+
+  it('emits model_change divider when a backward transcript page begins on a session_model record', async () => {
+    const liveMessages: Array<Record<string, unknown>> = [
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
+      },
+      {
+        type: 'user',
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: { role: 'user', content: 'hello' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: {
+          id: 'msg-1',
+          role: 'assistant',
+          model: 'model-a',
+          content: [{ type: 'text', text: 'hi' }],
+        },
+      },
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        reasoningEffort: 'medium',
+        timestamp: Date.parse('2026-04-01T10:00:03.000Z'),
+      },
+      {
+        type: 'user',
+        uuid: 'u-2',
+        parentUuid: 'a-1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:04.000Z',
+        message: { role: 'user', content: 'after switch' },
+      },
+    ];
+
+    const host = makeInMemoryHost(liveMessages);
+    // Backward page of limit=2 starts directly on the session_model record (runtime-config:3).
+    const page = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        direction: 'backward',
+        limit: 2,
+      },
+      host,
+      randomBytes(32),
+    );
+    const events = page['events'] as Array<{
+      data: { _meta?: Record<string, unknown> };
+    }>;
+    expect(events[0]?.data._meta?.['source']).toBe('model_change');
   });
 });

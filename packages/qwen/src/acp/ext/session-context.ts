@@ -424,10 +424,10 @@ export async function resolveModelForConfig(
   return model;
 }
 
-export async function resolveReasoningPersistScope(
+export function resolveReasoningPersistScope(
   config: SessionContextConfig,
   model: Model,
-): Promise<'user' | 'workspace'> {
+): 'user' | 'workspace' {
   if (!model.source) return 'user';
   const loaded = config.getLoadedSettings?.() as
     | {
@@ -449,16 +449,6 @@ export async function resolveReasoningPersistScope(
     hasProviderInLayer(loaded?.local?.settings) ||
     hasProviderInLayer(loaded?.local?.originalSettings)
   ) {
-    return 'workspace';
-  }
-  const customProviders = await config
-    .getCustomProviderManager?.()
-    ?.list?.()
-    .catch(() => [] as CustomProviderInfoLike[]);
-  const matched = customProviders?.find(
-    (entry) => entry.providerId === model.source,
-  ) as (CustomProviderInfoLike & { scope?: unknown }) | undefined;
-  if (matched?.scope === 'project' || matched?.scope === 'workspace') {
     return 'workspace';
   }
   return 'user';

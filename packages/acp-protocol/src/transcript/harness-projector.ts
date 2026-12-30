@@ -588,19 +588,41 @@ export function projectHarnessTranscript(
     endExclusive: number,
     allowEmit: boolean,
   ): void => {
-    let scanStart = startExclusive + 1;
-    // Skip only abandoned-branch metadata written before an explicit rewind
-    // active-leaf marker; routine turn-checkpoint active-leaf entries stay in order.
-    for (let i = scanStart; i < endExclusive; i++) {
+    let lastRewindIdx = -1;
+    // Only skip metadata inside an abandoned rewound branch (from the first
+    // abandoned user/assistant entry through the active-leaf{rewound:true}
+    // marker). Config transitions written before the abandoned prompt remain
+    // in effect after the rewind, and routine active-leaf checkpoints stay in order.
+    for (let i = startExclusive + 1; i < endExclusive; i++) {
       const candidate = entries[i];
       if (
         candidate?.['type'] === 'active-leaf' &&
         candidate['rewound'] === true
       ) {
-        scanStart = i + 1;
+        lastRewindIdx = i;
       }
     }
-    for (let i = scanStart; i < endExclusive; i++) {
+    let firstAbandonedIdx = -1;
+    if (lastRewindIdx !== -1) {
+      for (let i = startExclusive + 1; i < lastRewindIdx; i++) {
+        const candidate = entries[i];
+        if (
+          candidate &&
+          (candidate['type'] === 'user' || candidate['type'] === 'assistant')
+        ) {
+          firstAbandonedIdx = i;
+          break;
+        }
+      }
+    }
+    for (let i = startExclusive + 1; i < endExclusive; i++) {
+      if (
+        firstAbandonedIdx !== -1 &&
+        i >= firstAbandonedIdx &&
+        i <= lastRewindIdx
+      ) {
+        continue;
+      }
       const candidate = entries[i];
       if (!candidate) continue;
 

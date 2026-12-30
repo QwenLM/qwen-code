@@ -123,6 +123,12 @@ export interface SessionDataHost {
   getSessionRuntimeStats(sessionId: string): SessionRuntimeStatsSnapshot;
   /** Optional HMAC key for deterministic token tests. */
   tokenSecret?: Buffer;
+  /**
+   * Optional per-session hide-inherited-history policy set by `loadSession`
+   * (`LOAD_REPLAY_HIDE_INHERITED_META_KEY`), honored by subsequent
+   * `qwen/status/session/transcript` pagination calls.
+   */
+  shouldHideInheritedHistory?(sessionId: string): boolean;
   /** Optional override for bulk loadUpdates byte ceiling in tests. */
   maxLoadUpdatesBytes?: number;
 }
@@ -1286,6 +1292,7 @@ export function projectRecordsToSessionUpdates(
     readonly resolvedCallIds?: ReadonlySet<string>;
     readonly precomputedCallIds?: PrecomputedToolCallIds;
     readonly initialHasConversationContent?: boolean;
+    readonly skipOrphanToolResults?: boolean;
   },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
@@ -1450,6 +1457,9 @@ export function projectRecordsToSessionUpdates(
       const callId = precomputed.resultCallIdByRecord.get(record) ?? rawCallId;
       if (!callId) continue;
       const pending = pendingTools.get(callId);
+      if (!pending && options.skipOrphanToolResults) {
+        continue;
+      }
       const toolName = pending?.toolName ?? fnResp?.name ?? 'tool';
       pendingTools.delete(callId);
 
@@ -1652,6 +1662,7 @@ interface ParsedTranscriptParams {
   readonly direction?: 'backward';
   readonly limit?: number;
   readonly flushOnly: boolean;
+  readonly hideInheritedHistory?: boolean;
   readonly cwd?: string;
 }
 
@@ -1755,6 +1766,16 @@ export function parseSessionTranscriptParams(
       'Invalid transcript flushOnly flag',
     );
   }
+  const hideInheritedHistory = params['hideInheritedHistory'];
+  if (
+    hideInheritedHistory !== undefined &&
+    typeof hideInheritedHistory !== 'boolean'
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid transcript hideInheritedHistory flag',
+    );
+  }
   const cwd =
     typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
       ? params['cwd'].trim()
@@ -1769,6 +1790,9 @@ export function parseSessionTranscriptParams(
     ...(direction === 'backward' ? { direction } : {}),
     ...(typeof limit === 'number' ? { limit } : {}),
     flushOnly: flushOnly === true,
+    ...(typeof hideInheritedHistory === 'boolean'
+      ? { hideInheritedHistory }
+      : {}),
     ...(cwd !== undefined ? { cwd } : {}),
   };
 }
@@ -1973,7 +1997,13 @@ export async function handleSessionTranscript(
     throw snapshotUnavailableError(sessionId);
   }
 
-  const records = loaded.projected.records;
+  const hideInheritedHistory =
+    parsed.hideInheritedHistory ??
+    host.shouldHideInheritedHistory?.(sessionId) === true;
+  const allRecords = loaded.projected.records;
+  const records = hideInheritedHistory
+    ? allRecords.filter((record) => record.forkedFrom === undefined)
+    : allRecords;
   const limit = parsed.limit ?? SESSION_TRANSCRIPT_DEFAULT_LIMIT;
 
   let slice: { readonly start: number; readonly end: number };
@@ -2021,10 +2051,25 @@ export async function handleSessionTranscript(
     targetRecordId = parsed.atRecordId;
     hasOlder = anchorIndex > 0;
   } else if (parsed.beforeRecordId !== undefined) {
-    const anchorIndex = records.findIndex(
+    let anchorIndex = records.findIndex(
       (record) => record.uuid === parsed.beforeRecordId,
     );
-    if (anchorIndex < 0) {
+    if (anchorIndex < 0 && hideInheritedHistory) {
+      const rawAnchorIndex = allRecords.findIndex(
+        (record) => record.uuid === parsed.beforeRecordId,
+      );
+      if (rawAnchorIndex < 0) {
+        throw invalidTurnAnchorError(
+          `Transcript boundary not found: ${parsed.beforeRecordId}`,
+        );
+      }
+      anchorIndex = 0;
+      for (let i = 0; i < rawAnchorIndex; i += 1) {
+        if (allRecords[i]?.forkedFrom === undefined) {
+          anchorIndex += 1;
+        }
+      }
+    } else if (anchorIndex < 0) {
       throw invalidTurnAnchorError(
         `Transcript boundary not found: ${parsed.beforeRecordId}`,
       );
@@ -3201,12 +3246,17 @@ export async function buildSessionLoadReplayPayload(
 
   const buildPayloadForStart = (
     recordStart: number,
-  ): { readonly payload: LoadReplayPayload; readonly bytes: number } => {
+  ): {
+    readonly start: number;
+    readonly payload: LoadReplayPayload;
+    readonly bytes: number;
+  } => {
     const pageRecords = records.slice(recordStart, slice.end);
     const updates = projectRecordsToSessionUpdates(pageRecords, {
       finalizeDangling,
       precomputedCallIds,
       initialHasConversationContent: hasConversationBefore(recordStart),
+      skipOrphanToolResults: true,
     });
     const anchorRecordId = pageRecords[0]?.uuid;
     const hasMore =
@@ -3225,7 +3275,7 @@ export async function buildSessionLoadReplayPayload(
           }),
     };
     const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
-    return { payload, bytes };
+    return { start: recordStart, payload, bytes };
   };
 
   const fits = (candidate: {
@@ -3235,9 +3285,64 @@ export async function buildSessionLoadReplayPayload(
     candidate.payload.updates.length <= LOAD_REPLAY_MAX_UPDATES &&
     candidate.bytes <= maxBytes;
 
+  const finalizeStartPairing = (candidate: {
+    readonly start: number;
+    readonly payload: LoadReplayPayload;
+    readonly bytes: number;
+  }): LoadReplayPayload => {
+    let start = candidate.start;
+    const orphanCallIds = collectOrphanToolResultCallIds(
+      records,
+      start,
+      slice.end,
+    );
+    if (orphanCallIds.size === 0) {
+      return candidate.payload;
+    }
+    if (start > 0) {
+      const remainingOrphans = new Set(orphanCallIds);
+      let ownerIndex: number | undefined;
+      for (let i = start - 1; i >= 0; i -= 1) {
+        const rec = records[i];
+        if (!rec) break;
+        if (recordOwnsCallIds(rec, remainingOrphans)) {
+          for (const part of rec.message?.parts ?? []) {
+            if (part.functionCall?.id) {
+              remainingOrphans.delete(part.functionCall.id);
+            }
+          }
+          ownerIndex = i;
+          if (remainingOrphans.size === 0) break;
+        }
+      }
+      if (ownerIndex !== undefined && remainingOrphans.size === 0) {
+        const widened = buildPayloadForStart(ownerIndex);
+        if (fits(widened)) {
+          return widened.payload;
+        }
+      }
+    }
+    // Owner did not fit (or was filtered out): advance past leading orphan
+    // tool_result records so the anchor leaves them for the preceding page.
+    while (start < slice.end) {
+      const rec = records[start];
+      if (!rec || rec.type !== 'tool_result') break;
+      const fnResp = rec.message?.parts.find(
+        (p) => p.functionResponse !== undefined,
+      )?.functionResponse;
+      const callId = rec.toolCallResult?.callId ?? fnResp?.id;
+      if (!callId || !orphanCallIds.has(callId)) break;
+      start += 1;
+    }
+    if (start === candidate.start) {
+      return candidate.payload;
+    }
+    return buildPayloadForStart(start).payload;
+  };
+
   const initial = buildPayloadForStart(slice.start);
   if (fits(initial)) {
-    return initial.payload;
+    return finalizeStartPairing(initial);
   }
 
   const throwTooLarge = (observedBytes: number, observedUpdates: number) => {
@@ -3278,7 +3383,7 @@ export async function buildSessionLoadReplayPayload(
     }
   }
 
-  return best.payload;
+  return finalizeStartPairing(best);
 }
 
 // ---------------------------------------------------------------------------

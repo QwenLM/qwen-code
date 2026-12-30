@@ -255,6 +255,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly reportedTitles = new Map<string, string>();
   private readonly sessionReasoningOverrides = new Map<string, Set<string>>();
   private readonly persistedReasoningSyncGen = new Map<string, number>();
+  private readonly hiddenInheritedSessions = new Set<string>();
   private readonly titleSources = new Map<
     string,
     { source: SessionTitleSource; token: symbol }
@@ -1036,6 +1037,8 @@ export class QwenAcpServer extends AcpServer {
           ?.getFileHistoryManager?.(),
       getSessionRuntimeStats: (sessionId) =>
         this.sessionStats.snapshot(sessionId),
+      shouldHideInheritedHistory: (sessionId) =>
+        this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
     };
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
@@ -1631,6 +1634,12 @@ export class QwenAcpServer extends AcpServer {
             },
             this.sessionDataHost,
           );
+          const normalizedId = normalizeSessionId(params.sessionId);
+          if (hideInheritedHistory) {
+            this.hiddenInheritedSessions.add(normalizedId);
+          } else {
+            this.hiddenInheritedSessions.delete(normalizedId);
+          }
           return {
             ...normalized,
             _meta: {
@@ -1650,6 +1659,12 @@ export class QwenAcpServer extends AcpServer {
         }
       }
       const response = await super.loadSession(params);
+      const normalizedId = normalizeSessionId(params.sessionId);
+      if (params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true) {
+        this.hiddenInheritedSessions.add(normalizedId);
+      } else {
+        this.hiddenInheritedSessions.delete(normalizedId);
+      }
       return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
@@ -1845,28 +1860,6 @@ export class QwenAcpServer extends AcpServer {
           configOptions,
         );
         return { configOptions };
-      }
-    }
-    if (params.configId === 'model' && typeof params.value === 'string') {
-      const persistDefault =
-        params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
-      if (!persistDefault) {
-        const config = this.getLiveSessionConfig(params.sessionId);
-        if (config) {
-          await this.unstable_setSessionModel({
-            sessionId: params.sessionId,
-            modelId: params.value,
-            _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
-          });
-          const modes = buildSessionModesData(config);
-          const models = await buildSessionModelsData(config);
-          const configOptions = buildSessionConfigOptions(models, modes);
-          this.options.updateMeta?.rememberAdvertisedConfig(
-            params.sessionId,
-            configOptions,
-          );
-          return { configOptions };
-        }
       }
     }
     if (
@@ -2301,7 +2294,7 @@ export class QwenAcpServer extends AcpServer {
       meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true;
     const seedDefault = meta?.[SEED_REASONING_DEFAULT_META_KEY] === true;
 
-    const persistScope = await resolveReasoningPersistScope(config, model);
+    const persistScope = resolveReasoningPersistScope(config, model);
     const canPersistToScope =
       persistScope === 'user' ||
       this.isSessionWorkspaceTrusted(params.sessionId);
@@ -2329,6 +2322,8 @@ export class QwenAcpServer extends AcpServer {
     const reasoningPatch = isDefaultSelection
       ? { reasoning: { effort: undefined, thinking: undefined } }
       : { reasoning: { effort: nextEffort } };
+    const previousReasoning =
+      providerManager.getModelConfig?.(model)?.reasoning;
 
     let persisted = false;
     if (typeof providerManager.setModelConfig === 'function') {
@@ -2353,6 +2348,20 @@ export class QwenAcpServer extends AcpServer {
     }
 
     if (persistExplicit && !persisted) {
+      // Roll back the in-memory mutation when the explicitly requested disk
+      // write failed so runtime state matches the rejected RPC response.
+      if (typeof providerManager.setModelConfig === 'function') {
+        providerManager.setModelConfig(
+          model,
+          {
+            reasoning: {
+              effort: previousReasoning?.effort,
+              thinking: previousReasoning?.thinking,
+            },
+          },
+          false,
+        );
+      }
       throw RequestError.invalidParams(
         { configId: params.configId, value: params.value },
         'Could not persist reasoning effort preference',
@@ -2454,6 +2463,41 @@ export class QwenAcpServer extends AcpServer {
             : { reasoning: { effort } },
           false,
         );
+        this.getLiveSession(siblingId)
+          ?.peekQueryRunner?.()
+          ?.refreshRuntimeContext?.({ resetModelRouting: true });
+        const siblingModes = buildSessionModesData(siblingConfig);
+        const siblingModels = await buildSessionModelsData(siblingConfig);
+        if (
+          this.persistedReasoningSyncGen.get(model.key) !== syncGen ||
+          this.sessionReasoningOverrides.get(siblingKey)?.has(model.key) ||
+          this.getLiveSessionConfig(siblingId) !== siblingConfig
+        ) {
+          continue;
+        }
+        const siblingConfigOptions = buildSessionConfigOptions(
+          siblingModels,
+          siblingModes,
+        );
+        const siblingState = this.getSessionState(siblingId);
+        if (siblingState) {
+          siblingState.modes = siblingModes;
+          siblingState.models = siblingModels;
+          siblingState.configOptions = siblingConfigOptions;
+        }
+        // Advance advertised config snapshot before broadcasting so sibling
+        // updates refresh the picker without fabricating a user effort divider.
+        this.options.updateMeta?.rememberAdvertisedConfig(
+          siblingId,
+          siblingConfigOptions,
+        );
+        await this.connection.sessionUpdate({
+          sessionId: siblingId,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: siblingConfigOptions,
+          },
+        });
       } catch {
         // Best-effort sync to sibling live sessions.
       }
@@ -3081,6 +3125,7 @@ export class QwenAcpServer extends AcpServer {
     this.reportedTitles.delete(key);
     this.titleSources.delete(key);
     this.sessionReasoningOverrides.delete(key);
+    this.hiddenInheritedSessions.delete(key);
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.pendingBackgroundNotifications.delete(key);

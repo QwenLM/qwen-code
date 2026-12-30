@@ -13,6 +13,7 @@ import {
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
   META_KEYS,
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
@@ -22,9 +23,11 @@ import {
   SEED_REASONING_DEFAULT_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer } from '@qwen-code/cli/acp';
 import type { Config, Model, ModelConfig } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildSessionReasoningEffortOption } from './ext/session-context.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -67,7 +70,7 @@ function makeFakeSessionConfig(
     models?: Model[];
     initialConfigs?: Map<string, ModelConfig>;
     persistReturn?: boolean;
-    providerScope?: 'user' | 'project';
+    projectProviders?: Record<string, unknown>;
     liveMessages?: unknown[];
     skills?: Record<
       string,
@@ -129,9 +132,16 @@ function makeFakeSessionConfig(
           providerId: m.source,
           protocol: 'openai',
           baseUrl: 'https://api.example.com/v1',
-          ...(options.providerScope ? { scope: options.providerScope } : {}),
         })),
     }),
+    getLoadedSettings: () =>
+      options.projectProviders
+        ? {
+            project: {
+              settings: { providers: options.projectProviders },
+            },
+          }
+        : undefined,
     getSkillManager: () => ({
       getSkill: (name: string) => options.skills?.[name],
     }),
@@ -152,13 +162,14 @@ afterEach(async () => {
 });
 
 describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort persistence', () => {
-  it('persists per-model reasoning effort with PERSIST_MODEL_REASONING_PREFERENCE_META_KEY and returns persisted _meta', async () => {
-    const { server, live, manager } = setupQwenAcpServer({
+  it('persists per-model reasoning effort with PERSIST_MODEL_REASONING_PREFERENCE_META_KEY, notifies sibling sessions, and returns persisted _meta', async () => {
+    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
     const session1 = makeFakeSessionConfig();
     const session2 = makeFakeSessionConfig();
     const refreshRuntimeContext = vi.fn();
+    const siblingRefreshRuntimeContext = vi.fn();
 
     live.add(ID_1);
     live.add(ID_2);
@@ -170,7 +181,12 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         };
       }
       if (id === ID_2) {
-        return { requireConfig: () => session2.config };
+        return {
+          requireConfig: () => session2.config,
+          peekQueryRunner: () => ({
+            refreshRuntimeContext: siblingRefreshRuntimeContext,
+          }),
+        };
       }
       return undefined;
     };
@@ -203,8 +219,8 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     );
     expect(effortOpt?.currentValue).toBe('high');
 
-    // Sibling live session without a local override receives the synced preference in memory.
-    await new Promise((r) => setTimeout(r, 10));
+    // Sibling live session without a local override receives synced preference, runtime refresh, and config_option_update.
+    await new Promise((r) => setTimeout(r, 20));
     expect(session2.setModelConfigCalls).toEqual([
       {
         key: MODEL_A,
@@ -212,6 +228,23 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         persist: false,
       },
     ]);
+    expect(siblingRefreshRuntimeContext).toHaveBeenCalledWith({
+      resetModelRouting: true,
+    });
+    expect(sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: ID_2,
+        update: expect.objectContaining({
+          sessionUpdate: 'config_option_update',
+          configOptions: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'reasoning_effort',
+              currentValue: 'high',
+            }),
+          ]),
+        }),
+      }),
+    );
   });
 
   it('preserves per-model effort across model switches and protects session-only overrides from sibling syncs', async () => {
@@ -265,7 +298,17 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     ).toBe('low');
 
     session1.config.setCurrentModelForTest(MODEL_A);
-    // Simulate a legacy thinking: disabled override alongside effort reset.
+    // Switching back to MODEL_A must remember its persisted 'high' effort before any reset.
+    expect(session1.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'high' },
+    });
+    const restoredOption = await buildSessionReasoningEffortOption(
+      session1.config,
+      MODEL_A,
+    );
+    expect(restoredOption?.currentValue).toBe('high');
+
+    // Legacy thinking: disabled override is also cleared when resetting to 'default'.
     session1.configs.set(MODEL_A, {
       reasoning: { thinking: { type: 'disabled' } },
     });
@@ -274,7 +317,6 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       configId: 'reasoning_effort',
       value: 'default',
     });
-    // Resetting to 'default' clears both effort and thinking overrides, falling back to model default ('medium').
     expect(session1.setModelConfigCalls.at(-1)?.patch).toEqual({
       reasoning: { effort: undefined, thinking: undefined },
     });
@@ -284,16 +326,20 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     ).toBe('medium');
   });
 
-  it('honors SEED_REASONING_DEFAULT_META_KEY only when unset and rejects failed explicit persist', async () => {
+  it('honors SEED_REASONING_DEFAULT_META_KEY from real LoadedSettings workspace scope and rolls back failed explicit persist', async () => {
     const { server, live, manager } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
-    const session1 = makeFakeSessionConfig({ providerScope: 'project' });
+    const session1 = makeFakeSessionConfig({
+      projectProviders: {
+        'provider-a': { baseUrl: 'https://project.example' },
+      },
+    });
     live.add(ID_1);
     manager['get'] = () => ({ requireConfig: () => session1.config });
     manager['getActiveSessionIds'] = () => [ID_1];
 
-    // Unset -> seeds and reports workspace scope.
+    // Unset -> seeds and reports workspace scope from LoadedSettings.project.settings.providers.
     const seeded = await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
@@ -316,8 +362,11 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     expect(secondSeed._meta).toBeUndefined();
     expect(session1.setModelConfigCalls.at(-1)?.persist).toBe(false);
 
-    // Explicit persist failure throws invalidParams.
-    const failing = makeFakeSessionConfig({ persistReturn: false });
+    // Explicit persist failure throws invalidParams AND rolls back in-memory effort to previous value ('low').
+    const failing = makeFakeSessionConfig({
+      persistReturn: false,
+      initialConfigs: new Map([[MODEL_A, { reasoning: { effort: 'low' } }]]),
+    });
     manager['get'] = () => ({ requireConfig: () => failing.config });
     await expect(
       server.setSessionConfigOption({
@@ -327,6 +376,9 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         _meta: { [PERSIST_REASONING_SELECTION_META_KEY]: true },
       }),
     ).rejects.toMatchObject({ code: -32602 });
+    expect(failing.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
   });
 
   it('returns qwenModelSwitch _meta with previousModelId and honors persistDefault=false on unstable_setSessionModel', async () => {
@@ -591,7 +643,77 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     });
   });
 
-  it('forwards LOAD_REPLAY_HIDE_INHERITED_META_KEY and closes newly opened session when bulk replay fails', async () => {
+  it('drops superseded sibling sync when a newer persisted effort completes first', async () => {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const session1 = makeFakeSessionConfig();
+    const session2 = makeFakeSessionConfig();
+
+    let releaseFirstSync!: () => void;
+    const firstSyncPaused = new Promise<void>((resolve) => {
+      const origPm = session2.config.getModelProviderManager!();
+      let calls = 0;
+      const wrappedPm = {
+        ...origPm,
+        getModel: async (key: string) => {
+          calls += 1;
+          if (calls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFirstSync = r;
+            });
+          }
+          return origPm.getModel!(key);
+        },
+      };
+      (
+        session2.config as unknown as {
+          getModelProviderManager: () => typeof wrappedPm;
+        }
+      ).getModelProviderManager = () => wrappedPm;
+    });
+
+    live.add(ID_1);
+    live.add(ID_2);
+    manager['get'] = (id: string) =>
+      id === ID_1
+        ? { requireConfig: () => session1.config }
+        : id === ID_2
+          ? { requireConfig: () => session2.config }
+          : undefined;
+    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+
+    // First persisted save ('high') pauses on sibling lookup.
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await firstSyncPaused;
+
+    // Newer persisted save ('low') finishes syncing immediately.
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'low',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(session2.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
+
+    // Releasing the superseded 'high' sync must NOT overwrite 'low'.
+    releaseFirstSync();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(session2.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
+  });
+
+  it('forwards LOAD_REPLAY_HIDE_INHERITED_META_KEY and pageSize, enforces hide policy on transcript paging, and only closes newly opened sessions on failure', async () => {
     const { server, live, manager } = setupQwenAcpServer({
       parentCapability: 'secret',
     });
@@ -615,7 +737,16 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         sessionId: ID_1,
         cwd: '/work/repo',
         timestamp: '2026-04-01T10:00:02.000Z',
-        message: { role: 'user', content: 'child' },
+        message: { role: 'user', content: 'child-1' },
+      },
+      {
+        type: 'user',
+        uuid: 'c-u2',
+        parentUuid: 'c-u1',
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        timestamp: '2026-04-01T10:00:03.000Z',
+        message: { role: 'user', content: 'child-2' },
       },
     ];
     live.add(ID_1);
@@ -634,29 +765,44 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       _meta: {
         [LOAD_REPLAY_MODE_META_KEY]: 'bulk',
         [LOAD_REPLAY_HIDE_INHERITED_META_KEY]: true,
+        [LOAD_REPLAY_PAGE_SIZE_META_KEY]: 1,
       },
     } as LoadSessionRequest);
     const hiddenReplay = hiddenResp._meta?.[LOAD_REPLAY_META_KEY] as {
+      anchorRecordId?: string;
+      hasMore?: boolean;
       updates: Array<{ _meta?: Record<string, unknown> }>;
     };
     expect(
       hiddenReplay.updates.map((u) => u._meta?.[META_KEYS.recordId]),
-    ).toEqual(['c-u1']);
+    ).toEqual(['c-u2']);
+    expect(hiddenReplay.anchorRecordId).toBe('c-u2');
+    expect(hiddenReplay.hasMore).toBe(true);
 
-    // Now simulate a fresh load where resumeSession opens ID_2, then replay fails.
-    live.delete(ID_2);
+    // Subsequent transcript pagination via extMethod honors the session's hideInheritedHistory policy.
+    const olderTranscript = await server.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+      {
+        sessionId: ID_1,
+        beforeRecordId: hiddenReplay.anchorRecordId,
+        limit: 10,
+      },
+    );
+    const olderIds = (
+      olderTranscript['events'] as Array<{
+        data: { _meta?: Record<string, unknown> };
+      }>
+    ).map((e) => e.data._meta?.[META_KEYS.recordId]);
+    expect(olderIds).toEqual(['c-u1']);
+    expect(olderTranscript['hasMore']).toBe(false);
+
+    // Already-live session (ID_1) must NOT be closed if bulk replay fails.
     const closeSpy = vi.fn(async (id: string) => {
       live.delete(id);
     });
     manager['close'] = closeSpy;
-    vi.spyOn(AcpServer.prototype, 'resumeSession').mockImplementationOnce(
-      async (req) => {
-        live.add(req.sessionId);
-        return { modes: { currentModeId: 'default', availableModes: [] } };
-      },
-    );
     manager['get'] = (id: string) =>
-      id === ID_2
+      id === ID_1 || id === ID_2
         ? {
             requireConfig: () => session1.config,
             peekQueryRunner: () => {
@@ -664,6 +810,25 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
             },
           }
         : undefined;
+    await expect(
+      server.loadSession({
+        sessionId: ID_1,
+        cwd: '/work/repo',
+        mcpServers: [],
+        _meta: { [LOAD_REPLAY_MODE_META_KEY]: 'bulk' },
+      } as LoadSessionRequest),
+    ).rejects.toThrow('transcript_snapshot_unavailable');
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(live.has(ID_1)).toBe(true);
+
+    // Fresh load where resumeSession opens ID_2, then replay fails -> MUST close ID_2.
+    live.delete(ID_2);
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockImplementationOnce(
+      async (req) => {
+        live.add(req.sessionId);
+        return { modes: { currentModeId: 'default', availableModes: [] } };
+      },
+    );
 
     await expect(
       server.loadSession({
