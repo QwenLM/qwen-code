@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import { renameWithRetry } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import type { DaemonDiscoveryEntry } from './daemon-discovery.js';
 import type { StreamOccupancySnapshot } from './sse-occupancy.js';
 
@@ -105,6 +106,52 @@ export function removeDaemonOccupancy(entry: DaemonDiscoveryEntry): void {
   }
 }
 
+export function pruneExitedDaemonOccupancy(
+  entry: DaemonDiscoveryEntry,
+  currentNamespace: string | undefined,
+): void {
+  const { pid, pidNamespace } = entry.record;
+  // A missing PID only proves exit when it can be resolved here.
+  if (
+    pidNamespace !== currentNamespace ||
+    (process.platform === 'linux' && currentNamespace === undefined)
+  ) {
+    return;
+  }
+  try {
+    process.kill(pid, 0);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+  }
+
+  removeDaemonOccupancy(entry);
+  const target = snapshotPath(entry);
+  const dir = path.dirname(target);
+  const prefix = `${path.basename(target)}.`;
+  let files: fs.Dirent[];
+  try {
+    files = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const file of files) {
+    if (
+      file.isFile() &&
+      file.name.startsWith(prefix) &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp$/.test(
+        file.name.slice(prefix.length),
+      )
+    ) {
+      try {
+        fs.unlinkSync(path.join(dir, file.name));
+      } catch {
+        // A stale temporary file must not prevent daemon startup.
+      }
+    }
+  }
+}
+
 export function startDaemonOccupancyPublisher(
   entry: DaemonDiscoveryEntry,
   getOccupancy: () => StreamOccupancySnapshot,
@@ -127,7 +174,7 @@ export function startDaemonOccupancyPublisher(
         flag: 'wx',
         mode: 0o600,
       });
-      await fsp.rename(temporary, target);
+      await renameWithRetry(temporary, target, 3, 50);
       reportedFailure = false;
     } catch (error) {
       await fsp.rm(temporary, { force: true }).catch(() => {});

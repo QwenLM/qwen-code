@@ -314,12 +314,16 @@ import {
   DAEMON_DISCOVERY_VERSION,
   currentPidNamespace,
   daemonDiscoveryUrl,
+  readDaemonDiscovery,
   removeDaemonDiscovery,
   removeDaemonToken,
   writeDaemonDiscovery as writeDiscoveryRecord,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
-import { startDaemonOccupancyPublisher } from './daemon-occupancy.js';
+import {
+  pruneExitedDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from './daemon-occupancy.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -4866,7 +4870,11 @@ async function runQwenServeImpl(
     }
   };
   const writeDaemonDiscovery = (record: DaemonDiscoveryRecord): string => {
+    const previous = readDaemonDiscovery(record.port);
     const recordPath = writeDiscoveryRecord(record);
+    if (previous) {
+      pruneExitedDaemonOccupancy(previous, record.pidNamespace);
+    }
     stopOccupancyPublisher = startDaemonOccupancyPublisher(
       { record, path: recordPath },
       getSseOccupancy,

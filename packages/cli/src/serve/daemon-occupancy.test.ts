@@ -10,10 +10,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readDaemonDiscoveries,
+  readDaemonDiscovery,
   writeDaemonDiscovery,
   type DaemonDiscoveryEntry,
 } from './daemon-discovery.js';
 import {
+  pruneExitedDaemonOccupancy,
   readDaemonOccupancy,
   startDaemonOccupancyPublisher,
 } from './daemon-occupancy.js';
@@ -100,14 +102,30 @@ describe('daemon occupancy snapshots', () => {
       expect((await fsp.stat(file)).mode & 0o777).toBe(0o600);
     }
     const sample = JSON.parse(await fsp.readFile(file, 'utf8'));
-    await fsp.writeFile(
-      file,
-      JSON.stringify({
-        ...sample,
-        asOf: new Date(Date.now() - 16_000).toISOString(),
-      }),
-    );
-    expect(readDaemonOccupancy(entry)?.stale).toBe(true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      for (const [age, stale] of [
+        [-60_000, true],
+        [14_999, false],
+        [15_000, true],
+      ] as const) {
+        await fsp.writeFile(
+          file,
+          JSON.stringify({
+            ...sample,
+            asOf: new Date(now - age).toISOString(),
+          }),
+        );
+        expect(readDaemonOccupancy(entry)?.stale, `sample age ${age}`).toBe(
+          stale,
+        );
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    await fsp.writeFile(file, JSON.stringify({ ...sample, v: 2 }));
+    expect(readDaemonOccupancy(entry)).toBeUndefined();
     await fsp.writeFile(file, JSON.stringify({ ...sample, total: 3 }));
     expect(readDaemonOccupancy(entry)).toBeUndefined();
     await fsp.writeFile(file, '{"v":1,');
@@ -115,6 +133,88 @@ describe('daemon occupancy snapshots', () => {
     await stop();
     expect(await fsp.readdir(dir)).toEqual([path.basename(entry.path)]);
   });
+
+  it('reclaims only the previous local and exited daemon sample on port reuse', async () => {
+    const previousRecord = { ...entry.record, pidNamespace: 'pid:[1]' };
+    const previous = {
+      record: previousRecord,
+      path: writeDaemonDiscovery(previousRecord, dir),
+    };
+    stop = startDaemonOccupancyPublisher(previous, () => occupancy(1), vi.fn());
+    await vi.waitFor(() =>
+      expect(readDaemonOccupancy(previous)?.total).toBe(1),
+    );
+
+    const oldSnapshot = (await fsp.readdir(dir)).find((name) =>
+      name.startsWith('occupancy-'),
+    )!;
+    const oldTemporary = `${oldSnapshot}.12345678-1234-4234-8234-123456789abc.tmp`;
+    const otherSnapshot =
+      'occupancy-4170-00000000000000000000000000000001.json';
+    const otherTemporary = `${otherSnapshot}.12345678-1234-4234-8234-123456789abc.tmp`;
+    await Promise.all(
+      [oldTemporary, otherSnapshot, otherTemporary].map((name) =>
+        fsp.writeFile(path.join(dir, name), 'fixture'),
+      ),
+    );
+    const replaced = readDaemonDiscovery(previousRecord.port, dir);
+    expect(replaced).toEqual(previous);
+    const replacement = {
+      ...previousRecord,
+      startedAt: new Date(
+        Date.parse(previousRecord.startedAt) + 1,
+      ).toISOString(),
+    };
+    writeDaemonDiscovery(replacement, dir);
+
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      pruneExitedDaemonOccupancy(replaced!, 'pid:[2]');
+      expect(kill).not.toHaveBeenCalled();
+      pruneExitedDaemonOccupancy(replaced!, 'pid:[1]');
+      expect(kill).toHaveBeenCalledWith(previousRecord.pid, 0);
+      expect(readDaemonOccupancy(previous)?.total).toBe(1);
+
+      kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error('process no longer exists'), {
+          code: 'ESRCH',
+        });
+      });
+      pruneExitedDaemonOccupancy(replaced!, 'pid:[1]');
+      expect(readDaemonOccupancy(previous)).toBeUndefined();
+      expect((await fsp.readdir(dir)).sort()).toEqual(
+        [path.basename(previous.path), otherSnapshot, otherTemporary].sort(),
+      );
+      expect(readDaemonDiscovery(replacement.port, dir)?.record).toEqual(
+        replacement,
+      );
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.each(['EPERM', 'EACCES'])(
+    'retries %s and publishes a fresh sample in the same tick',
+    async (code) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const getOccupancy = vi.fn(() => occupancy(1));
+      const onWriteError = vi.fn();
+      stop = startDaemonOccupancyPublisher(entry, getOccupancy, onWriteError);
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(1));
+      getOccupancy.mockReturnValue(occupancy(3));
+      vi.mocked(fsp.rename)
+        .mockClear()
+        .mockRejectedValueOnce(
+          Object.assign(new Error('temporary rename failure'), { code }),
+        );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(3));
+      expect(fsp.rename).toHaveBeenCalledTimes(2);
+      expect(getOccupancy).toHaveBeenCalledTimes(2);
+      expect(onWriteError).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves the previous sample when a refresh fails and retries on the next tick', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

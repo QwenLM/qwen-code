@@ -41616,21 +41616,57 @@ describe('runQwenServe', () => {
     delete process.env['QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS'];
   });
 
-  it('stops publishing occupancy when the server closes directly', async () => {
+  it('publishes open stream occupancy and clears the sample on direct server close', async () => {
     vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir!);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const streamAbort = new AbortController();
+    let endSubscription!: () => void;
+    const parked = new Promise<void>((resolve) => {
+      endSubscription = resolve;
+    });
+    const bridge = fakeBridge({
+      // eslint-disable-next-line require-yield
+      async *subscribeImpl() {
+        await parked;
+      },
+    });
     try {
-      handle = await runQwenServe({
-        hostname: '127.0.0.1',
-        port: 0,
-        mode: 'http-bridge',
-        serveWebShell: false,
-      });
+      handle = await runQwenServe(
+        {
+          hostname: '127.0.0.1',
+          port: 0,
+          mode: 'http-bridge',
+          serveWebShell: false,
+        },
+        { bridge },
+      );
       const { entries } = readDaemonDiscoveries();
       expect(entries).toHaveLength(1);
       const entry = entries[0]!;
       await vi.waitFor(() => {
         expect(readDaemonOccupancy(entry)?.total).toBe(0);
       });
+
+      const events = await fetch(
+        new URL('/session/sess-A/events', entry.record.url),
+        { signal: streamAbort.signal },
+      );
+      expect(events.status).toBe(200);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => {
+        expect(readDaemonOccupancy(entry)).toMatchObject({
+          total: 1,
+          bySurface: { restEvents: 1 },
+          byListener: { primary: 1 },
+          stale: false,
+        });
+      });
+
+      await events.body!.cancel();
+      endSubscription();
+      await vi.waitFor(() => expect(getSseOccupancy().total).toBe(0));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(0));
 
       const server = handle.server;
       await new Promise<void>((resolve, reject) =>
@@ -41640,6 +41676,9 @@ describe('runQwenServe', () => {
         expect(readDaemonOccupancy(entry)).toBeUndefined();
       });
     } finally {
+      streamAbort.abort();
+      endSubscription();
+      vi.useRealTimers();
       vi.unstubAllEnvs();
     }
   });

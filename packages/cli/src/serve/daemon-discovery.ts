@@ -299,6 +299,27 @@ export function writeDaemonDiscovery(
   return target;
 }
 
+function readDiscoveryRecord(filePath: string): DaemonDiscoveryRecord {
+  if (!fs.lstatSync(filePath).isFile()) throw new Error('not a regular file');
+  const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!isValidRecord(parsed)) throw new Error('invalid record');
+  return parsed;
+}
+
+export function readDaemonDiscovery(
+  port: number,
+  dir: string = resolveDaemonDiscoveryDir(),
+): DaemonDiscoveryEntry | undefined {
+  const filePath = daemonDiscoveryFilePath(port, dir);
+  try {
+    const record = readDiscoveryRecord(filePath);
+    if (record.port === port) return { record, path: filePath };
+  } catch {
+    // A previous record is only useful when it can be read and validated.
+  }
+  return undefined;
+}
+
 export function readDaemonDiscoveries(
   dir: string = resolveDaemonDiscoveryDir(),
 ): DaemonDiscoveryReadResult {
@@ -320,17 +341,7 @@ export function readDaemonDiscoveries(
     }
     const filePath = path.join(dir, name);
     try {
-      const stat = fs.lstatSync(filePath);
-      if (!stat.isFile()) {
-        invalid.push({ path: filePath, reason: 'not a regular file' });
-        continue;
-      }
-      const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (!isValidRecord(parsed)) {
-        invalid.push({ path: filePath, reason: 'invalid record' });
-        continue;
-      }
-      entries.push({ record: parsed, path: filePath });
+      entries.push({ record: readDiscoveryRecord(filePath), path: filePath });
     } catch (error) {
       invalid.push({
         path: filePath,

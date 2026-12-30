@@ -901,7 +901,7 @@ describe('qwen daemon command', () => {
     }
   });
 
-  it('shows unchecked and dead daemon samples offline, then prunes the dead sample online', async () => {
+  it('renders offline sample freshness in JSON and text, then prunes the dead sample online', async () => {
     const dir = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-offline-status-'),
     );
@@ -914,7 +914,11 @@ describe('qwen daemon command', () => {
       { ...entry(4170).record, pidNamespace: 'pid:[2]' },
       { ...entry(4171).record, pidNamespace: 'pid:[1]' },
       { ...entry(4172).record, pidNamespace: 'pid:[2]' },
+      { ...entry(4173).record, pidNamespace: 'pid:[1]' },
     ];
+    vi.mocked(isProcessAlive).mockImplementation(
+      (pid) => pid === records[3]!.pid,
+    );
     const run = (...args: string[]) =>
       yargs([])
         .exitProcess(false)
@@ -928,7 +932,7 @@ describe('qwen daemon command', () => {
         path: writeDaemonDiscovery(record),
       }));
       const { bySurface, byListener } = getSseOccupancy();
-      for (const item of entries.slice(0, 2)) {
+      for (const item of [entries[0]!, entries[1]!, entries[3]!]) {
         stopPublishers.push(
           startDaemonOccupancyPublisher(
             item,
@@ -944,7 +948,21 @@ describe('qwen daemon command', () => {
       await vi.waitFor(() => {
         expect(readDaemonOccupancy(entries[0]!)).toBeDefined();
         expect(readDaemonOccupancy(entries[1]!)).toBeDefined();
+        expect(readDaemonOccupancy(entries[3]!)).toBeDefined();
       });
+      const freshAsOf = readDaemonOccupancy(entries[0]!)!.asOf;
+      const oldAsOf = new Date(Date.now() - 16_000).toISOString();
+      const sampleName = (
+        await fsp.readdir(path.dirname(entries[3]!.path))
+      ).find(
+        (name) => name.startsWith('occupancy-4173-') && name.endsWith('.json'),
+      )!;
+      const samplePath = path.join(path.dirname(entries[3]!.path), sampleName);
+      const sample = JSON.parse(await fsp.readFile(samplePath, 'utf8'));
+      await fsp.writeFile(
+        samplePath,
+        JSON.stringify({ ...sample, asOf: oldAsOf }),
+      );
 
       await run('--offline', '--json');
       const rows = stdout.mock.calls
@@ -967,7 +985,20 @@ describe('qwen daemon command', () => {
         },
         { port: 4171, status: 'stale', streamOccupancy: { stale: true } },
         { port: 4172, status: 'unchecked', streamOccupancy: null },
+        {
+          port: 4173,
+          status: 'unchecked',
+          streamOccupancy: { total: 1, stale: true, asOf: oldAsOf },
+        },
       ]);
+      stdout.mockClear();
+      await run('--offline');
+      const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(output).toContain(`Listener slots: 1 (as of ${freshAsOf})`);
+      expect(output).toContain(`Listener slots: 1 (as of ${oldAsOf}, stale)`);
+      expect(output).toContain('Listener slot occupancy unavailable');
+      expect(output).toMatch(/By surface: restEvents=1(?: |$)/m);
+      expect(output).toMatch(/By listener: primary=1(?: |$)/m);
       expect(fetchMock).not.toHaveBeenCalled();
       await expect(run('--offline', '--prune')).rejects.toThrow(
         '--offline cannot be combined',
@@ -979,7 +1010,7 @@ describe('qwen daemon command', () => {
       await expect(fsp.stat(entries[1]!.path)).resolves.toBeDefined();
 
       await run('--prune', '--json');
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
       await expect(fsp.stat(entries[1]!.path)).rejects.toMatchObject({
         code: 'ENOENT',
       });
@@ -988,6 +1019,7 @@ describe('qwen daemon command', () => {
     } finally {
       await Promise.all(stopPublishers.map((stop) => stop()));
       stdout.mockRestore();
+      vi.mocked(isProcessAlive).mockReturnValue(false);
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       await fsp.rm(dir, { recursive: true, force: true });
