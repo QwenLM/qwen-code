@@ -90,7 +90,10 @@ export function WatchStackConflictNotice({
       <p
         className="m-0 min-w-0 text-muted-foreground [overflow-wrap:anywhere]"
         data-testid="stack-watch-advice-text"
+        role="status"
+        aria-live="polite"
       >
+        <span className="sr-only">{`${upstreamText}. ${currentText}. `}</span>
         {adviceText}
       </p>
       <p

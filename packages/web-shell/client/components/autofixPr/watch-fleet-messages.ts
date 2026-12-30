@@ -284,7 +284,7 @@ export const WATCH_FLEET_MESSAGES_JA: Record<string, MessageEntry> = {
   'watchFleet.stackAdvice.checkUpstream':
     '先に上流 PR を確認し、この PR の独立した確認も継続してください。',
   'watchFleet.stackAdvice.inspectIndependently':
-    'この PR を独立して確認してください。ブロック状態、共有ファイル、dirty 状態から継承を推測しないでください。',
+    'この PR を独立して確認してください。ブロック状態、共有ファイル、ダーティ状態から継承を推測しないでください。',
   'watchFleet.stackAdvice.readOnly':
     '読み取り専用の助言です。一時停止やマージは行いません。',
   'watchFleet.action.merge': 'マージ',
@@ -455,7 +455,7 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': '验证失败',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失败',
-  'watchFleet.stackAdvice.regionLabel': '堆叠看守冲突建议',
+  'watchFleet.stackAdvice.regionLabel': '堆叠监视冲突建议',
   'watchFleet.stackAdvice.upstreamConflicts': (v) =>
     `上游冲突：${v?.['prs'] ?? ''}`,
   'watchFleet.stackAdvice.upstreamMixed': (v) =>
@@ -468,7 +468,7 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.stackAdvice.checkUpstream':
     '请先核查上游 PR，并保留对本 PR 的独立检查。',
   'watchFleet.stackAdvice.inspectIndependently':
-    '请独立检查本 PR；勿从阻塞状态、共享文件或 dirty 状态推断冲突继承。',
+    '请独立检查本 PR；勿从阻塞状态、共享文件或脏状态推断冲突继承。',
   'watchFleet.stackAdvice.readOnly': '仅只读建议，不会暂停或合并。',
   'watchFleet.action.merge': '合并',
   'watchFleet.batchMerge.action': (v) => `批量合并 (${v?.['count'] ?? 0})`,
@@ -627,7 +627,7 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': '驗證失敗',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失敗',
-  'watchFleet.stackAdvice.regionLabel': '堆疊看守衝突建議',
+  'watchFleet.stackAdvice.regionLabel': '堆疊監視衝突建議',
   'watchFleet.stackAdvice.upstreamConflicts': (v) =>
     `上游衝突：${v?.['prs'] ?? ''}`,
   'watchFleet.stackAdvice.upstreamMixed': (v) =>
@@ -640,7 +640,7 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.stackAdvice.checkUpstream':
     '請先核查上游 PR，並保留對本 PR 的獨立檢查。',
   'watchFleet.stackAdvice.inspectIndependently':
-    '請獨立檢查本 PR；勿從阻塞狀態、共享檔案或 dirty 狀態推斷衝突繼承。',
+    '請獨立檢查本 PR；勿從阻塞狀態、共享檔案或髒狀態推斷衝突繼承。',
   'watchFleet.stackAdvice.readOnly': '僅唯讀建議，不會暫停或合併。',
   'watchFleet.action.merge': '合併',
   'watchFleet.batchMerge.action': (v) => `批次合併 (${v?.['count'] ?? 0})`,
@@ -820,7 +820,7 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.stackAdvice.checkUpstream':
     'Сначала проверьте вышестоящий PR; независимые проверки этого PR сохраняются.',
   'watchFleet.stackAdvice.inspectIndependently':
-    'Проверьте этот PR независимо; не выводите наследование из блокировки, общих файлов или состояния dirty.',
+    'Проверьте этот PR независимо; не выводите наследование из блокировки, общих файлов или грязного состояния.',
   'watchFleet.stackAdvice.readOnly':
     'Только рекомендация для чтения; ничего не приостанавливается и не сливается.',
   'watchFleet.action.merge': 'Слить',
@@ -1011,7 +1011,7 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.stackAdvice.checkUpstream':
     'راجع PR الأعلى أولاً، مع الحفاظ على الفحوص المستقلة لهذا PR.',
   'watchFleet.stackAdvice.inspectIndependently':
-    'افحص هذا PR بشكل مستقل؛ لا تستنتج التوريث من الحالة المحظورة أو الملفات المشتركة أو حالة dirty.',
+    'افحص هذا PR بشكل مستقل؛ لا تستنتج التوريث من الحالة المحظورة أو الملفات المشتركة أو الحالة المتسخة.',
   'watchFleet.stackAdvice.readOnly':
     'إرشاد للقراءة فقط؛ لا يتم إيقاف أو دمج أي شيء.',
   'watchFleet.action.merge': 'دمج',

@@ -62,9 +62,17 @@ describe('WatchStackConflictNotice', () => {
       dom.querySelector('[data-testid="stack-watch-advice-current"]')
         ?.textContent,
     ).toContain('conflicts');
+    const adviceText = dom.querySelector(
+      '[data-testid="stack-watch-advice-text"]',
+    );
+    expect(adviceText?.getAttribute('role')).toBe('status');
+    expect(adviceText?.getAttribute('aria-live')).toBe('polite');
     expect(
-      dom.querySelector('[data-testid="stack-watch-advice-text"]')?.textContent,
-    ).toContain('Check the upstream PR first');
+      dom.querySelectorAll('[role="status"][aria-live="polite"]'),
+    ).toHaveLength(1);
+    expect(adviceText?.textContent).toContain('github.com/a/b#12');
+    expect(adviceText?.textContent).toContain('conflicts');
+    expect(adviceText?.textContent).toContain('Check the upstream PR first');
     expect(
       dom.querySelector('[data-testid="stack-watch-advice-readonly"]')
         ?.textContent,
@@ -105,6 +113,24 @@ describe('WatchStackConflictNotice', () => {
     expect(
       dom.querySelector('[data-testid="stack-watch-advice-text"]')?.textContent,
     ).toContain('Inspect this PR independently');
+  });
+
+  it('renders clear upstream and current statuses distinctly', () => {
+    const dom = render({
+      upstreamConflicts: [],
+      upstreamUnknown: false,
+      currentConflict: 'clear',
+      advice: 'inspect-current',
+    });
+    expect(
+      dom.querySelector('[data-testid="stack-watch-advice-upstream"]')
+        ?.textContent,
+    ).toContain('none known');
+    expect(
+      dom.querySelector('[data-testid="stack-watch-advice-current"]')
+        ?.textContent,
+    ).toContain('none known');
+    expect(dom.textContent).not.toContain('unconfirmed');
   });
 
   it('renders nothing without advice', () => {
