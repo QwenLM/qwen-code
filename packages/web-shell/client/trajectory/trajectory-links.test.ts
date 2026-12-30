@@ -56,6 +56,20 @@ it('groups only connected, measured overlaps within one turn and parent', () => 
   expect(trajectoryTarget([b, b], { callId: 'b' })).toBeUndefined();
 });
 
+it('requires occurrence evidence for overview jumps but not legacy links', () => {
+  const other = tool('reused');
+  const target = { callId: 'reused', records: ['second'] };
+  expect(trajectoryTarget([other], target)).toBe('reused');
+  const strict = { ...target, requireRecords: true };
+  expect(trajectoryTarget([other], strict)).toBeUndefined();
+  other.block.sourceRecordIds = ['first'];
+  expect(trajectoryTarget([other], strict)).toBeUndefined();
+  const match = { ...tool('reused'), key: 'second-call', turnIndex: 2 };
+  match.block.sourceRecordIds = ['second'];
+  expect(trajectoryTarget([other, match], strict)).toBe('second-call');
+  expect(trajectoryTarget([match, match], strict)).toBeUndefined();
+});
+
 it('rejects ordinal collisions, duplicate records and same-record thoughts', () => {
   const row: TrajectoryMessageRow = {
     kind: 'message',

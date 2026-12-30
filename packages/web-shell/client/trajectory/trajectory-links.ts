@@ -12,7 +12,7 @@ import type { TrajectoryRow, TrajectoryToolRow } from './types';
 import type { TrajectoryPageLoader } from './useTrajectoryWindow';
 
 export type ChatTarget =
-  | { callId: string; records?: readonly string[] }
+  | { callId: string; records?: readonly string[]; requireRecords?: boolean }
   | { records: readonly string[]; segmentId?: string };
 
 export interface TrajectoryNavigation {
@@ -59,7 +59,9 @@ export function trajectoryTarget(
       ? row.kind === 'tool' &&
         targetCallId.length > 0 &&
         row.block.toolCallId.trim() === targetCallId &&
-        sameOccurrence(row.block.sourceRecordIds, target.records)
+        (target.requireRecords
+          ? intersects(row.block.sourceRecordIds, target.records ?? [])
+          : sameOccurrence(row.block.sourceRecordIds, target.records))
       : row.kind === 'message' &&
         !row.thought &&
         intersects(row.block.sourceRecordIds, target.records) &&

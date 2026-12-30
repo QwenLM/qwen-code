@@ -3,7 +3,8 @@
  * Pins the leaf half of the transcript-subscription split: the App root stops
  * subscribing structurally, and these wrappers must be the ones that do.
  */
-import { act, useSyncExternalStore } from 'react';
+import { act, useContext, useSyncExternalStore } from 'react';
+import { TurnToolJump } from './TurnToolOverview';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -49,7 +50,7 @@ vi.mock('../hooks/useMessages', () => ({
 vi.mock('./TranscriptViewport', () => ({
   TranscriptViewport: (props: { messages: readonly unknown[] }) => {
     live.viewportMessages = props.messages;
-    return null;
+    return useContext(TurnToolJump) ? 'jump available' : null;
   },
 }));
 
@@ -119,6 +120,29 @@ describe('Live transcript wrappers', () => {
     expect(live.viewportMessages.map((m) => (m as { id: string }).id)).toEqual([
       'live-1',
     ]);
+  });
+
+  it('withdraws turn jumps during reload and session mismatches', () => {
+    const props = {
+      sessionKey: 's1',
+      sourceSessionId: 's1',
+      trajectorySessionId: 's1',
+      trajectoryOpenFromChat: vi.fn(),
+      recapMessage: null,
+      messagesRef: { current: [] },
+      t,
+    };
+    mount(<LiveMessageList {...props} />);
+    expect(container?.textContent).toBe('jump available');
+    for (const change of [
+      { loadingTranscript: true },
+      { sourceSessionId: 's2' },
+      { trajectorySessionId: 's2' },
+      { sessionKey: 's2' },
+    ]) {
+      act(() => root!.render(<LiveMessageList {...props} {...change} />));
+      expect(container?.textContent).toBe('');
+    }
   });
 
   it('LiveMessageList forwards transcript blocks to its host on change', () => {
