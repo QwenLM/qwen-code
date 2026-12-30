@@ -1096,9 +1096,6 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tool.viewFile': 'عرض الملف',
   'tool.viewImage': 'عرض الصورة',
   'tool.viewCurrentFile': 'عرض الملف الحالي',
-  'toolFileRollup.count': (v) =>
-    `التعديلات: ${v?.count} · عرض كل عملية على حدة، لا الفرق الصافي`,
-  'toolFileRollup.open': (v) => `عرض التعديل ${v?.index} للملف ${v?.path}`,
   'tool.collapseHint': 'طي',
   'tool.status.failed': 'فشل',
   'toolGroup.summary': (v) => {

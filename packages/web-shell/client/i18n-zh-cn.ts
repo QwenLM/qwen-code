@@ -5342,8 +5342,6 @@ export const ZH: Messages = {
   'tool.viewFile': '查看文件',
   'tool.viewImage': '查看图片',
   'tool.viewCurrentFile': '查看当前文件',
-  'toolFileRollup.count': (v) => `累计改写 ${v?.count} 次 · 逐次查看，非净差异`,
-  'toolFileRollup.open': (v) => `查看 ${v?.path} 的第 ${v?.index} 次改写`,
   'tool.collapseHint': '收起',
   'tool.status.failed': '执行失败',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
@@ -5385,6 +5383,9 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'toolFileRollup.count': (v) =>
+          `累计改写 ${v?.count} 次 · 逐次查看，非净差异`,
+        'toolFileRollup.open': (v) => `查看 ${v?.path} 的第 ${v?.index} 次改写`,
         'toolSummary.matches': (v) => `${v?.count} 处匹配`,
       } satisfies Messages)),
   'toolSummary.explicitFailed': (v) => {
