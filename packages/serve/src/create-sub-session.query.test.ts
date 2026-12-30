@@ -468,6 +468,24 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       lostContact: false,
     },
     {
+      stopReason: 'cancelled',
+      result: 'partial',
+      status: 'cancelled',
+      lostContact: false,
+    },
+    {
+      stopReason: 'blocked',
+      result: 'partial',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'unknown',
+      result: 'partial',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
       stopReason: 'timeout',
       result: 'partial',
       status: 'failed',
@@ -516,6 +534,37 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       }
     },
   );
+
+  it('lets a later failed settled event override a confirmed linked first-turn completion', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"done","stopReason":"end_turn"}\n\n',
+    );
+    const launched = await launch;
+    expect(launched).toMatchObject({ result: 'done', stopReason: 'end_turn' });
+    streams[0]!.end(
+      'event: settled\ndata: {"status":"failed","lostContact":true}\n\n',
+    );
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+    const snapshot = await launcherA.queryOutgoing(
+      { callerSessionId: 'caller', taskIds: [launched.sessionId] },
+      new AbortController().signal,
+    );
+    expect(snapshot.tasks[0]).toMatchObject({
+      status: 'failed',
+      lostContact: true,
+      resultUnavailable: true,
+      unavailableReason: 'lost_contact',
+    });
+  });
 
   it.each(['error', 'blocked', 'cancelled', 'shutdown', 'unknown'])(
     'does not cache a linked %s first-turn reply when settled reports completed',

@@ -151,7 +151,7 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
-import { preferConfirmedFirstTurnOutcome } from './first-turn-record-observation.js';
+import { observeFirstTurnRecord } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -3336,74 +3336,37 @@ export function createSubSessionLauncher(
           ]);
           trackBackgroundWork(
             (async () => {
-              let status: Exclude<OutgoingSubSessionStatus, 'running'> =
-                'failed';
-              let result: string | undefined;
-              let lostContact = false;
-              let observationFailed = false;
-              // A refused or dropped record subscription must not override an
-              // outcome the foreground first-turn wait already confirmed.
-              const preferConfirmedFirstTurn = async (): Promise<boolean> => {
-                const confirmed = await preferConfirmedFirstTurnOutcome(
-                  firstTurn,
-                  turnError,
-                  followSignal,
-                );
-                if (!confirmed) return false;
-                status = confirmed.status;
-                result = confirmed.result;
-                lostContact = confirmed.lostContact;
-                return true;
-              };
-              try {
-                const observation = awaitFirstTurn(
-                  bridge,
-                  sessionId,
-                  promptId,
-                  lastEventId,
-                  sentModeDrainTimeoutMs,
-                  followSignal,
-                  {
-                    requirePromptId: reusing,
-                    onWaitingChange: (waiting) => listed.waiting(waiting),
-                    pendingPermissionIds,
-                  },
-                ).catch((error) => {
-                  observationFailed = true;
-                  throw error;
-                });
-                const completion = await Promise.race([observation, turnError]);
-                status = sentCompletionStatus(completion.stopReason);
-                result = completion.result;
-                lostContact =
-                  completion.stopReason === 'timeout' ||
-                  completion.stopReason === 'incomplete';
-                if (lostContact || completion.stopReason === 'shutdown') {
-                  await preferConfirmedFirstTurn();
-                }
-              } catch {
-                if (followSignal.aborted) {
-                  if (!(await preferConfirmedFirstTurn())) {
-                    status = 'cancelled';
-                  }
-                } else if (
-                  observationFailed &&
-                  !(await preferConfirmedFirstTurn())
-                ) {
-                  lostContact = true;
-                }
-              } finally {
-                // A failed dispatch settles the record while its stream is open.
-                followAc.abort();
-                listed.settled(
-                  status,
-                  result,
-                  lostContact,
-                  captureDeliveryMetadata,
-                );
-                releaseListed();
-                if (slotFollowsTurn) releaseOnce();
-              }
+              await observeFirstTurnRecord({
+                observe: () =>
+                  awaitFirstTurn(
+                    bridge,
+                    sessionId,
+                    promptId,
+                    lastEventId,
+                    sentModeDrainTimeoutMs,
+                    followSignal,
+                    {
+                      requirePromptId: reusing,
+                      onWaitingChange: (waiting) => listed.waiting(waiting),
+                      pendingPermissionIds,
+                    },
+                  ),
+                firstTurn,
+                turnError,
+                followSignal,
+                settle: (status, result, lostContact) => {
+                  // A failed dispatch settles the record while its stream is open.
+                  followAc.abort();
+                  listed.settled(
+                    status,
+                    result,
+                    lostContact,
+                    captureDeliveryMetadata,
+                  );
+                  releaseListed();
+                  if (slotFollowsTurn) releaseOnce();
+                },
+              });
             })(),
           );
         }

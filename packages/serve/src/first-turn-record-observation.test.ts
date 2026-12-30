@@ -69,6 +69,26 @@ describe('preferConfirmedFirstTurnOutcome', () => {
     });
   });
 
+  it.each([
+    { stopReason: 'cancelled', status: 'cancelled' },
+    { stopReason: 'blocked', status: 'failed' },
+  ] as const)(
+    'keeps a confirmed $stopReason foreground outcome',
+    async ({ stopReason, status }) => {
+      await expect(
+        preferConfirmedFirstTurnOutcome(
+          Promise.resolve({ result: 'partial', stopReason }),
+          never<never>(),
+          new AbortController().signal,
+        ),
+      ).resolves.toEqual({
+        status,
+        result: 'partial',
+        lostContact: false,
+      });
+    },
+  );
+
   it('prefers dispatch failure over a rejected foreground wait', async () => {
     await expect(
       preferConfirmedFirstTurnOutcome(

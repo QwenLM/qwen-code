@@ -72,3 +72,64 @@ export async function preferConfirmedFirstTurnOutcome(
   }
   return undefined;
 }
+
+export interface ObserveFirstTurnRecordOptions {
+  observe: () => Promise<{ result: string; stopReason: string }>;
+  firstTurn: Promise<{ result: string; stopReason: string }>;
+  turnError: Promise<never>;
+  followSignal: AbortSignal;
+  settle: (
+    status: ReturnType<typeof sentCompletionStatus>,
+    result: string | undefined,
+    lostContact: boolean,
+  ) => void;
+}
+
+export async function observeFirstTurnRecord(
+  options: ObserveFirstTurnRecordOptions,
+): Promise<void> {
+  const { observe, firstTurn, turnError, followSignal, settle } = options;
+  let status: ReturnType<typeof sentCompletionStatus> = 'failed';
+  let result: string | undefined;
+  let lostContact = false;
+  let observationFailed = false;
+  // A refused or dropped record subscription must not override an outcome
+  // the foreground first-turn wait already confirmed.
+  const preferConfirmedFirstTurn = async (): Promise<boolean> => {
+    const confirmed = await preferConfirmedFirstTurnOutcome(
+      firstTurn,
+      turnError,
+      followSignal,
+    );
+    if (!confirmed) return false;
+    status = confirmed.status;
+    result = confirmed.result;
+    lostContact = confirmed.lostContact;
+    return true;
+  };
+  try {
+    const observation = observe().catch((error) => {
+      observationFailed = true;
+      throw error;
+    });
+    const completion = await Promise.race([observation, turnError]);
+    status = sentCompletionStatus(completion.stopReason);
+    result = completion.result;
+    lostContact =
+      completion.stopReason === 'timeout' ||
+      completion.stopReason === 'incomplete';
+    if (lostContact || completion.stopReason === 'shutdown') {
+      await preferConfirmedFirstTurn();
+    }
+  } catch {
+    if (followSignal.aborted) {
+      if (!(await preferConfirmedFirstTurn())) {
+        status = 'cancelled';
+      }
+    } else if (observationFailed && !(await preferConfirmedFirstTurn())) {
+      lostContact = true;
+    }
+  } finally {
+    settle(status, result, lostContact);
+  }
+}
