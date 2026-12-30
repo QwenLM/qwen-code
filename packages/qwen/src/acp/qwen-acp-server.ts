@@ -37,13 +37,17 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
   META_KEYS,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
   REQUESTED_SESSION_ID_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   CHILD_NOTIFICATIONS,
   MID_TURN_SEND_NOW_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   PROMPT_CANCEL_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -64,7 +68,9 @@ import {
   getInFlightDrainBatch,
   getSessionCommandQueue,
   getSessionTranscriptPath,
+  isActiveStatus,
   isAgentSessionsEnabled,
+  isBashTask,
   isInForkChild,
   isSafeSessionFileStem,
   mergeModelConfig,
@@ -72,6 +78,7 @@ import {
   sessionIdContext,
   spawnForkSubtask,
   subscribeCommandQueueChanges,
+  type BashUnifiedTask,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -127,9 +134,26 @@ import {
 } from './ext/session-context.js';
 import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
+  buildBulkLoadReplayEnvelope,
   createSessionDataHandlers,
+  loadSessionReplayRecords,
   SessionRuntimeStatsTracker,
+  type SessionDataHost,
 } from './ext/session-data.js';
+import {
+  createMcpAttendanceController,
+  type McpAttendanceController,
+} from './ext/mcp-attendance.js';
+import {
+  collectInterruptedShells,
+  createRecoveredShellController,
+  markInterruptedShellReported,
+  removeInterruptedShellSidecar,
+  writeInterruptedShellSidecar,
+  type InterruptedShellNotice,
+  type RecoveredShellController,
+  type ShellInterruptionReason,
+} from './ext/recovered-shells.js';
 import { handleSessionFeedback } from './ext/session-feedback.js';
 import {
   createSessionGoalController,
@@ -224,6 +248,8 @@ export interface QwenAcpServerOptions {
 
 export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
+  private clientSupportsRecoveredShellAck = false;
+  private shutdownPrepared = false;
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly reportedModels = new Map<string, string>();
   private readonly reportedTitles = new Map<string, string>();
@@ -262,6 +288,9 @@ export class QwenAcpServer extends AcpServer {
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
   private readonly sessionMcpApp: SessionMcpAppController;
+  private readonly mcpAttendance: McpAttendanceController;
+  private readonly recoveredShells: RecoveredShellController;
+  private readonly sessionDataHost: SessionDataHost;
   private readonly sessionBackgroundNotifications: SessionBackgroundNotificationController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
@@ -306,9 +335,19 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
-    const isTrustedParent = () =>
-      this.options.parentCapability !== undefined &&
-      this.parentState === 'accepted';
+    const isTrustedParent = () => this.isTrustedParent();
+    this.mcpAttendance = createMcpAttendanceController({
+      isTrustedParent,
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+    });
+    this.recoveredShells = createRecoveredShellController({
+      isTrustedParent,
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+      getProjectTempDir: (sessionId) =>
+        this.getLiveSessionProjectTempDir(sessionId),
+      getCanonicalSessionId: (sessionId) =>
+        this.getLiveSessionCanonicalId(sessionId),
+    });
     this.runtimeMcp = createRuntimeMcpControl({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -436,6 +475,8 @@ export class QwenAcpServer extends AcpServer {
       },
       consumePendingBackgroundNotification: (sessionId, modelText) =>
         this.consumePendingBackgroundNotification(sessionId, modelText),
+      shouldAdmitMcpEventNotice: (sessionId) =>
+        this.mcpAttendance.tryDeliverMcpNotice(sessionId).allowed,
       extMethod:
         typeof params.connection.extMethod === 'function'
           ? (method, payload) => params.connection.extMethod(method, payload)
@@ -963,8 +1004,56 @@ export class QwenAcpServer extends AcpServer {
       getLatestTurnResult: (sessionId) =>
         this.turnLedger.find(normalizeSessionId(sessionId)),
     };
+    this.sessionDataHost = {
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      hasActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
+      isTurnRunning: (sessionId) =>
+        this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+      persistSessionCheckpoint: (sessionId) =>
+        this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+      getLiveMessages: (sessionId) =>
+        this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+      getSessionWorkspaceCwd: (sessionId) => {
+        const config = this.manager.get?.(sessionId)?.requireConfig?.();
+        return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+      },
+      getSessionProjectRoot: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getSessionArtifactProjectRoot?.(),
+      getDefaultWorkspaceCwd: () => {
+        for (const id of this.manager.getActiveSessionIds?.() ?? []) {
+          const config = this.manager.get?.(id)?.requireConfig?.();
+          const dir =
+            config?.getSessionArtifactProjectRoot?.() ??
+            config?.getWorkingDir?.() ??
+            config?.getTargetDir?.();
+          if (dir) return dir;
+        }
+        return process.cwd();
+      },
+      getSessionTranscriptPath: (projectRoot, sessionId) =>
+        getSessionTranscriptPath(projectRoot, sessionId),
+      getLiveTranscriptPath: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getActiveSessionTranscriptPath?.(),
+      getFileHistoryManager: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getFileHistoryManager?.(),
+      getSessionRuntimeStats: (sessionId) =>
+        this.sessionStats.snapshot(sessionId),
+    };
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
+      [PREPARE_SHUTDOWN_EXT_METHOD, () => this.handlePrepareShutdown()],
+      ...this.mcpAttendance.handlers(),
+      ...this.recoveredShells.handlers(),
       [
         SERVE_STATUS_EXT_METHODS.workspaceResource,
         createWorkspaceResourceHandler(),
@@ -996,9 +1085,44 @@ export class QwenAcpServer extends AcpServer {
             isLive: (sessionId) => this.manager.isLive(sessionId),
             persist: (sessionId) =>
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-            close: (sessionId) => {
+            close: async (sessionId) => {
               this.sessionMcpApp.cancelSession(sessionId);
-              return this.closeSession({ sessionId });
+              const persisted = !this.shutdownPrepared
+                ? await this.persistInterruptedShellsForSession(
+                    sessionId,
+                    'session_close',
+                  )
+                : {
+                    shells: [] as BashUnifiedTask[],
+                    writtenTaskIds: [] as string[],
+                    projectTempDir: undefined,
+                    canonicalId: '',
+                  };
+              if (persisted.writtenTaskIds.length > 0) {
+                try {
+                  await this.manager
+                    .requireSession(sessionId)
+                    .persistSessionCheckpoint();
+                } catch {
+                  // Best-effort flush so launch toolUseId is on disk for anchoring.
+                }
+              }
+              try {
+                return await this.closeSession({ sessionId });
+              } catch (error) {
+                if (persisted.projectTempDir) {
+                  await Promise.allSettled(
+                    persisted.writtenTaskIds.map((taskId) =>
+                      removeInterruptedShellSidecar(
+                        persisted.projectTempDir!,
+                        persisted.canonicalId,
+                        taskId,
+                      ),
+                    ),
+                  );
+                }
+                throw error;
+              }
             },
             collectHolds: (sessionId, options) =>
               this.evaluateSessionActiveWorkFor(sessionId, options).holds,
@@ -1235,52 +1359,7 @@ export class QwenAcpServer extends AcpServer {
       ],
       [SKIP_RETRY_DELAY_EXT_METHOD, (request) => this.skipRetryDelay(request)],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
-      ...createSessionDataHandlers({
-        isLive: (sessionId) => this.manager.isLive(sessionId),
-        hasActivePrompt: (sessionId) =>
-          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
-          0,
-        isTurnRunning: (sessionId) =>
-          this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
-        persistSessionCheckpoint: (sessionId) =>
-          this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-        getLiveMessages: (sessionId) =>
-          this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
-        getSessionWorkspaceCwd: (sessionId) => {
-          const config = this.manager.get?.(sessionId)?.requireConfig?.();
-          return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
-        },
-        getSessionProjectRoot: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getSessionArtifactProjectRoot?.(),
-        getDefaultWorkspaceCwd: () => {
-          for (const id of this.manager.getActiveSessionIds?.() ?? []) {
-            const config = this.manager.get?.(id)?.requireConfig?.();
-            const dir =
-              config?.getSessionArtifactProjectRoot?.() ??
-              config?.getWorkingDir?.() ??
-              config?.getTargetDir?.();
-            if (dir) return dir;
-          }
-          return process.cwd();
-        },
-        getSessionTranscriptPath: (projectRoot, sessionId) =>
-          getSessionTranscriptPath(projectRoot, sessionId),
-        getLiveTranscriptPath: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getActiveSessionTranscriptPath?.(),
-        getFileHistoryManager: (sessionId) =>
-          this.manager
-            .get?.(sessionId)
-            ?.requireConfig?.()
-            ?.getFileHistoryManager?.(),
-        getSessionRuntimeStats: (sessionId) =>
-          this.sessionStats.snapshot(sessionId),
-      }),
+      ...createSessionDataHandlers(this.sessionDataHost),
       ...createWorkspaceStatusHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         getSessionConfig: (sessionId) =>
@@ -1502,7 +1581,18 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<InitializeResponse> {
     this.verifyParent(args._meta?.[PRIVATE_PARENT_CAPABILITY_META_KEY]);
     const response = await super.initialize(args);
+    const trustedParent = this.isTrustedParent();
+    const clientCapabilitiesMeta = args.clientCapabilities?._meta as
+      | Record<string, unknown>
+      | undefined;
+    this.clientSupportsRecoveredShellAck =
+      trustedParent &&
+      clientCapabilitiesMeta?.[RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY] ===
+        true;
     const meta: Record<string, unknown> = {};
+    if (trustedParent) {
+      meta[PREPARE_SHUTDOWN_EXT_METHOD] = 1;
+    }
     const liveness = args._meta?.[CHANNEL_LIVENESS_META_KEY] as
       | { v?: unknown }
       | null
@@ -1531,6 +1621,7 @@ export class QwenAcpServer extends AcpServer {
   override async newSession(
     params: NewSessionRequest,
   ): Promise<NewSessionResponse> {
+    this.assertNotShuttingDown();
     const sessionId = requestedSessionId(params);
     if (sessionId === undefined) {
       const response = await super.newSession(params);
@@ -1557,9 +1648,24 @@ export class QwenAcpServer extends AcpServer {
   override async loadSession(
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
+    this.assertNotShuttingDown();
+    const bulkReplay = params._meta?.[LOAD_REPLAY_MODE_META_KEY] === 'bulk';
     try {
+      if (bulkReplay) {
+        const response = await super.resumeSession(params);
+        const normalized = this.normalizeSessionStateResponse(
+          params.sessionId,
+          response,
+        );
+        return await this.attachBulkLoadReplay(params, normalized);
+      }
       const response = await super.loadSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const normalized = this.normalizeSessionStateResponse(
+        params.sessionId,
+        response,
+      );
+      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
+      return normalized;
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -1568,9 +1674,15 @@ export class QwenAcpServer extends AcpServer {
   override async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
+    this.assertNotShuttingDown();
     try {
       const response = await super.resumeSession(params);
-      return this.normalizeSessionStateResponse(params.sessionId, response);
+      const normalized = this.normalizeSessionStateResponse(
+        params.sessionId,
+        response,
+      );
+      await this.deliverRecoveredShellsLive(params.sessionId, params.cwd);
+      return normalized;
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -1579,6 +1691,7 @@ export class QwenAcpServer extends AcpServer {
   override async unstable_forkSession(
     params: ForkSessionRequest,
   ): Promise<ForkSessionResponse> {
+    this.assertNotShuttingDown();
     try {
       const response = await super.unstable_forkSession(params);
       return this.normalizeSessionStateResponse(response.sessionId, response);
@@ -1739,6 +1852,12 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
+    if (params.prompt.length > 0) {
+      this.mcpAttendance.recordPromptAttendance(
+        sessionId,
+        params._meta as Record<string, unknown> | null | undefined,
+      );
+    }
     if (promptId) {
       this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
     }
@@ -1932,6 +2051,285 @@ export class QwenAcpServer extends AcpServer {
 
   private isDaemonChild(): boolean {
     return this.options.parentCapability !== undefined;
+  }
+
+  private isTrustedParent(): boolean {
+    return (
+      this.options.parentCapability !== undefined &&
+      this.parentState === 'accepted'
+    );
+  }
+
+  private assertNotShuttingDown(): void {
+    if (this.shutdownPrepared) {
+      throw new RequestError(-32000, 'ACP channel is shutting down');
+    }
+  }
+
+  private getLiveSessionProjectTempDir(sessionId: string): string | undefined {
+    return this.getLiveSessionConfig(sessionId)?.storage?.getProjectTempDir?.();
+  }
+
+  private getLiveSessionCanonicalId(sessionId: string): string {
+    const configSessionId =
+      this.getLiveSessionConfig(sessionId)?.getSessionId?.();
+    return normalizeSessionId(configSessionId ?? sessionId);
+  }
+
+  private listActiveBackgroundShells(sessionId: string): BashUnifiedTask[] {
+    const session = this.getLiveSession(sessionId);
+    const registry = this.getLiveTaskRegistry(session);
+    if (!registry) return [];
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    const tasks: BashUnifiedTask[] = [];
+    for (const task of registry.all()) {
+      if (
+        !isBashTask(task) ||
+        task.kind === 'monitor' ||
+        !task.isBackgrounded ||
+        !isActiveStatus(task.status)
+      ) {
+        continue;
+      }
+      if (
+        task.sessionId !== undefined &&
+        normalizeSessionId(task.sessionId) !== canonicalId
+      ) {
+        continue;
+      }
+      tasks.push(task);
+    }
+    return tasks;
+  }
+
+  private async persistInterruptedShellsForSession(
+    sessionId: string,
+    reason: ShellInterruptionReason,
+  ): Promise<{
+    readonly shells: BashUnifiedTask[];
+    readonly writtenTaskIds: string[];
+    readonly projectTempDir: string | undefined;
+    readonly canonicalId: string;
+  }> {
+    const activeShells = this.listActiveBackgroundShells(sessionId);
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    if (activeShells.length === 0) {
+      return {
+        shells: [],
+        writtenTaskIds: [],
+        projectTempDir: undefined,
+        canonicalId,
+      };
+    }
+    const config = this.getLiveSessionConfig(sessionId);
+    const projectTempDir = config?.storage?.getProjectTempDir?.();
+    const cwd =
+      config?.getWorkingDir?.() ??
+      config?.getTargetDir?.() ??
+      this.options.primaryDirectory ??
+      process.cwd();
+    const writtenTaskIds: string[] = [];
+    if (projectTempDir) {
+      const endTime = Date.now();
+      const results = await Promise.allSettled(
+        activeShells.map(async (task) => ({
+          taskId: task.id,
+          written: await writeInterruptedShellSidecar({
+            projectTempDir,
+            sessionId: canonicalId,
+            task,
+            cwd,
+            interruptedBy: reason,
+            endTime,
+          }),
+        })),
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value.written) {
+          writtenTaskIds.push(result.value.taskId);
+        }
+      }
+    }
+    return {
+      shells: activeShells,
+      writtenTaskIds,
+      projectTempDir,
+      canonicalId,
+    };
+  }
+
+  private async handlePrepareShutdown(): Promise<Record<string, unknown>> {
+    if (!this.isTrustedParent()) {
+      throw RequestError.invalidParams(
+        undefined,
+        'This operation requires a trusted private ACP parent',
+      );
+    }
+    this.shutdownPrepared = true;
+    const sessionIds = this.manager.getActiveSessionIds?.() ?? [];
+    await Promise.allSettled(
+      sessionIds.map(async (sessionId) => {
+        const persisted = await this.persistInterruptedShellsForSession(
+          sessionId,
+          'daemon_shutdown',
+        );
+        if (persisted.shells.length === 0) return;
+        try {
+          await this.manager
+            .requireSession(sessionId)
+            .persistSessionCheckpoint();
+        } catch {
+          // Best-effort transcript flush before terminating shells.
+        }
+        const session = this.getLiveSession(sessionId);
+        const registry = this.getLiveTaskRegistry(session);
+        let ctx: ReturnType<QwenAcpServer['getCallContext']>;
+        try {
+          ctx = this.getCallContext(sessionId);
+        } catch {
+          return;
+        }
+        await Promise.allSettled(
+          persisted.shells.map((task) => {
+            const publicIdMatches =
+              task.publicId !== undefined &&
+              registry?.getByPublicId(task.publicId)?.id === task.id;
+            const targetId = publicIdMatches ? task.publicId! : task.id;
+            return this.manager.stopTask(ctx, sessionId, targetId);
+          }),
+        );
+        if (persisted.projectTempDir && registry) {
+          await Promise.allSettled(
+            persisted.writtenTaskIds.map(async (taskId) => {
+              const updated = registry.get(taskId);
+              if (
+                updated &&
+                (updated.status === 'completed' || updated.status === 'failed')
+              ) {
+                await removeInterruptedShellSidecar(
+                  persisted.projectTempDir!,
+                  persisted.canonicalId,
+                  taskId,
+                );
+              }
+            }),
+          );
+        }
+      }),
+    );
+    return {};
+  }
+
+  private async attachBulkLoadReplay(
+    params: LoadSessionRequest,
+    response: LoadSessionResponse,
+  ): Promise<LoadSessionResponse> {
+    const projectTempDir = this.getLiveSessionProjectTempDir(params.sessionId);
+    const canonicalId = this.getLiveSessionCanonicalId(params.sessionId);
+    const loaded = await loadSessionReplayRecords(
+      params.sessionId,
+      params.cwd,
+      this.sessionDataHost,
+      { flushLive: false },
+    );
+    const notices = projectTempDir
+      ? await collectInterruptedShells({
+          projectTempDir,
+          sessionId: canonicalId,
+          activeTranscriptRecords: loaded?.records,
+        })
+      : [];
+    const { envelope, includedNotices, overflowNotices } =
+      buildBulkLoadReplayEnvelope(loaded, notices);
+    if (projectTempDir) {
+      for (const notice of includedNotices) {
+        await this.markOrDeferRecoveredShell(
+          params.sessionId,
+          projectTempDir,
+          canonicalId,
+          notice.taskId,
+        );
+      }
+      if (overflowNotices.length > 0) {
+        await this.publishLiveRecoveredShellNotices(
+          params.sessionId,
+          projectTempDir,
+          canonicalId,
+          overflowNotices,
+        );
+      }
+    }
+    return {
+      ...response,
+      _meta: {
+        ...response._meta,
+        [LOAD_REPLAY_META_KEY]: envelope,
+      },
+    };
+  }
+
+  private async deliverRecoveredShellsLive(
+    sessionId: string,
+    cwd: string | undefined,
+  ): Promise<void> {
+    const projectTempDir = this.getLiveSessionProjectTempDir(sessionId);
+    if (!projectTempDir) return;
+    const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+    const loaded = await loadSessionReplayRecords(
+      sessionId,
+      cwd,
+      this.sessionDataHost,
+      { flushLive: false },
+    );
+    const notices = await collectInterruptedShells({
+      projectTempDir,
+      sessionId: canonicalId,
+      activeTranscriptRecords: loaded?.records,
+    });
+    if (notices.length === 0) return;
+    await this.publishLiveRecoveredShellNotices(
+      sessionId,
+      projectTempDir,
+      canonicalId,
+      notices,
+    );
+  }
+
+  private async publishLiveRecoveredShellNotices(
+    sessionId: string,
+    projectTempDir: string,
+    canonicalId: string,
+    notices: readonly InterruptedShellNotice[],
+  ): Promise<void> {
+    for (const notice of notices) {
+      try {
+        await this.connection.sessionUpdate({
+          sessionId,
+          update: notice.update,
+        });
+        await this.markOrDeferRecoveredShell(
+          sessionId,
+          projectTempDir,
+          canonicalId,
+          notice.taskId,
+        );
+      } catch {
+        // Leave unreported so a subsequent restore can deliver it again.
+      }
+    }
+  }
+
+  private async markOrDeferRecoveredShell(
+    sessionId: string,
+    projectTempDir: string,
+    canonicalId: string,
+    taskId: string,
+  ): Promise<void> {
+    if (this.clientSupportsRecoveredShellAck) {
+      this.recoveredShells.deferReported(sessionId, taskId);
+      return;
+    }
+    await markInterruptedShellReported(projectTempDir, canonicalId, taskId);
   }
 
   private normalizeSessionStateResponse<
@@ -2542,6 +2940,8 @@ export class QwenAcpServer extends AcpServer {
     this.permissionCancellation.cancelSession(sessionId);
     this.sessionStats.clearSession(key);
     this.sessionBackgroundNotifications.cleanupSession(key);
+    this.mcpAttendance.cleanupSession(key);
+    this.recoveredShells.cleanupSession(key);
     this.options.subSessions?.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
@@ -2580,6 +2980,8 @@ export class QwenAcpServer extends AcpServer {
       this.onHookDiagnosticsChanged,
     );
     this.turnLifecycle.dispose();
+    this.mcpAttendance.dispose();
+    this.recoveredShells.dispose();
     this.retryStatus.dispose();
     this.permissionCancellation.cancelAll();
     this.pendingBackgroundNotifications.clear();

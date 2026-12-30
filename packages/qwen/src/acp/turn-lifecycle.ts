@@ -60,6 +60,7 @@ export interface TurnLifecycleHost {
     sessionId: string,
     modelText: string | undefined,
   ): PendingBackgroundNotificationMetadata | undefined;
+  shouldAdmitMcpEventNotice?(sessionId: string): boolean;
   extMethod?: (
     method: string,
     params: Record<string, unknown>,
@@ -103,6 +104,7 @@ interface ParsedTaskNotification {
   readonly agentId?: string;
   readonly toolUseId?: string;
   readonly summary?: string;
+  readonly status?: string;
 }
 
 const DEFAULT_ADMISSION_TIMEOUT_MS = 5_000;
@@ -430,6 +432,18 @@ export class TurnLifecycleController {
     };
 
     if (
+      isMcpEventUnreadNotice(origin, parsed) &&
+      this.host.shouldAdmitMcpEventNotice &&
+      !this.host.shouldAdmitMcpEventNotice(sessionId)
+    ) {
+      state.rejected = true;
+      state.admission = Promise.resolve(false);
+      this.activeTurns.set(key, state);
+      void this.host.interruptTurn?.(sessionId).catch(() => {});
+      return;
+    }
+
+    if (
       this.host.isDaemonChild() &&
       typeof this.host.extMethod === 'function'
     ) {
@@ -676,6 +690,28 @@ function isTurnScopedSessionUpdate(
   );
 }
 
+function isMcpEventUnreadNotice(
+  origin: { kind?: string; taskType?: string } | undefined,
+  parsed: ParsedTaskNotification | undefined,
+): boolean {
+  const isMcpEvent =
+    origin?.taskType === 'mcp_events' ||
+    parsed?.taskId.startsWith('mcpev_') === true ||
+    parsed?.summary?.startsWith('MCP events ') === true;
+  if (!isMcpEvent) return false;
+  // Terminal subscription-ending notices are never held back by unattended pause.
+  if (
+    parsed?.status === 'completed' ||
+    parsed?.status === 'failed' ||
+    parsed?.status === 'killed' ||
+    parsed?.status === 'stopped' ||
+    parsed?.status === 'cancelled'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function parseTaskNotificationXml(
   input: string,
 ): ParsedTaskNotification | undefined {
@@ -696,6 +732,7 @@ function parseTaskNotificationXml(
     agentId: readTag('agent-id'),
     toolUseId: readTag('tool-use-id'),
     summary: readTag('summary'),
+    status: readTag('status'),
   };
 }
 

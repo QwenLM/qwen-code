@@ -48,6 +48,9 @@ export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
 export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES = 64 * 1024 * 1024 - 4 * 1024;
+export const LOAD_REPLAY_VERSION = 1 as const;
+export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
+export const LOAD_REPLAY_MAX_UPDATES = 10_000;
 export const ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET = 65_536;
 
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN = '<qwen:user-prompt-submit-context>';
@@ -2899,6 +2902,129 @@ export async function handleSessionStats(
     messages,
     runtimeStats: host.getSessionRuntimeStats(sessionId),
   });
+}
+
+export interface SessionBulkReplayEnvelope {
+  readonly v: typeof LOAD_REPLAY_VERSION;
+  readonly updates: SessionUpdate[];
+  readonly hasMore?: boolean;
+  readonly partial?: true;
+  readonly replayError?: string;
+}
+
+export interface LoadedSessionReplay {
+  readonly records: readonly ProjectedChatRecord[];
+  readonly updates: SessionUpdate[];
+  readonly complete: boolean;
+}
+
+export async function loadSessionReplayRecords(
+  sessionId: string,
+  cwd: string | undefined,
+  host: SessionDataHost,
+  options: { readonly flushLive?: boolean } = {},
+): Promise<LoadedSessionReplay | undefined> {
+  const normalizedId = normalizeSessionId(sessionId);
+  const busyBeforeRead = isSessionBusy(host, normalizedId);
+  const loaded = await loadProjectedTranscript(normalizedId, cwd, host, {
+    flushLive: options.flushLive ?? false,
+  });
+  if (!loaded) return undefined;
+  const finalizeDangling =
+    loaded.projected.complete &&
+    !busyBeforeRead &&
+    !isSessionBusy(host, normalizedId);
+  const updates =
+    loaded.projected.records.length > 0
+      ? projectRecordsToSessionUpdates(loaded.projected.records, {
+          finalizeDangling,
+        })
+      : [];
+  return {
+    records: loaded.projected.records,
+    updates,
+    complete: loaded.projected.complete,
+  };
+}
+
+export function buildBulkLoadReplayEnvelope<
+  TNotice extends { readonly update: SessionUpdate },
+>(
+  loaded: LoadedSessionReplay | undefined,
+  notices: readonly TNotice[],
+  options: {
+    readonly maxBytes?: number;
+    readonly maxUpdates?: number;
+  } = {},
+): {
+  readonly envelope: SessionBulkReplayEnvelope;
+  readonly includedNotices: TNotice[];
+  readonly overflowNotices: TNotice[];
+} {
+  const maxBytes = options.maxBytes ?? LOAD_REPLAY_MAX_BYTES;
+  const maxUpdates = options.maxUpdates ?? LOAD_REPLAY_MAX_UPDATES;
+  const sourceUpdates = loaded?.updates ?? [];
+  let hasMore = false;
+  let updates: SessionUpdate[] = [];
+  if (sourceUpdates.length > maxUpdates) {
+    hasMore = true;
+    updates = sourceUpdates.slice(-maxUpdates);
+  } else {
+    updates = [...sourceUpdates];
+  }
+
+  const buildCandidate = (
+    candidateUpdates: SessionUpdate[],
+    candidateHasMore: boolean,
+  ): SessionBulkReplayEnvelope => ({
+    v: LOAD_REPLAY_VERSION,
+    updates: candidateUpdates,
+    ...(candidateHasMore ? { hasMore: true } : {}),
+    ...(loaded && !loaded.complete
+      ? {
+          partial: true as const,
+          replayError: 'Transcript file ended unexpectedly',
+        }
+      : {}),
+  });
+
+  while (
+    updates.length > 0 &&
+    Buffer.byteLength(
+      JSON.stringify(buildCandidate(updates, hasMore)),
+      'utf8',
+    ) > maxBytes
+  ) {
+    hasMore = true;
+    const drop = Math.max(1, Math.ceil(updates.length / 4));
+    updates = updates.slice(drop);
+  }
+
+  const includedNotices: TNotice[] = [];
+  const overflowNotices: TNotice[] = [];
+  for (const notice of notices) {
+    if (updates.length >= maxUpdates) {
+      overflowNotices.push(notice);
+      continue;
+    }
+    const nextUpdates = [...updates, notice.update];
+    const nextBytes = Buffer.byteLength(
+      JSON.stringify(buildCandidate(nextUpdates, hasMore)),
+      'utf8',
+    );
+    if (nextBytes <= maxBytes) {
+      updates = nextUpdates;
+      includedNotices.push(notice);
+    } else {
+      overflowNotices.push(notice);
+    }
+  }
+
+  return {
+    envelope: buildCandidate(updates, hasMore),
+    includedNotices,
+    overflowNotices,
+  };
 }
 
 // ---------------------------------------------------------------------------
