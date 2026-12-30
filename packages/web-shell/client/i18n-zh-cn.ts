@@ -1428,6 +1428,8 @@ export const ZH: Messages = {
           '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。`,
       }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',

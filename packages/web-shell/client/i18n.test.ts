@@ -705,6 +705,29 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'only recommends switching to Default outside Plan in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const defaultMode = {
+        en: 'Default Mode',
+        'zh-CN': '默认模式',
+        'zh-TW': '預設模式',
+        ru: 'режим по умолчанию',
+        ar: 'الوضع الافتراضي',
+        ja: 'デフォルトモード',
+      }[language];
+      const plan = t('approval.autoMode.plan_classifier_unavailable', {
+        detail: ' (timeout)',
+      });
+      expect(plan).toContain('(timeout)');
+      expect(plan).not.toContain(defaultMode);
+      expect(t('approval.autoMode.classifier_unavailable')).toContain(
+        defaultMode,
+      );
+    },
+  );
+
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');

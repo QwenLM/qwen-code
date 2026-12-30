@@ -1072,6 +1072,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا.`,
   'approval.option.allowOnce': 'نعم، السماح مرة واحدة',
   'approval.option.allowOnceAndSwitchToDefault':
     'السماح مرة واحدة والتبديل إلى الوضع الافتراضي',

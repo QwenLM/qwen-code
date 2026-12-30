@@ -1409,6 +1409,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
