@@ -19,6 +19,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import {
+  IN_PROCESS_TEAMMATE_TASK_TYPE,
   isAgentTask,
   isBashTask,
   isVideoGenTask,
@@ -227,6 +228,7 @@ export function projectAgentTask(
     ...(task.outputPath ? { outputFile: task.outputPath } : {}),
     ...(task.agentType ? { subagentType: task.agentType } : {}),
     isBackgrounded: task.isBackgrounded,
+    isIdle: task.type === IN_PROCESS_TEAMMATE_TASK_TYPE && task.isIdle === true,
     ...(task.ownerAgentId ? { parentAgentId: task.ownerAgentId } : {}),
     ...(lineage?.parentName ? { parentName: lineage.parentName } : {}),
     ...(lineage?.depth !== undefined && lineage.depth > 0
@@ -257,6 +259,7 @@ export function projectShellTask(
 ): Record<string, unknown> {
   return {
     kind: 'shell',
+    isBackgrounded: task.isBackgrounded,
     id: task.id,
     label: task.description || task.command,
     description: task.description,
