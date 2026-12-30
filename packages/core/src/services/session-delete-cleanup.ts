@@ -40,6 +40,11 @@ import {
 } from './session-prompt-time-sidecar.js';
 import { sessionRecencyPath } from './session-recency.js';
 import {
+  lockDraft,
+  reportDirectory,
+  reportDraftPath,
+} from './session-report-storage.js';
+import {
   removeSessionTelemetrySidecar,
   sessionTelemetrySidecarPath,
 } from './session-telemetry-sidecar.js';
@@ -221,6 +226,22 @@ export async function cleanupRemovedSessionFiles({
     path.join(Storage.getGlobalQwenDir(), FILE_HISTORY_DIR, sessionId),
   );
   assertOwned?.();
+  try {
+    const file = reportDraftPath(projectDir, sessionId);
+    if (reportDirectory(file)) {
+      const lock = await lockDraft(file);
+      try {
+        assertOwned?.();
+        lock.assertHeld();
+        unlinkFileIfPresent(file);
+      } finally {
+        await lock.release();
+      }
+    }
+  } catch {
+    assertOwned?.();
+    warn(`Could not remove report draft for ${sessionId}`);
+  }
   const videoRoot = path.join(projectDir, 'video-tasks');
   let hasVideoRoot: boolean;
   if (batch) {

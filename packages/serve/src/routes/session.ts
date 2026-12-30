@@ -391,6 +391,7 @@ import {
   releaseDisconnectedSideTask,
 } from '../server/disconnect-release.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { registerReportDraftRoutes } from './session/report-draft-routes.js';
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
@@ -10266,6 +10267,18 @@ export function registerSessionRoutes(
       },
     ),
   );
+
+  registerReportDraftRoutes(app, {
+    mutate,
+    archiveCoordinator,
+    workspaceRegistry,
+    resolveSessionAnyStateRuntime,
+    runOwnerRuntimeActivity,
+    isStandaloneOwner,
+    sendStandaloneActionUnsupported,
+    sendUntrustedSessionOwner,
+    sendBridgeError,
+  });
 
   app.post(
     '/session/:id/recap',
