@@ -93,6 +93,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      * their own window.
      */
     public static final Duration MIN_V3_RESULT_WINDOW = Duration.ofSeconds(1);
+    public static final Duration DEFAULT_CONFIRM_FRESHNESS = Duration.ofSeconds(30);
     private static final Duration DEFAULT_V3_RESULT_WINDOW = Duration.ofMinutes(30);
 
     private final HarnessSessionResolver sessionResolver;
@@ -139,6 +140,25 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         bindingProvisioning.tracing().configureMetrics(metrics);
     }
 
+    public void configureConfirmFreshness(Duration freshness) {
+        bindingRegistry.configureConfirmFreshness(freshness);
+    }
+
+    @Override
+    public boolean isWarm(String harnessSessionId) {
+        if (closed.get() || !bindingRegistry.isConfirmFreshnessEnabled()) {
+            return false;
+        }
+        try {
+            String harnessId = BrokerValues.requirePathSafe(
+                    BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+            RuntimeScope scope = resolveScope(harnessId, true, null).toCompletableFuture().join();
+            return bindingRegistry.isBindingWarm(bindingRepository.findLatestForRequest(provisionRequest(scope, harnessId)));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     public RuntimeBindingRecord findLatestBindingByHarnessSession(String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, true);
     }
@@ -175,70 +195,48 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 Clock.systemUTC(), () -> UUID.randomUUID().toString(), newScheduler(), newRenewalScheduler());
     }
 
-    public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
+    public RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
             RuntimePublicationVerifier publicationVerifier) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
-                DEFAULT_V3_RESULT_WINDOW, Clock.systemUTC(),
-                () -> UUID.randomUUID().toString(), newScheduler(),
-                newRenewalScheduler());
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
+                DEFAULT_V3_RESULT_WINDOW, Clock.systemUTC(), () -> UUID.randomUUID().toString(),
+                newScheduler(), newRenewalScheduler());
     }
 
-    public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
-            RuntimePublicationVerifier publicationVerifier,
-            Duration v3ResultWindow) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
-                v3ResultWindow, Clock.systemUTC(),
-                () -> UUID.randomUUID().toString(), newScheduler(),
-                newRenewalScheduler());
+    public RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            RuntimePublicationVerifier publicationVerifier, Duration v3ResultWindow) {
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
+                v3ResultWindow, Clock.systemUTC(), () -> UUID.randomUUID().toString(),
+                newScheduler(), newRenewalScheduler());
     }
 
-    RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration, Clock clock,
-            Supplier<String> executionIdSupplier) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, null,
-                DEFAULT_V3_RESULT_WINDOW, clock, executionIdSupplier, newScheduler(), newRenewalScheduler());
+    RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            Clock clock, Supplier<String> executionIdSupplier) {
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, null, DEFAULT_V3_RESULT_WINDOW,
+                clock, executionIdSupplier, newScheduler(), newRenewalScheduler());
     }
 
-    private RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
-            RuntimePublicationVerifier publicationVerifier,
-            Duration v3ResultWindow, Clock clock,
-            Supplier<String> executionIdSupplier,
-            ScheduledExecutorService scheduler,
+    private RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            RuntimePublicationVerifier publicationVerifier, Duration v3ResultWindow, Clock clock,
+            Supplier<String> executionIdSupplier, ScheduledExecutorService scheduler,
             ScheduledExecutorService renewalScheduler) {
-        if (sessionResolver == null || provisioner == null
-                || transport == null || bindingRepository == null
-                || sessionRepository == null || executionRepository == null
-                || clock == null || executionIdSupplier == null
-                || scheduler == null || renewalScheduler == null) {
+        if (sessionResolver == null || provisioner == null || transport == null || bindingRepository == null
+                || sessionRepository == null || executionRepository == null || clock == null
+                || executionIdSupplier == null || scheduler == null || renewalScheduler == null) {
             throw new IllegalArgumentException(
                     "service dependencies are required");
         }
