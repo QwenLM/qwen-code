@@ -196,7 +196,7 @@ Implementation notes:
 - The final loop currently stops passing Monitor events to the model and cancels Monitors. Both must move to after the wait.
 - YOLO removes Monitor because runs did not wait for it. That reason is gone, so the removal goes too.
 
-Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. In one-shot runs, the result of starting a background command tells the model that the run cannot leave it running, and to stop such a command before it answers. Without the first part, models left a server running because they took that for the user's wish.
+Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. In one-shot runs, the result of starting a background command tells the model that the run cannot leave it running, and to stop such a command before it answers. Without the first part, models left a server running because they took that for the user's wish. Under `--json-schema` it says instead that the `structured_output` call ends the run and stops the command, so a command that has to finish comes first.
 
 ### Which replies are printed
 

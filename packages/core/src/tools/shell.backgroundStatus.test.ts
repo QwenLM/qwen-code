@@ -97,6 +97,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       getDebugMode: vi.fn().mockReturnValue(false),
       getTargetDir: vi.fn().mockReturnValue(cwd),
       getSessionId: vi.fn().mockReturnValue('bg-status-session'),
+      getJsonSchema: vi.fn(),
       getWorkspaceContext: vi
         .fn()
         .mockReturnValue(createMockWorkspaceContext(cwd)),
@@ -364,6 +365,19 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     expect(inGoal.includes('<task-notification>')).toBe(!isOneShot);
     expect(inGoal.includes(waits)).toBe(isOneShot);
     expect(inGoal).toContain('task_stop');
+
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+    const structured = 'call ends the run and stops the command';
+    const withSchema = await launch();
+    expect(withSchema.includes(structured)).toBe(isOneShot);
+    expect(withSchema).not.toContain(waits);
+    // A subagent does not make that call, and a Goal turn gets no notice.
+    expect(await runWithAgentContext('child', launch)).not.toContain(
+      structured,
+    );
+    expect(
+      await goalTurnContext.run({} as GoalTurnPermit, launch),
+    ).not.toContain(structured);
   });
   it('does not spawn when cancelled while owner identity is resolved', async () => {
     const sessionId = mockConfig.getSessionId();

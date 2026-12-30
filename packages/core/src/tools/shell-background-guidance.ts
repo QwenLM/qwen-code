@@ -31,9 +31,16 @@ export function statusFileGuidance(config: Config, statusPath: string): string {
 export function runningShellGuidance(config: Config, id: string): string {
   const registry = config.getBackgroundShellRegistry();
   const isOneShot = registry.waitsForExit;
-  const stopFirst = isOneShot
-    ? `This run cannot leave the command running: after your final answer it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.\n`
-    : '';
+  const endsWithStructuredOutput =
+    isOneShot &&
+    config.getJsonSchema() !== undefined &&
+    isTopLevelSession() &&
+    !goalTurnContext.getStore();
+  const stopFirst = endsWithStructuredOutput
+    ? 'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then.\n'
+    : isOneShot
+      ? `This run cannot leave the command running: after your final answer it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.\n`
+      : '';
   // Subagents share the parent registry and its notification callback, but
   // completion notices only reach the main session and `task_stop` is not in
   // their tool surface. Keep them on the status-file path.

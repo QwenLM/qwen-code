@@ -108,6 +108,8 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     const oneShotNext = 'If you have no independent work left, end your turn.';
     const oneShot =
       'This run cannot leave the command running: after your final answer it waits up to 10 minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.';
+    const structured =
+      'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then.';
     const stop =
       "To stop the now-background process: `task_stop({ task_id: 'bg_watch01' })`.";
     const inspect =
@@ -121,6 +123,7 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     for (const guidance of [
       [inspect, notice, next],
       [inspect, notice, oneShotNext, oneShot],
+      [inspect, notice, oneShotNext, structured],
       [dialog, notice, goal],
       [inspect, headless],
     ]) {
