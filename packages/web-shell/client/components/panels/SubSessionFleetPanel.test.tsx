@@ -519,6 +519,47 @@ describe('SubSessionFleetPanel', () => {
     expect(rowText('Slice bad-start')).not.toContain('Invalid Date');
   });
 
+  it('guards timestamp order, running end times, and non-positive starts', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[
+              makeTask('inverted', {
+                status: 'completed',
+                startTime: 2000,
+                endTime: 1000,
+              }),
+              makeTask('running-end', {
+                status: 'running',
+                startTime: 1000,
+                endTime: 2000,
+              }),
+              makeTask('epoch', { status: 'running', startTime: 0 }),
+              makeTask('negative', { status: 'running', startTime: -1000 }),
+            ]}
+            baseWorkspaceCwd="/work/qwen-code"
+          />
+        </I18nProvider>,
+      );
+    });
+    const row = (label: string) =>
+      Array.from(
+        container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+      ).find((item) => item.textContent?.includes(label));
+    expect(row('Slice inverted')?.textContent).toContain('Started');
+    expect(row('Slice inverted')?.textContent).not.toContain('Ended');
+    expect(
+      row('Slice inverted')?.querySelector('time')?.getAttribute('datetime'),
+    ).toBe(new Date(2000).toISOString());
+    expect(row('Slice running-end')?.textContent).toContain('Started');
+    expect(row('Slice running-end')?.textContent).not.toContain('Ended');
+    for (const label of ['Slice epoch', 'Slice negative']) {
+      expect(row(label)?.querySelector('time')).toBeNull();
+      expect(row(label)?.textContent).not.toContain('Invalid Date');
+    }
+  });
+
   it('shows start time rather than ended for unknown and interrupted observations', () => {
     act(() => {
       root.render(

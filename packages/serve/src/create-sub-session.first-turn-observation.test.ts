@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  chunk,
   makeFakeBridge,
   turnComplete,
   turnError,
@@ -109,6 +110,221 @@ describe('first-turn sub-session observation', () => {
         status: 'failed',
         lostContact: true,
       }),
+    );
+    launcher.stop();
+  });
+
+  it.each([
+    {
+      name: 'completed',
+      events: (promptId: string) => [
+        chunk('foreground confirmed'),
+        turnComplete(promptId, 'end_turn'),
+      ],
+      stopReason: 'end_turn',
+      status: 'completed',
+    },
+    {
+      name: 'failed',
+      events: (promptId: string) => [turnError(promptId, 'turn failed')],
+      stopReason: 'error',
+      status: 'failed',
+    },
+  ] as const)(
+    'keeps a confirmed foreground $name outcome when the record subscription fails',
+    async ({ events, stopReason, status }) => {
+      const fake = makeFakeBridge({ events });
+      const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+      let subscriptions = 0;
+      fake.bridge.subscribeEvents = async function* (sessionId, options) {
+        subscriptions += 1;
+        if (subscriptions === 2) {
+          throw new Error('SubscriberLimitExceededError');
+        }
+        yield* subscribe(sessionId, options);
+      };
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+        firstTurnTimeoutMs: 100,
+        sentModeDrainTimeoutMs: 100,
+      });
+
+      const result = await launcher.launch({
+        prompt: 'foreground confirms outcome',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      });
+      expect(result.stopReason).toBe(stopReason);
+      await vi.waitFor(() =>
+        expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({ status }),
+      );
+      expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+        'lostContact',
+      );
+      if (status === 'completed') {
+        await expect(
+          launcher.queryOutgoing(
+            {
+              callerSessionId: 'parent-1',
+              taskIds: [result.sessionId],
+              timeoutMs: 0,
+            },
+            new AbortController().signal,
+          ),
+        ).resolves.toMatchObject({
+          tasks: [
+            {
+              taskId: result.sessionId,
+              status: 'completed',
+              result: 'foreground confirmed',
+            },
+          ],
+        });
+      }
+      launcher.stop();
+    },
+  );
+
+  it('keeps a delayed foreground outcome when the record stream ends early', async () => {
+    const fake = makeFakeBridge({
+      events: (promptId) => [
+        chunk('foreground confirmed'),
+        turnComplete(promptId, 'end_turn'),
+      ],
+    });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    let subscriptions = 0;
+    fake.bridge.subscribeEvents = async function* (sessionId, options) {
+      subscriptions += 1;
+      if (subscriptions === 2) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      yield* subscribe(sessionId, options);
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 200,
+      sentModeDrainTimeoutMs: 200,
+    });
+
+    const result = await launcher.launch({
+      prompt: 'foreground finishes after the record stream',
+      completion: 'first-turn',
+      callerSessionId: 'parent-1',
+    });
+    expect(result.stopReason).toBe('end_turn');
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'completed',
+      }),
+    );
+    expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+      'lostContact',
+    );
+    launcher.stop();
+  });
+
+  it('keeps a dispatch failure plain when the record subscription also fails', async () => {
+    const fake = makeFakeBridge({
+      sendPromptRejects: 'API 429 rate limit',
+      blockAfterEvents: true,
+    });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    let subscriptions = 0;
+    fake.bridge.subscribeEvents = async function* (sessionId, options) {
+      subscriptions += 1;
+      if (subscriptions === 2) {
+        throw new Error('SubscriberLimitExceededError');
+      }
+      yield* subscribe(sessionId, options);
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+      sentModeDrainTimeoutMs: 500,
+    });
+
+    await expect(
+      launcher.launch({
+        prompt: 'dispatch and observation fail',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      }),
+    ).rejects.toThrow(/dispatch failed.*API 429/i);
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+      }),
+    );
+    expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+      'lostContact',
+    );
+    launcher.stop();
+  });
+
+  it('marks a first-turn record lost contact when both observations fail', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    fake.bridge.subscribeEvents = async function* (sessionId, options) {
+      if (sessionId) throw new Error('SubscriberLimitExceededError');
+      yield* subscribe(sessionId, options);
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+      sentModeDrainTimeoutMs: 100,
+    });
+
+    await expect(
+      launcher.launch({
+        prompt: 'both observations fail',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      }),
+    ).rejects.toThrow(/SubscriberLimitExceededError/);
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+    launcher.stop();
+  });
+
+  it('keeps dispatch failure plain when foreground and record subscriptions both fail', async () => {
+    const fake = makeFakeBridge({
+      sendPromptRejects: 'API 429 rate limit',
+      blockAfterEvents: true,
+    });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    fake.bridge.subscribeEvents = async function* (sessionId, options) {
+      if (sessionId) throw new Error('SubscriberLimitExceededError');
+      yield* subscribe(sessionId, options);
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+      sentModeDrainTimeoutMs: 100,
+    });
+
+    await expect(
+      launcher.launch({
+        prompt: 'dispatch and both observations fail',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      }),
+    ).rejects.toThrow();
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+      }),
+    );
+    expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+      'lostContact',
     );
     launcher.stop();
   });

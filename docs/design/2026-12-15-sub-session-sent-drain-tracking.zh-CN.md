@@ -30,7 +30,8 @@ S4 向已有 worktree 会话安全恢复/追派；S5 有界排队与公平调度
 状态。S1、S2、S3 随 PR A 一起交付，上述切片名只表示职责边界，不是独立发布。
 `first-turn` 工具返回的结果与 `stopReason`（包括自身等待超时的 `"timeout"`）保持
 不变；但后台观察超时、事件流不完整或订阅失败时，任务结算为 `failed` 且
-`lostContact: true`，最终状态保持未知。
+`lostContact: true`，最终状态保持未知，除非前台首回合等待已确认回合结果
+或派发失败。
 
 ## 目标
 
@@ -105,7 +106,7 @@ drain 内的单一 `settled` 闩锁与 `OutgoingReport.settled` 既有的仅运�
 
 - `first-turn` 仍走 `awaitFirstTurn`，自身超时仍返回 `stopReason: "timeout"`；
   但观察超时、事件流不完整或订阅失败会将任务结算为 `failed` 且
-  `lostContact: true`。
+  `lostContact: true`，除非前台首回合等待已确认回合结果或派发失败。
 - 不引入新的任务 `status` 值；最终结果未知沿用既有 `lostContact` 标志。
 - daemon-link 启动流在首回合观察提前结束或 sent drain 失联时，于 `settled`
   事件增加可选 `lostContact` 字段，缺省时保持旧行为；链式目标仍靠既有

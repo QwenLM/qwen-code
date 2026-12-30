@@ -8,7 +8,7 @@
 
 ## 决策
 
-`sub-session-fleet-model.ts` 只使用会话和工作区均匹配的本地目录摘要，跟随本地工作区的实时摘要更新，且不允许较旧的实时水位把更新的目录时间改成更早。任务与摘要中的时间均来自 daemon 时钟；不要用浏览器时钟截断，否则远端 daemon 的时钟偏差会隐藏有效证据。运行中若有限 `recencyAt` 不早于 `startTime`，显示最近一轮开始时间，否则明确标注启动时间 `startTime`。已明确结束的完成、失败或已停止任务使用有限且不早于 `startTime` 的 `endTime`。`unknown`（失联）与 `interrupted` 的子会话可能仍在运行：记录的时间只在停止跟踪或重启恢复时写入，因此标注 `startTime` 为开始时间，不能声称已结束。首回合观察者遇到超时或事件流提前结束会标记为失联（`lostContact`），跨 daemon 的 `settled` 事件透传该可选标志；真实回合错误仍保持普通失败。不把运行时长、维护写入或沉默当成进展。目录数据可能滞后，不能覆盖任务状态。
+`sub-session-fleet-model.ts` 只使用会话和工作区均匹配的本地目录摘要，跟随本地工作区的实时摘要更新，且不允许较旧的实时水位把更新的目录时间改成更早。任务与摘要中的时间均来自 daemon 时钟；不要用浏览器时钟截断，否则远端 daemon 的时钟偏差会隐藏有效证据。运行中若有限 `recencyAt` 不早于 `startTime`，显示最近一轮开始时间，否则明确标注启动时间 `startTime`。已明确结束的完成、失败或已停止任务使用有限且不早于 `startTime` 的 `endTime`。`unknown`（失联）与 `interrupted` 的子会话可能仍在运行：记录的时间只在停止跟踪或重启恢复时写入，因此标注 `startTime` 为开始时间，不能声称已结束。首回合观察者遇到超时、事件流提前结束或订阅失败时，除非前台首回合等待已确认回合结果或派发失败，否则标记为失联（`lostContact`）；跨 daemon 的 `settled` 事件透传该可选标志；真实回合错误仍保持普通失败。不把运行时长、维护写入或沉默当成进展。目录数据可能滞后，不能覆盖任务状态。
 
 `SubSessionFleetPanel.tsx` 和现有 `ComposerTaskChips.tsx` 弹层共用 `SubSessionProgress.tsx`。保持等待状态紧凑。只在运行中且 `waitingForInput` 为真时，根据明确的授权和提问标志细分原因，两者并存则都显示。仅在运行期间展示 `trackingStatus: no-progress`。重连（`lost-contact`）由 #22958 负责，避免重复。详情在控件下方换行。不展示对话、交互载荷、目标或错误正文。
 

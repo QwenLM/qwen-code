@@ -49,8 +49,9 @@
 - 会话图标与子会话标题（空白时回退为短会话 ID）；
 - 位置徽标，仅当子会话不在本会话旁边时出现：linked daemon 的链接名，或另一个
   本地工作区的目录名（过长时省略号截断，避免把右侧状态挤出面板）；
-- 状态，复用面板既有的状态图标与 `tasks.*` 文案，其中在 `status === 'running'` 时
-  `tasks.waitingForInput` 优先于运行状态。
+- 状态，复用面板既有的状态图标与文案，其中在 `status === 'running'` 且
+  `waitingForInput` 为真时使用中性文案 `sidebar.userInputNeeded`；存在明确实时
+  等待标志时，在进展行细化原因（[任务活动](../fleet-progress.zh-CN.md)）。
 
 点击一行即在右侧面板打开该会话。linked daemon 上的子会话走
 `useOpenRemoteSession`，由它解析本浏览器到该 daemon 的连接；本地子会话走
@@ -103,8 +104,8 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
   在那里永不渲染。
 - 远端行依赖浏览器与 linked daemon 之间存在连接。没有连接时，
   `useOpenRemoteSession` 报告该 daemon 不可达，而不是打开一个同 id 的本地会话。
-- 不渲染 `lostContact`，与 composer chips 保持一致；最终状态未知的子会话展示
-  daemon 最后报告的状态。
+- 带有 `lostContact` 的结算显示为 Status unknown，不声称已结束，与 composer 行
+  一致（[任务活动](../fleet-progress.zh-CN.md)）。
 
 ## 验证计划
 

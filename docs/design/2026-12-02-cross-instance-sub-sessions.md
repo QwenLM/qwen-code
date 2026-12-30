@@ -326,11 +326,13 @@ it sends the launch, then maps B's stream:
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
   cancelled), the record keeps following B's turn. B follows a `first-turn`
-  turn past the tool's wait since PR #18974. If B's first-turn observation
-  times out or its event stream ends before the turn does, or a sent drain
-  loses contact, B marks the settled task `lostContact` and A carries that
-  optional flag, preserving an unknown final state rather than claiming the
-  child ended.
+  turn past the tool's wait since PR #18974. If B's first-turn background
+  observation times out, loses its subscription, or its event stream ends
+  before the turn does (unless the foreground first-turn wait already
+  confirmed the outcome or a dispatch failure), or a sent drain loses contact,
+  B marks the settled
+  task `lostContact` and A carries that optional flag, preserving an unknown
+  final state rather than claiming the child ended.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. A request that never connected (refused,

@@ -3469,8 +3469,10 @@ waitingForInput, lostContact? }`, where `id` is the completion's task id,
 timeout produces `failed`, and pauses while `waitingForInput` indicates a
 pending permission request or question in the target. A first-turn
 observation timeout, incomplete stream, or observation-subscription failure
-sets `failed` with `lostContact: true`, leaving the final status unknown; a
-sent drain that loses contact also settles with `lostContact: true`. The daemon keeps records in
+sets `failed` with `lostContact: true`, leaving the final status unknown
+unless the foreground first-turn wait already confirmed the outcome or a
+dispatch failure; a sent drain that loses contact also settles with
+`lostContact: true`. The daemon keeps records in
 memory and refuses another reported send while 20 are active. `first-turn`
 and plain `sent` records count apart and never refuse a launch: past 20
 running, such a launch runs unlisted. Settled records are dropped, oldest first,

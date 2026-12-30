@@ -59,8 +59,10 @@ and background-task sections. Each row shows:
 - a location tag, only when the launch is not beside this session: the linked
   daemon's link name, or the directory name of another local workspace (truncated
   with ellipsis when long so it never pushes the status off the row);
-- its status, reusing the panel's existing status icon and `tasks.*` labels, with
-  `tasks.waitingForInput` taking precedence while `status === 'running'`.
+- its status, reusing the panel's existing status icon and labels, with the
+  neutral `sidebar.userInputNeeded` label while `status === 'running'` and
+  `waitingForInput` is true; explicit live wait flags refine the reason in the
+  progress line ([task activity](../fleet-progress.md)).
 
 Clicking a row opens the session in the right panel. A launch on a linked daemon
 goes through `useOpenRemoteSession`, which resolves the browser's own connection
@@ -125,8 +127,8 @@ would promise a navigation the view then blocks.
 - A remote row depends on the browser having a connection to the linked daemon.
   Without one, `useOpenRemoteSession` reports that the daemon is unreachable
   instead of opening a local session with the same id.
-- `lostContact` is not rendered, matching the composer chips; a launch whose
-  final status is unknown shows the last status the daemon reported.
+- A `lostContact` settlement renders as Status unknown rather than claiming an
+  end, matching the composer rows ([task activity](../fleet-progress.md)).
 
 ## Validation plan
 

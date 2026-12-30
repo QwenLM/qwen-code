@@ -40,7 +40,8 @@ separate releases. The `first-turn` tool still returns the same result and
 `stopReason` (including `"timeout"` when its own wait expires); when its
 background observation times out, ends incomplete, or loses its subscription,
 the task settles as `failed` with `lostContact: true`, leaving the final status
-unknown.
+unknown, unless the foreground first-turn wait already confirmed the outcome
+or a dispatch failure.
 
 ## Goals
 
@@ -137,7 +138,8 @@ wiring:
 - `first-turn` still uses `awaitFirstTurn` and still returns
   `stopReason: "timeout"` on its own timeout; its observation timeout,
   incomplete stream, or subscription failure settles the task as `failed` with
-  `lostContact: true`.
+  `lostContact: true` unless the foreground first-turn wait already confirmed
+  the outcome or a dispatch failure.
 - No new task `status` values are introduced; loss of final outcome uses the
   existing `lostContact` flag.
 - The daemon-link launch stream adds only an optional `lostContact` field on

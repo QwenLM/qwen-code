@@ -150,6 +150,7 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
+import { preferConfirmedFirstTurnOutcome } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -3339,6 +3340,20 @@ export function createSubSessionLauncher(
               let result: string | undefined;
               let lostContact = false;
               let observationFailed = false;
+              // A refused or dropped record subscription must not override an
+              // outcome the foreground first-turn wait already confirmed.
+              const preferConfirmedFirstTurn = async (): Promise<boolean> => {
+                const confirmed = await preferConfirmedFirstTurnOutcome(
+                  firstTurn,
+                  turnError,
+                  followSignal,
+                );
+                if (!confirmed) return false;
+                status = confirmed.status;
+                result = confirmed.result;
+                lostContact = confirmed.lostContact;
+                return true;
+              };
               try {
                 const observation = awaitFirstTurn(
                   bridge,
@@ -3362,9 +3377,15 @@ export function createSubSessionLauncher(
                 lostContact =
                   completion.stopReason === 'timeout' ||
                   completion.stopReason === 'incomplete';
+                if (lostContact) await preferConfirmedFirstTurn();
               } catch {
                 if (followSignal.aborted) status = 'cancelled';
-                else if (observationFailed) lostContact = true;
+                else if (
+                  observationFailed &&
+                  !(await preferConfirmedFirstTurn())
+                ) {
+                  lostContact = true;
+                }
               } finally {
                 // A failed dispatch settles the record while its stream is open.
                 followAc.abort();
