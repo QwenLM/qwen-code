@@ -1696,6 +1696,7 @@ for (const theme of THEMES) {
       await editor
         .getByRole('switch', { name: 'Use Local GitHub CLI Authentication' })
         .click();
+      await editor.getByRole('button', { name: 'PR-bound sessions' }).click();
       await editor
         .getByRole('switch', { name: 'Deliver To PR-Bound Sessions' })
         .click();
@@ -2147,6 +2148,7 @@ for (const theme of THEMES) {
       // The bound-session panel gates watch events on delivery. Capture the
       // gated state (disabled boxes + hint), then enabled with a selection,
       // so the published pictures document the dependency itself.
+      await page.getByRole('button', { name: 'PR-bound sessions' }).click();
       const watchGroup = page.getByRole('group', { name: 'PR Watch Events' });
       await watchGroup.scrollIntoViewIfNeeded();
       await expect(watchGroup).toBeInViewport({ ratio: 1 });

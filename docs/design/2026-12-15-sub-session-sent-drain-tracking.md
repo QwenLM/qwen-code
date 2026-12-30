@@ -36,8 +36,12 @@ existing worktree session; S5 bounded queueing and fair scheduling; S6 batch
 launches with a shared worktree base; S7 Web Shell fleet overview; S8 broader
 resource observability and dual execution/delivery status. S1, S2, and S3 ship
 together in PR A; these slice labels describe ownership boundaries, not
-separate releases. The `first-turn`
-completion path and its timeout semantics are intentionally preserved.
+separate releases. The `first-turn` tool still returns the same result and
+`stopReason` (including `"timeout"` when its own wait expires); when its
+background observation times out, ends incomplete, or loses its subscription,
+the task settles as `failed` with `lostContact: true`, leaving the final status
+unknown, unless the foreground first-turn wait already confirmed the outcome
+or a dispatch failure.
 
 ## Goals
 
@@ -49,8 +53,9 @@ completion path and its timeout semantics are intentionally preserved.
   this into simply raising the timeout.
 - Pause the budget while the child waits for a permission or question.
 - Settle cancellation and every terminal path exactly once.
-- Preserve first-turn behavior, the existing task `status` union, and wire
-  compatibility for older daemons that do not send the new optional field.
+- Preserve first-turn's returned result and `stopReason`, the existing task
+  `status` union, and wire compatibility for older daemons that do not send the
+  new optional field; observation-only first-turn endings use `lostContact: true`.
 
 ## Design
 
@@ -131,11 +136,16 @@ wiring:
 ### Compatibility and risks
 
 - `first-turn` still uses `awaitFirstTurn` and still returns
-  `stopReason: "timeout"` on its own timeout.
+  `stopReason: "timeout"` on its own timeout; its observation timeout,
+  incomplete stream, or subscription failure settles the task as `failed` with
+  `lostContact: true` unless the foreground first-turn wait already confirmed
+  the outcome or a dispatch failure.
 - No new task `status` values are introduced; loss of final outcome uses the
   existing `lostContact` flag.
-- The daemon-link launch stream protocol is unchanged. A linked target keeps
-  its stream open via existing keepalives until its drain settles.
+- The daemon-link launch stream adds only an optional `lostContact` field on
+  `settled` when a first-turn observation ends early or a sent drain loses
+  contact; absence keeps the old behavior. A linked target keeps its stream
+  open via existing keepalives until its drain settles.
 - A genuinely hung turn is bounded by the two-window no-progress exit. A
   long but progressing turn resets its budget indefinitely, matching the
   reported false-failure case. The no-progress and reconnect timings are

@@ -74,6 +74,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return call(delegate::supportsCrossWorkspaceDelegation);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return call(delegate::supportsAutoApproval);
     }
@@ -91,6 +96,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
+    }
+
+    @Override
+    public boolean supportsShellEnvironment() {
+        return call(delegate::supportsShellEnvironment);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return call(delegate::supportsHostInstructions);
     }
 
     @Override

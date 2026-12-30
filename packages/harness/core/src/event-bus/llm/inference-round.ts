@@ -8,6 +8,13 @@
 import { captureMcpToolIdentity } from '../../mcp/tools/mcp-tool-history.js';
 import { withConversationMetering } from '../../usage/conversation-metering.js';
 import { mergeModelRequestProgress } from '../../model-request/request-scope.js';
+import {
+  createRetryMessage,
+  getRetrySession,
+  type RetryDelay,
+  waitForRetry,
+} from '../../utils/delay.js';
+import { classifyStopFailureError } from '../../core/stream-errors.js';
 import type { ModelRequestOutcome } from '../../model-request/types.js';
 import { createAssistantMessage } from '../../protocol/transcript/conversions.js';
 import type { AssistantMessage } from '../../protocol/transcript/message.js';
@@ -142,6 +149,15 @@ export async function runInference(
         );
       }
     }
+    const retrySession = getRetrySession(input);
+    // Provider 在原请求内重试时，外层对话还在等结果。
+    // 在这里把倒计时发给界面，让用户能在等待期间选择“立即重试”。
+    const retryDelay: RetryDelay = (retry, requestSignal) => {
+      ctx.emit(
+        createRetryMessage(sid, retry, classifyStopFailureError(retry.error)),
+      );
+      return waitForRetry(retry.delayMs, requestSignal, retrySession);
+    };
     // 单轮请求在这里完成装配，之后原样交给 Provider。
     const request = {
       resolution: model.resolution,
@@ -153,7 +169,7 @@ export async function runInference(
         skipCacheWrite: options.skipCacheWrite,
         supportsVisionWithFallback,
       }),
-      control: { signal },
+      control: retrySession ? { signal, retryDelay } : { signal },
       qoder: {
         identity: {
           sessionId: sid,
