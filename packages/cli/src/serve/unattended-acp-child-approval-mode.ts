@@ -7,10 +7,7 @@
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { loadSettings } from '../config/settings.js';
-import {
-  resolveUnattendedAcpChildApprovalMode,
-  tryParseApprovalModePin,
-} from '../runtime/unattended-acp-child-approval-mode.js';
+import { resolveUnattendedAcpChildApprovalMode } from '../runtime/unattended-acp-child-approval-mode.js';
 
 /**
  * Workspace-derived approval mode for an unattended ACP child spawned by
@@ -31,7 +28,16 @@ export function resolveUnattendedAcpChildApprovalModeForWorkspace(
 ): ApprovalMode {
   let settingsApprovalMode: string | undefined;
   try {
-    const loaded = loadSettings(workspaceCwd, { skipLoadEnvironment: true });
+    // `preserveInvalidWorkspaceSettings` keeps this read side-effect free.
+    // Without it the loader's recovery path copies a malformed workspace file
+    // aside and truncates the original to `{}`: a keepalive tick or a fire
+    // would rewrite the operator's settings as a side effect of deciding a
+    // mode, and the read would then "succeed" with no pin — so the fail-closed
+    // branch below never runs and the resolver elevates to AUTO (R1-4).
+    const loaded = loadSettings(workspaceCwd, {
+      skipLoadEnvironment: true,
+      preserveInvalidWorkspaceSettings: true,
+    });
     const value = loaded.merged.tools?.approvalMode;
     if (typeof value === 'string' && value.trim().length > 0) {
       settingsApprovalMode = value;
@@ -44,16 +50,11 @@ export function resolveUnattendedAcpChildApprovalModeForWorkspace(
   }
 
   const restricted = isSafeModeEnv();
-  let effectiveMode = ApprovalMode.DEFAULT;
-  if (!restricted && settingsApprovalMode) {
-    const parsed = tryParseApprovalModePin(settingsApprovalMode);
-    if (parsed !== undefined) {
-      effectiveMode = parsed;
-    }
-  }
-
+  // No `effectiveMode` derivation here: the shared resolver returns early for
+  // a restricted session and again for any present pin, so this call site can
+  // only ever reach its "nothing pinned" branch with DEFAULT (R1-11).
   return resolveUnattendedAcpChildApprovalMode(
-    effectiveMode,
+    ApprovalMode.DEFAULT,
     settingsApprovalMode,
     restricted,
   );

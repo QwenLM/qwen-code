@@ -2839,7 +2839,17 @@ export function createSubSessionLauncher(
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
-          ...(info.approvalMode ? { approvalMode: info.approvalMode } : {}),
+          // A cross-workspace launch must NOT carry the caller's resolved
+          // mode: the target boots from its own workspace policy and the join
+          // below (`delegatedApprovalMode`) narrows the two. Forwarding it
+          // makes the target report the caller's mode straight back, so a
+          // DEFAULT caller that resolved `auto` for its own workspace throws
+          // `approval_mode_incompatible` against its own value, and a
+          // permissive caller silently overrides a target pinning
+          // `default`/`plan` (R1-1).
+          ...(!remote && info.approvalMode
+            ? { approvalMode: info.approvalMode }
+            : {}),
         });
         sub = await spawning.catch(async (error: unknown) => {
           if (isSessionStartupConfigError(error) && error.sessionId) {

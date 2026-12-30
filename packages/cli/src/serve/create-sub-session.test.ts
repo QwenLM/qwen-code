@@ -2691,6 +2691,57 @@ describe('sub-sessions in another workspace', () => {
     },
   );
 
+  it('does not forward the caller-resolved mode into another workspace', async () => {
+    // The caller resolved `auto` for its OWN workspace (the implicit ACP
+    // ask-permissions default elevated for an unattended child). Forwarding it
+    // makes the target boot `auto` and report that straight back, so the join
+    // compares `default` against `auto` and refuses a launch the caller could
+    // otherwise make — for every ACP parent, which this PR makes the default
+    // (R1-1).
+    const { b, launcherA } = twoWorkspaces({
+      callerMode: 'default',
+      childMode: 'default',
+    });
+    const res = await launcherA.launch({
+      prompt: 'p',
+      completion: 'first-turn',
+      approvalMode: ApprovalMode.AUTO,
+      workspace: WS_B,
+      workspaceGeneration: 'generation-b',
+      callerSessionId: 'caller',
+    });
+    expect(res).toMatchObject({ sessionId: 'sub-1' });
+    expect(b.spawns[0]).not.toHaveProperty('approvalMode');
+    expect(b.modeChanges).toEqual([]);
+    expect(b.prompts).toEqual([
+      expect.objectContaining({ expectedApprovalMode: ApprovalMode.DEFAULT }),
+    ]);
+  });
+
+  it('keeps a target pinning default when the caller resolved auto', async () => {
+    // The mirror case: a permissive caller must not override the target
+    // workspace's own pin. Forwarding the caller's `auto` makes both sides
+    // equal, so the join returns early and the child runs elevated in a
+    // workspace that pinned `default` (R1-1).
+    const { b, launcherA } = twoWorkspaces({
+      callerMode: 'auto',
+      childMode: 'default',
+    });
+    await launcherA.launch({
+      prompt: 'p',
+      completion: 'first-turn',
+      approvalMode: ApprovalMode.AUTO,
+      workspace: WS_B,
+      workspaceGeneration: 'generation-b',
+      callerSessionId: 'caller',
+    });
+    expect(b.spawns[0]).not.toHaveProperty('approvalMode');
+    expect(b.modeChanges).toEqual([]);
+    expect(b.prompts).toEqual([
+      expect.objectContaining({ expectedApprovalMode: ApprovalMode.DEFAULT }),
+    ]);
+  });
+
   it("a person's send starts the target in its own mode", async () => {
     // The tool refuses this pair; a person could type into B directly.
     const { a, b, launcherA } = twoWorkspaces({

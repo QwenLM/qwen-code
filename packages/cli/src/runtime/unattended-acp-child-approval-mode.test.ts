@@ -6,8 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { parseApprovalModeValue } from '../config/approval-mode-value.js';
 import {
-  hasExplicitApprovalModeCliArg,
   resolveUnattendedAcpChildApprovalMode,
   tryParseApprovalModePin,
 } from './unattended-acp-child-approval-mode.js';
@@ -113,55 +113,30 @@ describe('tryParseApprovalModePin', () => {
     expect(tryParseApprovalModePin('auto edit')).toBeUndefined();
     expect(tryParseApprovalModePin('safe')).toBeUndefined();
   });
-});
 
-describe('hasExplicitApprovalModeCliArg', () => {
-  it('treats an --approval-mode default flag as an explicit process-wide pin', () => {
-    expect(
-      hasExplicitApprovalModeCliArg([
-        'node',
-        'qwen',
-        'serve',
-        '--approval-mode',
-        'default',
-      ]),
-    ).toBe(true);
-    expect(
-      hasExplicitApprovalModeCliArg([
-        'node',
-        'qwen',
-        'serve',
-        '--approval-mode=default',
-      ]),
-    ).toBe(true);
-  });
-
-  it('detects --approval-mode, --yolo, and -y', () => {
-    expect(hasExplicitApprovalModeCliArg(['node', 'qwen', '--acp'])).toBe(
-      false,
-    );
-    expect(
-      hasExplicitApprovalModeCliArg([
-        'node',
-        'qwen',
-        '--acp',
-        '--approval-mode',
-        'default',
-      ]),
-    ).toBe(true);
-    expect(
-      hasExplicitApprovalModeCliArg([
-        'node',
-        'qwen',
-        '--acp',
-        '--approval-mode=plan',
-      ]),
-    ).toBe(true);
-    expect(hasExplicitApprovalModeCliArg(['node', 'qwen', '--acp', '-y'])).toBe(
-      true,
-    );
-    expect(
-      hasExplicitApprovalModeCliArg(['node', 'qwen', '--acp', '--yolo']),
-    ).toBe(true);
+  it('agrees with the boot parser for every spelling it accepts', () => {
+    // The lenient twin must never drift from boot: a spelling boot accepts but
+    // this one rejects fails the pin closed to DEFAULT and parks the fire on
+    // its first write (R1-12).
+    for (const spelling of [
+      'plan',
+      'default',
+      'auto-edit',
+      'auto',
+      'yolo',
+      'AUTO',
+      ' Auto ',
+      'auto_edit',
+      'autoedit',
+      'AUTO_EDIT',
+    ]) {
+      expect(tryParseApprovalModePin(spelling)).toBe(
+        parseApprovalModeValue(spelling),
+      );
+    }
+    for (const rejected of ['auto edit', 'safe', '', ' ', 'bogus']) {
+      expect(() => parseApprovalModeValue(rejected)).toThrow();
+      expect(tryParseApprovalModePin(rejected)).toBeUndefined();
+    }
   });
 });

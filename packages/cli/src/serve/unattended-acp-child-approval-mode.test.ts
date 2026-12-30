@@ -82,6 +82,25 @@ describe('resolveUnattendedAcpChildApprovalModeForWorkspace', () => {
     );
   });
 
+  it('fails closed without rewriting a malformed workspace settings file', async () => {
+    // A background read must never repair the operator's file: the loader's
+    // recovery path copies it aside and truncates the original to `{}`, which
+    // would drop the pin and let the resolver elevate to AUTO (R1-4).
+    const qwenDir = path.join(workspace, '.qwen');
+    await fs.mkdir(qwenDir, { recursive: true });
+    const settingsPath = path.join(qwenDir, 'settings.json');
+    const malformed = '{"tools": {"approvalMode": "plan",}}';
+    await fs.writeFile(settingsPath, malformed, 'utf8');
+
+    expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+      ApprovalMode.DEFAULT,
+    );
+    expect(await fs.readFile(settingsPath, 'utf8')).toBe(malformed);
+    await expect(fs.stat(`${settingsPath}.corrupted`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   async function writeWorkspaceApprovalMode(mode: string): Promise<void> {
     const qwenDir = path.join(workspace, '.qwen');
     await fs.mkdir(qwenDir, { recursive: true });

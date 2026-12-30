@@ -4,17 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  ApprovalMode,
-  APPROVAL_MODES,
-} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { parseApprovalModeValue } from '../config/approval-mode-value.js';
 
 export type ResolveUnattendedAcpChildApprovalModeOptions = {
   /**
-   * True when the live mode was chosen by the operator (CLI `--approval-mode` /
-   * `--yolo`, or a runtime `session/set_mode` / ext write that bumped
-   * `approvalModeRevision`), as opposed to the implicit ACP ask-permissions
-   * birth default. Only the implicit birth default is elevated to AUTO.
+   * True when an operator chose the live mode — a process-level
+   * `--approval-mode` / `--yolo`, or a `session/set_mode` / session-approval
+   * ext write — as opposed to the implicit ACP ask-permissions birth default.
+   * Only the implicit birth default is elevated to AUTO.
+   *
+   * The caller must read `Config.isApprovalModeExplicitlyChosen()`, which is
+   * recorded where the choice is made. Deriving it from
+   * `getApprovalModeRevision() > 0` is wrong in both directions: the counter
+   * only moves on a real transition, so an explicit same-mode choice leaves no
+   * trace, while a reload convergence bumps it for a value nobody chose (R1-5).
    */
   explicitlyChosen?: boolean;
 };
@@ -55,45 +59,21 @@ export function resolveUnattendedAcpChildApprovalMode(
 }
 
 /**
- * Lenient twin of `parseApprovalModeValue` — same spellings, returns
- * undefined instead of throwing so unattended dispatch can fail closed.
+ * Lenient twin of `parseApprovalModeValue`: it accepts exactly the spellings
+ * boot accepts, but returns undefined instead of throwing so unattended
+ * dispatch can fail closed on an unknown pin.
+ *
+ * Delegates rather than copying the normalization table: a second copy drifts
+ * the moment boot gains an alias, and the drift is invisible until a fire
+ * parks on its first write (R1-12). The throw must not escape — it would
+ * abort unattended dispatch entirely.
  */
 export function tryParseApprovalModePin(
   value: string,
 ): ApprovalMode | undefined {
-  const normalized = value.trim().toLowerCase();
-  const canonical =
-    normalized === 'auto_edit' || normalized === 'autoedit'
-      ? ApprovalMode.AUTO_EDIT
-      : normalized;
-  return (APPROVAL_MODES as readonly string[]).includes(canonical)
-    ? (canonical as ApprovalMode)
-    : undefined;
-}
-
-/**
- * True when the process argv carries an explicit approval-mode choice
- * (`--approval-mode` / `--yolo` / `-y`).
- *
- * The flag is a process-wide operator pin: it applies to every session hosted
- * in that process, so `qwen serve --approval-mode default` (or
- * `qwen --acp --approval-mode default`) makes every unattended child keep
- * DEFAULT instead of elevating the implicit ACP ask-default to AUTO. A
- * per-session choice is only visible through
- * `config.getApprovalModeRevision() > 0` (a live `session/set_mode`); use both
- * to distinguish an operator-chosen DEFAULT from the implicit ACP birth
- * default.
- */
-export function hasExplicitApprovalModeCliArg(
-  argv: readonly string[] = process.argv,
-): boolean {
-  for (const arg of argv) {
-    if (arg === '--approval-mode' || arg.startsWith('--approval-mode=')) {
-      return true;
-    }
-    if (arg === '--yolo' || arg === '-y') {
-      return true;
-    }
+  try {
+    return parseApprovalModeValue(value);
+  } catch {
+    return undefined;
   }
-  return false;
 }
