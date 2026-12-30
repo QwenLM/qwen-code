@@ -46,6 +46,7 @@ function fixture(
     typeof overridesOrStorageReport === 'function'
       ? overridesOrStorageReport
       : undefined;
+  const cleanupStatus = options.cleanupStatus;
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
@@ -65,6 +66,7 @@ function fixture(
         managerDone.resolve = resolve;
         managerDone.reject = reject;
         return {
+          cleanupStatus,
           slotUsage: () => slotUsage?.(dependencies),
           storageReport:
             storageReport ??
@@ -316,15 +318,24 @@ test('keeps the heartbeat and slot identities when job details exceed 8 KiB', as
     validMs: 9000,
     job: { id: i + 1, runId: 42, name: '测'.repeat(160), validMs: 20000 },
   }));
-  const f = fixture(undefined, () => ({ busy: 64, unknown: 0, busyRunners }), {
-    ...config,
-    slots: 64,
-    observeJobs: true,
-  });
+  const f = fixture(
+    undefined,
+    () => ({ busy: 64, unknown: 0, busyRunners }),
+    {
+      ...config,
+      slots: 64,
+      observeJobs: true,
+    },
+    { cleanupStatus: () => ({ pendingCleanup: 1, cleanupIssue: 'identity' }) },
+  );
   await f.run([true, true]);
   const { body } = f.requests[1];
   assert.ok(Buffer.byteLength(body) <= 8192);
   const { resources } = JSON.parse(body);
+  assert.deepEqual(resources.budget, {
+    pendingCleanup: 1,
+    cleanupIssue: 'identity',
+  });
   assert.equal(resources.busyRunners.length, 64);
   assert.deepEqual(resources.busyRunners[0], busyRunners[0]);
   assert.equal(resources.busyRunners.at(-1).job, undefined);

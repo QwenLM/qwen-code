@@ -3275,7 +3275,8 @@ export class ManagedToolExecutor {
         entry.version === 3
           ? entry.state !== 'settled' ||
             (!entry.capturePublisher?.retiresOnDrainProof &&
-              entry.acknowledgement?.deliveryStatus !== 'committed')
+              entry.acknowledgement?.deliveryStatus !==
+                expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
       )
     ) {
@@ -3296,6 +3297,8 @@ export class ManagedToolExecutor {
       ledger.hasIntegrityFailure ||
       this.ledgerIntegrityFailed ||
       remaining.length > 0 ||
+      this.backgroundRegistry.size > 0 ||
+      this.monitorRegistry.size > 0 ||
       !ledger.complete()
     )
       throw new ManagedToolUnavailableError(
@@ -4695,6 +4698,19 @@ function sanitizeManagedToolArtifacts(
     result.push(sanitized);
   }
   return result.length > 0 ? result : undefined;
+}
+
+function expectedV3AckDeliveryStatus(
+  result: ToolResultEnvelope | undefined,
+): ToolResultAcknowledgement['deliveryStatus'] {
+  // Detached launch handles (background Shell and Monitor watch) own no
+  // capture publication of their own and are acknowledged with `blocked`
+  // (#23170). Every other v3 call still requires `committed`.
+  return result?.executionStatus === 'success' &&
+    result.capture?.captureStatus === 'detached' &&
+    result.capture.manifest === null
+    ? 'blocked'
+    : 'committed';
 }
 
 function toPayload(

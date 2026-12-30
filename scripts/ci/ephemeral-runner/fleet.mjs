@@ -102,15 +102,6 @@ function encodeReport(report) {
   return JSON.stringify(report);
 }
 
-async function readJsonConfig(path, label) {
-  const raw = await readFile(path, 'utf8');
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new Error(`Invalid ${label} JSON: Invalid JSON in ${path}`);
-  }
-}
-
 function validProbe(value) {
   if (!Array.isArray(value) || value.length < 2) return false;
   const [disk, memory] = value;
@@ -209,10 +200,62 @@ export async function runFleet(
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   let state = 'draining';
   let cleanupFailed = false;
+  let unresolved = {};
   let completion;
   let lease;
   let reconcileRetryAt = 0;
   let pendingReport;
+  let shutdownError;
+  let shutdownDeferred = false;
+  async function reportShutdownCleanup() {
+    if (!unresolved.pendingCleanup && !cleanupFailed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        controller.abort(new DOMException('request timeout', 'TimeoutError')),
+      requestTimeout,
+    );
+    try {
+      const response = await request(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${worker.deviceToken}`,
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: controller.signal,
+        body: encodeReport({
+          sampledAt: Date.now(),
+          resources: {
+            cpuCount: Math.max(1, os.availableParallelism()),
+            memoryBytes: Math.max(1, os.totalmem()),
+            freeDiskBytes: 0,
+            slots,
+            slotUsage: {
+              busy: 0,
+              idle: 0,
+              failed: 0,
+              unknown: slots,
+              draining: slots,
+            },
+            budget: {
+              ...unresolved,
+              ...(cleanupFailed && { cleanupFailed }),
+            },
+          },
+          runner: { repo, poolId, labels, state: 'draining' },
+        }),
+      });
+      if (!response?.ok)
+        console.error(
+          `fleet: shutdown cleanup report failed (HTTP ${response?.status})`,
+        );
+    } catch (error) {
+      console.error('fleet: shutdown cleanup report failed', error?.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -229,26 +272,33 @@ export async function runFleet(
         await manager.start({ cleanupOnly: true });
         state = 'stopped';
         cleanupFailed = false;
+        unresolved = {};
         reconcileRetryAt = 0;
       } catch (error) {
-        const retryAt = error.retryAt ?? error.cause?.retryAt;
+        const currentCleanup = manager.cleanupStatus?.() ?? {};
+        if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+        const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+        cleanupFailed =
+          Boolean(unresolved.cleanupIssue) || Boolean(error?.quotaPaused);
         if (retryAt) {
-          reconcileRetryAt = retryAt;
-          console.log(
-            `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
-          );
-          if (error.quotaPaused) {
-            cleanupFailed = true;
+          reconcileRetryAt = error.pending ? 0 : retryAt;
+          if (!error.pending)
+            console.log(
+              `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
+            );
+          if (cleanupFailed || error?.quotaPaused)
             console.error(
               'fleet: cleanup failed; remaining in drain',
-              error.message,
+              unresolved.cleanupIssue ?? 'unknown',
+              error?.message,
             );
-          }
-        } else if (!(signal.aborted && error.shutdownInterrupted)) {
+        } else if (!(signal.aborted && error?.shutdownInterrupted)) {
+          reconcileRetryAt = 0;
           cleanupFailed = true;
           console.error(
             'fleet: cleanup failed; remaining in drain',
-            error.message,
+            unresolved.cleanupIssue ?? 'unknown',
+            error?.message,
           );
         }
         manager = newManager();
@@ -383,6 +433,8 @@ export async function runFleet(
             reset: quota.headerResetAt === quota.resetAt,
           }),
           ...(quota.until > now && { cooldownMs: quota.until - now }),
+          ...unresolved,
+          ...manager.cleanupStatus?.(),
           ...(cleanupFailed && { cleanupFailed }),
         };
         requestDeadline = controller.signal;
@@ -462,6 +514,8 @@ export async function runFleet(
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
+            const currentCleanup = manager.cleanupStatus?.() ?? {};
+            if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
             manager = newManager();
             return reconcile();
           });
@@ -494,7 +548,35 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') await manager.start({ cleanupOnly: true });
+    if (state === 'draining') {
+      try {
+        await manager.start({ cleanupOnly: true });
+        unresolved = {};
+        cleanupFailed = false;
+        reconcileRetryAt = 0;
+      } catch (error) {
+        const currentCleanup = manager.cleanupStatus?.() ?? {};
+        if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
+        if (error?.pending && !currentCleanup.cleanupIssue) {
+          shutdownDeferred = true;
+          console.error(
+            'fleet: shutdown cleanup deferred; record retained',
+            error?.message,
+          );
+        } else shutdownError = error;
+      }
+    }
+  }
+  if (shutdownDeferred) await reportShutdownCleanup();
+  if (shutdownError) throw shutdownError;
+}
+
+async function readJsonConfig(path, label) {
+  const raw = await readFile(path, 'utf8');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid ${label} JSON: Invalid JSON in ${path}`);
   }
 }
 

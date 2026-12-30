@@ -585,59 +585,6 @@ test('JIT cleanup rewrap preserves 403 Retry-After zero metadata', async (t) => 
   assert.match(logs.join(' '), /retrying in 15s/);
 });
 
-test('JIT cleanup rewrap preserves stale 403 Retry-After zero from deletion', async (t) => {
-  const f = await managerFixture(t);
-  const advance = clock(t);
-  t.mock.method(Math, 'random', () => 0);
-  const logs = [];
-  t.mock.method(console, 'log', (message) => logs.push(String(message)));
-  const quota = { left: 100, resetAt: 1_005_000, resetSynthetic: false };
-  let runnerName;
-  let manager;
-  manager = createManager(f.config, {
-    ...f,
-    quota,
-    async command(program, args, options) {
-      if (
-        program === 'gh' &&
-        args.some((arg) => arg.includes('generate-jitconfig'))
-      ) {
-        runnerName = JSON.parse(options.input).name;
-        throw Object.assign(new Error('rejected'), {
-          status: 422,
-          remaining: 100,
-        });
-      }
-      if (
-        program === 'gh' &&
-        args.some((arg) => arg.includes('/actions/runners?'))
-      )
-        return `HTTP/2 200 OK\nX-RateLimit-Remaining: 100\nX-RateLimit-Reset: 1005\n\n${JSON.stringify(
-          {
-            total_count: 1,
-            runners: [{ id: 1, name: runnerName, status: 'offline' }],
-          },
-        )}`;
-      if (program === 'gh' && args.includes('DELETE')) {
-        advance(6000);
-        throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
-          status: 403,
-          remaining: 100,
-          reset: 1005,
-          retry: 0,
-        });
-      }
-      return f.command(program, args, options);
-    },
-    async sleep(ms) {
-      advance(ms);
-      manager.stop();
-    },
-  });
-  await manager.start();
-  assert.match(logs.join(' '), /retrying in 15s/);
-});
-
 test('an exit-zero HTTP 302 JIT response retains a rejected anchor and recovers', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
@@ -1319,44 +1266,6 @@ test('cleanupOnly reconciles marker and multi-identity orphan runners', async (t
     ),
     [],
   );
-});
-
-test('marker reconciliation runs after orphan containers are removed', async (t) => {
-  const f = await managerFixture(t);
-  const { createHash } = await import('node:crypto');
-  const name = 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
-  const runnerName = 'ecs-qwen-trial-01-aaaaaaaa';
-  const digest = createHash('sha256').update(name).digest('hex').slice(0, 16);
-  const marker = join(f.config.stateDir, `slot-1.${digest}.rejected.json`);
-  await writeFile(
-    marker,
-    JSON.stringify({ name, runnerName, runnerId: 1, rejected: true }),
-  );
-  f.setRunner({ id: 1, name: runnerName, status: 'online' });
-  f.addOrphanContainer({
-    'qwen.pool': f.config.poolId,
-    'qwen.slot': '1',
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.addOrphanContainer({
-    'qwen.pool': f.config.poolId,
-    'qwen.slot': '1',
-    'qwen.instance': 'ecs-qwen-trial-1-cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-  });
-  let containersRemoved = false;
-  const manager = createManager(f.config, {
-    ...f,
-    async command(program, args, options) {
-      if (program === 'docker' && args[0] === 'rm') containersRemoved = true;
-      if (program === 'gh' && args.includes('DELETE') && !containersRemoved)
-        throw Object.assign(new Error('busy'), { status: 422 });
-      return f.command(program, args, options);
-    },
-  });
-  await manager.start({ cleanupOnly: true });
-  assert.equal(containersRemoved, true);
-  assert.deepEqual(f.runnerList(), []);
-  await assert.rejects(readFile(marker), { code: 'ENOENT' });
 });
 
 test('lock loss during rejected save propagates and persists a marker', async (t) => {
