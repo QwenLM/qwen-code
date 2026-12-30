@@ -67,7 +67,7 @@ bare、safe、不可信、临时和 SSH 工作区会话不启用此本地绑定�
 
 复用 direct external-context 适配器、MCP 和确认代码。打包为自包含的 `dist/mem0/main.js` 和 `dist/mem0/write-confirmation.js`，不增加 npm 依赖或单独发布步骤。npm 和 standalone 打包都拒绝缺失运行文件的产物，并包含 `mem0` 目录。
 
-通用 dialect 集成保留为高级路径。本改动不迁移管理员编写的配置，也不声称两套实现已经完全删除或收敛。清理单独发布路径是另一项兼容性决策，不是主包可用的前置条件。
+管理员可以从源码构建[通用 dialect 扩展](external-context-mem0-extension.zh-CN.md#打包与服务归属)。包和扩展清单的版本号跟随 Qwen Code 的发布版本。该工作区标为私有，发布流程会跳过这个包的 npm 发布和注册表查询。
 
 ## 验证与验收
 

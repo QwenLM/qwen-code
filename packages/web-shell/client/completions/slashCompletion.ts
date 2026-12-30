@@ -183,6 +183,43 @@ const SUBCOMMAND_TREE_EN: Record<string, SubcommandNode[]> = {
   ],
 };
 
+const SUBCOMMAND_TREE_JA: Record<string, SubcommandNode[]> = {
+  agents: [
+    { name: 'manage', description: '既存のサブエージェントを管理' },
+    { name: 'create', description: '新しいサブエージェントを作成' },
+  ],
+  theme: [
+    { name: 'light', description: 'ライトテーマに切り替え' },
+    { name: 'dark', description: 'ダークテーマに切り替え' },
+  ],
+  export: [
+    { name: 'md', description: 'Markdown としてエクスポート' },
+    { name: 'html', description: 'HTML としてエクスポート' },
+    { name: 'json', description: 'JSON としてエクスポート' },
+    { name: 'jsonl', description: 'JSONL としてエクスポート' },
+  ],
+  language: [
+    {
+      name: 'ui',
+      description: 'UI 言語を設定',
+      children: LANGUAGE_OPTIONS,
+    },
+    {
+      name: 'output',
+      description: 'LLM の出力言語を設定',
+      argumentHint: '<言語>',
+    },
+  ],
+  extensions: [
+    { name: 'manage', description: 'インストール済みの拡張機能を管理' },
+    {
+      name: 'install',
+      description: 'ソースから拡張機能をインストール',
+      argumentHint: '<ソース>',
+    },
+  ],
+};
+
 const IMPLICIT_SUBCOMMAND_TREE_ZH: Record<string, SubcommandNode[]> = {
   context: [{ name: 'detail', description: '显示详细上下文信息' }],
   copy: [
@@ -255,6 +292,30 @@ const IMPLICIT_SUBCOMMAND_TREE_EN: Record<string, SubcommandNode[]> = {
   ],
 };
 
+const IMPLICIT_SUBCOMMAND_TREE_JA: Record<string, SubcommandNode[]> = {
+  context: [{ name: 'detail', description: '詳細なコンテキスト情報を表示' }],
+  copy: [
+    { name: 'code', description: 'コードブロックをコピー' },
+    { name: 'latex', description: 'LaTeX 数式をコピー' },
+    { name: 'inline-latex', description: 'インライン LaTeX 数式をコピー' },
+  ],
+  tools: [{ name: 'desc', description: 'ツールの説明を表示' }],
+  stats: [
+    { name: 'model', description: 'モデル別の使用統計を表示' },
+    { name: 'tools', description: 'ツールの使用統計を表示' },
+  ],
+  mcp: [
+    { name: 'desc', description: 'MCP サーバーとツールの説明を表示' },
+    { name: 'nodesc', description: 'MCP サーバーとツールの説明を非表示' },
+    { name: 'schema', description: 'ツールパラメータのスキーマを表示' },
+  ],
+  memory: [
+    { name: 'show', description: 'メモリファイルを表示' },
+    { name: 'add', description: 'メモリを追加' },
+    { name: 'refresh', description: 'メモリファイルを更新' },
+  ],
+};
+
 const SUBCOMMAND_TREE_AR: Record<string, SubcommandNode[]> = {
   agents: [
     { name: 'manage', description: 'إدارة الوكلاء الفرعيين الحاليين' },
@@ -320,6 +381,7 @@ function getSubcommandTree(language: WebShellLanguage) {
   if (language === 'zh-TW') return SUBCOMMAND_TREE_ZH_TW;
   if (language === 'zh-CN') return SUBCOMMAND_TREE_ZH;
   if (language === 'ar') return SUBCOMMAND_TREE_AR;
+  if (language === 'ja') return SUBCOMMAND_TREE_JA;
   return SUBCOMMAND_TREE_EN;
 }
 
@@ -327,6 +389,7 @@ function getImplicitSubcommandTree(language: WebShellLanguage) {
   if (language === 'zh-TW') return IMPLICIT_SUBCOMMAND_TREE_ZH_TW;
   if (language === 'zh-CN') return IMPLICIT_SUBCOMMAND_TREE_ZH;
   if (language === 'ar') return IMPLICIT_SUBCOMMAND_TREE_AR;
+  if (language === 'ja') return IMPLICIT_SUBCOMMAND_TREE_JA;
   return IMPLICIT_SUBCOMMAND_TREE_EN;
 }
 
@@ -412,7 +475,15 @@ function compareSlashCommands(
   if (priority !== 0) return priority;
   const order = compareCommandsByCategory(a, b, categoryOrder);
   if (order !== 0) return order;
-  return query ? comparePrefixFirst(a.name, b.name, query) : 0;
+  if (query) return comparePrefixFirst(a.name, b.name, query);
+  // Skills are the one category re-sourced while the menu is open: they arrive
+  // first from the session catalog and then from the workspace snapshot, which
+  // sorts by name. Ranking them by the source array's order instead would move
+  // the rows under a pointer already aimed at one of them. Other categories
+  // keep their curated order.
+  return getCommandDisplayCategory(a) === 'skill'
+    ? a.name.localeCompare(b.name)
+    : 0;
 }
 
 function hasSubcommandPicker(
@@ -771,8 +842,26 @@ function fuzzyRankCommands(
 ): CommandInfo[] {
   try {
     const { fzf, byName } = getCommandFzf(commands);
+    // fzf leaves equal scores in index order, i.e. the source array's order —
+    // the one thing that differs between the session catalog and the workspace
+    // snapshot that replaces it while the menu is open. Make the tie-break a
+    // consistent weak ordering: equal-score Skills sort by name, equal-score
+    // non-Skills keep their curated order (which decides what row 0 pre-selects
+    // and therefore what Enter runs), and a tied Skill never jumps ahead of a
+    // non-Skill.
+    const isSkill = (name: string) => {
+      const command = byName.get(name);
+      return command ? getCommandDisplayCategory(command) === 'skill' : false;
+    };
     const matches: CommandInfo[] = [];
-    for (const result of fzf.find(query)) {
+    for (const result of [...fzf.find(query)].sort((a, b) => {
+      const score = b.score - a.score;
+      if (score !== 0) return score;
+      const aSkill = isSkill(a.item);
+      const bSkill = isSkill(b.item);
+      if (aSkill !== bSkill) return aSkill ? 1 : -1;
+      return aSkill ? a.item.localeCompare(b.item) : 0;
+    })) {
       const command = byName.get(result.item);
       if (command) matches.push(command);
     }
@@ -899,14 +988,23 @@ export function getSlashCommandCompletionResult(
 
   const prefix = match[1];
   // Empty query: browse the full list grouped and ordered by category.
-  // Non-empty query: fuzzy-rank by relevance (best match first), matching the
-  // TUI, so partial or abbreviated input surfaces the command the user means.
+  // Fzf can tie an exact name with a word inside another command (e.g.
+  // auth and workflow-authoring). Promote the exact name before truncation.
   const isBrowsing = prefix.length === 0;
   const filteredCommands = isBrowsing
     ? [...commands].sort((a, b) =>
         compareSlashCommands(a, b, '', categoryOrder),
       )
     : fuzzyRankCommands(commands, prefix);
+  if (!isBrowsing) {
+    const query = prefix.toLowerCase();
+    const exact = filteredCommands.findIndex(
+      (c) => c.name.toLowerCase() === query,
+    );
+    if (exact > 0) {
+      filteredCommands.unshift(...filteredCommands.splice(exact, 1));
+    }
+  }
 
   const items = filteredCommands
     .slice(0, COMPLETION_ITEM_LIMIT)

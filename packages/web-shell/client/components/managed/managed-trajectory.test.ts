@@ -12,6 +12,8 @@ import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindo
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
 import { createTrajectoryLiveStore } from '../../trajectory/trajectory-live-store';
 import type { components } from './generated/managed-agent-api';
+import { projectJavaAgentItem } from './java-managed-agent-event-projector';
+import type { JavaAgentItem } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -25,7 +27,6 @@ import {
   managedTrajectoryCapabilities,
   managedTrajectoryLiveFrames,
   readManagedTrajectoryBootstrap,
-  readManagedTrajectoryToolCoverage,
 } from './managed-trajectory';
 
 type Schemas = components['schemas'];
@@ -237,6 +238,165 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     expect(trajectory.rows.some((row) => row.kind === 'request')).toBe(false);
     expect(page.hasMore).toBe(false);
     expect(page.nextCursor).toBeUndefined();
+  });
+
+  it('stamps persisted item identity onto projected tool frames', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_t_turn-1_input',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_requested', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'pending',
+      }),
+      event(3, 'tool_completed', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'completed',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.sourceRecordIds).toEqual([
+      'item_t_turn-1_tool_1',
+    ]);
+    expect(tool?.kind === 'tool' && tool.block.segmentId).toBe(
+      'item_t_turn-1_tool_1',
+    );
+  });
+
+  it('projects a user shell command into a trajectory row with stable identity', async () => {
+    const events = [
+      event(1, 'user_shell', {
+        itemId: 'cmd-1',
+        id: 'cmd-1',
+        command: 'make test',
+        output: 'test failed',
+        exitCode: 7,
+        timedOut: false,
+        aborted: false,
+        truncated: true,
+      }),
+      event(2, 'user_shell', {
+        itemId: 'cmd-2',
+        id: 'cmd-2',
+        command: 'sleep 10',
+        output: '',
+        exitCode: 124,
+        timedOut: true,
+        aborted: false,
+        truncated: false,
+      }),
+      event(3, 'user_shell', {
+        itemId: 'cmd-invalid',
+        command: 'echo ignored',
+        output: null,
+        exitCode: 0,
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    expect(trajectory.rows).toHaveLength(2);
+    const shellBlock = (key: string) => {
+      const row = trajectory.rows.find((candidate) => candidate.key === key);
+      if (row?.kind !== 'other' || row.block.kind !== 'user_shell') {
+        throw new Error(`expected a user_shell row for ${key}`);
+      }
+      return row.block;
+    };
+    expect(shellBlock('other:cmd-1')).toMatchObject({
+      kind: 'user_shell',
+      command: 'make test',
+      text: 'test failed',
+      status: 'failed',
+      exitCode: 7,
+      truncated: true,
+      executionId: 'cmd-1',
+      segmentId: 'cmd-1',
+    });
+    expect(shellBlock('other:cmd-2')).toMatchObject({
+      command: 'sleep 10',
+      text: '',
+      status: 'timed_out',
+      exitCode: 124,
+      executionId: 'cmd-2',
+    });
+  });
+
+  it('projects a context compaction into an assistant block with compression metadata', async () => {
+    const compression = {
+      phase: 'done',
+      originalTokenCount: 200,
+      newTokenCount: 80,
+      originalTokenCountIsEstimated: false,
+      newTokenCountIsEstimated: true,
+      warning: 'summary shortened',
+    };
+    const events = [
+      event(1, 'context_compacted', {
+        itemId: 'context_compaction_1',
+        compactionRevision: 42,
+        contextCompression: compression,
+      }),
+      event(2, 'context_compacted', {
+        itemId: 'context_compaction_bad',
+        compactionRevision: 43,
+        contextCompression: { phase: 'done', originalTokenCount: -1 },
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['_meta']).toEqual({
+      'qwen.session.recordId': 'context_compaction_1',
+      qwenTranscript: {
+        segmentId: 'context_compaction_1',
+        sourceRecordIds: ['context_compaction_1'],
+      },
+      contextCompression: compression,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    expect(trajectory.rows).toHaveLength(1);
+    const row = trajectory.rows[0];
+    if (row?.kind !== 'message' || row.block.kind !== 'assistant') {
+      throw new Error('expected a compaction assistant row');
+    }
+    expect(row.block.text).toBe(
+      'Context compressed (200 -> ~80).\n⚠️ summary shortened',
+    );
+    expect(row.block.meta?.['contextCompression']).toEqual(compression);
   });
 
   it('clamps the page limit to the server hard cap', async () => {
@@ -608,7 +768,7 @@ describe('tool timing join', () => {
     listActivity: NonNullable<
       ManagedAgentProvider['diagnostics']
     >['listActivity'],
-    options: { toolTiming?: boolean; activityPageBudget?: number } = {},
+    options: { toolTiming?: boolean } = {},
   ) {
     const client = createManagedTrajectoryTranscriptClient(
       fakeProvider({
@@ -621,7 +781,7 @@ describe('tool timing join', () => {
     return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
   }
 
-  it('attaches a measured duration to the tool row, never a start', async () => {
+  it('attaches a measured duration and recorded start timestamp to the tool row', async () => {
     const listActivity = vi.fn(async () =>
       toolsPage([measured('call-1', '1234')]),
     );
@@ -630,6 +790,7 @@ describe('tool timing join', () => {
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toEqual({
       durationMs: 1234,
+      startedAt: 900,
     });
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
     expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
@@ -642,21 +803,131 @@ describe('tool timing join', () => {
         frame.type === 'session_update' &&
         JSON.stringify(frame.data).includes('"timing"'),
     );
-    expect(JSON.stringify(timingFrame?.data)).not.toContain('startedAt');
+    expect(JSON.stringify(timingFrame?.data)).toContain('"startedAt":900');
+  });
+
+  it('joins padded activity and transcript call ids by their trimmed value', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_u1',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_started', {
+        itemId: 'item_tool_1',
+        toolCallId: '  call-1  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity: vi.fn(async () =>
+          toolsPage([measured(' call-1 ', '4321')]),
+        ),
+      }),
+      REQUEST,
+      { toolTiming: true },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolCallId).toBe('call-1');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(4321);
+  });
+
+  it('joins a title-only tool item without promoting its title to a tool name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const projected = projectJavaAgentItem(titleOnly);
+    const projectedData = (projected[0]?.data ?? {}) as Record<string, unknown>;
+    expect(projectedData['title']).toBe('Read spec.md');
+    expect(projectedData['toolName']).toBeUndefined();
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(projected)),
+        listActivity: vi.fn(async () => toolsPage([measured('call-1', '777')])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['toolName']).toBe('read_file');
+    expect(update['title']).toBe('Read spec.md');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBe('read_file');
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Read spec.md');
+    expect(tool?.kind === 'tool' && tool.timing).toEqual({
+      durationMs: 777,
+      startedAt: 900,
+    });
+  });
+
+  it('keeps an unmeasured title-only tool from adopting its title as its name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Open draft.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () =>
+          transcript(projectJavaAgentItem(titleOnly)),
+        ),
+        listActivity: vi.fn(async () => toolsPage([])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['toolName']).toBeUndefined();
+    expect(update['title']).toBe('Open draft.md');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBeUndefined();
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Open draft.md');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
   });
 
   it.each([
-    [
-      'unavailable measurement',
-      measured('call-1', '1234', {
-        measurements: {
-          sourceSequence: '9',
-          availability: 'partial',
-          executionDurationMs: '1234',
-          file: null,
-        },
-      }),
-    ],
     ['null duration', measured('call-1', null)],
     ['non-numeric duration', measured('call-1', 'soon')],
     ['foreign call id', measured('call-other', '1234')],
@@ -796,17 +1067,55 @@ describe('tool timing join', () => {
     }
   });
 
-  it('stops at the page budget even when calls remain uncovered', async () => {
+  it('keeps the executor-measured duration on a partial measurement', async () => {
     const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-other', '5')], {
-        hasMore: true,
-        nextCursor: 'next',
-      }),
+      toolsPage([
+        measured('call-1', '1234', {
+          measurements: {
+            sourceSequence: '9',
+            availability: 'partial',
+            executionDurationMs: '1234',
+            file: null,
+          },
+        }),
+      ]),
     );
-    const page = await readPageWithTimings(listActivity, {
-      activityPageBudget: 2,
+    const page = await readPageWithTimings(listActivity);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(1234);
+  });
+
+  it('drops an unavailable measurement that carries no duration', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([
+        measured('call-1', null, {
+          measurements: {
+            sourceSequence: '9',
+            availability: 'unavailable',
+            executionDurationMs: null,
+            file: null,
+          },
+        }),
+      ]),
+    );
+    const page = await readPageWithTimings(listActivity);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
+  });
+
+  it('stops at the default page budget when calls remain uncovered', async () => {
+    let reads = 0;
+    const listActivity = vi.fn(async () => {
+      reads += 1;
+      return toolsPage([measured(`foreign-call-${reads}`, '99')], {
+        hasMore: true,
+        nextCursor: `cursor-${reads}`,
+      });
     });
-    expect(listActivity).toHaveBeenCalledTimes(2);
+    const page = await readPageWithTimings(listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(4);
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
@@ -830,19 +1139,6 @@ describe('tool timing join', () => {
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
-  });
-
-  it('clamps a zero page budget to one read', async () => {
-    const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-1', '12')]),
-    );
-    const page = await readPageWithTimings(listActivity, {
-      activityPageBudget: 0,
-    });
-    expect(listActivity).toHaveBeenCalledTimes(1);
-    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
-    const tool = trajectory.rows.find((row) => row.kind === 'tool');
-    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(12);
   });
 });
 
@@ -1100,6 +1396,24 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(frames[0]!.id).toBe(11);
   });
 
+  it('names a title-only live start from its title', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(17, 'tool_started', {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      callId: 'call-1',
+      toolName: 'Read spec.md',
+      phase: 'started',
+    });
+  });
+
   it('emits nothing for completions, requests, or unnamed tools', () => {
     expect(
       managedTrajectoryLiveFrames(
@@ -1120,6 +1434,11 @@ describe('managedTrajectoryLiveFrames', () => {
         event(15, 'tool_started', { toolCallId: 'call-1', toolName: '' }),
       ),
     ).toEqual([]);
+    expect(
+      managedTrajectoryLiveFrames(
+        event(15, 'tool_started', { toolCallId: 'call-1', title: '' }),
+      ),
+    ).toEqual([]);
   });
 
   it('maps a stream gap onto state_resync_required', () => {
@@ -1134,6 +1453,25 @@ describe('managedTrajectoryLiveFrames', () => {
         event(16, 'tool_started', { toolCallId: '', toolName: 'read_file' }),
       ),
     ).toEqual([]);
+  });
+
+  it('trims a padded live tool call id on the started frame', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(18, 'tool_started', {
+        toolCallId: '  call-trim  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      executionId: 'call-trim',
+      callId: 'call-trim',
+      phase: 'started',
+    });
   });
 });
 
@@ -1166,6 +1504,67 @@ describe('createManagedTrajectoryLiveFeed', () => {
     for await (const frame of feed) frames.push(frame);
     return frames;
   }
+
+  it('asks for a window refresh when a user shell command completes', async () => {
+    const onTurnSettled = vi.fn();
+    const listActivity = vi.fn(async () => toolsPage([]));
+    const { provider } = feedProvider(
+      [
+        event(11, 'user_shell', {
+          itemId: 'cmd-1',
+          command: 'pwd',
+          output: '/workspace\n',
+          exitCode: 0,
+        }),
+      ],
+      listActivity,
+    );
+    await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onTurnSettled,
+      }),
+    );
+    expect(listActivity).not.toHaveBeenCalled();
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith({
+      resetLiveOverlays: false,
+      eventId: 11,
+    });
+  });
+
+  it('asks for a window refresh when a context compaction completes', async () => {
+    const onTurnSettled = vi.fn();
+    const listActivity = vi.fn(async () => toolsPage([]));
+    const { provider } = feedProvider(
+      [
+        event(12, 'context_compacted', {
+          itemId: 'context_compaction_1',
+          compactionRevision: 42,
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200,
+            newTokenCount: 80,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        }),
+      ],
+      listActivity,
+    );
+    await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onTurnSettled,
+      }),
+    );
+    expect(listActivity).not.toHaveBeenCalled();
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith({
+      resetLiveOverlays: false,
+      eventId: 12,
+    });
+  });
 
   it('signals establishment, starts tools, and settles them from one activity read', async () => {
     const onTurnSettled = vi.fn();
@@ -1221,6 +1620,81 @@ describe('createManagedTrajectoryLiveFeed', () => {
         entry.event.executionStatus !== 'not_started' &&
         entry.event.executionDurationMs,
     ).toBe(40);
+  });
+
+  it('settles a title-only live tool with its measured duration', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-title', '777')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-title', toolName: 'Read spec.md', phase: 'started' },
+      {
+        callId: 'call-title',
+        toolName: 'Read spec.md',
+        phase: 'ended',
+        executionDurationMs: 777,
+      },
+    ]);
+  });
+
+  it('settles a live tool against a padded activity call id', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured(' call-1 ', '40')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-1', phase: 'started' },
+      { callId: 'call-1', phase: 'ended', executionDurationMs: 40 },
+    ]);
   });
 
   it('leaves the overlay to the window refresh when no measurement exists', async () => {
@@ -1482,28 +1956,6 @@ describe('createManagedTrajectoryLiveFeed', () => {
     ).toBe(false);
   });
 
-  it('forwards onAlive to the subscription', async () => {
-    const onAlive = vi.fn();
-    let captured: (() => void) | undefined;
-    const provider = fakeProvider({
-      async *subscribeEvents(_sessionId, opts) {
-        captured = opts.onAlive;
-        opts.onEstablished?.();
-        yield event(11, 'completed', {});
-      },
-    });
-    const frames = await collect(
-      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
-        request: REQUEST,
-        onAlive,
-      }),
-    );
-    expect(captured).toBe(onAlive);
-    captured!();
-    expect(onAlive).toHaveBeenCalledTimes(1);
-    expect(frames[0]!.type).toBe('replay_complete');
-  });
-
   it('consumes observed starts even when the settlement read fails', async () => {
     const listActivity = vi
       .fn()
@@ -1663,67 +2115,48 @@ describe('createManagedTrajectoryLiveFeed', () => {
     expect(b.done).toBe(true);
     await iterator.return!();
   });
-});
 
-describe('coverage reads', () => {
-  it('returns undefined without a diagnostics surface', async () => {
-    const provider = fakeProvider();
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
-  });
-
-  it('reads only the coverage envelope from a bounded activity read', async () => {
-    const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-1', '5')], {
-        availability: 'partial',
-        coverageReasons: ['history_before_collection'],
-        coverageStartSequence: '40',
-        coveredThroughSequence: '100',
-        startedAt: 500,
-      }),
-    );
-    const provider = fakeProvider({ listActivity });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toEqual({
-      availability: 'partial',
-      coverageReasons: ['history_before_collection'],
-      coverageStartSequence: '40',
-      coveredThroughSequence: '100',
-      startedAt: 500,
-    });
-    expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
-      ...REQUEST,
-      kind: 'tools',
-      limit: 1,
-    });
-  });
-
-  it('degrades to undefined when the activity read fails', async () => {
-    const provider = fakeProvider({
-      listActivity: vi.fn(async () => {
-        throw Object.assign(new Error('forbidden'), { status: 403 });
-      }),
-    });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
-  });
-
-  it('refuses a non-tools activity page', async () => {
-    const provider = fakeProvider({
-      listActivity: vi.fn(
-        async (): Promise<Schemas['ManagedDiagnosticActivityPage']> => ({
-          ...toolsPage([]),
-          kind: 'files',
-          items: [],
+  it('keeps a partial executor measurement on the live settle', async () => {
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
         }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      vi.fn(async () =>
+        toolsPage([
+          measured('call-1', '1234', {
+            measurements: {
+              sourceSequence: '9',
+              availability: 'partial',
+              executionDurationMs: '1234',
+              file: null,
+            },
+          }),
+        ]),
       ),
+    );
+    const frames = (await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    )) as Array<{ data?: { update?: Record<string, unknown> } }>;
+    const ended = frames
+      .map((frame) =>
+        frame.data?.update ? extractToolLifecycle(frame.data.update) : null,
+      )
+      .filter((entry) => entry?.phase === 'ended');
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({
+      callId: 'call-1',
+      executionDurationMs: 1234,
     });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
   });
 });
 

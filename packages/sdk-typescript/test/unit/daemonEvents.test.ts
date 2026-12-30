@@ -6,12 +6,14 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   createDaemonAuthState,
   createDaemonSessionViewState,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
   isDaemonEventType,
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -1097,6 +1099,21 @@ describe('daemon event schema', () => {
         data: { sessionId: 's-1', titleSource: 'unknown' },
       }),
     ).toBeUndefined();
+  });
+
+  it('accepts a queue reorder for a session without requiring a prompt ID', () => {
+    expect(MID_TURN_MESSAGES_REORDERED_EVENT).toBe(
+      'mid_turn_messages_reordered',
+    );
+    const event: DaemonEvent = {
+      v: 1,
+      type: MID_TURN_MESSAGES_REORDERED_EVENT,
+      data: { sessionId: 's-1' },
+    };
+    expect(asKnownDaemonEvent(event)).toEqual(event);
+    for (const data of [{}, { sessionId: '' }]) {
+      expect(asKnownDaemonEvent({ ...event, data })).toBeUndefined();
+    }
   });
 
   it('validates mid_turn_message_injected events', () => {
@@ -3999,6 +4016,26 @@ describe('PR 21 — auth device-flow events', () => {
       });
       expect(state.unrecognizedKnownEventCount).toBe(1);
       expect(state.recordingDegraded).toBe(false);
+    });
+    it('accepts a valid workspace_registration_changed event and rejects incomplete ones', () => {
+      const valid = {
+        v: 1,
+        id: 7,
+        type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+        promptId: 'prompt-1',
+        originatorClientId: 'client-1',
+        data: { sessionId: 's1' },
+      };
+      expect(asKnownDaemonEvent(valid)).toEqual(valid);
+      expect(
+        asKnownDaemonEvent({ ...valid, originatorClientId: '' }),
+      ).toBeUndefined();
+      expect(asKnownDaemonEvent({ ...valid, id: 0 })).toBeUndefined();
+      const state = reduceDaemonSessionEvent(
+        createDaemonSessionViewState(),
+        valid,
+      );
+      expect(state.unrecognizedKnownEventCount).toBe(0);
     });
   });
 });

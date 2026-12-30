@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeExecutionStatus;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
@@ -22,6 +23,8 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -34,13 +37,15 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 final class RuntimeBrokerSupport {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeBrokerSupport.class);
+
     private RuntimeBrokerSupport() { }
 
     static final int MAX_CAS_ATTEMPTS = 16;
@@ -222,6 +227,19 @@ final class RuntimeBrokerSupport {
         return new RuntimeBrokerException(409, code, message, false, cause);
     }
 
+    /** Whether the binding is the Runtime, in the named generation if any, that this Harness Session may use. */
+    static boolean ownsRuntime(RuntimeBindingRecord binding, Long generation, String harnessId) {
+        return binding != null && (generation == null || binding.getGeneration() == generation)
+                && (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        || harnessId.equals(binding.getRequest().getIsolationKey())
+                                && "session".equals(binding.getRequest().getScope().getIsolationClass()));
+    }
+
+    /** Whether the binding is the Runtime, in the named generation if any, that holds the extensions of this Harness Session. */
+    static boolean ownsExtensionRuntime(RuntimeBindingRecord binding, Long generation, RuntimeScope scope, String harnessId) {
+        return ownsRuntime(binding, generation, harnessId) && binding.getRequest().getScope().equals(scope);
+    }
+
     static RuntimeBrokerException unavailable(String code,
             String message) {
         return new RuntimeBrokerException(503, code, message, true);
@@ -322,13 +340,68 @@ final class RuntimeBrokerSupport {
                 });
     }
 
+    static RuntimeProvisionRequest provisionRequest(RuntimeProvisioner provisioner,
+            RuntimeScope scope, String harnessSessionId) {
+        try {
+            return provisioner.createRequest(scope,
+                    "session".equals(scope.getIsolationClass())
+                            ? harnessSessionId : null,
+                    harnessSessionId);
+        } catch (IllegalArgumentException exception) {
+            // A managed-context provisioner refuses a scope it cannot place,
+            // such as one without a storage ID, rather than fall back.
+            throw new RuntimeBrokerException(400, "runtime_placement_invalid",
+                    "Runtime placement is invalid", false, exception);
+        }
+    }
+
+    static RuntimeProvisionRequest provisionExternalWorkspaceRequest(
+            RuntimeProvisioner provisioner, RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(provisioner, scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
+    }
+
+    static CompletionStage<RuntimeBindingRegistry.BindingContext> selectBinding(
+            RuntimeBindingProvisioning bindingProvisioning, RuntimeBindingRegistry bindingRegistry,
+            RuntimeProvisionRequest request, RuntimeBindingRecord pinned) {
+        if (pinned == null) {
+            return bindingProvisioning.ensureBinding(request);
+        }
+        RuntimeBindingRegistry.BindingContext live = bindingRegistry.matchingLiveBinding(pinned);
+        return live != null ? CompletableFuture.completedFuture(live)
+                : bindingProvisioning.recoverBinding(pinned.getBindingId(), pinned.getGeneration(), true)
+                        .thenApply(bindingRegistry::requireLiveBinding);
+    }
+
     static ScheduledExecutorService newScheduler() {
-        return Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable,
-                    "qwen-runtime-broker-coordination");
-            thread.setDaemon(true);
-            return thread;
-        });
+        return new CoordinationScheduler("qwen-runtime-broker-coordination");
+    }
+
+    static ScheduledExecutorService newRenewalScheduler() {
+        // Renewals run their synchronous JDBC on their own pool, keeping lease
+        // refreshes isolated from coordination virtual threads while absorbing
+        // one slow call on the second thread. The tick still holds its claim's
+        // monitor while parked, so a stalled renewal can delay the fence or
+        // settlement for that same binding (#13275) without blocking unrelated
+        // bindings.
+        ScheduledThreadPoolExecutor executor =
+                new ScheduledThreadPoolExecutor(2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable,
+                                    "qwen-runtime-broker-lease-renewal");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
 
     static Duration requireDuration(Duration duration,
@@ -343,6 +416,12 @@ final class RuntimeBrokerSupport {
         if (closed.get()) {
             throw new IllegalStateException("Runtime Broker is closed");
         }
+    }
+
+    static void requireAcquireIds(AtomicBoolean closed, String harnessSessionId, String runtimeSessionId) {
+        requireOpen(closed);
+        BrokerValues.requirePathSafe(BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+        BrokerValues.requirePathSafe(BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"), "runtimeSessionId");
     }
 
     static boolean sameReceipt(Map<String, Object> expected,
@@ -381,6 +460,52 @@ final class RuntimeBrokerSupport {
             }
         }
         return true;
+    }
+
+    static Map<String, Object> dispatchReference(ToolExecutionRecord record) {
+        if (!isProtocolV3(record.getReference())) {
+            return record.getReference();
+        }
+        Map<String, Object> reference = new LinkedHashMap<>(record.getReference());
+        reference.put("executionCallId", record.getExecutionCallId());
+        return Map.copyOf(reference);
+    }
+
+    static Map<String, Object> skippedDispatch(ToolExecutionRecord execution) {
+        return notStarted(execution, conflict("runtime_execution_conflict",
+                "Runtime execution changed before dispatch"));
+    }
+
+    static RuntimeException failedToSettle(ToolExecutionRecord execution, RuntimeException failure) {
+        LOG.error("Failed to settle unstarted dispatch {}", execution.getExecutionCallId(), failure);
+        return failure;
+    }
+
+    static boolean settleDispatch(RuntimeExecutionState state, ToolExecutionRecord execution,
+            Map<String, Object> result) {
+        boolean settled = state.settleExecution(execution, result);
+        if (settled) {
+            state.settleUnstartedBackgroundSiblings(execution.getExecutionCallId(), result);
+        }
+        return settled;
+    }
+
+    static Map<String, Object> notStarted(ToolExecutionRecord execution, RuntimeBrokerException denied) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("executionStatus", "not_started");
+        result.put("responseParts", List.of());
+        if (isV3Family(execution.getReference())) {
+            result.put("capture", null);
+        }
+        result.put("error", Map.of("type", denied.getCode(), "message", denied.getMessage()));
+        return result;
+    }
+
+    static boolean shouldDriveDispatch(ToolExecutionRecord record) {
+        // The repository judges the lease: claimDispatch leaves a live claim
+        // alone and fences a lapsed EXECUTING or CANCEL_REQUESTED record.
+        return !record.isTerminal()
+                && record.getState() != ToolExecutionRecord.State.UNKNOWN;
     }
 
     static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {

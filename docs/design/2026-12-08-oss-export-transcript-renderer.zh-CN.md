@@ -127,7 +127,7 @@ https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<he
 
 ### 4. 发布工作流编排
 
-#### `.github/workflows/release.yml`（`publish` job）
+#### `.github/workflows/release.yml`（`publish` / `publish_renderer` job）
 
 最终构建完成后、`Publish npm packages` **之前**执行 `Publish export renderer to Aliyun OSS`。仅正式发布且 ref 中已包含 OSS 发布器时才执行。旧 ref 仍生成 unpkg URL；新 ref 必须有合法清单。
 
@@ -137,6 +137,8 @@ https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<he
 2. 通过 `aliyun/configure-aliyun-credentials-action` 使用 `vars.ALIYUN_OIDC_PROVIDER_ARN` 与 `vars.ALIYUN_OSS_ROLE_ARN` 完成 OIDC 鉴权（`publish` job 已具备 `environment: production-release` 与 `id-token: write`）。
 3. 写入临时 `.ossutilconfig`，清除后续步骤的 STS 环境变量，并从 workflow SHA 固定的检出目录执行发布器。所选 release ref 只提供渲染器文件和清单。
 4. 通过 `trap` 在步骤退出时立即清理临时 `.ossutilconfig`。
+
+当 `vars.ECS_RELEASE_HOST_RUNNER_ENABLED` 为 `true` 时，同样的步骤改由 `ecs-qwen-release-host` 资源池上独立的 `publish_renderer` job 执行，渲染器以 workflow artifact 交接给它，`publish` 等待该 job 完成并在 npm 发布前重新校验线上清单；开关关闭时仍内联在 `publish` 中。
 
 npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-companion.yml` 前，渲染器都必须先上线并通过校验。
 
@@ -155,7 +157,7 @@ npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-c
 | :----------------------------------- | :------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                          | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。 |
 | 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer`   | 构建、发布、预览和 CSP 使用相同的固定域名。                                                                                                               |
-| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                           | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
+| 上传时机                             | `release.yml` 的 `publish`/`publish_renderer` job、npm 发布之前           | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
 | 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                          | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                   |
 | npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`，已由 PR #19568 移除 | 过渡期内未破坏既有脚本、镜像与历史用例；`v0.29.7` 是最后一个同时携带两个资产的 npm 版本。                                                                 |
 | `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                    | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                    |

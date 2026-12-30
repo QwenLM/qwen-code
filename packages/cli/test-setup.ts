@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pinQwenHome } from './vitest-global-setup.js';
+import { pinQwenHome } from '../../scripts/vitest-qwen-home-pin.js';
 
 // Unset NO_COLOR environment variable to ensure consistent theme behavior between local and CI test runs
 if (process.env['NO_COLOR'] !== undefined) {
@@ -61,6 +61,13 @@ delete process.env[EXTRACT_NOOP_SKIP_TURNS_ENV];
 // one. Deleting rather than pinning, so tests that want a capacity still pass
 // one explicitly.
 delete process.env['QWEN_SERVE_MAX_WORKSPACES'];
+
+// QWEN_SERVER_TOKEN is the OPERATOR's front-door bearer token, and
+// runManagedLocalServe resolves it ahead of the persisted publicToken. An
+// ambient export would override the `token: state.publicToken` assertions in
+// managed-local-serve.test.ts. Deleting rather than pinning: tests that want
+// the variable set it in-body.
+delete process.env['QWEN_SERVER_TOKEN'];
 
 // QWEN_HOME is the OPERATOR's settings home, and this suite must not read it:
 // the verification gate runs with the host's real HOME on a machine shared

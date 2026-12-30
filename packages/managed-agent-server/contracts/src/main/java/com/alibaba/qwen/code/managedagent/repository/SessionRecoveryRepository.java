@@ -8,6 +8,7 @@ public interface SessionRecoveryRepository {
             Long activationHeadRevision, Long journalRevision,
             boolean wakePending, Long wakeHeadRevision, Long wakeSealRevision,
             boolean wakeSealBackground, boolean wakeSealParkedWake) { }
+    public record HarnessInput(String turnId, String promptId) { }
     public List<HeadRecovery> heads(String tenantId, String sessionId);
     public long nonInitialTurns(String tenantId, String sessionId);
 
@@ -39,4 +40,12 @@ public interface SessionRecoveryRepository {
      * failure or cancel) carry none, so they never count as native settlement.
      */
     public boolean hasNativeTerminal(String tenantId, String sessionId, String turnId);
+
+    /**
+     * The newest Turn whose input a Harness may hold, or null when no Turn's
+     * was ever submitted. A Turn that ended without a submission mark or an
+     * event epoch counts only when the journal admitted its prompt: a mark
+     * can be withdrawn after a lost admission reply (R10-4).
+     */
+    public HarnessInput lastHarnessInput(String tenantId, String sessionId);
 }

@@ -5,12 +5,21 @@
  */
 
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import {
+  applyActiveBranchAppend,
+  buildIdleHibernationInfo,
+  ChatRecordingIdleTrimState,
+  findRestoreToolBranchAnchor,
+  type ChatRecordingIdleHibernationInfo,
+} from './chat-recording-idle-trim.js';
 import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
+import * as asyncInit from './chat-recording-async-init.js';
 
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import type { GeneratedUiStateRecordPayload } from './generated-ui-state.js';
+import * as autoMem from '../memory/automatic-memory-policy.js';
 
 import type { Config } from '../config/config.js';
 import type { ToolLifecycleRecord } from '../telemetry/tool-lifecycle.js';
@@ -25,11 +34,8 @@ import {
   findDeletedLegacyAgentLaunchIds,
   type RootAgentToolOwnerResolver,
 } from '../agents/agent-transcript.js';
-import {
-  getAgentLaunchPromptId,
-  getCurrentAgentId,
-} from '../agents/runtime/agent-context.js';
-import { ApprovalMode } from '../config/approval-mode.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import type { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
@@ -56,7 +62,6 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { createModelContent, createUserContent } from '../core/genai-compat.js';
-import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import { canonicalToolName } from '../tools/tool-names.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { getGitBranch } from '../utils/gitUtils.js';
@@ -67,7 +72,51 @@ import {
   toolResultPartDiagnosticValues,
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
+import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
+import {
+  TURN_RESULT_CODE_TEXT_TRUNCATED,
+  TURN_RESULT_ERROR_CODE_MAX_CHARS,
+  TURN_RESULT_ERROR_MESSAGE_MAX_CHARS,
+  TURN_RESULT_IDENTIFIER_MAX_CHARS,
+  TURN_RESULT_TEXT_MAX_CHARS,
+  isTurnResultRecordPayload,
+  isValidSessionApprovalModePayload,
+  isValidSessionModelPayload,
+  isValidSessionWorkflowModePayload,
+  normalizeSessionApprovalModePayload,
+  normalizeSessionModelPayload,
+  sessionApprovalModePayloadsEqual,
+  sessionModelPayloadsEqual,
+  stripSessionModelTransition,
+  type SessionApprovalModeRecordPayload,
+  type SessionModelRecordPayload,
+  type SessionWorkflowModeRecordPayload,
+  type TurnResultCode,
+  type TurnResultErrorPayload,
+  type TurnResultRecordPayload,
+} from './chat-record-validators.js';
+export {
+  TURN_RESULT_CODE_TEXT_TRUNCATED,
+  TURN_RESULT_ERROR_CODE_MAX_CHARS,
+  TURN_RESULT_ERROR_MESSAGE_MAX_CHARS,
+  TURN_RESULT_IDENTIFIER_MAX_CHARS,
+  TURN_RESULT_TEXT_MAX_CHARS,
+  isTurnResultRecordPayload,
+  isValidSessionApprovalModePayload,
+  isValidSessionModelPayload,
+  isValidSessionWorkflowModePayload,
+  normalizeSessionApprovalModePayload,
+  normalizeSessionModelPayload,
+  sessionApprovalModePayloadsEqual,
+  sessionModelPayloadsEqual,
+  type SessionApprovalModeRecordPayload,
+  type SessionModelRecordPayload,
+  type SessionWorkflowModeRecordPayload,
+  type TurnResultCode,
+  type TurnResultErrorPayload,
+  type TurnResultRecordPayload,
+};
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -81,10 +130,16 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
+import { syncSessionCwdMarker } from './chat-recording-cwd-marker.js';
 import {
   sessionAttributionSidecarPath,
   writeFencedSessionAttributionSidecar,
 } from './session-attribution-sidecar.js';
+import {
+  appendFencedSessionTelemetrySidecarRecord,
+  pruneSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
 import {
   addPromptUuidToBloom,
   createPromptUuidBloom,
@@ -112,6 +167,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
+import { buildUiTelemetryPayload } from './chat-recording-telemetry.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -122,12 +178,18 @@ import type {
   SessionArtifactSnapshotRecordPayload,
 } from './session-artifact-persistence.js';
 import {
+  assertLegacyHistoryCurrent,
+  replaceTranscriptAfterDeletion,
+  type LegacyArchiveGeneration,
+} from './chat-recording-deletion-fence.js';
+import {
   acquireSessionArchiveWriteLock,
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
   withSessionArchiveWriteLockSync,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import { holdHistoryOwner } from './history-ownership.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterLostError,
@@ -139,10 +201,12 @@ import {
   GENERATED_UI_STATE_SUBTYPE,
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
+import { ChatSummaryState, getSummaryTurns } from './chat-summary-state.js';
 import {
   buildChatCompressionRecordPayload,
   getRecordRewindId,
 } from './session-api-history.js';
+import * as rejected from './rejected-prompts.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -155,7 +219,6 @@ import {
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
-  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
@@ -180,7 +243,6 @@ import {
 import {
   collectPendingBranchToolCalls,
   resolveCompletedTurnBranchCandidateFromRecords,
-  updatePendingBranchToolCalls,
   type BranchCheckpointRecordPayloadV1,
   type BranchPoint,
   type BranchToolCallIdentity,
@@ -475,6 +537,14 @@ export class ManagedSessionRecordRefusedError extends Error {
   }
 }
 
+interface OmittedArtifactsRecordPayload {
+  omittedArtifacts: Array<{
+    title: string;
+    artifactId: string;
+    reason: string;
+  }>;
+}
+
 export interface ChatRecord extends TelemetryDeletionIds {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
@@ -498,6 +568,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'microcompaction'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
+    | 'input_rejected'
     | 'slash_command'
     | 'session_clear'
     | 'ui_telemetry'
@@ -516,6 +587,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'session_model'
     | 'session_approval_mode'
     | 'session_workflow_mode'
+    | 'session_automatic_memory'
     | 'rewind'
     | 'agent_bootstrap'
     | 'agent_launch_prompt'
@@ -613,6 +685,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
   usageMetadata?: GenerateContentResponseUsageMetadata;
   /** Model used for this response */
   model?: string;
+  /** Session-bound model when a different model served this response */
+  sessionModelId?: string;
   /** Hosted assistant batch synthesized from explicit user Skill invocations. */
   clientInitiatedSkills?: true;
   /** Hosted model round that produced this tool-call batch. */
@@ -650,9 +724,11 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionExecutionEnginePayload
     | SessionApprovalModeRecordPayload
     | SessionWorkflowModeRecordPayload
+    | autoMem.SessionAutomaticMemoryRecordPayload
     | NotificationRecordPayload
     | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
+    | OmittedArtifactsRecordPayload
     | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
@@ -718,7 +794,7 @@ export interface NotificationRecordPayload {
     taskId: string;
     status: string;
     /** `peer`: a message from another session; `taskId` is the message id. */
-    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
     toolUseId?: string;
     sourceTurnId?: string;
     /** Structured fields for i18n rendering (persisted for page refresh). */
@@ -726,12 +802,20 @@ export interface NotificationRecordPayload {
     commandLabel?: string;
     eventCount?: number;
     droppedLines?: number;
+    /** Display-only recovery notice; it is not an awaiting model delivery. */
+    displayOnly?: boolean;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
 }
 
 export interface BackgroundNotificationDeliveryRecordPayload {
   taskId: string;
+  /**
+   * `true` when this delivery record marks a notification whose automatic turn
+   * committed to sending to the model (as opposed to clearing the
+   * pending-compression set on restore or on a pre-send cancellation).
+   */
+  deliveredTurn?: true;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -781,6 +865,8 @@ export interface AgentRetryRecordPayload {
 export interface ChatCompressionRecordPayload {
   /** Compression metrics/status returned by the compression service */
   info: ChatCompressionInfo;
+  /** Turn boundaries of full summaries, including ones before the retained tail. */
+  summaryTurns?: number[];
   /**
    * Snapshot of the new history contents that the model should see after
    * compression (summary turns + retained tail). Stored as Content[] for
@@ -849,138 +935,6 @@ export interface SessionSourceRecordPayload {
   sourceId?: string;
 }
 
-/** Last-wins binding of the model a daemon session should restore. */
-export interface SessionModelRecordPayload {
-  modelId: string;
-  authType: string;
-  baseUrl?: string;
-  isRuntime?: boolean;
-}
-
-export interface SessionWorkflowModeRecordPayload {
-  enabled: boolean;
-}
-
-export function isValidSessionWorkflowModePayload(
-  payload: unknown,
-): payload is SessionWorkflowModeRecordPayload {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    !Array.isArray(payload) &&
-    typeof (payload as SessionWorkflowModeRecordPayload).enabled === 'boolean'
-  );
-}
-
-/** Last-wins approval state a daemon session should restore. */
-export interface SessionApprovalModeRecordPayload {
-  mode: ApprovalMode;
-  prePlanMode?: ApprovalMode;
-  planExecutionMode?: ApprovalMode;
-}
-
-interface SessionApprovalModeRecordCandidate {
-  mode: ApprovalMode;
-  prePlanMode?: unknown;
-  planExecutionMode?: unknown;
-}
-
-const APPROVAL_MODE_VALUES = new Set<string>(Object.values(ApprovalMode));
-
-function isApprovalMode(value: unknown): value is ApprovalMode {
-  return typeof value === 'string' && APPROVAL_MODE_VALUES.has(value);
-}
-
-export function isValidSessionApprovalModePayload(
-  payload: unknown,
-): payload is SessionApprovalModeRecordCandidate {
-  const candidate = payload as
-    | SessionApprovalModeRecordCandidate
-    | null
-    | undefined;
-  if (!isApprovalMode(candidate?.mode)) return false;
-  if (candidate.mode !== ApprovalMode.PLAN) return true;
-  return (
-    (candidate.prePlanMode === undefined ||
-      (isApprovalMode(candidate.prePlanMode) &&
-        candidate.prePlanMode !== ApprovalMode.PLAN)) &&
-    (candidate.planExecutionMode === undefined ||
-      (isApprovalMode(candidate.planExecutionMode) &&
-        candidate.planExecutionMode !== ApprovalMode.PLAN))
-  );
-}
-
-export function normalizeSessionApprovalModePayload(
-  payload: SessionApprovalModeRecordCandidate,
-): SessionApprovalModeRecordPayload {
-  if (payload.mode !== ApprovalMode.PLAN) {
-    return { mode: payload.mode };
-  }
-  return {
-    mode: ApprovalMode.PLAN,
-    prePlanMode:
-      isApprovalMode(payload.prePlanMode) &&
-      payload.prePlanMode !== ApprovalMode.PLAN
-        ? payload.prePlanMode
-        : ApprovalMode.DEFAULT,
-    ...(isApprovalMode(payload.planExecutionMode) &&
-    payload.planExecutionMode !== ApprovalMode.PLAN
-      ? { planExecutionMode: payload.planExecutionMode }
-      : {}),
-  };
-}
-
-export function sessionApprovalModePayloadsEqual(
-  a: SessionApprovalModeRecordPayload,
-  b: SessionApprovalModeRecordPayload,
-): boolean {
-  return (
-    a.mode === b.mode &&
-    a.prePlanMode === b.prePlanMode &&
-    a.planExecutionMode === b.planExecutionMode
-  );
-}
-
-export function isValidSessionModelPayload(
-  payload: unknown,
-): payload is SessionModelRecordPayload {
-  const candidate = payload as SessionModelRecordPayload | null | undefined;
-  return (
-    typeof candidate?.modelId === 'string' &&
-    Boolean(candidate.modelId.trim()) &&
-    typeof candidate.authType === 'string' &&
-    Boolean(candidate.authType.trim())
-  );
-}
-
-export function normalizeSessionModelPayload(
-  payload: SessionModelRecordPayload,
-): SessionModelRecordPayload {
-  const normalized: SessionModelRecordPayload = {
-    modelId: stripRuntimeSnapshotPrefix(payload.modelId.trim()),
-    authType: payload.authType.trim(),
-  };
-  if (payload.baseUrl !== undefined) {
-    normalized.baseUrl = payload.baseUrl;
-  }
-  if (payload.isRuntime) {
-    normalized.isRuntime = true;
-  }
-  return normalized;
-}
-
-export function sessionModelPayloadsEqual(
-  a: SessionModelRecordPayload,
-  b: SessionModelRecordPayload,
-): boolean {
-  return (
-    a.modelId === b.modelId &&
-    a.authType === b.authType &&
-    (a.baseUrl ?? '') === (b.baseUrl ?? '') &&
-    Boolean(a.isRuntime) === Boolean(b.isRuntime)
-  );
-}
-
 /**
  * Stored payload for UI telemetry replay.
  */
@@ -1022,25 +976,6 @@ export interface FileHistorySnapshotRecordPayload {
 export interface UserTextElementsRecordPayload {
   content: string;
   textElements: unknown[];
-}
-
-/**
- * Cap (in UTF-16 code units) on the prompt / result text stored in a
- * `turn_result` record. Writers truncate and set the paired flag.
- */
-export const TURN_RESULT_TEXT_MAX_CHARS = 32_768;
-export const TURN_RESULT_ERROR_MESSAGE_MAX_CHARS = 4_096;
-export const TURN_RESULT_ERROR_CODE_MAX_CHARS = 256;
-export const TURN_RESULT_IDENTIFIER_MAX_CHARS = 256;
-
-export const TURN_RESULT_CODE_TEXT_TRUNCATED = 'RESULT_TEXT_TRUNCATED' as const;
-export type TurnResultCode = typeof TURN_RESULT_CODE_TEXT_TRUNCATED;
-
-export interface TurnResultErrorPayload {
-  message: string;
-  code?: string;
-  messageTruncated?: boolean;
-  codeTruncated?: boolean;
 }
 
 function readTurnResultErrorField(
@@ -1112,105 +1047,6 @@ export function normalizeTurnResultError(
   };
 }
 
-/**
- * Settled outcome of one admitted prompt, appended at turn settle so
- * pollable turn-status queries survive daemon restarts. `state`
- * distinguishes normal completion (`completed`, with `stopReason`),
- * user/abort cancellation (`cancelled`), and failure (`error`).
- */
-export interface TurnResultRecordPayload {
-  promptId: string;
-  state: 'completed' | 'cancelled' | 'error';
-  stopReason?: string;
-  error?: TurnResultErrorPayload;
-  /** Epoch ms the turn started executing (agent clock). */
-  startedAt?: number;
-  /** Epoch ms the cancellation signal was received (agent clock). */
-  cancelledAt?: number;
-  /** Explicit user intent; legacy timestamps alone do not establish it. */
-  cancelReason?: 'user';
-  /** Epoch ms the turn settled (agent clock). */
-  endedAt: number;
-  promptText?: string;
-  promptTextTruncated?: boolean;
-  resultText?: string;
-  resultTruncated?: boolean;
-  resultCode?: TurnResultCode;
-  originatorClientId?: string;
-}
-
-export function isTurnResultRecordPayload(
-  value: unknown,
-): value is TurnResultRecordPayload {
-  if (typeof value !== 'object' || value === null) return false;
-  const payload = value as Record<string, unknown>;
-  if (
-    typeof payload['promptId'] !== 'string' ||
-    payload['promptId'].length === 0 ||
-    payload['promptId'].length > TURN_RESULT_IDENTIFIER_MAX_CHARS ||
-    !['completed', 'cancelled', 'error'].includes(payload['state'] as string) ||
-    typeof payload['endedAt'] !== 'number' ||
-    !Number.isFinite(payload['endedAt'])
-  ) {
-    return false;
-  }
-  const optionalString = (field: string, maxChars?: number) => {
-    const fieldValue = payload[field];
-    return (
-      fieldValue === undefined ||
-      (typeof fieldValue === 'string' &&
-        (maxChars === undefined || fieldValue.length <= maxChars))
-    );
-  };
-  const optionalBoolean = (field: string) =>
-    payload[field] === undefined || typeof payload[field] === 'boolean';
-  const optionalTimestamp = (field: string) =>
-    payload[field] === undefined ||
-    (typeof payload[field] === 'number' && Number.isFinite(payload[field]));
-  if (
-    !optionalString('stopReason', TURN_RESULT_IDENTIFIER_MAX_CHARS) ||
-    !optionalTimestamp('startedAt') ||
-    !optionalTimestamp('cancelledAt') ||
-    (payload['cancelReason'] !== undefined &&
-      (payload['cancelReason'] !== 'user' ||
-        payload['state'] !== 'cancelled' ||
-        payload['cancelledAt'] === undefined)) ||
-    !optionalString('promptText', TURN_RESULT_TEXT_MAX_CHARS) ||
-    !optionalBoolean('promptTextTruncated') ||
-    !optionalString('resultText', TURN_RESULT_TEXT_MAX_CHARS) ||
-    !optionalBoolean('resultTruncated') ||
-    !optionalString('originatorClientId', TURN_RESULT_IDENTIFIER_MAX_CHARS) ||
-    (payload['resultCode'] !== undefined &&
-      (payload['resultCode'] !== TURN_RESULT_CODE_TEXT_TRUNCATED ||
-        payload['resultTruncated'] !== true))
-  ) {
-    return false;
-  }
-  const error = payload['error'];
-  if (error === undefined) return payload['state'] !== 'error';
-  if (
-    payload['state'] !== 'error' ||
-    typeof error !== 'object' ||
-    error === null
-  ) {
-    return false;
-  }
-  const fields = error as Record<string, unknown>;
-  return (
-    typeof fields['message'] === 'string' &&
-    fields['message'].length > 0 &&
-    fields['message'].length <= TURN_RESULT_ERROR_MESSAGE_MAX_CHARS &&
-    (fields['code'] === undefined ||
-      (typeof fields['code'] === 'string' &&
-        fields['code'].length > 0 &&
-        fields['code'].length <= TURN_RESULT_ERROR_CODE_MAX_CHARS)) &&
-    (fields['messageTruncated'] === undefined ||
-      typeof fields['messageTruncated'] === 'boolean') &&
-    (fields['codeTruncated'] === undefined ||
-      typeof fields['codeTruncated'] === 'boolean')
-  );
-}
-
 export interface ChatRecordingFailureEvent {
   sessionId: string;
   error: Error;
@@ -1225,6 +1061,7 @@ interface StrictRecordAppendOptions {
   expectedBranchGeneration?: number;
   afterWrite?: (legacyConversationFile?: string) => void;
   projectPromptTitle?: boolean;
+  telemetrySidecar?: boolean;
 }
 
 interface BufferedRecordAppend {
@@ -1245,9 +1082,11 @@ export interface BranchCheckpointCursor {
 }
 
 export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
+  summaryTurns?: number[];
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
+  rejectedPromptIds?: string[];
   turnDaemonPromptIds?: Array<string | undefined>;
   customTitle?: string;
   titleSource?: TitleSource;
@@ -1257,6 +1096,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionModel?: SessionModelRecordPayload;
   sessionApprovalMode?: SessionApprovalModeRecordPayload;
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
+  sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
 }
 
 /**
@@ -1297,6 +1137,8 @@ export class ChatRecordingService {
   private activeBranchBaseUuid: string | null = null;
   /** Unclosed tool calls at the current active tail. */
   private pendingBranchToolCalls: BranchToolCallIdentity[] = [];
+  private readonly idleTrimState = new ChatRecordingIdleTrimState();
+  private readonly summaries = new ChatSummaryState();
   private readonly config: Config;
   /**
    * Tracks the `lastRecordUuid` value just before each user turn was recorded.
@@ -1311,9 +1153,13 @@ export class ChatRecordingService {
    */
   private turnParentUuids: Array<string | null> = [];
   private turnPromptIds: Array<string | undefined> = [];
+  private rejectedIds = new Set<string>();
   private turnDaemonPromptIds: Array<string | undefined> = [];
   private chatsDirEnsured = false;
+  private cwdSidecarKey: string | undefined;
   private cachedConversationFile: string | undefined;
+  private deferredInitialWrite = false;
+  hasDeferredInitialWrite = (): boolean => this.deferredInitialWrite;
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
   private prefixHash: Hash | undefined;
@@ -1324,11 +1170,9 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: {
-    filePath: string;
-    value?: string;
-    readIdentity?: SessionArchiveReadIdentity;
-  };
+  private legacyArchiveGeneration?: LegacyArchiveGeneration;
+  private releaseHistoryOwner?: () => void;
+  private readonly resumedLegacy: boolean;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1388,6 +1232,7 @@ export class ChatRecordingService {
   /** Last-wins daemon session model binding, used to skip duplicate writes. */
   private currentSessionModel: SessionModelRecordPayload | undefined;
   private currentSessionWorkflowMode: boolean | undefined;
+  private currentSessionAutomaticMemory: 'off' | undefined;
   /** Last-wins daemon session approval state, used to skip duplicate writes. */
   private currentSessionApprovalMode:
     | SessionApprovalModeRecordPayload
@@ -1465,6 +1310,7 @@ export class ChatRecordingService {
     this.config = config;
     this.writerLeaseRequired = writerLeaseRequired;
     const resumed = config.getResumedSessionData();
+    this.resumedLegacy = !writerLeaseRequired && !!(restoreState || resumed);
     if (!restoreState && !resumed) {
       this.prefixUuidBloom = createPromptUuidBloom(1024);
       this.prefixUuidBloomPath = undefined;
@@ -1476,7 +1322,7 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) {
+      if (this.resumedLegacy) {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
         );
@@ -1553,9 +1399,25 @@ export class ChatRecordingService {
     return chatsDir;
   }
 
+  private syncCwdSidecar(cwd: string): void {
+    this.cwdSidecarKey = syncSessionCwdMarker({
+      storage: this.config.storage,
+      sessionId: this.getSessionId(),
+      cwd,
+      cachedKey: this.cwdSidecarKey,
+      managed: this.managedSink !== undefined,
+    });
+  }
+
+  /** Refreshes the durable cwd marker right after a relocation. */
+  writeWorkingDirectoryMarker(cwd: string): void {
+    this.syncCwdSidecar(cwd);
+  }
+
   /** Resolve the existing local transcript without initializing a writer. */
   async getExistingTranscriptPath(): Promise<string | undefined> {
     try {
+      if (this.deferredInitialWrite) await this.flush();
       const sessionId = this.getSessionId();
       const lease = this.binding?.lease;
       if (
@@ -1606,15 +1468,40 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration(
-    readIdentity?: SessionArchiveReadIdentity,
-  ) {
-    const filePath = path.join(
+  private legacyTranscriptPath(): string {
+    return path.join(
       this.config.storage.getProjectDir(),
       'chats',
       `${this.getSessionId()}.jsonl`,
     );
+  }
+
+  private claimLegacyHistory(filePath: string): void {
+    const { storage } = this.config;
+    const root = storage.getRuntimeBaseDir();
+    const transcript = holdHistoryOwner(root, filePath);
+    // Resuming can look idle until the next append. Keep offline archive
+    // blocked, and block all transfers if the transcript claim failed.
+    const workspace = this.resumedLegacy
+      ? holdHistoryOwner(
+          root,
+          storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
+          transcript ? 'offline' : 'recorder',
+        )
+      : undefined;
+    this.releaseHistoryOwner?.();
+    this.releaseHistoryOwner = () => {
+      workspace?.();
+      transcript?.();
+    };
+  }
+
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
+    const filePath = this.legacyTranscriptPath();
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
+      this.claimLegacyHistory(filePath);
       this.legacyArchiveGeneration = {
         filePath,
         value: readIdentity
@@ -2375,6 +2262,19 @@ export class ChatRecordingService {
         'prompt',
       );
     };
+    const deferProjection = () => {
+      this.pendingPromptTitleProjections++;
+      return (filePath?: string) => {
+        try {
+          project(filePath);
+        } catch {
+          // Best effort: the transcript is still authoritative.
+        } finally {
+          this.pendingPromptTitleProjections--;
+        }
+      };
+    };
+    if (this.deferredInitialWrite) return deferProjection();
     try {
       // An already published title requires no lock or write.
       if (
@@ -2408,16 +2308,7 @@ export class ChatRecordingService {
     }
     // The queued append retries under the same lock. A later prompt cannot
     // bypass a deferred one and take the label first.
-    this.pendingPromptTitleProjections++;
-    return (filePath) => {
-      try {
-        project(filePath);
-      } catch {
-        // Best effort: the transcript is still authoritative.
-      } finally {
-        this.pendingPromptTitleProjections--;
-      }
-    };
+    return deferProjection();
   }
 
   /**
@@ -2524,7 +2415,9 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
+    this.summaries.restore();
     this.activeBranchBaseUuid = null;
+    this.idleTrimState.clear();
     this.advanceBranch();
     this.pendingBranchToolCalls = [];
     this.userDisplayTextsForTitle.length = 0;
@@ -2536,7 +2429,10 @@ export class ChatRecordingService {
       return;
     }
     this.clearPrefixUuidBloom();
-    this.rebuildTurnBoundaries(sessionData.conversation.messages);
+    this.rebuildTurnBoundaries(
+      sessionData.conversation.messages,
+      sessionData.lastCompletedUuid,
+    );
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
     let firstPromptText: string | undefined;
@@ -2566,14 +2462,19 @@ export class ChatRecordingService {
         this.currentSourceId = payload?.sourceId;
       } else if (record.subtype === 'session_model') {
         if (isValidSessionModelPayload(record.systemPayload)) {
-          this.currentSessionModel = normalizeSessionModelPayload(
-            record.systemPayload,
+          this.currentSessionModel = stripSessionModelTransition(
+            normalizeSessionModelPayload(record.systemPayload),
           );
         }
       } else if (record.subtype === 'session_workflow_mode') {
         if (isValidSessionWorkflowModePayload(record.systemPayload)) {
           this.currentSessionWorkflowMode = record.systemPayload.enabled;
         }
+      } else if (record.subtype === 'session_automatic_memory') {
+        const p = autoMem.readSessionAutomaticMemoryPolicy(
+          record.systemPayload,
+        );
+        if (p) this.currentSessionAutomaticMemory = p;
       } else if (record.subtype === 'session_approval_mode') {
         if (isValidSessionApprovalModePayload(record.systemPayload)) {
           this.currentSessionApprovalMode = normalizeSessionApprovalModePayload(
@@ -2633,7 +2534,10 @@ export class ChatRecordingService {
     );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
+    this.idleTrimState.clear();
+    this.summaries.restore(state.summaryTurns);
     this.turnParentUuids = [...state.turnParentUuids];
+    this.rejectedIds = new Set(state.rejectedPromptIds);
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
       : Array.from(state.turnParentUuids, () => undefined);
@@ -2646,13 +2550,17 @@ export class ChatRecordingService {
     this.currentSourceType = state.sourceType;
     this.currentSourceId = state.sourceId;
     this.currentSessionModel = state.sessionModel
-      ? normalizeSessionModelPayload(state.sessionModel)
+      ? stripSessionModelTransition(
+          normalizeSessionModelPayload(state.sessionModel),
+        )
       : undefined;
     this.currentSessionWorkflowMode = isValidSessionWorkflowModePayload(
       state.sessionWorkflowMode,
     )
       ? state.sessionWorkflowMode.enabled
       : undefined;
+    this.currentSessionAutomaticMemory =
+      autoMem.readSessionAutomaticMemoryPolicy(state.sessionAutomaticMemory);
     this.currentSessionApprovalMode = state.sessionApprovalMode
       ? normalizeSessionApprovalModePayload(state.sessionApprovalMode)
       : undefined;
@@ -2777,27 +2685,18 @@ export class ChatRecordingService {
   }
 
   private updateActiveBranch(record: ChatRecord): void {
-    const currentTail = this.activeBranchRecords.at(-1)?.uuid ?? null;
-    if (record.parentUuid !== currentTail) {
-      const parentIndex =
-        record.parentUuid === null
-          ? -1
-          : this.activeBranchRecords.findIndex(
-              (candidate) => candidate.uuid === record.parentUuid,
-            );
-      this.activeBranchRecords =
-        parentIndex < 0
-          ? []
-          : this.activeBranchRecords.slice(0, parentIndex + 1);
-      if (parentIndex < 0) {
-        this.activeBranchBaseUuid = record.parentUuid ?? null;
-      }
-      this.pendingBranchToolCalls = collectPendingBranchToolCalls(
-        this.activeBranchRecords,
-      );
-    }
-    this.activeBranchRecords.push(record);
-    updatePendingBranchToolCalls(this.pendingBranchToolCalls, record);
+    const next = applyActiveBranchAppend(
+      this.activeBranchRecords,
+      this.activeBranchBaseUuid,
+      this.pendingBranchToolCalls,
+      this.idleTrimState,
+      record,
+      this.turnParentUuids.length,
+    );
+    this.activeBranchRecords = next.records;
+    this.activeBranchBaseUuid = next.baseUuid;
+    this.pendingBranchToolCalls = next.pendingToolCalls;
+    this.summaries.append(record, this.turnParentUuids.length);
   }
 
   /**
@@ -2841,13 +2740,14 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration;
+    let generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
     const pendingWrite = this.operationTail.then(async () => {
       if (this.writeFailure) throw this.writeFailure;
       const managedSink = this.managedSink;
+      if (!managedSink) this.syncCwdSidecar(this.config.getProjectRoot());
       try {
         const lease = this.binding?.lease;
         if (managedSink) {
@@ -2861,16 +2761,26 @@ export class ChatRecordingService {
           await lease.appendJsonLine(record);
           this.recordUuidForPrefixBloom(record);
         } else if (!this.writerLeaseRequired && legacyConversationFile) {
+          if (this.deferredInitialWrite) {
+            await asyncInit.prepDir(
+              legacyConversationFile,
+              this.cachedConversationFile,
+            );
+          }
+          generation ??= this.captureLegacyArchiveGeneration();
           const lock = await acquireSessionArchiveWriteLock(
             legacyConversationFile,
             { retryContention: true },
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(
+            // A different recorder may have promoted since we opened. The
+            // promotion validates its transcript under this same archive lock.
+            await assertLegacyHistoryCurrent(
+              this.config.storage.getRuntimeBaseDir(),
+              record.sessionId,
               legacyConversationFile,
-              generation?.value,
-              generation?.readIdentity,
+              generation,
             );
             const prep = this.preparePrefixStateBeforeWrite(
               record,
@@ -2878,7 +2788,11 @@ export class ChatRecordingService {
             );
             if (prep) await prep;
             if (this.cachedConversationFile !== legacyConversationFile) {
-              this.createConversationFile(legacyConversationFile);
+              if (this.deferredInitialWrite) {
+                await asyncInit.createFile(legacyConversationFile);
+              } else {
+                this.createConversationFile(legacyConversationFile);
+              }
               this.cacheConversationFile(legacyConversationFile);
             }
             await jsonl.writeLine(legacyConversationFile, record);
@@ -2955,9 +2869,18 @@ export class ChatRecordingService {
       this.topologyFence.buffered.push({ record, options });
       return;
     }
+    if (options?.telemetrySidecar) {
+      this.enqueueUiTelemetrySidecar(record);
+      return;
+    }
+    const d =
+      !this.cachedConversationFile && !this.lastPersistedRecordUuid
+        ? asyncInit.plan(this.config, this.getSessionId())
+        : undefined;
+    if (d) this.deferredInitialWrite = true;
     const legacyConversationFile = this.writerLeaseRequired
       ? undefined
-      : this.ensureConversationFile();
+      : (d ?? this.ensureConversationFile());
     const updateActiveTail = options?.updateActiveTail !== false;
     if (updateActiveTail) {
       this.lastRecordUuid = record.uuid;
@@ -3015,7 +2938,9 @@ export class ChatRecordingService {
       record,
       legacyConversationFile,
       updateActiveTail,
-      options?.afterWrite,
+      options?.projectPromptTitle
+        ? this.preparePromptTitleProjection(record, legacyConversationFile)
+        : options?.afterWrite,
     );
     // Keep anchor accounting in logical queue order, matching appendRecord.
     // Once accepted, a failed write permanently stops this recorder, so no
@@ -3278,7 +3203,8 @@ export class ChatRecordingService {
    * teardown to ensure no records are dropped.
    */
   async flush(): Promise<void> {
-    await this.operationTail;
+    await asyncInit.drain(() => this.operationTail);
+    this.deferredInitialWrite = false;
     if (this.writeFailure) throw this.writeFailure;
   }
 
@@ -3419,10 +3345,7 @@ export class ChatRecordingService {
             deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
         }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-        await lease.replaceTranscript(
-          updated,
-          createHash('sha256').update(text).digest('hex'),
-        );
+        await replaceTranscriptAfterDeletion(lease, text, updated);
         for (const id of [
           ...result.removedApiPromptIds,
           ...result.deletedPromptIds,
@@ -3433,6 +3356,13 @@ export class ChatRecordingService {
         for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
           this.deletedTelemetryAgentLaunchIds.add(id);
         }
+        await pruneSessionTelemetrySidecar(
+          sessionTelemetrySidecarPath(
+            path.dirname(lease.transcriptPath),
+            this.getSessionId(),
+          ),
+          (record) => this.isDeletedTelemetry(record),
+        );
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
@@ -3513,6 +3443,19 @@ export class ChatRecordingService {
       () => undefined,
     );
     return pending;
+  }
+
+  // Reject a known stale turn before model or tool execution. A concurrent
+  // mutation after admission is still checked under the append lock.
+  async assertLegacyTurnCurrent(): Promise<void> {
+    const generation = this.legacyArchiveGeneration;
+    if (this.writerLeaseRequired || this.binding || !generation) return;
+    await assertLegacyHistoryCurrent(
+      this.config.storage.getRuntimeBaseDir(),
+      this.getSessionId(),
+      generation.filePath,
+      generation,
+    );
   }
 
   async assertCanStartTurn(): Promise<void> {
@@ -3600,13 +3543,17 @@ export class ChatRecordingService {
           stopFailure = error;
         }
         await lease?.sealForHandoff(managedSink.commitProof());
-      } else if (this.handoffRequested) {
+      } else if (this.handoffRequested && this.writerLeaseRequired) {
         await lease?.sealForHandoff();
       } else {
+        // A legacy recorder borrows ownership for deletion. Its default
+        // successor starts without a lease, so finish with an ordinary release.
         await lease?.release();
       }
       this.binding = undefined;
       this.state = 'closed';
+      this.releaseHistoryOwner?.();
+      this.releaseHistoryOwner = undefined;
     } catch (error) {
       if (
         error instanceof SessionWriterLostError ||
@@ -3614,6 +3561,8 @@ export class ChatRecordingService {
       ) {
         this.binding = undefined;
         this.state = 'closed';
+        this.releaseHistoryOwner?.();
+        this.releaseHistoryOwner = undefined;
       } else {
         this.state = 'integrity_failed';
       }
@@ -3777,6 +3726,10 @@ export class ChatRecordingService {
       throw new SessionWriterUnavailableError();
     }
     this.chatsDirEnsured = false;
+    this.cwdSidecarKey = undefined;
+    if (this.resumedLegacy && this.releaseHistoryOwner) {
+      this.claimLegacyHistory(this.legacyTranscriptPath());
+    }
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();
@@ -3808,6 +3761,7 @@ export class ChatRecordingService {
     daemonPromptId?: string,
   ): void {
     try {
+      this.cachedGitBranch = undefined; // a distinct user prompt bounds reuse
       const record: ChatRecord = {
         ...this.createBaseRecord('user'),
         ...(promptPayload?.mod !== undefined && {
@@ -3835,6 +3789,19 @@ export class ChatRecordingService {
       this.appendRecord(record, { projectPromptTitle: true });
     } catch (error) {
       debugLogger.error('Error saving user message:', error);
+    }
+  }
+
+  recordInputRejection(promptId: string): void {
+    try {
+      this.rejectedIds.add(promptId);
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'input_rejected',
+        promptId,
+      });
+    } catch (error) {
+      debugLogger.error('Error saving input rejection:', error);
     }
   }
 
@@ -4002,11 +3969,17 @@ export class ChatRecordingService {
     await this.appendRecordStrict(record);
   }
 
-  recordBackgroundNotificationDelivery(taskId: string): void {
+  recordBackgroundNotificationDelivery(
+    taskId: string,
+    deliveredTurn?: boolean,
+  ): void {
     this.appendRecord({
       ...this.createBaseRecord('system'),
       subtype: 'background_notification_delivery',
-      systemPayload: { taskId },
+      systemPayload: {
+        taskId,
+        ...(deliveredTurn ? { deliveredTurn: true } : {}),
+      },
     });
   }
 
@@ -4073,7 +4046,10 @@ export class ChatRecordingService {
     };
     // Not part of any background notification turn.
     delete record.backgroundTurn;
-    await this.appendRecordStrict(record);
+    await this.appendRecordStrict(record, {
+      projectPromptTitle:
+        input.kind === 'agent_mention' && input.payload.author === undefined,
+    });
     const ref = { uuid: record.uuid, timestamp: record.timestamp };
     // A rebuilt index (generation moved) reads this record from disk instead.
     if (generation === this.externalRecordIndexGeneration) {
@@ -4284,9 +4260,11 @@ export class ChatRecordingService {
     goalContext?: GoalTurnPermit;
   }): void {
     try {
+      const sessionModelId = this.sessionModelIdFor(data.model);
       const record: ChatRecord = {
         ...this.createBaseRecord('assistant'),
         model: data.model,
+        ...(sessionModelId ? { sessionModelId } : {}),
         ...(data.goalContext
           ? { goalContext: copyGoalContext(data.goalContext) }
           : {}),
@@ -4321,6 +4299,7 @@ export class ChatRecordingService {
     }>,
     model: string,
   ): Promise<void> {
+    const sessionModelId = this.sessionModelIdFor(model);
     for (const entry of entries) {
       const record: ChatRecord = {
         ...this.createBaseRecord(entry.role),
@@ -4329,10 +4308,27 @@ export class ChatRecordingService {
           entry.role === 'user'
             ? createUserContent([{ text: entry.text }])
             : createModelContent([{ text: entry.text }]),
-        ...(entry.role === 'assistant' ? { model } : {}),
+        ...(entry.role === 'assistant'
+          ? {
+              model,
+              ...(sessionModelId ? { sessionModelId } : {}),
+            }
+          : {}),
       };
       await this.appendRecordStrict(record);
     }
+  }
+
+  private sessionModelIdFor(servingModel: string): string | undefined {
+    const sessionModelId = stripRuntimeSnapshotPrefix(
+      this.config?.getModel().trim() ?? '',
+    );
+    const normalizedServingModel = stripRuntimeSnapshotPrefix(
+      servingModel.trim(),
+    );
+    return sessionModelId && sessionModelId !== normalizedServingModel
+      ? sessionModelId
+      : undefined;
   }
 
   /**
@@ -4552,7 +4548,11 @@ export class ChatRecordingService {
     };
 
     if (recordingToolCallResult) {
-      record.toolCallResult = recordingToolCallResult;
+      // Managed logs publish the raw record body; their Java tool-details
+      // reader requires the verbatim shell_result shape, so skip the envelope.
+      record.toolCallResult = this.managedSink
+        ? recordingToolCallResult
+        : slimToolResultDisplay(recordingToolCallResult);
     }
 
     return record;
@@ -4582,33 +4582,7 @@ export class ChatRecordingService {
     if (this.writeFailure) throw this.writeFailure;
     if (!this.acceptingWrites || this.state !== 'active')
       throw new SessionWriterUnavailableError();
-    const matches = this.activeBranchRecords.flatMap((record, index) =>
-      (record.message?.parts ?? []).flatMap((part) =>
-        part.functionCall?.id === input.originalCallId
-          ? [{ record, index, call: part.functionCall }]
-          : [],
-      ),
-    );
-    if (matches.length !== 1)
-      throw new Error('Restore call anchor is missing or ambiguous');
-    const anchor = matches[0];
-    if (
-      anchor.record.type !== 'assistant' ||
-      anchor.record.sessionId !== input.sessionId ||
-      typeof anchor.call.name !== 'string' ||
-      getToolCallFingerprint(
-        canonicalToolName(anchor.call.name),
-        anchor.call.args,
-      ) !== getToolCallFingerprint(canonicalToolName(input.name), input.args) ||
-      (input.promptId !== undefined &&
-        this.activeBranchRecords
-          .slice(0, anchor.index + 1)
-          .findLast(
-            (record) => record.type === 'user' && record.subtype === undefined,
-          )?.promptId !== input.promptId)
-    )
-      throw new Error('Restore call anchor does not match the checkpoint');
-    return anchor;
+    return findRestoreToolBranchAnchor(this.activeBranchRecords, input);
   }
 
   async restoreToolBranch(input: {
@@ -4666,6 +4640,7 @@ export class ChatRecordingService {
       const turns = collectSessionTurnState(records, this.getSessionId());
       this.turnParentUuids = turns.turnParentUuids;
       this.turnPromptIds = turns.turnPromptIds;
+      this.rejectedIds = rejected.fromRecords(records);
       this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
       this.pendingHookTurnParents.clear();
       this.userDisplayTextsForTitle.length = 0;
@@ -4709,6 +4684,7 @@ export class ChatRecordingService {
         'session_model',
         'session_approval_mode',
         'session_workflow_mode',
+        'session_automatic_memory',
       ]);
       const metadata = new Map<string, ChatRecord>();
       for (const record of this.activeBranchRecords.slice(index + 1)) {
@@ -4746,6 +4722,12 @@ export class ChatRecordingService {
       this.lastAttributionSnapshotJson = undefined;
       this.queueAttributionSidecar(undefined);
       await rewindWrite;
+      // The anchor can cut through a turn, so use the surviving checkpoint.
+      this.summaries.restore(
+        getSummaryTurns(
+          retained.findLast((record) => record.subtype === 'chat_compression'),
+        ),
+      );
       resultRecord.parentUuid = this.lastRecordUuid;
       if (
         input.options?.goalContext &&
@@ -4759,6 +4741,14 @@ export class ChatRecordingService {
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: record.subtype,
+          ...(record.subtype === 'session_model' &&
+          isValidSessionModelPayload(record.systemPayload)
+            ? {
+                systemPayload: stripSessionModelTransition(
+                  record.systemPayload,
+                ),
+              }
+            : {}),
         });
       }
       if (snapshots.length) {
@@ -4879,6 +4869,14 @@ export class ChatRecordingService {
     }
   }
 
+  getContextSummaryCount(): number {
+    return this.summaries.count;
+  }
+
+  setSummaryCountChangedCallback(callback?: (count: number) => void): void {
+    this.summaries.onChange = callback;
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -4886,9 +4884,15 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
-      const previous = this.activeBranchRecords.findLast(
-        (record) => record.subtype === 'chat_compression',
-      )?.systemPayload as ChatCompressionRecordPayload | undefined;
+      this.rejectedIds?.clear();
+      // The in-memory branch stays authoritative: callers borrow this method on
+      // recorder-shaped objects that carry no idle-trim state. The tracked
+      // chain only bridges a branch whose records were released while idle.
+      const previous =
+        (this.activeBranchRecords.findLast(
+          (record) => record.subtype === 'chat_compression',
+        )?.systemPayload as ChatCompressionRecordPayload | undefined) ??
+        this.idleTrimState?.lastChatCompressionChain;
       const systemPayload = buildChatCompressionRecordPayload(
         payload,
         previous,
@@ -4906,36 +4910,17 @@ export class ChatRecordingService {
   /**
    * Records a UI telemetry event for replaying metrics on resume.
    */
-  recordUiTelemetryEvent(
-    uiEvent:
-      | UiEvent
-      | RequestLifecycleRecord
-      | ToolLifecycleRecord
-      | HookLifecycleRecord,
-  ): void {
+  recordUiTelemetryEvent(uiEvent: UiTelemetryRecordPayload['uiEvent']): void {
     try {
-      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
-      const launchPromptId = subagentId
-        ? getAgentLaunchPromptId(this.getSessionId())
-        : undefined;
-      const rootOwner =
-        subagentId && !launchPromptId
-          ? this.rootAgentToolOwners()(subagentId)
-          : undefined;
-      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
-      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: {
+        systemPayload: buildUiTelemetryPayload(
           uiEvent,
-          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
-          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
-          ...(rootOwner?.legacyLaunchId
-            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
-            : {}),
-        } satisfies UiTelemetryRecordPayload,
+          this.getSessionId(),
+          (agentId) => this.rootAgentToolOwners()(agentId),
+        ),
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -4955,15 +4940,48 @@ export class ChatRecordingService {
           );
         }
       }
-      this.appendRecord(record);
+      this.appendRecord(record, { telemetrySidecar: !this.managedSink });
     } catch (error) {
       debugLogger.error('Error saving ui telemetry record:', error);
     }
   }
 
+  private enqueueUiTelemetrySidecar(record: ChatRecord): void {
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) {
+      this.enterWriteFailure(
+        new SessionWriterUnavailableError(),
+        record.sessionId,
+      );
+      return;
+    }
+    const base = lease?.transcriptPath;
+    const dir = base ? path.dirname(base) : this.ensureChatsDir();
+    const file = sessionTelemetrySidecarPath(dir, this.getSessionId());
+    const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+    this.idleTrimState.recordAppended(record, this.turnParentUuids.length);
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        await appendFencedSessionTelemetrySidecarRecord(
+          file,
+          record,
+          lease,
+          gen,
+        );
+      } catch (error) {
+        this.enterWriteFailure(error, record.sessionId);
+        debugLogger.error('Error saving ui telemetry sidecar:', error);
+      }
+    });
+  }
+
   getRewindTurnIndex(promptId: string): number {
-    const index = this.turnPromptIds.indexOf(promptId);
-    return index === this.turnPromptIds.lastIndexOf(promptId) ? index : -1;
+    return rejected.uniqueTurnIndex(this.turnPromptIds, promptId);
+  }
+
+  getRejectedPromptSuccessor(promptId: string): string | null | undefined {
+    return rejected.successor(promptId, this.turnPromptIds, this.rejectedIds);
   }
 
   getRewindDaemonPromptId(promptId: string): string | undefined {
@@ -5033,17 +5051,14 @@ export class ChatRecordingService {
       const removedPromptIds = new Set(
         this.turnPromptIds.slice(targetTurnIndex),
       );
-      for (const previous of this.activeBranchRecords) {
-        if (previous.subtype !== 'ui_telemetry') continue;
-        const event = (
-          previous.systemPayload as UiTelemetryRecordPayload | undefined
-        )?.uiEvent;
-        if (
-          event?.['event.name'] === 'hook_lifecycle' &&
-          removedPromptIds.has(event.promptId)
-        ) {
-          this.invalidatedHookExecutions.add(event.executionId);
-        }
+      for (const id of removedPromptIds) {
+        if (id) this.rejectedIds.delete(id);
+      }
+      for (const id of this.idleTrimState.collectAndPruneRewoundHooks(
+        targetTurnIndex,
+        removedPromptIds,
+      )) {
+        this.invalidatedHookExecutions.add(id);
       }
       this.pendingHookTurnParents.clear();
       // Re-root: point back to the record just before the target user turn.
@@ -5114,6 +5129,10 @@ export class ChatRecordingService {
         });
       }
 
+      if (this.currentSessionAutomaticMemory === 'off') {
+        const base = this.createBaseRecord('system');
+        this.appendRecord(autoMem.buildAutomaticMemoryRecord(base));
+      }
       // Re-record surviving file history snapshots on the active branch so
       // they are visible to reconstructHistory on resume.
       if (survivingFileHistorySnapshots?.length) {
@@ -5131,24 +5150,71 @@ export class ChatRecordingService {
    * the resumed session have correct boundary data. Also updates
    * `lastRecordUuid` to the last record in the chain.
    */
-  rebuildTurnBoundaries(messages: ChatRecord[]): void {
+  rebuildTurnBoundaries(
+    messages: ChatRecord[],
+    lastRecordUuidOverride?: string | null,
+  ): void {
     this.resetExternalRecordIndex();
     this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());
     this.turnParentUuids = turns.turnParentUuids;
     this.turnPromptIds = turns.turnPromptIds;
+    this.rejectedIds = rejected.fromRecords(messages);
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
+    const checkpoint = messages.findLast(
+      (record) => record.subtype === 'chat_compression',
+    );
+    this.summaries.restore(getSummaryTurns(checkpoint));
     this.activeBranchBaseUuid = messages[0]?.parentUuid ?? null;
+    this.idleTrimState.resetFromRestoredRecords(
+      messages,
+      this.turnParentUuids.length,
+      this.getSessionId(),
+    );
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
-    // Ensure lastRecordUuid points to the end of the reconstructed chain.
-    if (messages.length > 0) {
-      this.lastRecordUuid = messages[messages.length - 1].uuid;
+    // Merged sidecar events can follow the persisted main-transcript leaf.
+    if (lastRecordUuidOverride || messages.length > 0) {
+      this.lastRecordUuid = lastRecordUuidOverride || messages.at(-1)!.uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
+  }
+
+  getActiveTranscriptPath(): string | undefined {
+    return (
+      this.binding?.lease.transcriptPath ??
+      this.cachedConversationFile ??
+      (this.config?.storage
+        ? path.join(this.ensureChatsDir(), `${this.getSessionId()}.jsonl`)
+        : undefined)
+    );
+  }
+
+  getIdleHibernationInfo(): ChatRecordingIdleHibernationInfo {
+    return buildIdleHibernationInfo({
+      state: this.state,
+      hasWriteFailure: Boolean(this.writeFailure),
+      hasTopologyFence: Boolean(this.topologyFence),
+      hasManagedSink: Boolean(this.managedSink),
+      pendingBranchToolCallCount: this.pendingBranchToolCalls.length,
+      lastRecordUuid: this.lastRecordUuid,
+      conversationFilePath:
+        this.binding?.lease.transcriptPath ?? this.cachedConversationFile,
+      activeBranchRecordCount: this.activeBranchRecords.length,
+    });
+  }
+
+  releaseIdleBranchRecords(): number {
+    if (!this.getIdleHibernationInfo().canHibernate) return 0;
+    const count = this.activeBranchRecords.length;
+    this.activeBranchRecords = [];
+    this.activeBranchBaseUuid = this.lastRecordUuid;
+    this.idleTrimState.markBranchTrimmed();
+    this.resetExternalRecordIndex();
+    return count;
   }
 
   private recencyRecordedCallback?: (
@@ -5252,6 +5318,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     sessionId: string,
+    explicitRename?: boolean,
   ) => void;
 
   setTitleRecordedCallback(
@@ -5260,6 +5327,7 @@ export class ChatRecordingService {
           customTitle: string,
           titleSource: TitleSource,
           sessionId: string,
+          explicitRename?: boolean,
         ) => void)
       | undefined,
   ): void {
@@ -5276,6 +5344,7 @@ export class ChatRecordingService {
         customTitle: string,
         titleSource: TitleSource,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void)
     | undefined {
     return this.titleRecordedCallback;
@@ -5288,13 +5357,22 @@ export class ChatRecordingService {
    * @param customTitle The title text.
    * @param titleSource Where the title came from — defaults to `'manual'`
    *   so existing `/rename` call sites keep their behavior unchanged.
+   * @param options.explicitRename Whether a user action drove this write (so an
+   *   `'auto'` source still outranks a manual name on the wire). Defaults to
+   *   true; background agent titles pass false.
    * @returns true once the record is written, false on any I/O failure.
    */
   async recordCustomTitle(
     customTitle: string,
     titleSource: TitleSource = 'manual',
+    options?: { explicitRename?: boolean },
   ): Promise<boolean> {
-    return this.persistExplicitTitle(customTitle, titleSource);
+    return this.persistExplicitTitle(
+      customTitle,
+      titleSource,
+      true,
+      options?.explicitRename ?? true,
+    );
   }
 
   async recordInitialTitle(customTitle: string): Promise<boolean> {
@@ -5304,18 +5382,24 @@ export class ChatRecordingService {
       .getSessionTitleInfo(this.getSessionId());
     if (onDisk.title) return false;
     // The daemon publishes after checking for a concurrent manual rename.
-    return this.persistExplicitTitle(customTitle, 'auto', false);
+    return this.persistExplicitTitle(customTitle, 'auto', false, false);
   }
 
   private async persistExplicitTitle(
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = true,
   ): Promise<boolean> {
     this.pendingExplicitTitleWrites++;
     this.autoTitleController?.abort();
     try {
-      return await this.persistCustomTitle(customTitle, titleSource, notify);
+      return await this.persistCustomTitle(
+        customTitle,
+        titleSource,
+        notify,
+        explicitRename,
+      );
     } finally {
       this.pendingExplicitTitleWrites--;
     }
@@ -5325,6 +5409,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = false,
   ): Promise<boolean> {
     this.pendingTitleWrites++;
     let persisted = false;
@@ -5347,11 +5432,20 @@ export class ChatRecordingService {
       this.currentTitleSource = titleSource;
       if (notify) {
         try {
-          this.titleRecordedCallback?.(
-            customTitle,
-            titleSource,
-            record.sessionId,
-          );
+          if (explicitRename && titleSource === 'auto') {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+              true,
+            );
+          } else {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+            );
+          }
         } catch {
           // Observer errors must never break title recording.
         }
@@ -5481,9 +5575,15 @@ export class ChatRecordingService {
       return false;
     }
     const normalized = normalizeSessionModelPayload(payload);
+    const binding = stripSessionModelTransition(normalized);
+    const hasTransitionProvenance =
+      normalized.previousModelId !== undefined ||
+      normalized.previousReasoningEffort !== undefined ||
+      normalized.nextReasoningEffort !== undefined;
     if (
+      !hasTransitionProvenance &&
       this.currentSessionModel &&
-      sessionModelPayloadsEqual(this.currentSessionModel, normalized)
+      sessionModelPayloadsEqual(this.currentSessionModel, binding)
     ) {
       return true;
     }
@@ -5500,7 +5600,7 @@ export class ChatRecordingService {
       // before writeFailure latches, and a later identical call would
       // otherwise skip the write.
       const previous = this.currentSessionModel;
-      this.currentSessionModel = normalized;
+      this.currentSessionModel = binding;
       try {
         await this.appendRecordStrict(record);
       } catch (error) {
@@ -5522,6 +5622,18 @@ export class ChatRecordingService {
 
   getSessionWorkflowMode(): boolean | undefined {
     return this.currentSessionWorkflowMode;
+  }
+
+  getSessionAutomaticMemory(): 'off' | undefined {
+    return this.currentSessionAutomaticMemory;
+  }
+  async recordSessionAutomaticMemory(policy: 'off'): Promise<void> {
+    if (this.currentSessionAutomaticMemory === policy) return;
+    if (!this.writerLeaseRequired) this.ensureConversationFile();
+    const base = this.createBaseRecord('system');
+    const rec = autoMem.buildAutomaticMemoryRecord(base, policy);
+    await this.appendRecordStrict(rec);
+    this.currentSessionAutomaticMemory = policy;
   }
 
   async recordSessionWorkflowMode(enabled: boolean): Promise<void> {
@@ -5673,11 +5785,11 @@ export class ChatRecordingService {
   /** Persists the latest attribution snapshot to its sidecar (or managed sink). */
   recordAttributionSnapshot(snapshot: AttributionSnapshot): void {
     try {
-      this.cachedGitBranch = undefined;
       if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
         return;
       const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
+      this.cachedGitBranch = undefined;
       if (this.managedSink) {
         this.appendRecord({
           ...this.createBaseRecord('system'),

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,13 +67,30 @@ class SessionCreationCommandContractTest {
         assertThat(command.memoryStoreId()).isNull();
         assertThat(command.requestedToolProfile()).isNull();
         assertThat(command.sessionId()).isNull();
+        assertThat(command.reasoningEffort()).isNull();
+        assertThat(command.reasoningEffortSupported()).isFalse();
+        assertThat(command.askUserQuestionEnabled()).isTrue();
+        assertThat(command.hostModelCatalogSupported()).isFalse();
+        assertThat(command.shellEnvironment()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
+        assertThat(SessionCreationCommand.builder().requestedToolProfile("workspace-external-files/1").build().requestedToolProfile())
+                .isEqualTo("workspace-external-files/1");
         assertThat(SessionCreationCommand.builder().sessionId("session").build().sessionId()).isEqualTo("session");
+        assertThat(SessionCreationCommand.builder().reasoningEffort("high").build().reasoningEffort())
+                .isEqualTo("high");
+        assertThat(SessionCreationCommand.builder().reasoningEffortSupported(true).build().reasoningEffortSupported())
+                .isTrue();
+        assertThat(SessionCreationCommand.builder().askUserQuestionEnabled(false).build().askUserQuestionEnabled())
+                .isFalse();
+        assertThat(SessionCreationCommand.builder().hostModelCatalogSupported(true).build().hostModelCatalogSupported())
+                .isTrue();
+        assertThat(SessionCreationCommand.builder().shellEnvironment(Map.of("A", "1")).build().shellEnvironment())
+                .containsExactly(Map.entry("A", "1"));
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(26);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(31);
     }
 
     @Test

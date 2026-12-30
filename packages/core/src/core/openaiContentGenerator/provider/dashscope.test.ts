@@ -715,6 +715,31 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       expect(headers.get('session_id')).toBe('test-session-id');
     });
 
+    it('marks request dispatch on every client fetch attempt so SDK retries refresh TTFT', async () => {
+      const { observeRequestDispatch } = await import(
+        '../../loggingContentGenerator/request-dispatch.js'
+      );
+      const runtimeFetch = vi.fn(async () => new Response());
+      vi.mocked(buildRuntimeFetchOptions).mockReturnValue({
+        fetch: runtimeFetch,
+      });
+
+      const client = provider.buildClient() as unknown as {
+        config: { fetch: typeof fetch };
+      };
+      const onDispatch = vi.fn();
+      await observeRequestDispatch(onDispatch, async () => {
+        await client.config.fetch(
+          'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        );
+        await client.config.fetch(
+          'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        );
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+    });
+
     it('should use default timeout and maxRetries when not provided', () => {
       mockContentGeneratorConfig.timeout = undefined;
       mockContentGeneratorConfig.maxRetries = undefined;
@@ -1009,6 +1034,20 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       expect(lastMessage.content).toBe('Hello!');
     });
 
+    it('marks only the system message of a streaming request that asks for it', () => {
+      const result = provider.buildRequest(
+        { ...baseRequest, stream: true },
+        'test-prompt-id',
+        0,
+        true,
+      );
+      const [systemMessage, lastMessage] = result.messages;
+      expect(systemMessage.content).toEqual([
+        cachedText('You are a helpful assistant.'),
+      ]);
+      expect(lastMessage.content).toBe('Hello!');
+    });
+
     it('sends enable_thinking:true on a qwen model when a reasoning effort is set', () => {
       expect(wire(tier('high'))['enable_thinking']).toBe(true);
     });
@@ -1177,6 +1216,20 @@ describe('DashScopeOpenAICompatibleProvider', () => {
         },
       );
       expectDropped('qwen3.8-max-preview', 'high', ['thinking_budget']);
+    });
+
+    it('drops competing thinking knobs on a routed tiered model', () => {
+      const model = 'vendor/qwen3.8-flash';
+      const generator = gen({
+        model,
+        ...tier('low'),
+        extra_body: { enable_thinking: true },
+      });
+      expectWire(build(generator, { model, ...tier('low') }), {
+        reasoning_effort: 'low',
+        enable_thinking: undefined,
+        reasoning: undefined,
+      });
     });
 
     it('drops the preset enable_thinking when an effort tier ships on qwen3.8-max-preview', () => {

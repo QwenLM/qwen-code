@@ -29,7 +29,6 @@ import {
   createManagedTrajectoryTranscriptClient,
   managedTrajectoryCapabilities,
   readManagedTrajectoryBootstrap,
-  readManagedTrajectoryToolCoverage,
 } from './managed-trajectory';
 
 const SESS = '11111111-1111-4111-8111-111111111111';
@@ -411,7 +410,7 @@ describe('managed trajectory real link', () => {
     expect(tool?.kind === 'tool' && tool.block.toolCallId).toBe('call-1');
     expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(1234);
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
-    expect(tool?.kind === 'tool' && tool.timing?.startedAt).toBeUndefined();
+    expect(tool?.kind === 'tool' && tool.timing?.startedAt).toBe(1002);
     expect(trajectory.rows.some((row) => row.kind === 'request')).toBe(false);
     expect(latest.hasMore).toBe(true);
     const older = await loader({ limit: 100, cursor: latest.nextCursor! });
@@ -547,19 +546,7 @@ describe('managed trajectory real link', () => {
     });
   }, 5_000);
 
-  it('carries the tenant header on every read and returns coverage verbatim', async () => {
-    const coverage = await readManagedTrajectoryToolCoverage(
-      provider(),
-      SESS,
-      REQUEST,
-    );
-    expect(coverage).toEqual({
-      availability: 'available',
-      coverageReasons: [],
-      coverageStartSequence: '1',
-      coveredThroughSequence: '9',
-      startedAt: 500,
-    });
+  it('carries the tenant header on every read', async () => {
     expect(
       managedTrajectoryCapabilities(provider(), {
         capabilities: { canSend: true, canCancel: true, diagnostics: true },
@@ -568,6 +555,7 @@ describe('managed trajectory real link', () => {
       history: true,
       live: true,
       toolTiming: true,
+      modelStats: true,
     });
     expect(unauthorized).toBe(0);
     expect(Object.keys(counts).every((url) => url.startsWith(PREFIX))).toBe(

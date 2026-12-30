@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
@@ -10,21 +12,15 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class AgentLockContractMySqlIT extends AgentLockContractTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
         trace = new StoreLockTrace(database.source());
         return trace;
-    }
-
-    @AfterEach
-    void closeDatabase() {
-        if (database != null) {
-            database.close();
-        }
     }
 
     @Test

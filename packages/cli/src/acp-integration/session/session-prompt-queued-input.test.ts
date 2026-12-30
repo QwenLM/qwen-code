@@ -7,7 +7,6 @@
 import {
   setupSessionTests,
   runVisionBridgeSpy,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   createEmptyStream,
   createStreamWithChunks,
   createPreparationResponse,
@@ -23,10 +22,9 @@ import {
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
-  agentMessageChunks,
-  pinLegacyLoop,
+  stopHookNotices,
 } from './__tests__/session-test-fixture.js';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -34,7 +32,6 @@ import * as path from 'node:path';
 
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
-import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { DATE_REMINDER_METADATA } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 
@@ -253,21 +250,7 @@ describe('Session', () => {
           ]);
         });
 
-        describe.each([false, true])('shared round (kernel=%s)', (kernel) => {
-          beforeEach(() => {
-            mockConfig.isEventBusAgentLoopEnabled = vi
-              .fn()
-              .mockReturnValue(kernel);
-            vi.mocked(runAgentLoop).mockClear();
-          });
-
-          afterEach(() => {
-            // Each round ran on the kernel when it is on.
-            for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-              expect(options).toMatchObject({ useEventBus: kernel });
-            }
-          });
-
+        describe('shared round', () => {
           /** Streams `plan A`, then holds the response until it is cut. */
           function openSharedResponse(
             endsWithError = false,
@@ -283,9 +266,6 @@ describe('Session', () => {
             const sends: Array<
               [Part[], AbortSignal, string, Record<string, unknown>]
             > = [];
-            mockConfig.isUnifiedAgentLoopEnabled = vi
-              .fn()
-              .mockReturnValue(true);
             Object.assign(mockLlmClient, {
               admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
               sendMessageStream: vi.fn(
@@ -374,7 +354,7 @@ describe('Session', () => {
             },
           );
 
-          it('lets the Todo Stop Guard yield to input taken as the response finished', async () => {
+          it('answers input taken as the response finished and does not start the proposed Goal', async () => {
             let markStreaming!: () => void;
             const streaming = new Promise<void>((resolve) => {
               markStreaming = resolve;
@@ -385,9 +365,6 @@ describe('Session', () => {
             });
             let policyResult: unknown = 'not asked';
             const sends: Array<[Part[], Record<string, unknown>]> = [];
-            mockConfig.isUnifiedAgentLoopEnabled = vi
-              .fn()
-              .mockReturnValue(true);
             Object.assign(mockLlmClient, {
               admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
               sendMessageStream: vi.fn(
@@ -426,13 +403,19 @@ describe('Session', () => {
                   }),
               )
               .mockResolvedValue({ messages: [] });
-            const decide = vi.spyOn(
-              (session as unknown as { todoStopGuard: { decide: () => void } })
-                .todoStopGuard,
-              'decide',
-            );
+            mockConfig.getGoalProposalHostSupported = vi
+              .fn()
+              .mockReturnValue(true);
+            mockConfig.takePendingGoalProposal = vi.fn().mockReturnValue({
+              objective: 'make the tests pass',
+              turnKey: 'test-session-id########1',
+            });
 
-            const done = startPrompt();
+            const done = session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'do it' }],
+              _meta: { 'qwen.goalProposalApproval': true },
+            });
             await streaming;
             session.sendMidTurnInputNow();
             await nextTick();
@@ -441,17 +424,9 @@ describe('Session', () => {
             answerDrain({ messages: ['also check tests'] });
 
             await expect(done).resolves.toEqual({ stopReason: 'end_turn' });
-            // The guard neither decided nor claimed a continuation.
             expect(policyResult).toBeUndefined();
-            expect(decide).not.toHaveBeenCalled();
-            expect(
-              vi
-                .mocked(mockClient.extMethod)
-                .mock.calls.some(
-                  ([method]) =>
-                    method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-                ),
-            ).toBe(false);
+            expect(mockConfig.takePendingGoalProposal).toHaveBeenCalled();
+            expect(mockConfig.getGoalRuntimeReady).not.toHaveBeenCalled();
             expect(sends).toHaveLength(2);
             expect(sends[1][0]).toEqual([
               { text: `${responsePrefix}also check tests` },
@@ -521,9 +496,6 @@ describe('Session', () => {
                 [Part[], AbortSignal, Record<string, unknown>]
               > = [];
               const refused: string[] = [];
-              mockConfig.isUnifiedAgentLoopEnabled = vi
-                .fn()
-                .mockReturnValue(true);
               Object.assign(mockLlmClient, {
                 admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
                 sendMessageStream: vi.fn(
@@ -675,9 +647,6 @@ describe('Session', () => {
             const sends: Array<
               [Part[], AbortSignal, string, Record<string, unknown>]
             > = [];
-            mockConfig.isUnifiedAgentLoopEnabled = vi
-              .fn()
-              .mockReturnValue(true);
             Object.assign(mockLlmClient, {
               admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
               sendMessageStream: vi.fn(
@@ -788,9 +757,6 @@ describe('Session', () => {
               release = resolve;
             });
             const signals: AbortSignal[] = [];
-            mockConfig.isUnifiedAgentLoopEnabled = vi
-              .fn()
-              .mockReturnValue(true);
             Object.assign(mockLlmClient, {
               admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
               sendMessageStream: vi.fn(
@@ -853,9 +819,6 @@ describe('Session', () => {
                 releaseHook = resolve;
               });
               const signals: AbortSignal[] = [];
-              mockConfig.isUnifiedAgentLoopEnabled = vi
-                .fn()
-                .mockReturnValue(true);
               Object.assign(mockLlmClient, {
                 admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
                 sendMessageStream: vi.fn(
@@ -2389,9 +2352,6 @@ describe('Session', () => {
         });
 
         it('restarts the Stop-hook block count for input that cut a forced continuation', async () => {
-          // The shared loop keeps the Stop hook chain when Send now cuts a
-          // hook-forced continuation.
-          pinLegacyLoop();
           mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(3);
           let stopCalls = 0;
           const stopActiveFlags: unknown[] = [];
@@ -2439,80 +2399,11 @@ describe('Session', () => {
               reasons: ['block 2', 'block 3'],
             }),
           ]);
-          expect(agentMessageChunks()).not.toContain(
+          expect(stopHookNotices()).not.toContain(
             'Stop hook blocked continuation 3 consecutive times; overriding and ending the turn.',
           );
         });
 
-        it('restarts the Stop-hook state for input that cut a background-result continuation', async () => {
-          // On the shared loop a background result starts a notification
-          // turn instead of continuing the prompt.
-          pinLegacyLoop();
-          let stopCalls = 0;
-          const stopActiveFlags: unknown[] = [];
-          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-          mockConfig.getMessageBus = vi.fn().mockReturnValue({
-            request: vi.fn().mockImplementation(async (request) => {
-              if (request.eventName !== 'Stop') {
-                return { success: true, output: {} };
-              }
-              stopCalls++;
-              stopActiveFlags.push(request.input?.stop_hook_active);
-              return stopCalls === 1
-                ? {
-                    success: true,
-                    output: { decision: 'block', reason: 'Keep working' },
-                  }
-                : { success: true, output: {} };
-            }),
-          });
-          mockConfig.hasHooksForEvent = vi
-            .fn()
-            .mockImplementation((name: string) => name === 'Stop');
-          mockClient.extMethod = vi
-            .fn()
-            .mockResolvedValueOnce({ messages: ['look at the result'] })
-            .mockResolvedValue({ messages: [] });
-          const { streaming, state } = openResponse([textChunk], 2);
-          const send = mockChat.sendMessageStream as (
-            ...args: unknown[]
-          ) => unknown;
-          const notify = mockBackgroundTaskRegistry.setNotificationCallback.mock
-            .calls[0]?.[0] as (
-            display: string,
-            model: string,
-            meta: { agentId: string; status: string; sourceTurnId?: string },
-          ) => void;
-          let sends = 0;
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockImplementation(async (...args: unknown[]) => {
-              // A background result arrives during the hook-forced
-              // continuation, so the next send answers it.
-              if (++sends === 2) {
-                notify('worker done', 'BACKGROUND RESULT', {
-                  agentId: 'worker',
-                  status: 'completed',
-                  sourceTurnId: 'rpc-steer',
-                });
-              }
-              return send(...args);
-            });
-
-          const done = startPrompt();
-          await streaming;
-          session.sendMidTurnInputNow();
-
-          await expect(done).resolves.toEqual({ stopReason: 'end_turn' });
-          expect(state.signal?.aborted).toBe(true);
-          expect(
-            JSON.stringify(
-              vi.mocked(mockChat.sendMessageStream).mock.calls[2]?.[1],
-            ),
-          ).toContain('BACKGROUND RESULT');
-          // The user's input replaced the turn that the hook had forced.
-          expect(stopActiveFlags).toEqual([false, false]);
-        });
         it('ends the turn for input sent while a tool call is still streaming', async () => {
           mockClient.extMethod = vi
             .fn()

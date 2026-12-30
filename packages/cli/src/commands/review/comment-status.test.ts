@@ -41,15 +41,21 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
     setGhHost: csSetGhHostMock,
   };
 });
-vi.mock('./lib/git.js', async (importOriginal) => {
-  const actual = (await importOriginal()) as Record<string, unknown>;
-  return { ...actual, gitOpt: csGitOptMock };
-});
-vi.mock('./lib/paths.js', async (importOriginal) => {
-  const actual = (await importOriginal()) as Record<string, unknown>;
-  return { ...actual, worktreePath: csWorktreePathMock };
-});
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const actual = (await importOriginal()) as Record<string, unknown>;
+    return { ...actual, gitOpt: csGitOptMock };
+  },
+);
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/paths.js',
+  async (importOriginal) => {
+    const actual = (await importOriginal()) as Record<string, unknown>;
+    return { ...actual, worktreePath: csWorktreePathMock };
+  },
+);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: csStdoutMock,
   writeStderrLine: csStdoutMock,
 }));

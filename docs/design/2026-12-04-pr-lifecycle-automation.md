@@ -26,7 +26,7 @@ The event policy and main branch ruleset stay in effect. Privileged jobs keep th
 
 ### Triage authorization
 
-Automatic triage accepts same-repository PRs or a positive fork precheck. The precheck only runs when a fork PR opens or becomes ready. For other fork events the missing decision keeps the original triage authorization job from running. Automatic verify only accepts same-repository PRs.
+Automatic triage accepts same-repository PRs or a positive fork precheck on `opened` / `ready_for_review`. For `synchronize` / `reopened`, the fork precheck runs only as a candidate gate for non-draft author-owned personal `User` forks whose author holds an `OWNER`/`MEMBER`/`COLLABORATOR` association (and when `QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`), and `authorize` admits those fork events only when `precheck-pr` reports API-verified `verified_write_permission == 'true'`. External fork pushes skip both `precheck-pr` and `authorize`. Automatic verify accepts same-repository PRs and write-access maintainers' author-owned personal `User` forks (requiring write permission on both PR author and event sender, snapping `verify_head_oid` at authorize time, re-checking live fork ownership at execution time, and downgrading to `external` controls if the fork head moved while queued).
 
 A `/triage` comment uses the commenter's permission. The `/tmux` comment and `tmux_pr` dispatch use the PR author's permission because the job executes that author's code. A `/verify` comment checks both the commenter who requests compute and the author whose code will run. Plain issue triage and dispatch with only a triage number do not use the agent authorization job.
 

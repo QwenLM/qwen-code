@@ -2270,6 +2270,25 @@ describe('ReadFileTool', () => {
         expect(second.llmContent).toMatch(/Cannot display content of binary/);
       });
 
+      it('reports only successful legacy topic reads to the usage recorder', async () => {
+        vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
+        const { getAutoMemoryRoot } = await import('../memory/paths.js');
+        const file = await put(
+          path.join(getAutoMemoryRoot(tempRootDir), 'user', 'rule.md'),
+          'rule',
+        );
+        const record = vi.fn();
+        const config = makeConfig({
+          getMemoryRecallMode: () => 'legacy',
+          getMemoryManager: () => ({ usage: { record } }),
+        });
+        const reader = new ReadFileTool(config);
+        await read(file, reader);
+        await read(await put('ordinary.md', 'ordinary'), reader);
+        await read(file + '.missing.md', reader);
+        expect(record).toHaveBeenCalledExactlyOnceWith(config, file, 'read');
+      });
+
       it('records an auto-memory read in the cache so a follow-up Edit can pass enforcement', async () => {
         // Auto-memory files skip the file_unchanged fast-path (their
         // per-read freshness `<system-reminder>` must be re-emitted) but MUST

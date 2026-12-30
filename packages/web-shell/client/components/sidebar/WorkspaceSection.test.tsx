@@ -140,6 +140,7 @@ function renderSection(
     temporarilyCollapsed: boolean;
     expansionRequest: { scope: string; expanded: boolean };
     sourceType: string;
+    groupByParent: boolean;
     channelGroupingEnabled: boolean;
     organizationEnabled: boolean;
     sessionCatalogRequestsEnabled: boolean;
@@ -205,6 +206,7 @@ function renderSection(
             editingSessionId={overrides.editingSessionId}
             searchQuery={overrides.searchQuery}
             sourceType={overrides.sourceType}
+            groupByParent={overrides.groupByParent}
             channelGroupingEnabled={overrides.channelGroupingEnabled}
             ungroupedLabel="Ungrouped"
             renderSession={
@@ -3154,6 +3156,33 @@ describe('WorkspaceSection session tree', () => {
     sourceType: 'default',
     updatedAt: '2026-01-03T00:00:00.000Z',
   } as DaemonSessionSummary;
+
+  it('keeps a grouped family ahead across expansion', async () => {
+    const updatedAt = '2026-01-02T12:00:00Z';
+    const peer = { ...parent, sessionId: 'peer', updatedAt };
+    const list = vi.fn().mockResolvedValue({ sessions: [child, peer, parent] });
+    const workspaceByCwd = () => ({
+      workspaceGit,
+      listWorkspaceSessionsPage: list,
+    });
+    renderSection({
+      client: { workspaceByCwd } as unknown as DaemonClient,
+      groupByParent: true,
+      expanded: true,
+      renderSession: treeRow,
+    });
+    await flush();
+    expect(list.mock.calls[0]![0].groupByParent).toBe(true);
+    const ids = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-session-id]'),
+        (row) => row.dataset.sessionId,
+      );
+    expect(ids()).toEqual(['parent', 'peer']);
+    const toggle = container.querySelector('[aria-label="toggle parent"]');
+    await act(async () => (toggle as HTMLButtonElement).click());
+    expect(ids()).toEqual(['parent', 'child', 'peer']);
+  });
 
   it('renders a derived session under its collapsed parent', async () => {
     renderSection({

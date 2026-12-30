@@ -20,12 +20,14 @@ import {
   projectManagedSessionRecords,
 } from './managed-session-message-projection.js';
 import {
+  HTTP_MANAGED_SESSION_STORE_CONTRACT,
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
   describeDecodedTransaction,
   describeTransaction,
+  managedSessionInlineResourceBytes,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
 } from './http-managed-session-store.js';
@@ -81,15 +83,18 @@ vi.mock('./managed-session-records.js', async (importOriginal) => {
 
 // The Stage H golden case needs the IDs a writer draws to repeat.
 const ids = vi.hoisted(() => ({ fixed: false, next: 0 }));
+const fixedId = () =>
+  `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`;
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
   return {
     ...actual,
-    randomUUID: () =>
-      ids.fixed
-        ? `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`
-        : actual.randomUUID(),
+    randomUUID: () => (ids.fixed ? fixedId() : actual.randomUUID()),
   };
+});
+vi.mock('uuid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('uuid')>();
+  return { ...actual, v7: () => (ids.fixed ? fixedId() : actual.v7()) };
 });
 
 const SESSION_KEY: ManagedSessionKey = {
@@ -915,6 +920,8 @@ describe('HTTP Managed Session store', () => {
         'managed-agent-instructions',
         instructionsBytes,
       );
+      // UUIDv7: time-ordered ids keep the server's resource-id index local.
+      expect(instructionsRef.resourceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/);
       const skillsRef = await stores.resourceStore.publish(
         'managed-agent-skills',
         skillsBytes,
@@ -1198,8 +1205,37 @@ describe('HTTP Managed Session store', () => {
         );
       }
     }
-    // The first commit uploaded it; the next read it back once to list its
-    // references, and the four after that needed neither.
+    // The first commit uploaded it and promoted the committed bytes into the
+    // session's verified resource cache, so neither the later closure walks
+    // nor subsequent direct reads need an HTTP GET back to the store.
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
+    // Subsequent direct reads of the committed resource hit the bounded LRU
+    // cache without extra HTTP GETs and return defensive copies.
+    const cached1 = await session.resources.read(definitionRef);
+    const originalFirstByte = cached1[0];
+    cached1[0] = (originalFirstByte ?? 0) ^ 0xff;
+    const cached2 = await session.resources.read(definitionRef);
+    expect(cached2[0]).toBe(originalFirstByte);
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
+    await session.close();
+    // On a cold reopen by a fresh session instance, the first read fetches
+    // once from the server and subsequent reads hit the verified cache.
+    const reopened = await open('harness-b', TOKEN_B);
+    const cold1 = await reopened.resources.read(definitionRef);
+    const cold2 = await reopened.resources.read(definitionRef);
+    expect(cold1.equals(cold2)).toBe(true);
     expect(
       server.fetch.mock.calls.filter(
         ([url, init]) =>
@@ -1207,7 +1243,7 @@ describe('HTTP Managed Session store', () => {
           requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
       ),
     ).toHaveLength(1);
-    await session.close();
+    await reopened.close();
   });
 
   afterEach(async () => {
@@ -1445,29 +1481,83 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  it('reacquires a compact renewal lease that expires while the request is in flight', async () => {
+  // A boot lapse spends the grant the same way, without the clock moving.
+  it.each([
+    ['managed_session_writer_conflict', 300_001],
+    ['managed_session_writer_boot_lapsed', 0],
+  ])(
+    'reacquires a compact renewal lease refused with %s while the request is in flight',
+    async (code, elapsed) => {
+      const server = new FakeManagedSessionStore();
+      server.activationLeaseRenewal = true;
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let lapse = true;
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        if (
+          lapse &&
+          requestUrl(input).endsWith('/writers:renew') &&
+          JSON.parse(String(init?.body)).activation
+        ) {
+          lapse = false;
+          now += elapsed;
+          return jsonResponse(
+            { error: { code, message: 'Lease expired in flight.' } },
+            409,
+          );
+        }
+        return server.fetch(input, init);
+      });
+      const { stores, authority } = await bootOriginalCsiAuthority(
+        server,
+        fetchFn,
+      );
+      try {
+        await expect(
+          authority.renewActivation({ leaseDurationMs: 120_000 }),
+        ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
+        expect(authority.writesStopped).toBe(false);
+        await authority.renewActivation({ leaseDurationMs: 120_000 });
+        expect(authority.currentActivation!.renewalSeq).toBe(1);
+        expect(server.commits).toHaveLength(2);
+        expect(server.sealCount).toBe(0);
+      } finally {
+        await stores.stopLocal();
+      }
+    },
+  );
+
+  it('expires the writer grant when uploadDeliverableContent receives managed_session_writer_boot_lapsed', async () => {
     const server = new FakeManagedSessionStore();
     server.activationLeaseRenewal = true;
-    let now = Date.now();
+    const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let lapse = true;
+    let acquireCount = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
-      if (
-        lapse &&
-        requestUrl(input).endsWith('/writers:renew') &&
-        JSON.parse(String(init?.body)).activation
-      ) {
-        lapse = false;
-        now += 300_001;
-        return jsonResponse(
-          {
-            error: {
-              code: 'managed_session_writer_conflict',
-              message: 'Lease expired in flight.',
+      const url = requestUrl(input);
+      if (url.endsWith('/writers:acquire')) acquireCount += 1;
+      if (url.includes('/deliverables/deliv-1/content:upload')) {
+        if (lapse) {
+          lapse = false;
+          return jsonResponse(
+            {
+              error: {
+                code: 'managed_session_writer_boot_lapsed',
+                message: 'Writer boot lease lapsed.',
+              },
             },
+            409,
+          );
+        }
+        return jsonResponse({
+          deliverable: {
+            id: 'deliv-1',
+            revision: 1,
+            storage: 'workspace',
+            content_status: 'available',
           },
-          409,
-        );
+        });
       }
       return server.fetch(input, init);
     });
@@ -1476,23 +1566,37 @@ describe('HTTP Managed Session store', () => {
       fetchFn,
     );
     try {
+      expect(acquireCount).toBe(1);
       await expect(
-        authority.renewActivation({ leaseDurationMs: 120_000 }),
-      ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
-      expect(authority.writesStopped).toBe(false);
+        stores.deliverables!.uploadDeliverableContent({
+          deliverableId: 'deliv-1',
+          body: Buffer.from('hello'),
+          expectedRevision: 1,
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ManagedSessionStoreHttpError &&
+          error.status === 409 &&
+          error.remoteCode === 'managed_session_writer_boot_lapsed',
+      );
+      // Without advancing the clock, the expired grant forces a re-acquire.
       await authority.renewActivation({ leaseDurationMs: 120_000 });
+      expect(acquireCount).toBe(2);
+      const uploaded = await stores.deliverables!.uploadDeliverableContent({
+        deliverableId: 'deliv-1',
+        body: Buffer.from('hello'),
+        expectedRevision: 1,
+      });
+      expect(uploaded.content_status).toBe('available');
       expect(authority.currentActivation!.renewalSeq).toBe(1);
-      expect(server.commits).toHaveLength(2);
-      expect(server.sealCount).toBe(0);
     } finally {
       await stores.stopLocal();
     }
   });
 
-  // reacquireWriter clears the grant for the whole /writers:acquire round
-  // trip. A seal that starts inside that window must wait for the acquire
-  // and seal the grant handed back, instead of reading the gap as "never
-  // held a writer" and leaving the late lease live.
+  // While a /writers:acquire round trip is in flight, a seal that starts
+  // inside that window must wait for the acquire and seal the grant handed
+  // back, instead of sealing the expired grant and leaving the late lease live.
   it('holds a close open until the deferred acquire answers, then seals the late grant', async () => {
     vi.useFakeTimers();
     const rig = await bootWithHeldRenewalAnswer({ holdAcquires: true });
@@ -1504,8 +1608,8 @@ describe('HTTP Managed Session store', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(rig.reacquire).toHaveBeenCalledTimes(1);
       expect(rig.observed.acquiresAfterBoot).toBe(1);
-      // The parked acquire owns the grant-less window.
-      expect(rig.grant()).toBeUndefined();
+      // The expired boot grant stays installed while the acquire is parked.
+      expect(rig.grant()?.leaseUntil).toBe(rig.observed.bootLeaseUntil);
       let closed = false;
       closing = rig.stores.close().then(() => {
         closed = true;
@@ -2430,18 +2534,17 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  // reacquireWriter has dropped the grant for an acquire the Store holds,
-  // after the wait re-armed the timer at most 500 ms out. No renewal may be
-  // armed or fire until the acquire answers: renewWriter() would find no
-  // grant, and its requireGrant() would throw out of the timer callback as
-  // an uncaught exception. Once the acquire and the activation renewal have
-  // answered, a timer is armed again.
+  // reacquireWriter is holding an acquire after the wait re-armed the timer
+  // at most 500 ms out. Even though the expired grant stays installed (and a
+  // wall-clock step back makes its leaseUntil appear ahead of now), no renewal
+  // may be armed or fire until the acquire answers. Once the acquire and the
+  // activation renewal have answered, a timer is armed again.
   async function expectNoRenewalWhileAcquireHeld(
     rig: Awaited<ReturnType<typeof bootWithHeldRenewalAnswer>>,
     renewal: Promise<unknown>,
   ) {
     expect(rig.observed.acquiresAfterBoot).toBe(1);
-    expect(rig.grant()).toBeUndefined();
+    expect(rig.grant()).toBeDefined();
     expect(rig.renewTimer()).toBeUndefined();
     // A renewal asked for now must not arm either. One that the timer
     // joined after a lifecycle authority change can fail only after the
@@ -2478,9 +2581,9 @@ describe('HTTP Managed Session store', () => {
       // reacquireWriter resumes. After a wall-clock step back the lapsed
       // lease looks live, so that retry is armed, 500 ms out (1000 ms left
       // on the lease, less 500). The refusal did not move the lease, so the
-      // grant is still dropped for an acquire. The fake Store's 300 s leases
-      // put the clock far past the request's own 30 s retry budget, so the
-      // request gives up on the 503 at once instead of retrying it.
+      // expired grant stays installed for an acquire. The fake Store's 300 s
+      // leases put the clock far past the request's own 30 s retry budget, so
+      // the request gives up on the 503 at once instead of retrying it.
       vi.setSystemTime(rig.observed.bootLeaseUntil - 1000);
       rig.release();
       await vi.advanceTimersByTimeAsync(0);
@@ -2519,7 +2622,7 @@ describe('HTTP Managed Session store', () => {
       // After another step back the renewed lease looks live when its
       // answer arrives, so the renewal arms the next one, 500 ms out (1000
       // ms left on the lease, less 500). That lease did not move past the
-      // lapsed one, so the grant is still dropped for an acquire.
+      // lapsed one, so the expired grant stays installed for an acquire.
       vi.setSystemTime(rig.observed.renewedLeaseUntil - 1000);
       const armedBefore = rig.armed.timers;
       rig.release();
@@ -3373,12 +3476,17 @@ describe('HTTP Managed Session store', () => {
     const { stores, session } = await bootStoresAndSession(server);
     try {
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
       server.suspensionPlacementRelease = true;
+      server.stepHandOver = true;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(true);
+      expect(stores.supportsStepHandOver()).toBe(true);
       server.suspensionPlacementRelease = false;
+      server.stepHandOver = false;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
     } finally {
       await session.close().catch(() => undefined);
     }
@@ -4504,41 +4612,47 @@ describe('HTTP Managed Session store', () => {
           ).resolves.toBe('completed');
           expect(run).toHaveBeenCalledOnce();
         } else if (failure === 'exhausted-503') {
-          // An exhausted 503 is an unknown outcome, not a dead journal: the
-          // Store settles it against the durable head, and the retry below
-          // proves the log is still writable.
           await expect(operation).rejects.toThrow(
             'session log append outcome is unknown',
           );
           expect(run).not.toHaveBeenCalled();
-          expect(requests.length).toBeGreaterThanOrEqual(3);
+          expect(requests).toHaveLength(9);
+          const restoresBefore = server.fetch.mock.calls.filter(([input]) =>
+            requestUrl(input).includes('/restore'),
+          ).length;
+          expect(restoresBefore).toBeGreaterThanOrEqual(2);
           expect(session.authority.writesStopped).toBe(false);
           armed = false;
           await expect(
             controller.runHookOperation(
               {
-                operationId: 'notification-retry',
-                occurrenceId: 'notification-retry',
+                operationId: 'notification',
+                occurrenceId: 'notification',
                 originTurnId: null,
               },
               run,
             ),
           ).resolves.toBe('completed');
           expect(run).toHaveBeenCalledOnce();
+          expect(
+            server.fetch.mock.calls.filter(([input]) =>
+              requestUrl(input).includes('/restore'),
+            ).length,
+          ).toBeGreaterThan(restoresBefore);
+          expect(session.authority.currentActivation?.epoch).toBe(4);
         } else {
           await expect(operation).rejects.toThrow('writes stopped');
           expect(run).not.toHaveBeenCalled();
-          expect(requests).toHaveLength(
-            failure === 'exhausted-503' ? 3 : uncertainLifecycle ? 2 : 1,
-          );
+          expect(requests).toHaveLength(uncertainLifecycle ? 2 : 1);
           expect(session.authority.writesStopped).toBe(true);
           await expect(controller.runTurn('next-turn', run)).rejects.toThrow(
             'current Session activation',
           );
         }
-        if (!refused && failure !== 'exhausted-503')
+        if (!refused)
           expect(requests.every((body) => body === requests[0])).toBe(true);
       } finally {
+        armed = false;
         await session.close();
       }
     },
@@ -5765,6 +5879,8 @@ describe('HTTP Managed Session store', () => {
         renewals: server.renewCount,
         activationRequests,
       };
+      expect(stoppedAt.renewals).toBe(0);
+      expect(stoppedAt.activationRequests).toBeGreaterThanOrEqual(1);
       await vi.advanceTimersByTimeAsync(90_000);
       expect(server.renewCount).toBe(stoppedAt.renewals);
       expect(activationRequests).toBe(stoppedAt.activationRequests);
@@ -5814,14 +5930,13 @@ describe('HTTP Managed Session store', () => {
       unavailable = false;
       await vi.advanceTimersByTimeAsync(25_000);
       expect(session.authority.writesStopped).toBe(false);
-      expect(session.authority.currentActivation?.phase).toBe('active');
-      // The outage's failed re-acquisitions come first; the recovered one is
-      // what moved the writer generation.
       expect(
-        server.fetch.mock.calls.filter(([input]) =>
-          requestUrl(input).endsWith('/writers:acquire'),
-        ).length,
-      ).toBeGreaterThanOrEqual(2);
+        server.commits.filter(
+          (commit) => commit['operation'] === 'renewActivation',
+        ),
+      ).toHaveLength(2);
+      expect(session.authority.currentActivation?.renewalSeq).toBe(2);
+      expect(server.replayedGrants).toBeGreaterThanOrEqual(1);
       const messageRef = await stores.resourceStore.publish(
         'managed-message',
         MESSAGE_BODY,
@@ -6025,11 +6140,30 @@ describe('HTTP Managed Session store', () => {
       await vi.advanceTimersByTimeAsync(500);
       await session.authority.settlePendingAppend().catch(() => undefined);
       expect(session.authority.writesStopped).toBe(true);
-      // A fenced log must not keep extending the lease it just acquired:
-      // the takeover this error asks for can only start once it lapses.
-      const renewalsAtFence = server.renewCount;
+      const probeRef = await stores.resourceStore.publish(
+        'managed-message',
+        MESSAGE_BODY,
+      );
+      await expect(
+        appendMessage(
+          session,
+          session.authority.committedSequence + 1,
+          probeRef,
+        ),
+      ).rejects.toThrow(/different transaction at this append position/);
+      const acquiresCount = () =>
+        server.fetch.mock.calls.filter(([input]) =>
+          requestUrl(input).endsWith('/writers:acquire'),
+        ).length;
+      const atFence = {
+        renewals: server.renewCount,
+        acquires: acquiresCount(),
+        commits: server.commits.length,
+      };
       await vi.advanceTimersByTimeAsync(90_000);
-      expect(server.renewCount).toBe(renewalsAtFence);
+      expect(server.renewCount).toBe(atFence.renewals);
+      expect(acquiresCount()).toBe(atFence.acquires);
+      expect(server.commits).toHaveLength(atFence.commits);
     } finally {
       await stores.close().catch(() => undefined);
       await vi.advanceTimersByTimeAsync(1000);
@@ -6177,10 +6311,12 @@ describe('HTTP Managed Session store', () => {
     let unavailable = false;
     let duringSettlement = false;
     let lapsedRead = false;
+    let replayedAtLapsedRead = 0;
     server.fetch.mockImplementation(async (input, init) => {
       const url = requestUrl(input);
       if (duringSettlement && !lapsedRead && url.includes('/restore')) {
         lapsedRead = true;
+        replayedAtLapsedRead = server.replayedGrants;
         vi.setSystemTime(Date.now() + 60_000);
         return jsonResponse(
           {
@@ -6215,6 +6351,7 @@ describe('HTTP Managed Session store', () => {
       duringSettlement = true;
       await vi.advanceTimersByTimeAsync(25_000);
       expect(lapsedRead).toBe(true);
+      expect(server.replayedGrants).toBeGreaterThan(replayedAtLapsedRead);
       expect(session.authority.writesStopped).toBe(false);
       const messageRef = await stores.resourceStore.publish(
         'managed-message',
@@ -7068,10 +7205,12 @@ describe('HTTP Managed Session store', () => {
     await expect(stores.ingestEvents(request)).rejects.toThrow(
       'writer is not active',
     );
-    await expect(
-      stores.ingestEvents({ ...request, end: 'parked' }),
-    ).resolves.toMatchObject({ cursor: 2, terminal: false });
-    expect(ingested.at(-1)).toMatchObject({ end: 'parked' });
+    for (const end of ['parked', 'handed_over'] as const) {
+      await expect(
+        stores.ingestEvents({ ...request, end }),
+      ).resolves.toMatchObject({ cursor: 2, terminal: false });
+      expect(ingested.at(-1)).toMatchObject({ end });
+    }
   });
 
   it('gives up on a persistently contended guard at the request deadline', async () => {
@@ -7233,45 +7372,62 @@ describe('HTTP Managed Session store', () => {
     'reads message bodies with $name',
     async ({ name, status, code, singles }) => {
       const bodies = [Buffer.from('{}'), Buffer.from('[]')];
-      const refs = bodies.map((body, index) => ({
-        resourceId: `message-${index}`,
-        kind: 'managed-message',
-        schemaVersion: 1,
-        byteLength: body.byteLength,
-        digest: createHash('sha256').update(body).digest('hex'),
-      }));
+      const makeRefs = (prefix: string) =>
+        bodies.map((body, index) => ({
+          resourceId: `${prefix}${index}`,
+          kind: 'managed-message',
+          schemaVersion: 1,
+          byteLength: body.byteLength,
+          digest: createHash('sha256').update(body).digest('hex'),
+        }));
+      const refs = makeRefs('message-');
+      // A repeat read of the same refs is served from the verified resource
+      // cache, so observing whether batching stays enabled needs uncached ids.
+      const retryRefs = makeRefs('retry-');
+      const served = new Map<
+        string,
+        { ref: (typeof refs)[number]; body: (typeof bodies)[number] }
+      >();
+      for (const set of [refs, retryRefs])
+        set.forEach((ref, index) =>
+          served.set(ref.resourceId, { ref, body: bodies[index]! }),
+        );
       const server = new FakeManagedSessionStore();
       const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
         const path = new URL(requestUrl(input)).pathname;
         if (path.endsWith('/resources:read-batch')) {
           expect(init?.method).toBe('POST');
-          expect(JSON.parse(String(init?.body))).toEqual({
+          const request = JSON.parse(String(init?.body)) as {
+            resourceIds: string[];
+          };
+          const shape = (set: typeof refs) => ({
             workspaceId: SESSION_KEY.workspaceId,
-            resourceIds: refs.map((ref) => ref.resourceId),
+            resourceIds: set.map((ref) => ref.resourceId),
           });
+          expect([shape(refs), shape(retryRefs)]).toContainEqual(request);
           if (status !== 200)
             return code
               ? jsonResponse({ error: { code, message: name } }, status)
               : new Response(null, { status });
-          const rows = refs.map((ref, index) => ({
-            ...ref,
-            bytes: bodies[index]!.toString('base64'),
-          }));
+          const rows = request.resourceIds.map((resourceId) => {
+            const entry = served.get(resourceId)!;
+            return { ...entry.ref, bytes: entry.body.toString('base64') };
+          });
           if (name === 'reordered response') rows.reverse();
           if (name === 'corrupt response') rows[0]!.bytes = rows[1]!.bytes;
           return jsonResponse(rows);
         }
-        const index = refs.findIndex((ref) =>
-          path.endsWith(`/resources/${ref.resourceId}`),
+        const resourceId = [...served.keys()].find((id) =>
+          path.endsWith(`/resources/${id}`),
         );
-        if (index === -1) return server.fetch(input, init);
-        const ref = refs[index]!;
-        return new Response(bodies[index], {
+        if (resourceId === undefined) return server.fetch(input, init);
+        const entry = served.get(resourceId)!;
+        return new Response(entry.body, {
           headers: {
             'Cache-Control': 'no-store',
-            'X-Qwen-Resource-Kind': ref.kind,
-            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
-            'X-Qwen-Resource-Digest': ref.digest,
+            'X-Qwen-Resource-Kind': entry.ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(entry.ref.schemaVersion),
+            'X-Qwen-Resource-Digest': entry.ref.digest,
           },
         });
       });
@@ -7301,24 +7457,22 @@ describe('HTTP Managed Session store', () => {
             requestUrl(url).includes('/resources/'),
           ),
         ).toHaveLength(singles);
+        const batchCalls = () =>
+          fetchFn.mock.calls.filter(([url]) =>
+            requestUrl(url).endsWith('/resources:read-batch'),
+          );
+        // 404/405 mean the route is absent, so batching stays off; a 409 is a
+        // per-call storage conflict, so the next uncached read batches again.
         if (singles > 0 && status !== 409) {
           await expect(
-            stores.resourceStore.readMessageBodies!(refs),
+            stores.resourceStore.readMessageBodies!(retryRefs),
           ).resolves.toEqual(bodies);
-          expect(
-            fetchFn.mock.calls.filter(([url]) =>
-              requestUrl(url).endsWith('/resources:read-batch'),
-            ),
-          ).toHaveLength(1);
+          expect(batchCalls()).toHaveLength(1);
         } else if (status === 409) {
           await expect(
-            stores.resourceStore.readMessageBodies!(refs),
+            stores.resourceStore.readMessageBodies!(retryRefs),
           ).resolves.toEqual(bodies);
-          expect(
-            fetchFn.mock.calls.filter(([url]) =>
-              requestUrl(url).endsWith('/resources:read-batch'),
-            ),
-          ).toHaveLength(2);
+          expect(batchCalls()).toHaveLength(2);
         }
       } finally {
         await stores.close();
@@ -8752,10 +8906,12 @@ describe('HTTP Managed Session store', () => {
         { class: 'trusted_entry' },
       );
       // Simulate the pre-closure-edge shape: the persisted bundle names a
-      // contributions child the store never uploaded.
+      // contributions child the store never uploaded, observed from a cold
+      // resource cache.
       (
         server as unknown as { resources: Map<string, unknown> }
       ).resources.delete(contributionsRef.resourceId);
+      (stores.resourceStore as unknown as { clear(): void }).clear();
       // A later commit whose closure reaches the legacy bundle resolves and
       // keeps the bundle in the census; the absent child is dropped, not fatal.
       const census = await (
@@ -10789,6 +10945,7 @@ class FakeManagedSessionStore {
   backgroundActionParking = false;
   wakeActionParking = false;
   suspensionPlacementRelease = false;
+  stepHandOver = false;
   readonly sealBodies: Array<Record<string, unknown>> = [];
   private activationLease?: ManagedSessionActivationLease;
   readonly commits: Array<Record<string, unknown>> = [];
@@ -11257,6 +11414,7 @@ class FakeManagedSessionStore {
       ...(this.suspensionPlacementRelease
         ? { suspensionPlacementRelease: true }
         : {}),
+      ...(this.stepHandOver ? { stepHandOver: true } : {}),
       ...(this.activationLease
         ? { activationLease: this.activationLease }
         : {}),
@@ -11761,4 +11919,38 @@ describe('collectNestedResourceRefs', () => {
     const nested = collectNestedResourceRefs(manifestRef, manifest);
     expect(nested).toEqual([pageRef]);
   });
+});
+
+it('allows up to 1 MiB inline for managed-hook-plan and managed-hook-input without externalizing', async () => {
+  expect(managedSessionInlineResourceBytes('managed-hook-plan')).toBe(
+    MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  expect(managedSessionInlineResourceBytes('managed-hook-input')).toBe(
+    MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  expect(managedSessionInlineResourceBytes('managed-hook-result')).toBe(
+    HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
+  );
+  const stores = createHttpManagedSessionStores({
+    baseUrl: 'http://127.0.0.1:1',
+    sessionKey: {
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+      sessionId: 'session-1',
+    },
+    writerId: 'writer-1',
+  });
+  for (const kind of ['managed-hook-plan', 'managed-hook-input']) {
+    const ref = await stores.resourceStore.publish(
+      kind,
+      Buffer.alloc(70 * 1024, 0x61),
+    );
+    expect(ref.byteLength).toBe(70 * 1024);
+    await expect(
+      stores.resourceStore.publish(
+        kind,
+        Buffer.alloc(MANAGED_SESSION_LIMITS.maxEventBytes + 1, 0x61),
+      ),
+    ).rejects.toThrow(/writer is not active/);
+  }
 });

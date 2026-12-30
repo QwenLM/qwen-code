@@ -5,12 +5,12 @@
  */
 
 import { useState, useCallback, useEffect } from 'react';
+import type { DeviceAuthorizationData } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  AuthType,
   qwenOAuth2Events,
   QwenOAuth2Event,
-  type DeviceAuthorizationData,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/qwen/qwenOAuth2.js';
 
 export interface QwenAuthState {
   deviceAuth: DeviceAuthorizationData | null;

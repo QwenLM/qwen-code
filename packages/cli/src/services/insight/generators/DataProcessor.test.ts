@@ -8,6 +8,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DataProcessor } from './DataProcessor.js';
 import { dayKey } from '../dates.js';
 import type { Config, ChatRecord } from '@qwen-code/qwen-code-core';
+import { slimToolResultDisplay } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import type {
   InsightData,
   SessionFacets,
@@ -22,17 +23,15 @@ const mockLogger = vi.hoisted(() => ({
 const mockRunSideQuery = vi.hoisted(() => vi.fn());
 
 // Mock dependencies
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core')
-  >('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    read: vi.fn(),
-    createDebugLogger: vi.fn(() => mockLogger),
-    runSideQuery: mockRunSideQuery,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/jsonl-utils.js', () => ({
+  read: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => mockLogger),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/sideQuery.js', () => ({
+  runSideQuery: mockRunSideQuery,
+}));
 
 vi.mock('fs/promises', () => ({
   default: {
@@ -44,7 +43,7 @@ vi.mock('fs/promises', () => ({
 }));
 
 import fs from 'fs/promises';
-import { read as readJsonlFile } from '@qwen-code/qwen-code-core';
+import { read as readJsonlFile } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 
 const mockedFs = vi.mocked(fs);
 const mockedReadJsonlFile = vi.mocked(readJsonlFile);
@@ -1417,6 +1416,61 @@ describe('DataProcessor', () => {
         totalFiles: 1,
         totalLinesAdded: 2,
         totalLinesRemoved: 0,
+      });
+    });
+
+    it('counts file metrics from an enveloped tool_result display', async () => {
+      const enveloped = slimToolResultDisplay({
+        callId: 'enveloped',
+        status: 'success' as const,
+        resultDisplay: {
+          fileName: '/workspace/enveloped.txt',
+          fileDiff: '--- a\n+++ b\n',
+          originalContent: 'a'.repeat(6_000),
+          newContent: 'b'.repeat(6_000),
+          diffStat: {
+            model_added_lines: 7,
+            model_removed_lines: 3,
+            model_added_chars: 0,
+            model_removed_chars: 0,
+            user_added_lines: 0,
+            user_removed_lines: 0,
+            user_added_chars: 0,
+            user_removed_chars: 0,
+          },
+        },
+      });
+      expect(
+        (enveloped.resultDisplay as Record<string, unknown>)[
+          '$qwenDisplayEnvelope'
+        ],
+      ).toBe(1);
+      const mockRecords: ChatRecord[] = [
+        {
+          sessionId: 'session1',
+          uuid: '',
+          parentUuid: null,
+          cwd: '',
+          version: '',
+          timestamp: '2025-01-15T10:00:00Z',
+          type: 'tool_result',
+          toolCallResult: enveloped,
+        },
+      ];
+      mockedReadJsonlFile.mockResolvedValue(mockRecords);
+
+      const result = await (
+        dataProcessor as unknown as {
+          generateMetrics(
+            files: Array<{ path: string; mtime: number }>,
+          ): Promise<unknown>;
+        }
+      ).generateMetrics([{ path: '/test/chat.jsonl', mtime: 1234567890 }]);
+
+      expect(result).toMatchObject({
+        totalFiles: 1,
+        totalLinesAdded: 7,
+        totalLinesRemoved: 3,
       });
     });
 

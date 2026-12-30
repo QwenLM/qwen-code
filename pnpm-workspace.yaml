@@ -90,7 +90,11 @@ overrides:
   react-dom: '^19.2.4'
   '@types/react': '^19.2.0'
   '@types/react-dom': '^19.2.0'
-  axios: '^1.20.0'
+  axios: '~1.21.0'
+  es-toolkit: '~1.53.1'
+  # html-to-text's parser range cannot reach the domutils 4 release line.
+  'html-to-text>htmlparser2': '^11.0.0'
+  'htmlparser2@11>domutils': '^4.1.0'
   '@grpc/grpc-js': '^1.14.5'
   # @node-rs/jieba-wasm32-wasi brings in @napi-rs/wasm-runtime, which accepts
   # ^0.10.3. Unpinned it resolves to 0.10.4, published 2026-09-13, which the
@@ -100,7 +104,17 @@ overrides:
   # pinned here rather than exempted there.
   '@tybys/wasm-util': '0.10.3'
   react-markdown: '^9.0.0'
+  '@datafe-open/markdown-chart-echarts>papaparse': '^5.7.1'
+  # Use the in-range HTML adapter release that supports patched parse5 8.x.
+  'hast-util-from-html-isomorphic>hast-util-from-html': '^2.1.0'
+  'hast-util-from-html>parse5': '^8.1.1'
   '@agentclientprotocol/sdk>zod': '4.6.6'
+  # The MCP SDK accepts zod ^4.2.0. Resolved fresh, it takes a newer patch than
+  # the workspace's zod, which the hoisted install then places under each SDK
+  # package, so the CLI bundle would carry two more copies of zod. Scoped to the
+  # version core uses; Harness's own SDK copy is left alone.
+  '@modelcontextprotocol/client@2.6.0>zod': '4.6.6'
+  '@modelcontextprotocol/core@2.6.0>zod': '4.6.6'
   # KaTeX 0.19 adds a CLI dependency requiring Node 22.12; keep our Node 22 minimum.
   'mermaid>katex': '0.18.2'
   'rehype-katex>katex': '0.18.2'
@@ -152,3 +166,7 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@qwen-code/channel-base'
+
+patchedDependencies:
+  # Use .diff so patch-package does not also try to apply this pnpm patch.
+  mailparser@3.9.28: 'patches/mailparser@3.9.28.diff'

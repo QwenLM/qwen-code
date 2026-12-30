@@ -79,7 +79,7 @@ vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
 }));
 
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
   SPINNER_FRAMES,

@@ -47,12 +47,22 @@ import {
   validateBoundActionEntries,
 } from '@qwen-code/channel-base';
 import {
+  isRateLimitAnswer,
+  isWatchPassAbortError,
+  MAX_TIMER_DELAY_MS,
+  parseRateLimitCount,
+  rateLimitRemaining,
+  rateLimitWaitHintMs,
+  REPOSITORY_FULL_NAME_RE,
+} from './github-protocol.js';
+import {
   createBatchDedupeApplier,
   evictDispatchedComments as evictCursorDispatchedComments,
   inboundTaskSourceKey,
   isInboundTaskRecord,
   isRecoverableInboundTask,
   mergeFanoutSlots,
+  normalizeInboundTaskSource,
   pruneCommentTimes as pruneCursorCommentTimes,
   RECOVERY_YIELD_BUDGET,
   reportPrunedGroupPolicyTasks,
@@ -68,8 +78,21 @@ import {
   type PrunedGroupPolicyEntry,
   type StaticGroupDenialReason,
 } from './inbound-task-helpers.js';
+import {
+  githubBatchInputSource,
+  githubInputSource,
+  isMachineAuthor,
+} from './github-input-source.js';
 import { testBotMention, stripBotMention } from './mention.js';
 import { resolveGithubWebOrigin } from './web-origin.js';
+import {
+  boundEventKey,
+  identifyNotice,
+  singleNoticeFields,
+  validateTrustedCiBotLogin,
+  type GithubEnvelope,
+  type GithubNoticeInput,
+} from './pr-ci-failure.js';
 
 interface RepoFilterConfigFields {
   repoFilterMode?: unknown;
@@ -77,6 +100,7 @@ interface RepoFilterConfigFields {
 }
 
 interface GithubConfig extends ChannelConfig, RepoFilterConfigFields {
+  trustedCiBotLogin?: string;
   baseUrl?: string;
   reasonFilter?: unknown;
   useLocalGh?: boolean;
@@ -318,13 +342,6 @@ function noteLatestSecond(
  * never-dispatched comments); ring keys' times are always retained.
  */
 const MAX_COMMENT_TIMES = 8192;
-/**
- * Node's setTimeout clamps delays above 2^31-1 ms to ~1 ms (immediate fire).
- * An hostile proxy's retry-after or an extreme clock skew against
- * x-ratelimit-reset could otherwise produce such a value and turn the retry
- * cooldown into an instant retry storm. Cap the delay at the timer maximum.
- */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_AGGREGATE_COMMENTS = 20;
 const MAX_AGGREGATE_COMMENT_CHARS = 400;
 /**
@@ -342,17 +359,6 @@ interface GithubComment {
   created_at?: string | null;
   updated_at?: string | null;
   user?: { login?: string; type?: string } | null;
-}
-
-/**
- * An account no human posts from: a GitHub App bot, or an integration account
- * whose login ends in `[bot]`.
- */
-function isMachineAuthor(
-  user?: { login?: string; type?: string } | null,
-): boolean {
-  if (!user) return false;
-  return user.type === 'Bot' || (user.login ?? '').endsWith('[bot]');
 }
 
 /** An inline pull-request review comment (pulls.listReviewComments). */
@@ -386,12 +392,12 @@ interface GithubMeta {
   body?: string | null;
   state?: string;
   draft?: boolean;
-  user?: { login?: string } | null;
+  user?: { login?: string; type?: string } | null;
   head?: { ref?: string } | null;
   base?: { ref?: string } | null;
 }
 
-interface NotificationContext {
+export interface NotificationContext {
   chatId: string;
   threadId: string;
   issueNumber: number;
@@ -469,8 +475,6 @@ function normalizeReasonFilter(
  * processes every repository and ignores the list entirely.
  */
 export const REPO_FILTER_MODES = ['off', 'allowlist', 'blocklist'] as const;
-
-const REPOSITORY_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 interface RepoFilter {
   mode: 'allowlist' | 'blocklist';
@@ -795,6 +799,7 @@ interface BoundSessionConfigFields {
   boundSessionActions?: unknown;
   requireBoundWatch?: unknown;
   prCommentWatch?: unknown;
+  trustedCiBotLogin?: unknown;
 }
 
 /**
@@ -895,7 +900,7 @@ export function validateBoundSessionConfig(
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
-  return undefined;
+  return validateTrustedCiBotLogin(config.trustedCiBotLogin, channelName);
 }
 
 interface PostedGithubComment {
@@ -1078,9 +1083,6 @@ function isNoReplySentinel(text: string): boolean {
   return NO_REPLY_SENTINEL_PATTERN.test((fenced?.[1] ?? trimmed).trim());
 }
 
-/** GitHub's wording for a secondary (abuse) rate limit. */
-const SECONDARY_RATE_LIMIT_MESSAGE = /secondary rate limit|abuse detection/i;
-
 /**
  * Cap on cached conditional responses. 1,000 is the former watch fan-out
  * ceiling doubled; the state watch is gone, but the cache still serves the
@@ -1128,66 +1130,6 @@ function isConditionalPollUrl(url: string): boolean {
   );
 }
 
-type GithubRequestError = {
-  status?: number;
-  message?: unknown;
-  response?: { headers?: Record<string, string | number> };
-};
-
-/**
- * A rate-limit header value (remaining count or reset epoch) as a
- * non-negative integer; absent or malformed is undefined. GitHub sends
- * these as decimal strings; a number is accepted for tests and proxies.
- */
-function parseRateLimitCount(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    return Number.isInteger(value) && value >= 0 ? value : undefined;
-  }
-  return typeof value === 'string' && /^\d+$/.test(value)
-    ? Number(value)
-    : undefined;
-}
-
-/**
- * How long a rate-limit answer asks to wait, as githubApi reads it: a
- * positive `retry-after`, or a future `x-ratelimit-reset` when the budget is
- * exhausted; undefined when it names neither.
- */
-function rateLimitWaitHintMs(err: unknown): number | undefined {
-  const headers = (
-    err as { response?: { headers?: Record<string, string | number> } } | null
-  )?.response?.headers;
-  if (!headers) return undefined;
-  const retryAfter = Number(headers['retry-after'] ?? NaN);
-  if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter * 1000;
-  if (rateLimitRemaining(err) !== 0) return undefined;
-  const untilReset = Number(headers['x-ratelimit-reset']) * 1000 - Date.now();
-  return Number.isFinite(untilReset) && untilReset > 0 ? untilReset : undefined;
-}
-
-/** `x-ratelimit-remaining` as a count; absent or malformed is undefined. */
-function rateLimitRemaining(err: unknown): number | undefined {
-  return parseRateLimitCount(
-    (err as GithubRequestError).response?.headers?.['x-ratelimit-remaining'],
-  );
-}
-
-/**
- * A 403 or 429 carrying one of GitHub's rate-limit signals: an exhausted
- * budget, `retry-after`, or the secondary-limit wording. GitHub sends a
- * secondary limit with quota left and not always with `retry-after`, and its
- * wording has changed before, so no single signal is required.
- */
-function isRateLimitAnswer(err: unknown): boolean {
-  const e = err as GithubRequestError;
-  return (
-    (e.status === 403 || e.status === 429) &&
-    (rateLimitRemaining(err) === 0 ||
-      e.response?.headers?.['retry-after'] !== undefined ||
-      SECONDARY_RATE_LIMIT_MESSAGE.test(String(e.message)))
-  );
-}
-
 /**
  * GitHub's rate limiter rejected the write before creating anything: a rate
  * limit answer that also carries `x-ratelimit-remaining`, which shows GitHub's
@@ -1221,31 +1163,6 @@ function isWatchFailFastError(err: unknown): boolean {
     e.status === 410 ||
     e.status === 451
   );
-}
-
-/**
- * Fail-fast statuses that condemn the WHOLE pass, not just one PR: a bad
- * credential or an exhausted rate budget is shared by every watched PR, so
- * walking the rest of the set would issue one doomed request per PR per
- * poll (~1,800 rejected calls/hour at the cap) for the whole reset window.
- * Per-PR permanent statuses (404/410/451) stay isolated: one deleted PR
- * must not stop the others from being watched. A 403 aborts the pass only
- * when it is provably a shared rate limit; a per-repo permission 403 (a
- * fine-grained token lacking access to one repo) is isolated to that PR,
- * since bindings come from sessions, not the token's grants (R1-11). The
- * notification lane stops a poll on the same answers (classifyThreadFailure).
- */
-function isWatchPassAbortError(err: unknown): boolean {
-  const e = err as {
-    status?: number;
-    message?: unknown;
-    response?: { headers?: Record<string, string | number> };
-  };
-  if (e.status === 401 || e.status === 429) return true;
-  // A 403 aborts only as a rate limit; a bare permission 403 (quota left, no
-  // retry-after, no limit wording) stays per-PR so it cannot starve the other
-  // watched PRs.
-  return e.status === 403 && isRateLimitAnswer(err);
 }
 
 /**
@@ -3449,6 +3366,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         channelName: this.name,
         senderId,
         senderName: comment.user?.login || 'unknown',
+        inputSource: githubInputSource(
+          comment.user,
+          hasMention,
+          this.trustedCiBotLogin,
+        ),
         chatId: ctx.chatId,
         threadId: ctx.threadId,
         messageId: String(comment.id),
@@ -3470,6 +3392,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         ),
       };
 
+      this.identifyNotice(envelope, body, ctx.issueNumber);
       // Elsewhere the lane passes every comment, and the private path's
       // preflight waives the mention a group requirement would refuse.
       if (
@@ -3562,6 +3485,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       // GitHub issue-event IDs are not comment IDs. Prefix them so lifecycle
       // acknowledgements only target real comment messages.
       messageId: `event-${trigger.id}`,
+      inputSource: 'automated',
       text:
         reason === 'review_requested'
           ? BOUND_DELIVERY_COPY.en.reviewRequestedInstruction
@@ -3689,6 +3613,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId: ctx.chatId,
       threadId: ctx.threadId,
       messageId: batchId,
+      inputSource: githubBatchInputSource(
+        comments,
+        botUsername,
+        this.trustedCiBotLogin,
+      ),
       text: `${AGGREGATE_COMMENTS_PROMPT_PREFIX}${summary}`,
       isGroup: true,
       isMentioned: true,
@@ -3701,6 +3630,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       metadata: this.buildRouteMetadata(ctx),
     };
 
+    if (newComments.length === 1)
+      this.identifyNotice(envelope, first.body ?? '', ctx.issueNumber);
     await this.dispatchEnvelope(
       envelope,
       ctx.issueNumber,
@@ -3951,6 +3882,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId,
       threadId,
       messageId: `issue-body-${issueNumber}`,
+      inputSource: githubInputSource(
+        issue.user,
+        isMentioned,
+        this.trustedCiBotLogin,
+      ),
       text,
       isGroup: true,
       isMentioned,
@@ -4017,8 +3953,28 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     pruneCursorCommentTimes(this.cursor, MAX_COMMENT_TIMES);
   }
 
+  private get completeBindings(): boolean {
+    return (
+      this.boundSnapshotTrusted &&
+      !this.lastBindingsPartial &&
+      !this.boundRefreshFailed
+    );
+  }
+
+  private get trustedCiBotLogin(): string | undefined {
+    return (this.config as GithubConfig).trustedCiBotLogin;
+  }
+
+  private identifyNotice(
+    event: GithubNoticeInput,
+    body: string,
+    pr: number,
+  ): void {
+    identifyNotice(event, this.trustedCiBotLogin, body, pr, this.webOrigin);
+  }
+
   private async dispatchEnvelope(
-    envelope: Envelope,
+    envelope: GithubEnvelope,
     issueNumber: number,
     dedupe: InboundTaskDedupe = {},
     privateOnly = false,
@@ -4072,6 +4028,12 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       laneClass,
       excludeSessionIds,
     );
+    if (
+      envelope.ciFailure &&
+      this.deliverToBoundSessions &&
+      (followed || !this.completeBindings)
+    )
+      privateOnly = true;
     if (targets.length > 0) {
       // Fan-out: one durable task per (event, target). Each settles
       // independently — a queue-full role defers without head-of-line
@@ -4117,9 +4079,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     if (
       followed &&
       (excludedByAuthor || this.boundRoleAware || this.requireBoundWatch) &&
-      this.boundSnapshotTrusted &&
-      !this.lastBindingsPartial &&
-      !this.boundRefreshFailed
+      this.completeBindings
     ) {
       // Followers exist but no eligible non-author target matched on a
       // COMPLETE fresh snapshot: retire privately instead of falling through
@@ -4377,13 +4337,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     ) {
       return false;
     }
-    if (
-      this.boundSnapshotTrusted &&
-      !this.boundRefreshFailed &&
-      !this.lastBindingsPartial
-    ) {
-      return false;
-    }
+    if (this.completeBindings) return false;
     const deferCount = (task.deferCount ?? 0) + 1;
     if (deferCount >= MAX_BOUND_DEFERRALS) {
       this.retireBoundTask(
@@ -4860,12 +4814,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
                   task.boundText,
                 );
               }
-            } else if (
-              followed &&
-              this.boundSnapshotTrusted &&
-              !this.lastBindingsPartial &&
-              !this.boundRefreshFailed
-            ) {
+            } else if (followed && this.completeBindings) {
               this.retireBoundTask(
                 task,
                 targets.length > 0
@@ -4902,12 +4851,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               };
               this.transitionInboundTask(task.id, 'running', { delivery });
               task.delivery = delivery;
-            } else if (
-              followed &&
-              this.boundSnapshotTrusted &&
-              !this.lastBindingsPartial &&
-              !this.boundRefreshFailed
-            ) {
+            } else if (followed && this.completeBindings) {
               // Ineligible on a COMPLETE snapshot: scoping, not absence.
               this.retireBoundTask(
                 task,
@@ -5585,8 +5529,10 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           }${typeof badId === 'string' ? ` (${badId})` : ''}`,
         );
       }
-      this.inboundTaskSnapshot = parsed;
-      return parsed;
+      this.inboundTaskSnapshot = parsed.map((task) =>
+        normalizeInboundTaskSource(task, this.trustedCiBotLogin),
+      );
+      return this.inboundTaskSnapshot;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         this.inboundTaskSnapshot = [];
@@ -6896,7 +6842,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
 
   private async deliverToBoundSession(
     task: InboundTaskRecord,
-    envelope: Envelope,
+    envelope: GithubEnvelope,
   ): Promise<BoundDeliveryResult> {
     const boundSessions = this.boundSessions;
     let delivery = task.delivery;
@@ -6929,11 +6875,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     // to the old session while the new follower never hears the event. On a
     // partial/failed scan the persisted target stands (fail-closed: an
     // incomplete enumeration is not an absence).
-    if (
-      this.boundSnapshotTrusted &&
-      !this.lastBindingsPartial &&
-      !this.boundRefreshFailed
-    ) {
+    if (this.completeBindings) {
       const current = this.revalidateBoundTarget(
         delivery,
         envelope.chatId,
@@ -6988,10 +6930,17 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         };
       }
     }
-    // The channel path runs the group/sender/pairing gates inside
-    // handleInbound → preflightInbound; bound delivery bypasses
-    // handleInbound, so run the same preflight here (pairing side effects
-    // included).
+    // Synthetic watch mentions must not publish a pairing code for CI.
+    if (
+      envelope.ciFailure &&
+      this.groupGate.check(envelope, { createPairingRequest: false }).reason ===
+        'pairing_trigger_required'
+    ) {
+      process.stderr.write(
+        `[Channel:${this.name}] bound CI notice ${envelope.messageId} requires pairing; retiring privately without posting a pairing code\n`,
+      );
+      return { kind: 'retired', reason: 'ci_notice_pairing_rejected' };
+    }
     // A first-contact body is the PR's own description, not a comment
     // for the session: it keeps the mention requirement.
     const preflight = this.preflightInbound(envelope, {
@@ -7017,32 +6966,29 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       );
       return { kind: 'retired', reason: 'preflight_rejected' };
     }
-    const prompt = this.buildBoundSessionPrompt(
-      envelope,
-      delivery.role,
-      this.boundLaneClass(task.dedupe),
-      task.boundText,
-    );
-    // The idempotency identity is the EVENT (chat + source message), not the
-    // task: a crash after task removal but before the cursor save re-creates
-    // the task with a new id on recovery, and a task-scoped key would let the
-    // daemon admit the same event twice. The event key survives task
-    // re-creation, so the retry dedupes into the original admission.
-    const rawIdempotencyKey = `github:${envelope.chatId}:${envelope.messageId ?? ''}`;
-    // The prompt route caps idempotency keys at 200 characters; a long repo
-    // slug plus a SHA-256 watch key can exceed it and earn a 400 that burns
-    // the retry budget into a dead-letter. Hash the overflow deterministically
-    // so retries of the same event still dedupe.
-    const idempotencyKey =
-      rawIdempotencyKey.length <= 200
-        ? rawIdempotencyKey
-        : `github:h:${createHash('sha256').update(rawIdempotencyKey).digest('hex').slice(0, 40)}`;
-    try {
-      await boundSessions.deliverPrompt(
-        delivery.sessionId,
-        prompt,
-        idempotencyKey,
+    const send = (target: NonNullable<InboundTaskRecord['delivery']>) => {
+      const { sessionId, role } = target;
+      const key = boundEventKey(
+        envelope,
+        this.trustedCiBotLogin,
+        this.webOrigin,
+        task.issueNumber,
+        role,
       );
+      return boundSessions.deliverPrompt(
+        sessionId,
+        this.buildBoundSessionPrompt(
+          envelope,
+          role,
+          this.boundLaneClass(task.dedupe),
+          task.boundText,
+        ),
+        key,
+        ...(envelope.inputSource === 'human-mention' ? ['human' as const] : []),
+      );
+    };
+    try {
+      await send(delivery);
       // Durable event-level delivery history: from this acceptance on, no
       // gone-fallback may route the same event publicly, even after every
       // follower disappears (the ring outlives the tasks).
@@ -7091,24 +7037,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         this.transitionInboundTask(task.id, 'running', { delivery: next });
         task.delivery = next;
         try {
-          // Rebuild for THIS target: the legacy fallback scans every
-          // follower, so it can land on a different role (or an untyped
-          // binding). Reusing the first target's prompt would hand this
-          // session the gone session's Role line and role guidance.
-          // Role-aware fallbacks stay inside their role group, where the
-          // deterministic renderer rebuilds the identical string.
-          const targetPrompt = this.buildBoundSessionPrompt(
-            envelope,
-            next.role,
-            this.boundLaneClass(task.dedupe),
-            task.boundText,
-          );
-          // Same event key: a different session's ring has never seen it.
-          await boundSessions.deliverPrompt(
-            next.sessionId,
-            targetPrompt,
-            idempotencyKey,
-          );
+          // A legacy fallback can switch roles. Rebuild both prompt and key.
+          await send(next);
           this.recordBoundDelivered(envelope, next.sessionId);
           return { kind: 'delivered' };
         } catch (retryErr) {
@@ -7724,7 +7654,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       attrKey: string;
       createdAt: string;
       boundText?: string;
-      envelope: Envelope;
+      envelope: GithubEnvelope;
       author: string;
       url: string;
       body: string;
@@ -7779,6 +7709,22 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       const author = comment.user?.login || 'unknown';
       const url = `${this.webOrigin}/${chatId}/pull/${number}#issuecomment-${comment.id}`;
       const rendered = renderBody(comment.body);
+      const envelope: Envelope = {
+        channelName: this.name,
+        senderId: author.toLowerCase(),
+        senderName: author,
+        chatId,
+        threadId,
+        messageId: commentKey,
+        text: `${BOUND_DELIVERY_COPY.en.newCommentLead(author)}\n${rendered.text}\nComment: ${url}`,
+        inputSource: 'automated',
+        isGroup: true,
+        isMentioned: true,
+        isExplicitMention: testBotMention(comment.body ?? '', author),
+        isReplyToBot: false,
+        metadata,
+      };
+      this.identifyNotice(envelope, comment.body ?? '', number);
       candidates.push({
         key: commentKey,
         attrKey: `ic:${comment.id}`,
@@ -7790,19 +7736,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           this.locale === 'en'
             ? undefined
             : `${copy.newCommentLead(author)}\n${rendered.boundText}\nComment: ${url}`,
-        envelope: {
-          channelName: this.name,
-          senderId: author.toLowerCase(),
-          senderName: author,
-          chatId,
-          threadId,
-          messageId: commentKey,
-          text: `${BOUND_DELIVERY_COPY.en.newCommentLead(author)}\n${rendered.text}\nComment: ${url}`,
-          isGroup: true,
-          isMentioned: true,
-          isReplyToBot: false,
-          metadata,
-        },
+        envelope,
       });
     }
     for (const comment of review) {
@@ -7842,6 +7776,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           threadId,
           messageId: commentKey,
           text: `${BOUND_DELIVERY_COPY.en.newInlineReviewCommentLead(author)}\n${location}\n${rendered.text}\nComment: ${url}`,
+          inputSource: 'automated',
           isGroup: true,
           isMentioned: true,
           isReplyToBot: false,
@@ -8091,7 +8026,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         // sender would fail the group sender allowlist preflight (the
         // waiver matches the channel login), retiring the digest while the
         // cursor advanced past the whole backlog.
-        const envelope: Envelope = {
+        const envelope: GithubEnvelope = {
+          ...singleNoticeFields(deliverable),
           channelName: this.name,
           senderId: this.botUsername?.toLowerCase() ?? 'github',
           senderName: this.botUsername ?? 'GitHub',
@@ -8099,6 +8035,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           threadId,
           messageId: digestId,
           text: renderFor('en', rendered),
+          inputSource: 'automated',
           isGroup: true,
           isMentioned: true,
           isReplyToBot: false,

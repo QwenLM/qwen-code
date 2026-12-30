@@ -28,7 +28,9 @@ vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
 vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
   openBrowserSecurely: mocks.browser,
 }));
-vi.mock('../../i18n/index.js', () => ({ t: (message: string) => message }));
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
+  t: (message: string) => message,
+}));
 
 const free = {
   sub: 'user-1',

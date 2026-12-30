@@ -225,7 +225,14 @@ describe('sidebar brand', () => {
       [['session_created_at_sort'], 'createdAt'],
       [['session_recency_sort'], 'recencyAt'],
       [[], undefined],
-      [['session_created_at_sort', 'session_recency_sort'], 'createdAt'],
+      [
+        [
+          'session_created_at_sort',
+          'session_recency_sort',
+          'session_parent_activity_sort',
+        ],
+        'createdAt',
+      ],
     ] as const) {
       catalogOptions.mockClear();
       mocks.connection.capabilities = {
@@ -238,6 +245,13 @@ describe('sidebar brand', () => {
           options.archiveState === 'active' && options.group !== 'pinned',
       );
       expect(active.length).toBeGreaterThan(0);
+      for (const [options] of active) {
+        if (
+          features.some((feature) => feature === 'session_parent_activity_sort')
+        )
+          expect(options.groupByParent).toBe(true);
+        else expect(options).not.toHaveProperty('groupByParent');
+      }
       expect(active.every(([options]) => options.sortBy === expected)).toBe(
         true,
       );
@@ -665,5 +679,27 @@ describe('sidebar brand', () => {
     expect(navBtn?.textContent).toContain('Artifacts');
     clickSidebarElement(navBtn);
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
+  });
+
+  it('excludes channelEvents from DEFAULT_PRIMARY_NAV_ITEMS while keeping explicit legacy host opt-in working', () => {
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).toContain('channels');
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).not.toContain('channelEvents');
+
+    const onOpenChannelEvents = vi.fn();
+    renderSidebar(undefined, undefined, { onOpenChannelEvents });
+    expect(
+      container.querySelector('button[aria-label="Channel events"]'),
+    ).toBeNull();
+
+    renderSidebar(undefined, undefined, {
+      onOpenChannelEvents,
+      primaryNav: { items: ['channels', 'channelEvents'] },
+    });
+    const legacyBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Channel events'),
+    );
+    expect(legacyBtn).not.toBeNull();
+    clickSidebarElement(legacyBtn!);
+    expect(onOpenChannelEvents).toHaveBeenCalledOnce();
   });
 });

@@ -202,6 +202,32 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
   缓存最多可占用 256 MiB，因此请在 `harness.resources.limits.memory` 内为两者预留
   空间。所有 Pod 都达到上限时，需要认领的 Turn 会在 120 秒认领截止时间后以
   `hosted_harness_capacity_unavailable` 失败。
+- **Harness 停止时限**：`harness.drainTimeoutSeconds`（默认为空）会为 Harness Pod
+  设置 `QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS`。正在停止的 Pod 不再认领新的
+  Session，并交出持有的 Session，完成后立即退出。运行中的 Turn 会先完成当前一步
+  （一条模型回复和它要求执行的工具），再到其他 Pod 上继续。有后台工作的 Turn 会留到
+  自己结束；等待用户的 Turn 也是如此，除非打开 `server.actionParking`。该配置是这一
+  过程的最长时间；留空时使用 Harness 默认的 45 秒。chart 会把 Pod 的
+  `terminationGracePeriodSeconds` 设为比它多 15 秒。到时限仍在输出的模型回复会被切断：60 秒租约到期后，其他 Pod 会重新请求该回复。但如果 Session 带有 Hook 或
+  MCP server，Turn 的第一条回复不会重新请求。只带 MCP server 时，该 Turn 会以不完整的
+  回复结束，停止原因为 `harness_interruption`。带 Hook 时，该 Turn 会停在
+  `recovery_blocked`，取消该 Turn 之前，Session 不再接收新消息。如果单独一步
+  经常超过 45 秒，请调大该值。调大后，正在停止的 Pod 会更久地占用内存；节点排空或
+  自动扩缩容组件也可能有自己更短的时限。
+- **等待中的 Turn**：`server.actionParking`（默认 `false`）让等待审批或等待回答的
+  Turn 可以离开它所在的 Harness Pod。它会设置
+  `QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED` 和
+  `QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED`。这类 Turn 在 Pod 停止时立即离开，平时则在
+  60 秒后离开；答复到达后可在任意 Pod 上继续。不打开时，一个未处理的审批就会让正在
+  停止的 Pod 等满整个停止时限。默认打开所需的测量见
+  [#20037](https://github.com/QwenLM/qwen-code/issues/20037)。
+- **Turn 时限**：`server.approvalTimeoutSeconds`（1 到 86400）设置
+  `QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT`，即审批或问题等待用户多久后过期。
+  `server.turnDeadlineSeconds`（1 到 2147483）设置
+  `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE`，即一个 Turn 总共可以运行多久。两者默认
+  为空，此时使用服务端默认的 10 分钟和 30 分钟。Turn 等待用户的时间计入其时限，因此
+  Turn 时限应明显大于审批时限。调大 Turn 时限也意味着：如果模型流卡住且无人取消，该
+  Turn 可能运行更久。Session 沿用创建时的审批时限；Turn 时限对每个新 Turn 生效。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
   原地热加载 `tls.crt`/`tls.key`。由于 Node.js 仅在进程启动时读取
   `NODE_EXTRA_CA_CERTS`，轮换内部 CA 需采用两步滚动：先将新旧 CA 同时写入 `ca.crt`
@@ -350,6 +376,9 @@ eventTransport:
   sslEnabled: true
   # 可选的已有 Secret，需包含 access-key 与 secret-key（仅在创建 Secret 后取消注释）。
   # existingSecret: rocketmq-acl
+  # 可选的分片数与生产者有界重试缓冲默认值：
+  wakeBootstrapShards: 16
+  producerRetryBufferCapacity: 1024
 ```
 
 仅在已创建该 Secret 后设置 `eventTransport.existingSecret`，代理无需 ACL 时请省略，
@@ -360,6 +389,19 @@ eventTransport:
 - **容器与密钥隔离**：`QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` 环境变量与 ACL
   `secretKeyRef` 仅注入 `server` 容器，绝不暴露给 `web` sidecar 或
   `<release>-harness` Pod。
+- **唤醒引导分片与 broker 死客户端过期**：`eventTransport.wakeBootstrapShards`
+  （范围 `1..256`，默认 `16`）按 Session id 将 `wake.requested` 通知分散到
+  `<wakeBootstrapLiteTopic>-0` .. `-(N-1)`（`1` 时直接使用基础名称）。Helm 渲染与
+  服务端启动均会拦截最长派生分片名超过 RocketMQ 64 字符上限的配置。当某个服务端 Pod
+  持有未确认唤醒期间崩溃时，仅该分片等待 broker 死客户端过期（`channelExpiredTimeout`，
+  默认 2 分钟；自建 broker 如需更短单分片重投窗口可下调该参数，同时 SQL `WakeRecovery`
+  仍每 2 秒独立兜底待处理唤醒）。
+- **生产者有界重试缓冲**：`eventTransport.producerRetryBufferCapacity`
+  （范围 `0..65536`，默认 `1024`；`0` 表示关闭缓冲）在 broker 降级或瞬态发送失败期间
+  保留待发发送（每条分片 `wake.requested` 占用 2 个条目：Session LiteTopic 与引导分片），
+  恢复后按单条探测指数退避（1 秒 → 15 秒）异步排空。Actuator 可选的 `eventTransport`
+  健康详情暴露 `bufferedEnvelopes` 与 `droppedEnvelopes`（统计所有未送达即放弃的信封：
+  缓冲溢出、永久 4xx 拒绝/构造失败、`capacity = 0` 丢弃及停机释放）。
 - **软降级启动与就绪探针隔离**：`eventTransport` 刻意不加入
   `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
   （保持为 `readinessState,db,harnessContract`）。当服务端 Pod 启动或滚动升级期间
@@ -374,11 +416,14 @@ eventTransport:
 1. 使用 `server.replicas: 2`、`harness.replicas: 2` 且 `eventTransport.enabled: true`
    部署，执行 `smoke.mjs` 验证跨副本正常完成 Turn，并确认服务端日志无 EventTransport
    告警（开启健康详情时也可通过 `port-forward` 查看 `/actuator/health`）。
-2. 验证 broker 不可达韧性：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问 RocketMQ
-   proxy，执行 `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，
-   确认新服务端 Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable` 且
-   `smoke.mjs` 仍可完成 Turn；随后解除阻断，确认无需重启 Pod 即可在日志中看到
-   `event-transport connected to broker`。
+2. 验证 broker 不可达韧性与缓冲排空：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问
+   RocketMQ proxy，执行
+   `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，确认新服务端
+   Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable`、`smoke.mjs` 仍可
+   完成 Turn 并进入重试缓冲（`bufferedEnvelopes > 0`）；随后解除阻断，确认无需重启 Pod
+   即可在日志中看到 `event-transport connected to broker` 且 `bufferedEnvelopes` 排空归零。
+3. 验证唤醒引导分片隔离：强杀单个服务端 Pod 同时发起新 Session，确认路由到其他分片的
+   Session 可立即在存活 Pod 上激活，无需等待 RocketMQ 死客户端过期。
 
 ## 验证 Session
 

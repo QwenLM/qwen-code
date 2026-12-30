@@ -21,10 +21,11 @@ use std::fs::File;
 use std::io::Read;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 #[cfg(unix)]
-use std::thread;
+use std::sync::Mutex;
 
 use crate::json::{
     a_decode_json_str, is_js_whitespace, p_parse_object_members_with_stack, p_skip_val_strict,
@@ -33,6 +34,8 @@ use crate::json::{
 use crate::platform::{default_threads, file_dev_ino, find_lf_fast, open_regular_nofollow, SafeOpen};
 #[cfg(unix)]
 use crate::platform::{find_next_newline_at, pread_at_unix};
+#[cfg(unix)]
+use crate::thread_pool::parallel_workers;
 
 const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -300,6 +303,7 @@ enum ScanAbort {
     Fallback(&'static str),
     LineTooLarge(usize),
     Io,
+    Cancelled,
 }
 
 struct UuidEntry {
@@ -1436,6 +1440,7 @@ fn scan_range_unix(
     expected_session_id: &str,
     max_line_bytes: usize,
     need_restore_fields: bool,
+    cancel: &AtomicBool,
 ) -> Result<Vec<ScannedLine>, ScanAbort> {
     let mut out = Vec::new();
     let mut read_buf = vec![0u8; READ_BUF_BYTES];
@@ -1445,6 +1450,9 @@ fn scan_range_unix(
     let mut stacks = WorkerStacks::new();
 
     while pos < range_end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ScanAbort::Cancelled);
+        }
         if abort_partition.load(Ordering::Relaxed) < partition_idx {
             return Ok(Vec::new());
         }
@@ -1558,6 +1566,7 @@ fn scan_file_sequential(
     expected_session_id: &str,
     max_line_bytes: usize,
     need_restore_fields: bool,
+    cancel: &AtomicBool,
 ) -> Result<Vec<ScannedLine>, ScanAbort> {
     let mut out = Vec::new();
     let mut read_buf = vec![0u8; READ_BUF_BYTES];
@@ -1567,6 +1576,9 @@ fn scan_file_sequential(
     let mut stacks = WorkerStacks::new();
 
     while pos < snapshot_size {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ScanAbort::Cancelled);
+        }
         let to_read = ((snapshot_size - pos) as usize).min(read_buf.len());
         let n = file.read(&mut read_buf[..to_read]).map_err(|_| ScanAbort::Io)?;
         if n == 0 {
@@ -1667,7 +1679,11 @@ fn scan_transcript_lines(
     max_line_bytes: usize,
     threads: usize,
     need_turn_hints: bool,
+    cancel: &AtomicBool,
 ) -> Result<Vec<ScannedLine>, ScanAbort> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ScanAbort::Cancelled);
+    }
     let (mut file, meta) = match open_regular_nofollow(path) {
         SafeOpen::Opened(file, meta) => (file, meta),
         SafeOpen::Skip | SafeOpen::Fallback => return Err(ScanAbort::Fallback("open")),
@@ -1711,6 +1727,7 @@ fn scan_transcript_lines(
                     expected_session_id,
                     max_line_bytes,
                     need_turn_hints,
+                    cancel,
                 )?
             } else {
                 let mut boundaries: Vec<u64> = Vec::with_capacity(worker_count + 1);
@@ -1735,40 +1752,43 @@ fn scan_transcript_lines(
 
                 let num_parts = boundaries.len() - 1;
                 let abort_partition = AtomicUsize::new(usize::MAX);
-                let mut part_results: Vec<Option<Result<Vec<ScannedLine>, ScanAbort>>> =
-                    (0..num_parts).map(|_| None).collect();
+                let part_results: Vec<Mutex<Option<Result<Vec<ScannedLine>, ScanAbort>>>> =
+                    (0..num_parts).map(|_| Mutex::new(None)).collect();
+                let next_part = AtomicUsize::new(0);
 
-                thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(num_parts);
-                    for p in 0..num_parts {
-                        let start = boundaries[p];
-                        let end = boundaries[p + 1];
-                        let file_ref = &file;
-                        let abort_ref = &abort_partition;
-                        handles.push(scope.spawn(move || {
-                            scan_range_unix(
-                                file_ref,
-                                start,
-                                end,
-                                p,
-                                abort_ref,
-                                expected_session_id,
-                                max_line_bytes,
-                                need_turn_hints,
-                            )
-                        }));
+                parallel_workers(num_parts, || loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
                     }
-                    for (p, h) in handles.into_iter().enumerate() {
-                        part_results[p] = Some(match h.join() {
-                            Ok(r) => r,
-                            Err(_) => Err(ScanAbort::Fallback("thread_panic")),
-                        });
+                    let p = next_part.fetch_add(1, Ordering::Relaxed);
+                    if p >= num_parts {
+                        break;
                     }
+                    let res = scan_range_unix(
+                        &file,
+                        boundaries[p],
+                        boundaries[p + 1],
+                        p,
+                        &abort_partition,
+                        expected_session_id,
+                        max_line_bytes,
+                        need_turn_hints,
+                        cancel,
+                    );
+                    *part_results[p].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
                 });
 
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(ScanAbort::Cancelled);
+                }
+
                 let mut merged = Vec::new();
-                for res_opt in part_results {
-                    match res_opt.unwrap() {
+                for slot in part_results {
+                    let res = slot
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or(Err(ScanAbort::Fallback("thread_panic")));
+                    match res {
                         Ok(mut chunk) => merged.append(&mut chunk),
                         Err(e) => return Err(e),
                     }
@@ -1785,6 +1805,7 @@ fn scan_transcript_lines(
                 expected_session_id,
                 max_line_bytes,
                 need_turn_hints,
+                cancel,
             )?
         }
     };
@@ -2874,6 +2895,16 @@ pub(crate) fn cmd_select_restore_to_writer<W: Write>(
     opts: &SelectRestoreOptions,
     w: &mut W,
 ) -> io::Result<()> {
+    let cancel = AtomicBool::new(false);
+    cmd_select_restore_to_writer_with_cancel(path, opts, w, &cancel)
+}
+
+pub(crate) fn cmd_select_restore_to_writer_with_cancel<W: Write>(
+    path: &Path,
+    opts: &SelectRestoreOptions,
+    w: &mut W,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
     let lines = match scan_transcript_lines(
         path,
         &opts.session_id,
@@ -2883,11 +2914,18 @@ pub(crate) fn cmd_select_restore_to_writer<W: Write>(
         opts.max_line_bytes,
         opts.threads,
         true,
+        cancel,
     ) {
         Ok(l) => l,
         Err(ScanAbort::Fallback(r)) => return write_status_fallback(w, r),
         Err(ScanAbort::LineTooLarge(m)) => return write_status_too_large(w, "line_too_large", m),
         Err(ScanAbort::Io) => return write_status_fallback(w, "io"),
+        Err(ScanAbort::Cancelled) => {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "select-restore cancelled",
+            ));
+        }
     };
 
     let idx = match build_index(lines) {
@@ -3215,6 +3253,16 @@ pub(crate) fn cmd_select_page_to_writer<W: Write>(
     opts: &SelectPageOptions,
     w: &mut W,
 ) -> io::Result<()> {
+    let cancel = AtomicBool::new(false);
+    cmd_select_page_to_writer_with_cancel(path, opts, w, &cancel)
+}
+
+pub(crate) fn cmd_select_page_to_writer_with_cancel<W: Write>(
+    path: &Path,
+    opts: &SelectPageOptions,
+    w: &mut W,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
     let lines = match scan_transcript_lines(
         path,
         &opts.session_id,
@@ -3224,11 +3272,18 @@ pub(crate) fn cmd_select_page_to_writer<W: Write>(
         opts.max_line_bytes,
         opts.threads,
         false,
+        cancel,
     ) {
         Ok(l) => l,
         Err(ScanAbort::Fallback(r)) => return write_status_fallback(w, r),
         Err(ScanAbort::LineTooLarge(m)) => return write_status_too_large(w, "line_too_large", m),
         Err(ScanAbort::Io) => return write_status_fallback(w, "io"),
+        Err(ScanAbort::Cancelled) => {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "select-transcript-page cancelled",
+            ));
+        }
     };
 
     let idx = match build_index(lines) {
@@ -3404,7 +3459,9 @@ fn parse_string_arg(args: &[String], i: &mut usize, flag: &str) -> Result<String
         .ok_or_else(|| format!("{} requires a value", flag))
 }
 
-pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
+pub(crate) fn parse_select_restore_args(
+    args: &[String],
+) -> Result<(String, SelectRestoreOptions, Option<usize>), String> {
     let mut target: Option<String> = None;
     let mut session_id: Option<String> = None;
     let mut snapshot_size: Option<u64> = None;
@@ -3417,69 +3474,65 @@ pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
     let mut expanded_page_bytes: usize = DEFAULT_EXPANDED_PAGE_BYTES;
     let mut hide_inherited = false;
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
-    let mut threads = default_threads();
+    let mut explicit_threads: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--session-id" => {
-                session_id = Some(parse_string_arg(args, &mut i, "--session-id").map_err(|m| (2, m))?);
+                session_id = Some(parse_string_arg(args, &mut i, "--session-id")?);
             }
             "--snapshot-size" => {
-                snapshot_size = Some(parse_u64_arg(args, &mut i, "--snapshot-size").map_err(|m| (2, m))?);
+                snapshot_size = Some(parse_u64_arg(args, &mut i, "--snapshot-size")?);
             }
             "--expected-dev" => {
-                expected_dev = Some(parse_u64_arg(args, &mut i, "--expected-dev").map_err(|m| (2, m))?);
+                expected_dev = Some(parse_u64_arg(args, &mut i, "--expected-dev")?);
             }
             "--expected-ino" => {
-                expected_ino = Some(parse_u64_arg(args, &mut i, "--expected-ino").map_err(|m| (2, m))?);
+                expected_ino = Some(parse_u64_arg(args, &mut i, "--expected-ino")?);
             }
             "--replay-kind" => {
-                let s = parse_string_arg(args, &mut i, "--replay-kind").map_err(|m| (2, m))?;
+                let s = parse_string_arg(args, &mut i, "--replay-kind")?;
                 replay_kind = match s.as_str() {
                     "none" => ReplayKind::None,
                     "recent" => ReplayKind::Recent,
                     "all" => ReplayKind::All,
-                    _ => return Err((2, format!("invalid --replay-kind: {}", s))),
+                    _ => return Err(format!("invalid --replay-kind: {}", s)),
                 };
             }
             "--replay-limit" => {
-                replay_limit = parse_usize_arg(args, &mut i, "--replay-limit").map_err(|m| (2, m))?;
+                replay_limit = parse_usize_arg(args, &mut i, "--replay-limit")?;
                 if replay_limit == 0 {
-                    return Err((2, "--replay-limit must be >= 1".to_string()));
+                    return Err("--replay-limit must be >= 1".to_string());
                 }
             }
             "--replay-max-bytes" => {
-                replay_max_bytes = parse_usize_arg(args, &mut i, "--replay-max-bytes").map_err(|m| (2, m))?;
+                replay_max_bytes = parse_usize_arg(args, &mut i, "--replay-max-bytes")?;
             }
             "--max-all-replay-bytes" => {
-                max_all_replay_bytes =
-                    parse_usize_arg(args, &mut i, "--max-all-replay-bytes").map_err(|m| (2, m))?;
+                max_all_replay_bytes = parse_usize_arg(args, &mut i, "--max-all-replay-bytes")?;
             }
             "--expanded-page-bytes" => {
-                expanded_page_bytes =
-                    parse_usize_arg(args, &mut i, "--expanded-page-bytes").map_err(|m| (2, m))?;
+                expanded_page_bytes = parse_usize_arg(args, &mut i, "--expanded-page-bytes")?;
             }
             "--hide-inherited" => {
                 hide_inherited = true;
             }
             "--max-line-bytes" => {
-                max_line_bytes = parse_usize_arg(args, &mut i, "--max-line-bytes").map_err(|m| (2, m))?;
+                max_line_bytes = parse_usize_arg(args, &mut i, "--max-line-bytes")?;
                 if max_line_bytes == 0 {
-                    return Err((2, "--max-line-bytes must be >= 1".to_string()));
+                    return Err("--max-line-bytes must be >= 1".to_string());
                 }
             }
             "--threads" => {
-                threads = parse_usize_arg(args, &mut i, "--threads")
-                    .map_err(|m| (2, m))?
-                    .clamp(1, 16);
+                explicit_threads = Some(parse_usize_arg(args, &mut i, "--threads")?.clamp(1, 16));
             }
             s if s.starts_with('-') => {
-                return Err((2, format!("unknown option for select-restore: {}", s)));
+                return Err(format!("unknown option for select-restore: {}", s));
             }
             pos => {
                 if target.is_some() {
-                    return Err((2, format!("unexpected positional arg: {}", pos)));
+                    return Err(format!("unexpected positional arg: {}", pos));
                 }
                 target = Some(pos.to_string());
             }
@@ -3487,10 +3540,11 @@ pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
         i += 1;
     }
 
-    let path = target.ok_or_else(|| (2, "select-restore requires a transcript file path".to_string()))?;
-    let session_id = session_id.ok_or_else(|| (2, "select-restore requires --session-id".to_string()))?;
+    let path =
+        target.ok_or_else(|| "select-restore requires a transcript file path".to_string())?;
+    let session_id = session_id.ok_or_else(|| "select-restore requires --session-id".to_string())?;
     let snapshot_size =
-        snapshot_size.ok_or_else(|| (2, "select-restore requires --snapshot-size".to_string()))?;
+        snapshot_size.ok_or_else(|| "select-restore requires --snapshot-size".to_string())?;
 
     let opts = SelectRestoreOptions {
         session_id,
@@ -3504,9 +3558,13 @@ pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
         expanded_page_bytes,
         hide_inherited,
         max_line_bytes,
-        threads,
+        threads: explicit_threads.unwrap_or_else(default_threads),
     };
+    Ok((path, opts, explicit_threads))
+}
 
+pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
+    let (path, opts, _) = parse_select_restore_args(args).map_err(|m| (2, m))?;
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
     cmd_select_restore_to_writer(Path::new(&path), &opts, &mut writer)
@@ -3514,7 +3572,9 @@ pub(crate) fn run_select_restore(args: &[String]) -> Result<(), (i32, String)> {
         .map_err(|e| (1, e.to_string()))
 }
 
-pub(crate) fn run_select_transcript_page(args: &[String]) -> Result<(), (i32, String)> {
+pub(crate) fn parse_select_transcript_page_args(
+    args: &[String],
+) -> Result<(String, SelectPageOptions, Option<usize>), String> {
     let mut target: Option<String> = None;
     let mut session_id: Option<String> = None;
     let mut snapshot_size: Option<u64> = None;
@@ -3529,81 +3589,75 @@ pub(crate) fn run_select_transcript_page(args: &[String]) -> Result<(), (i32, St
     let mut at_record_id: Option<String> = None;
     let mut expected_leaf_uuid: Option<String> = None;
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
-    let mut threads = default_threads();
+    let mut explicit_threads: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--session-id" => {
-                session_id = Some(parse_string_arg(args, &mut i, "--session-id").map_err(|m| (2, m))?);
+                session_id = Some(parse_string_arg(args, &mut i, "--session-id")?);
             }
             "--snapshot-size" => {
-                snapshot_size = Some(parse_u64_arg(args, &mut i, "--snapshot-size").map_err(|m| (2, m))?);
+                snapshot_size = Some(parse_u64_arg(args, &mut i, "--snapshot-size")?);
             }
             "--expected-dev" => {
-                expected_dev = Some(parse_u64_arg(args, &mut i, "--expected-dev").map_err(|m| (2, m))?);
+                expected_dev = Some(parse_u64_arg(args, &mut i, "--expected-dev")?);
             }
             "--expected-ino" => {
-                expected_ino = Some(parse_u64_arg(args, &mut i, "--expected-ino").map_err(|m| (2, m))?);
+                expected_ino = Some(parse_u64_arg(args, &mut i, "--expected-ino")?);
             }
             "--direction" => {
-                let s = parse_string_arg(args, &mut i, "--direction").map_err(|m| (2, m))?;
+                let s = parse_string_arg(args, &mut i, "--direction")?;
                 direction = match s.as_str() {
                     "forward" => PageDirection::Forward,
                     "backward" => PageDirection::Backward,
-                    _ => return Err((2, format!("invalid --direction: {}", s))),
+                    _ => return Err(format!("invalid --direction: {}", s)),
                 };
             }
             "--limit" => {
-                let l = parse_usize_arg(args, &mut i, "--limit").map_err(|m| (2, m))?;
+                let l = parse_usize_arg(args, &mut i, "--limit")?;
                 if l == 0 {
-                    return Err((2, "--limit must be >= 1".to_string()));
+                    return Err("--limit must be >= 1".to_string());
                 }
                 limit = Some(l);
             }
             "--max-bytes" => {
-                let mb = parse_usize_arg(args, &mut i, "--max-bytes").map_err(|m| (2, m))?;
+                let mb = parse_usize_arg(args, &mut i, "--max-bytes")?;
                 if mb == 0 {
-                    return Err((2, "--max-bytes must be >= 1".to_string()));
+                    return Err("--max-bytes must be >= 1".to_string());
                 }
                 max_bytes = Some(mb);
             }
             "--expanded-page-bytes" => {
-                expanded_page_bytes =
-                    parse_usize_arg(args, &mut i, "--expanded-page-bytes").map_err(|m| (2, m))?;
+                expanded_page_bytes = parse_usize_arg(args, &mut i, "--expanded-page-bytes")?;
             }
             "--position" => {
-                position = Some(parse_usize_arg(args, &mut i, "--position").map_err(|m| (2, m))?);
+                position = Some(parse_usize_arg(args, &mut i, "--position")?);
             }
             "--before-record-id" => {
-                before_record_id =
-                    Some(parse_string_arg(args, &mut i, "--before-record-id").map_err(|m| (2, m))?);
+                before_record_id = Some(parse_string_arg(args, &mut i, "--before-record-id")?);
             }
             "--at-record-id" => {
-                at_record_id =
-                    Some(parse_string_arg(args, &mut i, "--at-record-id").map_err(|m| (2, m))?);
+                at_record_id = Some(parse_string_arg(args, &mut i, "--at-record-id")?);
             }
             "--expected-leaf-uuid" => {
-                expected_leaf_uuid =
-                    Some(parse_string_arg(args, &mut i, "--expected-leaf-uuid").map_err(|m| (2, m))?);
+                expected_leaf_uuid = Some(parse_string_arg(args, &mut i, "--expected-leaf-uuid")?);
             }
             "--max-line-bytes" => {
-                max_line_bytes = parse_usize_arg(args, &mut i, "--max-line-bytes").map_err(|m| (2, m))?;
+                max_line_bytes = parse_usize_arg(args, &mut i, "--max-line-bytes")?;
                 if max_line_bytes == 0 {
-                    return Err((2, "--max-line-bytes must be >= 1".to_string()));
+                    return Err("--max-line-bytes must be >= 1".to_string());
                 }
             }
             "--threads" => {
-                threads = parse_usize_arg(args, &mut i, "--threads")
-                    .map_err(|m| (2, m))?
-                    .clamp(1, 16);
+                explicit_threads = Some(parse_usize_arg(args, &mut i, "--threads")?.clamp(1, 16));
             }
             s if s.starts_with('-') => {
-                return Err((2, format!("unknown option for select-transcript-page: {}", s)));
+                return Err(format!("unknown option for select-transcript-page: {}", s));
             }
             pos => {
                 if target.is_some() {
-                    return Err((2, format!("unexpected positional arg: {}", pos)));
+                    return Err(format!("unexpected positional arg: {}", pos));
                 }
                 target = Some(pos.to_string());
             }
@@ -3612,12 +3666,12 @@ pub(crate) fn run_select_transcript_page(args: &[String]) -> Result<(), (i32, St
     }
 
     let path = target
-        .ok_or_else(|| (2, "select-transcript-page requires a transcript file path".to_string()))?;
+        .ok_or_else(|| "select-transcript-page requires a transcript file path".to_string())?;
     let session_id =
-        session_id.ok_or_else(|| (2, "select-transcript-page requires --session-id".to_string()))?;
+        session_id.ok_or_else(|| "select-transcript-page requires --session-id".to_string())?;
     let snapshot_size = snapshot_size
-        .ok_or_else(|| (2, "select-transcript-page requires --snapshot-size".to_string()))?;
-    let limit = limit.ok_or_else(|| (2, "select-transcript-page requires --limit".to_string()))?;
+        .ok_or_else(|| "select-transcript-page requires --snapshot-size".to_string())?;
+    let limit = limit.ok_or_else(|| "select-transcript-page requires --limit".to_string())?;
 
     let opts = SelectPageOptions {
         session_id,
@@ -3633,9 +3687,13 @@ pub(crate) fn run_select_transcript_page(args: &[String]) -> Result<(), (i32, St
         at_record_id,
         expected_leaf_uuid,
         max_line_bytes,
-        threads,
+        threads: explicit_threads.unwrap_or_else(default_threads),
     };
+    Ok((path, opts, explicit_threads))
+}
 
+pub(crate) fn run_select_transcript_page(args: &[String]) -> Result<(), (i32, String)> {
+    let (path, opts, _) = parse_select_transcript_page_args(args).map_err(|m| (2, m))?;
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
     cmd_select_page_to_writer(Path::new(&path), &opts, &mut writer)

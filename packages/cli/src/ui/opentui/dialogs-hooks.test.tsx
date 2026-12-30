@@ -133,7 +133,11 @@ function row(
 }
 
 const settingsWith = (merged: Record<string, unknown> = {}): LoadedSettings =>
-  ({ merged }) as unknown as LoadedSettings;
+  ({
+    merged,
+    // The dialog reads every scope's hooks.disabled; these fixtures have none.
+    forScope: () => ({ settings: {} }),
+  }) as unknown as LoadedSettings;
 
 describe('hooks dialog helpers', () => {
   it('summarizes every displayed event with its hook count', () => {
@@ -422,10 +426,10 @@ describe('OpenTuiHooksDialog', () => {
   });
 
   it('charges the footer hint the rows it wraps into at a narrow width', () => {
-    // At a 38-column terminal the 31-column events footer wraps to two rows:
-    // the measured chrome pays it, so a fifteen-row region leaves the events
-    // list one row, where the flat count left two — and the unshrinkable
-    // frame grew a row past the region.
+    // At a 38-column terminal the 31-column events footer wraps to two rows
+    // and the settings note to two more: the measured chrome pays them, so a
+    // fifteen-row region leaves the events list two rows, where a flat count
+    // would have painted more and grown the frame past the region.
     mocks.state.width = 38;
     render(
       <OpenTuiHooksDialog
@@ -437,7 +441,8 @@ describe('OpenTuiHooksDialog', () => {
     );
 
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[0]!)).toBeTruthy();
-    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[1]!)).toBeNull();
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[1]!)).toBeTruthy();
+    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[2]!)).toBeNull();
   });
 
   it('drills from an event through its matcher to a hook and back out', async () => {
@@ -514,9 +519,9 @@ describe('OpenTuiHooksDialog', () => {
   it('windows the event list to the region, so Enter only opens a painted row', async () => {
     // The constant twelve-row window overran a short region: the clip took
     // the tail while the cursor kept walking it. At a fifteen-row region the
-    // chrome (frame, title, the two-row read-only note, margins, footer)
-    // leaves the list four rows, two of them spent on the scroll arrows — so
-    // exactly two events paint.
+    // chrome (frame, title, the one-row settings note, margins, footer)
+    // leaves the list five rows, two of them spent on the scroll arrows — so
+    // exactly three events paint.
     render(
       <OpenTuiHooksDialog
         config={configWith({})}
@@ -528,23 +533,29 @@ describe('OpenTuiHooksDialog', () => {
 
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[0]!)).toBeTruthy();
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[1]!)).toBeTruthy();
-    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[2]!)).toBeNull();
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[2]!)).toBeTruthy();
+    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[3]!)).toBeNull();
 
-    // The window follows the cursor: two downs bring the third event into
+    // The window follows the cursor: three downs bring the fourth event into
     // the window, and Enter opens exactly that event's step.
     await press('down');
     await press('down');
-    expect(screen.getByText(DISPLAY_HOOK_EVENTS[2]!)).toBeTruthy();
+    await press('down');
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[3]!)).toBeTruthy();
     await press('return');
-    // The read-only note only renders on the events step; its absence is the
+    // The settings note only renders on the events step; its absence is the
     // navigation tell.
-    expect(screen.queryByText(/This menu is read-only/)).toBeNull();
-    // And the opened step is the painted row's: the matchers header carries
-    // the third event's name, so an Enter that committed the wrong row (say
-    // items[0] instead of the cursor's) shows up here.
     expect(
-      screen.getByText(new RegExp(`${DISPLAY_HOOK_EVENTS[2]!} - `)),
-    ).toBeTruthy();
+      screen.queryByText(/To add or modify hooks, edit settings\.json/),
+    ).toBeNull();
+    // And the opened step is the painted row's: the fourth event has no
+    // matchers, so its handlers header is the bare event name. An Enter that
+    // committed the wrong row (say items[0]) would show the first event's
+    // matchers header instead.
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[3]!)).toBeTruthy();
+    expect(
+      screen.queryByText(new RegExp(`${DISPLAY_HOOK_EVENTS[0]!} - `)),
+    ).toBeNull();
   });
 
   it('clips a wrapping handler label to the one row the window charges for it', async () => {

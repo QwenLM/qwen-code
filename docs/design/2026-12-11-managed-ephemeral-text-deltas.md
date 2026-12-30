@@ -81,10 +81,19 @@ pusher — are retained in order:
 - Each coalesced chunk resolves its `anchorSequence` from
   `authority.committedSequence` (re-read after any backpressure wait and clamped
   at or above the last acknowledged journal cursor), appends
-  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`,
-  and records `messageId` in `streamedMessageIds`.
-- First chunk of each message invokes `onFirstDelta` (`wake()` from `#19963`);
-  continuing chunks wait for the `250ms` periodic ingest tick.
+  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, kind, text, byteLength }`
+  where `kind` is `'text' | 'thought'`, and records `messageId` in
+  `streamedMessageIds` when `kind === 'text'` (so reasoning-only streaming never
+  suppresses `_meta.reconcileAssistantText` if visible text was not streamed).
+- The first reasoning chunk and the first visible text chunk of each message
+  each invoke `onFirstDelta` (`wake()` from `#19963`), keeping both reasoning and
+  answer time-to-first-token immediate while continuing chunks coalesce within
+  the [coalescing window](2026-12-06-managed-harness-text-delta-coalescing.md)
+  without mixing `'thought'` and `'text'` segments. Each coalesced chunk also
+  wakes a push. When the control plane does not
+  negotiate `ephemeralTextDeltas` (or after the buffer is abandoned), reasoning
+  chunks are skipped rather than written to the closed durable `message.delta`
+  journal schema.
 - Unacknowledged bytes are capped at `64 KiB` (`EPHEMERAL_DELTA_BUFFER_MAX_BYTES`,
   aligned with `qwen.managed-agent.events.batch-max-bytes = 65536`); exceeding
   the cap awaits buffer acknowledgement up to `30s`
@@ -114,7 +123,7 @@ execution order, anchored to the current private journal sequence
   "data": {
     "sessionId": "sess_...",
     "update": {
-      "sessionUpdate": "agent_message_chunk",
+      "sessionUpdate": "agent_message_chunk | agent_thought_chunk",
       "content": { "type": "text", "text": " world" }
     }
   }

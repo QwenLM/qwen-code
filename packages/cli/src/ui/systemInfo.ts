@@ -14,16 +14,12 @@ import {
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
-import {
-  IdeClient,
-  AuthType,
-  createDebugLogger,
-  formatMemoryUsage,
-  type LspStatusSnapshot,
-} from '@qwen-code/qwen-code-core';
-import type { AgentLoopSurface } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
+import type { LspStatusSnapshot } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { formatMemoryUsage } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { GIT_COMMIT_INFO } from '../generated/git-commit.js';
-import { getTuiRendererOfRecord } from './tui-renderer-of-record.js';
 
 const debugLogger = createDebugLogger('STATUS');
 
@@ -36,12 +32,6 @@ const debugLogger = createDebugLogger('STATUS');
  */
 type SystemInfoContext = {
   services: Partial<Pick<CommandContext['services'], 'config' | 'settings'>>;
-  /**
-   * Present for command invocations; absent for the Settings dialog, which
-   * has no execution mode and therefore omits the agent-loop line rather
-   * than guessing a surface.
-   */
-  executionMode?: CommandContext['executionMode'];
 };
 
 /**
@@ -74,8 +64,6 @@ export interface ExtendedSystemInfo extends SystemInfo {
   proxy?: string;
   fastModel?: string;
   lspStatus?: string;
-  /** The current surface and the loop path it resolves to, e.g. `ink: legacy`. */
-  agentLoop?: string;
 }
 
 // Local delegating wrappers (not `export { … } from …`) so that
@@ -101,7 +89,9 @@ export async function getIdeClientName(
     return '';
   }
   try {
-    const ideClient = await IdeClient.getInstance();
+    const ideClient = await IdeClient.getInstance({
+      sandboxed: Boolean(context.services.config?.getShellExecutionSandbox?.()),
+    });
     return ideClient?.getDetectedIdeDisplayName() ?? '';
   } catch {
     return '';
@@ -218,7 +208,6 @@ export async function getExtendedSystemInfo(
     ? formatAuxModelSelectorForDisplay(fastModelSetting)
     : undefined;
   const lspStatus = getLspStatus(context);
-  const agentLoop = getAgentLoopInfo(context);
 
   return {
     ...baseInfo,
@@ -229,48 +218,7 @@ export async function getExtendedSystemInfo(
     gitCommit,
     fastModel,
     lspStatus,
-    agentLoop,
   };
-}
-
-/**
- * The current surface and the loop path it resolves to, for /about and /bug.
- * The surface comes from the execution mode; the interactive surface is the
- * renderer that actually mounted (recorded by the entry after a successful
- * boot, so an OpenTUI-to-ink fallback is reported as ink). Returns undefined
- * when there is no execution mode (Settings dialog) or no config, so the line
- * is omitted rather than guessed. Read-only: never throws.
- */
-function getAgentLoopInfo(context: SystemInfoContext): string | undefined {
-  const config = context.services.config;
-  if (!config) return undefined;
-
-  let surface: AgentLoopSurface;
-  switch (context.executionMode) {
-    case 'non_interactive':
-      surface = 'headless';
-      break;
-    case 'acp':
-      surface = 'acp';
-      break;
-    case 'interactive': {
-      // Report the renderer that actually mounted: a requested OpenTUI can
-      // fail to boot and fall back to ink without the environment changing,
-      // and re-deriving the gate would then name the wrong renderer and loop.
-      // When nothing has been recorded, omit the line rather than re-deriving
-      // the gate (the entry records the renderer on both the OpenTUI success
-      // path and the ink fallback, so a serving session always has a record).
-      const mounted = getTuiRendererOfRecord();
-      if (!mounted) return undefined;
-      surface = mounted;
-      break;
-    }
-    default:
-      return undefined;
-  }
-
-  const path = config.getAgentLoopPath?.(surface);
-  return path === undefined ? undefined : `${surface}: ${path}`;
 }
 
 function getLspStatus(context: SystemInfoContext): string | undefined {

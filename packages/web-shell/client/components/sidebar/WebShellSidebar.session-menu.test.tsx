@@ -468,7 +468,7 @@ describe('WebShellSidebar session menu P0', () => {
       ['Copy session link', 'Add to Split View'],
       ['Rename', 'Pin', 'Group', 'Move to workspace…'],
       ['Bind PR', 'Watch and fix PR #42 in this session'],
-      ['Export conversation record'],
+      ['Session details', 'Export conversation record'],
       ['Archive', 'Delete'],
     ]);
     expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(4);
@@ -499,7 +499,13 @@ describe('WebShellSidebar session menu P0', () => {
     const sheet = portalRoot.querySelector(
       '[data-web-shell-session-action-sheet]',
     )!;
-    expect(readGroupOrder(sheet, 'button')).toEqual(desktopGroups);
+    // Touch embeds SessionDetailsContent above the list, so it omits the
+    // desktop-only "Session details" menu item while keeping identical order.
+    expect(readGroupOrder(sheet, 'button')).toEqual(
+      desktopGroups.map((group) =>
+        group.filter((label) => label !== 'Session details'),
+      ),
+    );
     expect(
       sheet.querySelector('[data-web-shell-action-trailing-color="green"]'),
     ).not.toBeNull();
@@ -787,6 +793,7 @@ describe('WebShellSidebar session menu P0', () => {
       'Group',
       'Move to workspace…',
       'Bind PR',
+      'Session details',
       'Archive',
       'Delete',
     ]);
@@ -931,6 +938,7 @@ describe('WebShellSidebar session menu P0', () => {
     expect(stLabels).toEqual([
       'Copy session link',
       'Rename',
+      'Session details',
       'Export conversation record',
       'Archive',
       'Delete',

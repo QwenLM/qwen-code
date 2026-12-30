@@ -11,11 +11,25 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -30,6 +44,7 @@ public class LiteTopicEventTransportTest {
     private static final String WORKSPACE = "w1";
     private static final String SESSION = "s1";
     private static final String BOOTSTRAP = "wake-bootstrap";
+    private static final Executor DIRECT = Runnable::run;
 
     private static String eventRecord(long sequence, String eventId,
             String kind) {
@@ -100,7 +115,7 @@ public class LiteTopicEventTransportTest {
         when(producer.sendAsync(any())).thenReturn(ok);
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         transport.publishCommitted(journalRecord(
                 eventRecord(1, "evt-1", "input.accepted"),
                 eventRecord(2, "evt-2", "model.attempt"),
@@ -127,7 +142,7 @@ public class LiteTopicEventTransportTest {
                 .thenReturn(CompletableFuture.completedFuture(null));
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         transport.publishCommitted(journalRecord(
                 eventRecord(1, "evt-1", "input.accepted"),
                 eventRecord(2, "evt-2", "wake.requested"),
@@ -150,7 +165,7 @@ public class LiteTopicEventTransportTest {
                 .thenReturn(CompletableFuture.completedFuture(null));
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         transport.publishCommitted(journalRecord(
                 eventRecord(1, "evt-1", "wake.requested"), commitMarker()));
         // the session-lane send threw; the bootstrap send still went out.
@@ -165,7 +180,7 @@ public class LiteTopicEventTransportTest {
         when(producer.sendAsync(any())).thenReturn(failed);
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         // must not throw even though every send fails.
         transport.publishCommitted(journalRecord(
                 eventRecord(1, "evt-1", "input.accepted"), commitMarker()));
@@ -177,7 +192,7 @@ public class LiteTopicEventTransportTest {
         Producer producer = mock(Producer.class);
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         // A record that is not valid JSON must not propagate — a transport
         // failure never blocks the commit path (#12380).
         transport.publishCommitted("not json".getBytes(StandardCharsets.UTF_8));
@@ -192,7 +207,7 @@ public class LiteTopicEventTransportTest {
         AtomicReference<Producer> holder = new AtomicReference<>();
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 holder::get, ClientServiceProvider.loadService(), "journal-parent",
-                BOOTSTRAP);
+                BOOTSTRAP, 1, DIRECT);
         byte[] record = journalRecord(
                 eventRecord(1, "evt-1", "wake.requested"), commitMarker());
 
@@ -204,5 +219,177 @@ public class LiteTopicEventTransportTest {
         holder.set(producer);
         transport.publishCommitted(record);
         verify(producer, times(2)).sendAsync(any());
+    }
+
+    @Test
+    public void aFullQueueDropsTheRecordWithoutBlockingTheCommitter() {
+        Producer producer = mock(Producer.class);
+        Executor full = command -> {
+            throw new RejectedExecutionException("queue full");
+        };
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP, 1, full);
+
+        transport.publishCommitted(journalRecord(
+                eventRecord(1, "evt-1", "input.accepted"), commitMarker()));
+
+        verify(producer, never()).sendAsync(any());
+    }
+
+    @Test
+    public void publishCommittedIgnoresNullAndEmptyRecords() {
+        Producer producer = mock(Producer.class);
+        List<Runnable> queued = new ArrayList<>();
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP, 1, queued::add);
+
+        transport.publishCommitted(null);
+        transport.publishCommitted(new byte[0]);
+
+        assertTrue(queued.isEmpty());
+        verify(producer, never()).sendAsync(any());
+    }
+
+    @Test
+    public void theRecordBytesAreCopiedBeforeTheCommitterCanMutateThem() {
+        Producer producer = mock(Producer.class);
+        when(producer.sendAsync(any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        List<Runnable> queued = new ArrayList<>();
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP, 1, queued::add);
+        byte[] mutable = journalRecord(
+                eventRecord(1, "evt-1", "input.accepted"), commitMarker());
+
+        transport.publishCommitted(mutable);
+        Arrays.fill(mutable, (byte) 'x');
+        queued.forEach(Runnable::run);
+
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer, times(1)).sendAsync(captor.capture());
+        assertTrue(body(captor.getValue()).contains("\"eventId\":\"evt-1\""));
+    }
+
+    @Test
+    public void defaultExecutorPublishesAsynchronouslyAndCloseDrainsQueuedRecords()
+            throws Exception {
+        Producer producer = mock(Producer.class);
+        CountDownLatch workerEntered = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        CountDownLatch postCloseRan = new CountDownLatch(1);
+        AtomicInteger invocations = new AtomicInteger();
+        AtomicInteger completed = new AtomicInteger();
+        AtomicReference<String> workerThreadName = new AtomicReference<>();
+        when(producer.sendAsync(any())).thenAnswer(invocation -> {
+            int call = invocations.incrementAndGet();
+            if (call == 1) {
+                workerThreadName.set(Thread.currentThread().getName());
+                workerEntered.countDown();
+                assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+            } else if (call >= 3) {
+                postCloseRan.countDown();
+            }
+            completed.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        });
+
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP);
+        Thread caller = Thread.currentThread();
+        Thread releaser = null;
+        try {
+            transport.publishCommitted(journalRecord(
+                    eventRecord(1, "evt-1", "input.accepted"), commitMarker()));
+            assertTrue(workerEntered.await(5, TimeUnit.SECONDS));
+            // A second commit returns immediately even while the worker is blocked on the first.
+            transport.publishCommitted(journalRecord(
+                    eventRecord(2, "evt-2", "input.accepted"), commitMarker()));
+            // Release the blocked worker only once close() is actually waiting to drain.
+            releaser = Thread.ofPlatform().daemon().start(() -> {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < deadline
+                        && !Thread.currentThread().isInterrupted()
+                        && caller.getState() != Thread.State.TIMED_WAITING) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+                }
+                if (caller.getState() == Thread.State.TIMED_WAITING) {
+                    releaseWorker.countDown();
+                }
+            });
+            transport.close();
+            // close() must drain both the in-flight and queued records before returning.
+            assertEquals(2, completed.get());
+        } finally {
+            releaseWorker.countDown();
+            if (releaser != null) {
+                releaser.interrupt();
+                releaser.join(5_000);
+            }
+            transport.close();
+        }
+
+        assertEquals("event-transport-journal", workerThreadName.get());
+        assertNotEquals(Thread.currentThread().getName(), workerThreadName.get());
+        verify(producer, times(2)).sendAsync(any());
+
+        // Publishing after close must be rejected by the shut-down executor, never run asynchronously.
+        transport.publishCommitted(journalRecord(
+                eventRecord(3, "evt-3", "input.accepted"), commitMarker()));
+        assertFalse(postCloseRan.await(150, TimeUnit.MILLISECONDS));
+        verify(producer, times(2)).sendAsync(any());
+    }
+
+    @Test
+    public void shardedWakeRoutesDeterministicallyAcrossBootstrapShards() {
+        assertEquals(List.of(BOOTSTRAP), WakeBootstrapLanes.liteTopics(BOOTSTRAP, 1));
+        assertEquals(BOOTSTRAP, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 1, SESSION));
+
+        List<String> shards = WakeBootstrapLanes.liteTopics(" " + BOOTSTRAP + " ", 16);
+        assertEquals(16, shards.size());
+        assertEquals(BOOTSTRAP + "-0", shards.getFirst());
+        assertEquals(BOOTSTRAP + "-15", shards.getLast());
+
+        // "polygenelubricants".hashCode() == Integer.MIN_VALUE; must stay in bounds.
+        assertEquals(Integer.MIN_VALUE, "polygenelubricants".hashCode());
+        String minHashShard = WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, "polygenelubricants");
+        assertTrue(shards.contains(minHashShard), minHashShard);
+
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 128; i++) {
+            String id = UUID.nameUUIDFromBytes(("session-" + i).getBytes(StandardCharsets.UTF_8)).toString();
+            String routed = WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, id);
+            assertEquals(routed, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, id));
+            assertTrue(shards.contains(routed), routed);
+            seen.add(routed);
+        }
+        assertTrue(seen.size() >= 12, "expected wakes to spread across shards, got " + seen.size());
+
+        Producer producer = mock(Producer.class);
+        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP, 16, DIRECT);
+        transport.publishCommitted(journalRecord(
+                eventRecord(1, "evt-1", "wake.requested"), commitMarker()));
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer, times(2)).sendAsync(captor.capture());
+        assertEquals(List.of(SESSION, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, SESSION)),
+                captor.getAllValues().stream().map(message -> message.getLiteTopic().orElseThrow()).toList());
+
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, 0));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, -1));
+        assertThrows(IllegalStateException.class,
+                () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, WakeBootstrapLanes.MAX_SHARDS + 1));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("   ", 16));
+        // Longest derived shard name must stay within the 64-character RocketMQ LiteTopic limit.
+        assertEquals(16, WakeBootstrapLanes.liteTopics("a".repeat(61), 16).size());
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(62), 16));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(64), 16));
+        assertEquals(List.of("a".repeat(64)), WakeBootstrapLanes.liteTopics("a".repeat(64), 1));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(65), 1));
     }
 }

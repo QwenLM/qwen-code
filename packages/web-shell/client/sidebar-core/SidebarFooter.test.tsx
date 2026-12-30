@@ -175,4 +175,52 @@ describe('SidebarFooter', () => {
         .classList.contains(styles.footerCompact),
     ).toBe(false);
   });
+
+  it('orders rail More sections as settings, views, bridge, appearance, extra, then bottom meta', () => {
+    mount({
+      railLayout: true,
+      settingsActive: true,
+      themeControl: { theme: WebShellThemeId.Dark, onThemeChange: vi.fn() },
+      appearanceActions: <div data-testid="font-scale" />,
+      actions: <button type="button" data-testid="overview" />,
+      localFilesSlot: <div data-testid="local-files-slot" />,
+      moreExtra: <div data-testid="more-extra-slot" />,
+      updateSlot: <div data-testid="update-slot" />,
+    });
+    const footer = host!.querySelector('[data-web-shell-sidebar-footer]')!;
+    const sections = Array.from(
+      footer.querySelectorAll('[data-web-shell-more-section]'),
+    ).map((el) => el.getAttribute('data-web-shell-more-section'));
+    expect(sections).toEqual([
+      'settings',
+      'views',
+      'bridge',
+      'appearance',
+      'extra',
+      'meta',
+    ]);
+    const settingsBtn = footer.querySelector(
+      '[data-web-shell-more-section="settings"] [data-web-shell-rail-settings]',
+    )!;
+    expect(settingsBtn.getAttribute('aria-current')).toBe('page');
+    expect(
+      footer.querySelector(
+        '[data-web-shell-more-section="extra"] [data-testid="more-extra-slot"]',
+      ),
+    ).not.toBeNull();
+    const appearance = footer.querySelector(
+      '[data-web-shell-more-section="appearance"]',
+    )!;
+    expect(
+      appearance.querySelector('button[aria-label="Switch to light theme"]'),
+    ).not.toBeNull();
+    expect(
+      appearance.querySelector('[data-testid="font-scale"]'),
+    ).not.toBeNull();
+    const meta = footer.querySelector('[data-web-shell-more-section="meta"]')!;
+    expect(meta.querySelector(`.${styles.version}`)?.textContent).toBe(
+      'v1.2.3',
+    );
+    expect(meta.querySelector('[data-testid="update-slot"]')).not.toBeNull();
+  });
 });

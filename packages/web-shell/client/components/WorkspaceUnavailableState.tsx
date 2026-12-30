@@ -33,6 +33,7 @@ export function WorkspaceUnavailableState({
   return (
     <div
       data-web-shell-root
+      data-web-shell-chrome
       data-web-shell-shadcn
       lang={language}
       dir={languageDirection(language)}

@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 /**
  * Resolves the Runtime a Managed Web Terminal relays to. The handshake
@@ -53,6 +54,14 @@ public final class WorkspaceTerminalRelayService {
         sessions.admitTerminalSession(tenantId, actorId, sessionId);
         RuntimeBindingRecord binding =
                 broker.findLatestBindingByHarnessSession(tenantId, sessionId);
+        if (binding == null && externalUserShell) {
+            try {
+                binding = broker.findBindingForHarnessSession(tenantId, sessionId)
+                        .toCompletableFuture().join();
+            } catch (RuntimeException ignored) {
+                binding = null;
+            }
+        }
         if (binding == null
                 || binding.getState() != RuntimeBindingRecord.State.READY
                 || binding.isDrainRequested()
@@ -83,13 +92,34 @@ public final class WorkspaceTerminalRelayService {
         requireEnabled();
         RuntimeBindingRecord binding =
                 broker.findLatestBindingByHarnessSession(tenantId, sessionId);
+        if (binding == null) {
+            try {
+                binding = broker.findBindingForHarnessSession(tenantId, sessionId)
+                        .toCompletableFuture().join();
+            } catch (RuntimeException ignored) {
+                binding = null;
+            }
+        }
         if (binding == null
                 || binding.getState() != RuntimeBindingRecord.State.READY
                 || binding.isDrainRequested()
                 || binding.getLease() == null
                 || binding.getRequest() == null
-                || !WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                        binding.getRequest().getScope().getCapabilityDigest())) {
+                || binding.getRequest().getScope() == null) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The Session runtime does not admit a terminal.");
+        }
+        String digest = binding.getRequest().getScope().getCapabilityDigest();
+        var runtimeBroker = settings.getRuntimeBroker();
+        boolean external = RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
+                binding.getRequest().getProvisionerKind());
+        boolean allowed = external
+                ? runtimeBroker.isExternalWorkspaceEnabled()
+                        && runtimeBroker.isExternalWebTerminal()
+                        && isExternalUserShellDigest(digest)
+                : runtimeBroker.isWebTerminal()
+                        && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(digest);
+        if (!allowed) {
             throw new ManagedAgentException(409, "workspace_unavailable",
                     "The Session runtime does not admit a terminal.");
         }
@@ -97,7 +127,11 @@ public final class WorkspaceTerminalRelayService {
     }
 
     private void requireEnabled() {
-        if (!settings.getRuntimeBroker().isWebTerminal()) {
+        var runtimeBroker = settings.getRuntimeBroker();
+        boolean localEnabled = runtimeBroker.isWebTerminal();
+        boolean externalEnabled = runtimeBroker.isExternalWorkspaceEnabled()
+                && runtimeBroker.isExternalWebTerminal();
+        if (!localEnabled && !externalEnabled) {
             throw new ManagedAgentException(409, "workspace_unavailable",
                     "The Managed web terminal is not enabled.");
         }

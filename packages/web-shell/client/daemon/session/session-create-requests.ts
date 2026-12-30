@@ -12,9 +12,12 @@ export type DetachedCreateSessionOverrides = Pick<
   | 'approvalMode'
   | 'planMode'
   | 'sourceType'
+  | 'displayName'
+  | 'titleSource'
   | 'worktree'
   | 'branch'
   | 'startupConfig'
+  | 'persistReasoningPreference'
 >;
 
 export type StandaloneCreateSessionOverrides = Pick<
@@ -36,9 +39,18 @@ export function buildCreateSessionOverrides(
     ...(options?.sourceType !== undefined
       ? { sourceType: options.sourceType }
       : {}),
+    ...(options?.displayName !== undefined
+      ? { displayName: options.displayName }
+      : {}),
+    ...(options?.titleSource !== undefined
+      ? { titleSource: options.titleSource }
+      : {}),
     ...(options?.worktree !== undefined ? { worktree: options.worktree } : {}),
     ...(options?.branch !== undefined ? { branch: options.branch } : {}),
     ...(options?.startupConfig ? { startupConfig: options.startupConfig } : {}),
+    ...(options?.persistReasoningPreference === true
+      ? { persistReasoningPreference: true }
+      : {}),
   };
 }
 

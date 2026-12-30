@@ -2,7 +2,13 @@
 
 [English](rust-native-turn-projection-collapse.md) | [简体中文](rust-native-turn-projection-collapse.zh-CN.md)
 
-Implemented 2026-12-13. Follows #20020.
+Merged in #20209 on 2026-12-13. Follows #20020.
+
+### Frame validation after #20209
+
+On cold construction the scanner checks UTF-8 payload bytes against the heap growth budget before slicing and parsing the JSON once; warm incremental extensions deliberately pass no budget, so admission is unbounded there. The check bounds parse admission, not buffering or decoded heap size. An explicit fallback is independent of frame length. Every event UUID enters the duplicate set, user positions must strictly increase and stay below the frame's base replay length, and record spans must not overlap. The stable replay floor is the previous replay length minus the trailing metadata depth: an append may replace that suffix but cannot invalidate an earlier turn. Keep the v1 decoder for rollback while the standalone v1 option is supported.
+
+**Scope of the uniqueness checks.** They bind only frame-emitted events. Pass-through records (a `tool_result`, for example) are counted in `deltaPhysicalCount` but name no event, so neither their UUID nor their span is claimed here; a divergent helper could credit a pass-through record's identity to a forged event and this layer would admit it. Closing that requires the frame to carry every delta record's identity, which the current wire format does not. The shipped Rust reducer is what enforces identity and admission for those records: it inserts every physical UUID into the Bloom and fails closed on `side_task`, non-empty telemetry deletions, managed headers and rewinds before emitting a frame. The scenario list is therefore complete for forged _events_, not for pass-through identities.
 
 ## Problem and scope
 

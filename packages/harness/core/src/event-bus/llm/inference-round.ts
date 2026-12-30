@@ -32,6 +32,12 @@ import {
   withSubagentBusinessSubTask,
 } from './inference.js';
 import { createEventLoopYieldBudget } from '../handler-support.js';
+import { reportOutputLimitRecoveryStarted } from '../output-limit-telemetry.js';
+import { raceWithAbortSignal } from '../../utils/abort-race.js';
+import {
+  hasImageBlocks,
+  prepareImageFallbackMessages,
+} from './request-preparation-image.js';
 
 export interface InferenceResult {
   outcome:
@@ -77,6 +83,13 @@ export async function runInference(
   const dispatchedAssistantMessages: AssistantMessage[] = [];
   const assistantBlockUuids = new Map<number, string>();
   let iterationHadThought = false;
+  let clearOutputLimitEscalation: (() => void) | undefined;
+  let declaredMcpLatchCommitted = false;
+  const commitDeclaredMcpLatch = () => {
+    if (declaredMcpLatchCommitted) return;
+    declaredMcpLatchCommitted = true;
+    assembled.commitDeclaredMcpLatch?.();
+  };
 
   try {
     const requestPolicyLabels = withSubagentBusinessSubTask(
@@ -101,15 +114,44 @@ export async function runInference(
     const patches =
       isSubagent === true ? undefined : options.modelRequestPatches;
     const workdirs = input.selectInput.workdirs;
+    const resolvedModel = model.resolution.model;
+    let supportsVisionWithFallback = false;
+    let messages = conversation.messages;
+    // 主模型看不了图且消息里有图片时，先查有没有其他模型可以识图。
+    // 如果有，就在构建 prompt 前找出会话目录里的图片文件，缺失时用消息里的图片数据保存一份。
+    // 构建 prompt 时会把这些文件的路径写进占位文本。
+    if (!resolvedModel.capabilities.vision && hasImageBlocks(messages)) {
+      try {
+        signal.throwIfAborted();
+        supportsVisionWithFallback = await raceWithAbortSignal(
+          input.config.getModelProviderManager()
+            .isVisionSupportedWithFallback(resolvedModel),
+          signal,
+        );
+      } catch (error) {
+        // 用户取消时终止请求。查询出错时，继续使用原来不带 URL 或路径的占位文本。
+        signal.throwIfAborted();
+        runLogger.warn('Image fallback capability lookup failed', error);
+      }
+      signal.throwIfAborted();
+      if (supportsVisionWithFallback) {
+        messages = await prepareImageFallbackMessages(
+          messages,
+          input.config.storage.getSessionImagesDir(sid),
+          signal,
+        );
+      }
+    }
     // 单轮请求在这里完成装配，之后原样交给 Provider。
     const request = {
       resolution: model.resolution,
       prompt: buildModelPrompt(model.resolution, {
         system: model.systemPrompt,
-        messages: conversation.messages,
+        messages,
         tools: assembled.toolSchemas,
         toolChoice: options.toolChoice,
         skipCacheWrite: options.skipCacheWrite,
+        supportsVisionWithFallback,
       }),
       control: { signal },
       qoder: {
@@ -200,9 +242,15 @@ export async function runInference(
                   : 'main'
                 : undefined,
             },
-            () =>
-              streamProviderRequest(input.config, request, {
+            () => {
+              clearOutputLimitEscalation = reportOutputLimitRecoveryStarted(
+                state,
+                ctx.round,
+                assembled,
+              );
+              return streamProviderRequest(input.config, request, {
                 diagnostic,
+                onEnterInference: commitDeclaredMcpLatch,
                 // Only the foreground conversation owns the session context meter.
                 onMainPromptTokenCount:
                   !diagnostic.isSubagent &&
@@ -210,7 +258,8 @@ export async function runInference(
                     ? (count) =>
                         uiTelemetryService.setLastPromptTokenCount(count)
                     : undefined,
-              }),
+              });
+            },
           ),
       ),
     );
@@ -312,5 +361,10 @@ export async function runInference(
       assistantBlockUuids,
       iterationHadThought,
     };
+  } finally {
+    if (!declaredMcpLatchCommitted) {
+      assembled.cancelDeclaredMcpLatch?.();
+    }
+    clearOutputLimitEscalation?.();
   }
 }

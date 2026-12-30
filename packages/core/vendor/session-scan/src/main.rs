@@ -17,16 +17,19 @@ mod export;
 mod json;
 mod ledger;
 mod platform;
+mod posted_comments;
 mod pr_commands;
 mod prompt_time;
 mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod thread_pool;
 mod transcript_select;
 mod turn_projection;
 mod usage;
 mod verify_prefix;
+mod walk_contained;
 mod worker;
 
 use std::env;
@@ -37,6 +40,7 @@ use crate::dir_fingerprint::{cmd_dir_fingerprint, DEFAULT_DIR_FINGERPRINT_MAX_FI
 use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BYTES_DEFAULT};
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
+use crate::posted_comments::{cmd_scan_posted_comments, PostedCommentsError};
 use crate::pr_commands::cmd_scan_pr_commands;
 use crate::prompt_time::{cmd_scan_prompt_time, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES};
 use crate::prune::{
@@ -49,6 +53,7 @@ use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK
 use crate::turn_projection::{cmd_collapse_turn_projection, CollapseTurnProjectionOptions};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
+use crate::walk_contained::{cmd_walk_contained, parse_walk_contained_args};
 use crate::worker::cmd_worker;
 
 const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
@@ -67,7 +72,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|select-restore|select-transcript-page|worker|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|select-restore|select-transcript-page|walk-contained|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -99,6 +104,72 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if subcmd == "walk-contained" {
+        let parsed = match parse_walk_contained_args(&args[2..]) {
+            Ok(p) => p,
+            Err(msg) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+        };
+        let threads = parsed.threads.unwrap_or_else(default_threads);
+        if let Err(e) = cmd_walk_contained(&parsed, threads) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if subcmd == "scan-posted-comments" {
+        let Some(path) = args.get(2) else {
+            eprintln!("usage: qwen-session-scan scan-posted-comments <transcript-path> --offset <bytes> --max-line-bytes <bytes>");
+            std::process::exit(2);
+        };
+        let mut offset: Option<u64> = None;
+        let mut max_line_bytes: Option<usize> = None;
+        let mut i = 3usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--offset" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                        Some(v) => offset = Some(v),
+                        None => {
+                            eprintln!("invalid --offset");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                "--max-line-bytes" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        Some(v) => max_line_bytes = Some(v),
+                        None => {
+                            eprintln!("invalid --max-line-bytes");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                other => {
+                    eprintln!("unknown option: {}", other);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        let (Some(offset), Some(max_line_bytes)) = (offset, max_line_bytes) else {
+            eprintln!("scan-posted-comments requires --offset and --max-line-bytes");
+            std::process::exit(2);
+        };
+        match cmd_scan_posted_comments(path, offset, max_line_bytes) {
+            Ok(()) => return,
+            Err(PostedCommentsError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
     }
     if subcmd == "select-restore" {
         if let Err((code, msg)) = transcript_select::run_select_restore(&args[2..]) {
@@ -225,7 +296,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|worker|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 

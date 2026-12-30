@@ -1,0 +1,13 @@
+[Unit]
+Description=Managed Agent deployment upgrade coordinator
+Requires=qwen-managed-upgrade.socket
+After=qwen-managed-upgrade.socket
+
+[Service]
+Type=simple
+StateDirectory=qwen-managed-upgrade
+StateDirectoryMode=0700
+EnvironmentFile=/etc/qwen-managed-agent/upgrade.env
+ExecStart=/usr/bin/node /usr/local/lib/qwen-managed-upgrade/managed-web-upgrade.mjs
+Restart=on-failure
+RestartSec=5

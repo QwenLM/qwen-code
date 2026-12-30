@@ -10,15 +10,17 @@ import {
   createHookLifecycleState,
   extractHookLifecycle,
   reduceHookLifecycle,
-  type HookLifecycleState,
   extractExecutionLifecycle,
   extractToolLifecycle,
   getSessionUpdatePayload,
   reduceExecutionLifecycle,
   reduceToolLifecycle,
-  type DaemonEvent,
-  type ExecutionLifecycleState,
-  type ToolLifecycleState,
+} from '@qwen-code/sdk-protocol';
+import type {
+  HookLifecycleState,
+  DaemonEvent,
+  ExecutionLifecycleState,
+  ToolLifecycleState,
 } from '@qwen-code/sdk/daemon';
 
 export interface TrajectoryLiveSnapshot {

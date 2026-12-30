@@ -17,7 +17,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .field:focus-visible {
@@ -63,12 +66,20 @@
 .agentTitleLine {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .statusBadge {
-  font-size: 10px;
+  min-height: 20px;
+  height: auto;
+  padding-block: 2px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
 }
 
 .statusBadge[data-status='working'] {
@@ -102,13 +113,19 @@
   display: grid;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .configNote {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Runtimes */
@@ -130,13 +147,19 @@
 
 .runtimeTitle {
   margin: 0 0 4px;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .runtimeStatus {
   color: var(--status-running-fg);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: capitalize;
 }
 
@@ -160,28 +183,40 @@
 
 .runtimeFacts dt {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .runtimeFacts dd {
   margin: 2px 0 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .runtimeFacts code {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Squads */
 
 .fieldHint {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* The squad's tile, in the place and size of an agent card's avatar. */
@@ -217,7 +252,10 @@
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .squadRosterRow {
@@ -267,7 +305,10 @@
 .squadRosterName {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -293,7 +334,10 @@
   margin-bottom: 4px;
   padding: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Checkbox, avatar, name, role (once checked). A fixed height keeps the
@@ -309,7 +353,10 @@
 .squadMemberName {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   text-overflow: ellipsis;
   white-space: nowrap;
 }

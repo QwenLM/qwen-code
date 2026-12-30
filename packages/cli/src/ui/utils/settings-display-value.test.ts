@@ -18,16 +18,21 @@ import {
   type Settings,
   type SettingsSchema,
   type SettingsSchemaType,
-} from '../../config/settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 
-vi.mock('../../config/settingsSchema.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../../config/settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(),
+    };
+  },
+);
 
 function makeMockSettings(settings: unknown): Settings {
   return settings as Settings;

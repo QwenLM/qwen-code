@@ -113,8 +113,12 @@ as "not recorded", never as zero or fabricated rows.
   not execution start; historical tool timing frames omit `startedAt`. Live
   ended frames combine the observed `tool_started` timestamp with the
   executor-measured duration only when both exist.
-- **Subagent identity is not projected into the main transcript.** Child
-  sessions are separate Managed sessions; trajectory rows are depth 0.
+- **Subagent identity (S2 baseline — extended in [2026-12-22-managed-trajectory-subagent-hierarchy.md](./2026-12-22-managed-trajectory-subagent-hierarchy.md)).**
+  Child sessions remain separate Managed sessions, and direct child runs
+  (`child_agent` and `workflow`) linked via tool activity `taskId` are now
+  projected at depth 1 underneath their spawning parent tool calls using
+  existing authenticated read surfaces (`session-agent-trace/query`,
+  `tasks.get`, and bounded child transcript/activity/statistics reads).
 
 ## Contract (what S3 consumes)
 
@@ -158,9 +162,53 @@ sequence the live stream resumes after.
   text block; `assistant_delta` → `agent_message_chunk`; `assistant_thought` →
   `agent_thought_chunk`; `tool_requested` → `tool_call` (status `pending`);
   `tool_started` → `tool_call_update` (`in_progress`); `tool_completed` →
-  `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
-  `user_shell`, lifecycle and context events produce no block frames (result
-  text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+  `tool_call_update` (`completed`/`failed`/`cancelled`). A completed `user_shell`
+  event/materialized item expands into the SDK's user-shell event sequence:
+  `user_shell_command`, optional `shell_output` (`source: 'user-shell'`) when
+  output is non-empty, and `user_shell_result` carrying `exitCode`, `timedOut`,
+  `aborted`, `truncated`, and `error`; all three share `executionId` (from
+  `executionId` or item `id`), `serverTimestamp = event.at`, and the item
+  identity so the shared reducer produces one trajectory `other` row keyed by
+  its `segmentId`. The recorded `truncated` flag is preserved on the block so
+  the inspector keeps an "Output preview truncated" notice after expansion
+  while copying the recorded text unchanged. `tool_result_updated`, lifecycle
+  and context events produce no block frames (result text is S6's surface;
+  turn boundaries derive from user rows).
+- **Context compactions are recorded and projected.** When a compression
+  operation settles as `compressed`, the server appends one idempotent
+  `context.compacted` public event keyed by the compaction revision, carrying
+  the recorded `contextCompression` metadata (`phase: 'done'` token counts,
+  estimate flags, and optional warning) parsed from the single verified read of
+  the persisted candidate or its manifest; candidates over the inline resource
+  limit are reassembled from their ordered part resources first. Metadata is read best-effort before settlement and a
+  valid payload rides the same store transaction that settles the operation
+  and releases the next-turn barrier; that transaction locks the Session row
+  before updating the operation, keeping the Session → operation order shared
+  with extension-configuration idle checks. The message projection
+  materializes it as a turn-less `context_compaction` item; the adapter emits
+  an `agent_message_chunk` frame with the recorded `_meta.contextCompression`
+  and a readable compression sentence. The shared trajectory analysis renders
+  the Context `↓` point and the row keeps its recorded identity; malformed
+  metadata without non-negative integer counts produces no marker rather than a
+  fabricated one. Like a standalone shell row, a compaction row does not
+  inherit the previous model request's collapse group. Live compaction events
+  keep their sequence; the view coalesces overlapping waits onto the highest
+  pending sequence and polls with a cancellable retry (200 ms apart) whose
+  probe budget is shared across the whole wait. A probe read failure ends the
+  wait and refreshes for the current sequence, while a failure for an older
+  sequence after a newer one arrived continues probing the newer target. After
+  15 probes without a refresh the view refreshes to show already-covered rows:
+  when the target advanced since that round began it gives the newer sequence
+  another round, and a sequence that stayed unchanged across the round stops
+  after that refresh and is picked up by the next live event or manual
+  refresh, so no timer runs indefinitely.
+- **Standalone shell rows stay outside model requests.** A completed
+  `user_shell` row runs while the Session is idle, so it carries no request
+  index and does not inherit the previous model round's collapse group; a
+  leading shell command before the first prompt is adopted by the first real
+  turn instead of creating an extra partial turn before it, while a history
+  containing only shell commands is not marked partial (no continued-turn
+  label).
 - **Attachment-only prompts still open their turn.** When any image/resource
   block is present, the server stores the raw normalized input as
   `attributes.inputAttachments` and the TS projector hands that array over
@@ -222,6 +270,13 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 
 - `tool_started` → `_meta.toolLifecycle` started frame
   (`executionId = callId`, `startedAt = event.at` — the server-recorded start).
+- `user_shell` emits no live lifecycle frame; the feed asks for a window
+  refresh through `onTurnSettled({ resetLiveOverlays: false })` so the
+  completed command loads from the transcript item page without disturbing
+  running tool overlays.
+- `context_compacted` likewise asks for a window refresh through
+  `onTurnSettled({ resetLiveOverlays: false })` so its materialized item and
+  compression marker load from the transcript item page.
 - Turn settlement (`completed`/`failed`/`cancelled`) triggers **one** bounded
   activity read; for each pending call with an observed start and an available
   measurement it emits an ended frame (`executionStatus`/`outcome` from the
@@ -236,8 +291,7 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   starts across failed reads would leak one entry per call.
 - The feed links the caller's `request.signal`: aborting it aborts the SSE
   subscription and ends the feed; an already-aborted signal refuses the
-  subscription. `onAlive` is forwarded to `subscribeEvents` verbatim.
-  Concurrent `next()` calls are legal (a FIFO waiter queue keeps every caller
+  subscription. Concurrent `next()` calls are legal (a FIFO waiter queue keeps every caller
   reachable).
 - `stream_gap` → `state_resync_required` (the live store invalidates; S3
   reloads the transcript and resumes after `coveredSequence`). The provider
@@ -250,68 +304,3 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   the same client (`lastEventId = coveredSequence`) and `ingest`s feed frames
   with its own epoch; sequence dedupe is the store's existing `event.id` gate.
 - No request lifecycle frames (boundary above).
-
-### Session-level coverage read
-
-```ts
-readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
-```
-
-- Tool coverage returns the activity envelope's coverage fields
-  (`availability`, `coverageReasons`, `coverageStartSequence`,
-  `coveredThroughSequence`, `startedAt`) from a bounded `limit: 1` read, so S3
-  can name what the timing column does not cover. `undefined` when the
-  provider has no activity list, the read fails, or the answer is not a tools
-  page — the same degradation the sibling reads apply; a failed coverage read
-  never fails the panel.
-- Session-level model statistics are deliberately not carried here. They are
-  a session aggregate with no turn identity, so they cannot be attributed to
-  trajectory rows; the usage panel reads `diagnostics.getStatistics` itself.
-
-## Security and isolation
-
-- Every read goes through `ManagedAgentProvider`'s authenticated transport;
-  tenant/actor authorization stays server-side (`requireReadableSession` on
-  each route). The adapter adds no routes and no credential handling.
-- Tool events are server-side allowlisted: scalars plus the bounded
-  `todoSnapshot` exception (committed `todo_write`, ≤16 KiB of model-authored
-  text). The adapter's frames copy only `toolCallId`, `toolName`, `title`, and
-  status — no raw tool arguments, results, or todo snapshots. Anything it does
-  carry passes the SDK normalizer's existing redaction boundary.
-- Statistics and activity reads are bounded server-side projections (≤20
-  samples, ≤100 items/page, byte budgets); the adapter adds its own page
-  budgets on top.
-
-## Files affected
-
-- `packages/web-shell/client/components/managed/managed-trajectory.ts` (new)
-- `packages/web-shell/client/components/managed/managed-trajectory.test.ts` (new)
-- `packages/web-shell/client/components/managed/managed-trajectory.real-link.test.ts` (new)
-- `docs/design/2026-12-12-managed-trajectory-data-layer{.md,.zh-CN.md}` (new)
-
-The E2E test plan/results (`.qwen/e2e-tests/`) are a git-ignored working
-artifact, reported in the PR's verification comment.
-
-No Java changes: the existing routes already serve every field the contract
-carries. No UI changes.
-
-## Verification
-
-- Focused vitest suites for the adapter (paging, mapping, timing join, live
-  settlement, error mapping, capability gate, degradation).
-- Committed real-link test (`managed-trajectory.real-link.test.ts`): real
-  `JavaManagedAgentClient` + provider over real loopback HTTP against a
-  contract-faithful server, driving the real SDK reducer and trajectory
-  projections and the real live store (no mocks in the chain).
-- `npm run build && npm run typecheck` at the repository root.
-- Full hosted-harness E2E and the Java suites remain CI-owned (SDK Java
-  fast/full tiers); no Java source changed in this slice.
-
-## Open questions
-
-- Whether the coordinator wants a follow-up slice for per-request history
-  (ingest retention or journal read API). S2 reports the boundary; it does not
-  speculatively build it.
-- S3 may multiplex the live feed with the chat subscription owned by
-  `use-managed-session.ts`; the contract keeps the feed self-contained so
-  either wiring works.

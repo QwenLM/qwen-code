@@ -41,7 +41,10 @@ class RecordSourceInvocation extends BaseToolInvocation<
       }
       const service = this.config.getSessionSourceService();
       if (!service) throw new Error('Session source service unavailable');
-      if (this.params.locator.type === 'attachment')
+      if (
+        this.params.locator.type !== 'workspace_file' &&
+        this.params.locator.type !== 'url'
+      )
         throw new Error('The tool accepts only workspace files and URLs');
       const { source } = await service.upsert(this.params);
       const message = `Reference added: ${source.id}`;
@@ -117,7 +120,8 @@ export class RecordSourceTool extends BaseDeclarativeTool<
   ): string | null {
     try {
       const input = validateSessionSourceInput(params);
-      return input.locator.type === 'attachment'
+      return input.locator.type !== 'workspace_file' &&
+        input.locator.type !== 'url'
         ? 'The tool accepts only workspace files and URLs'
         : null;
     } catch (error) {

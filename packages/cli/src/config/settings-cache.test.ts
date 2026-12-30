@@ -20,7 +20,7 @@ vi.mock('node:os', async (importOriginal) => {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ideContextStore } from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSettingsCacheForTesting,
@@ -322,6 +322,17 @@ describe('loadSettingsCached', () => {
     const third = loadSettingsCached(workspaceDir);
     expect(third.merged.model?.name).toBe('ok');
     expect(loadSettingsCached(workspaceDir)).toBe(third);
+  });
+
+  it('leaves a malformed workspace settings file intact instead of recovering it', () => {
+    const malformed = '{"hooks": {"PreToolUse": [},';
+    fs.mkdirSync(path.dirname(workspaceSettingsPath()), { recursive: true });
+    fs.writeFileSync(workspaceSettingsPath(), malformed);
+
+    expect(() => loadSettingsCached(workspaceDir)).toThrow();
+
+    expect(fs.readFileSync(workspaceSettingsPath(), 'utf8')).toBe(malformed);
+    expect(fs.existsSync(`${workspaceSettingsPath()}.corrupted`)).toBe(false);
   });
 
   it('does not cache a load failure and recovers once the file is fixed', () => {

@@ -164,6 +164,49 @@ describe('resolveAppLiveStateWorkspaceCwds', () => {
     ).toEqual([]);
   });
 
+  it('covers trusted Live connection workspaces from the App poller in sidebar layouts', () => {
+    const liveA = ws('/live-a', { kind: 'live' });
+    const liveB = ws('/live-b', { kind: 'live' });
+    const liveUntrusted = ws('/live-untrusted', {
+      kind: 'live',
+      trusted: false,
+    });
+    const liveRelative = ws('relative-live', { kind: 'live' });
+    const base = {
+      sidebarEnabled: true,
+      workspaces: [liveA, liveB, liveUntrusted, liveRelative],
+      trustedLiveWorkspaces: [liveA, liveB, liveUntrusted, liveRelative],
+      splitPaneWorkspaces: [],
+      overviewLiveStateWorkspaceCwds: [],
+      connectionSessionId: 'live-session',
+      connectionSessionContextKind: 'live',
+      getLiveStateUserCount: () => 0,
+      isAbsolutePath: isAbs,
+    };
+    expect(resolveAppLiveStateWorkspaceCwds(base)).toEqual([
+      '/live-a',
+      '/live-b',
+    ]);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        getLiveStateUserCount: (cwd: string) => (cwd === '/live-a' ? 1 : 0),
+      }),
+    ).toEqual(['/live-b']);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionSessionId: undefined,
+      }),
+    ).toEqual([]);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionSessionContextKind: 'local',
+      }),
+    ).toEqual([]);
+  });
+
   it('keeps live, untrusted and relative workspaces out of the derived overview scope in sidebarless mode', () => {
     // The sidebarless branch filters only trust + absolute path, so the derived
     // overview scope must exclude `kind: 'live'` itself.

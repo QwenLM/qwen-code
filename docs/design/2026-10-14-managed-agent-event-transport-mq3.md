@@ -61,9 +61,9 @@ Read on `a6af39188a` (2026-10-14).
   fails startup fast.
 - **Clocks.** The wake decisions and the journal writer lease read the
   database clock. The Turn dispatch lease and the relay ledgers' leases are
-  stamped with the JVM clock. The Turn dispatch lease has since moved to
-  database time
-  ([2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md)).
+  stamped with the JVM clock. Both have since moved to database time
+  ([2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md),
+  [2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.md)).
 - **Fence.** No epoch travels with a wake. Past the checks every wake meets
   (a known Session, the journal's workspace, a committed sequence, a Session
   and journal not settled), a stale wake is refused only by a live writer or
@@ -139,7 +139,11 @@ text; 4 and 7 are as-built properties the rows rest on.
    the lane. A node killed while holding no unacknowledged message did not
    hold the lane: the next wake reached the other node within the row's
    window. (§8: "broker redelivers; the Session is woken late" — true, but
-   late is minutes, for every Session.)
+   late is minutes, for every Session.) Fixed since in
+   [2026-12-14-managed-agent-event-transport-wake-sharding](2026-12-14-managed-agent-event-transport-wake-sharding.md)
+   (#14251): the wake-bootstrap lane is sharded by Session id (`default 16`
+   shards, `1..256`), so a crash holding an unacknowledged wake stalls only its
+   own shard while unrelated Sessions activate immediately on surviving nodes.
 2. **No producer retry buffer.** Against a hung proxy (frozen with SIGSTOP),
    the client's own attempts, three seconds each, ride out a pause of a few
    seconds — in the local short-outage runs, a Turn's worth of freeze,
@@ -148,8 +152,12 @@ text; 4 and 7 are as-built properties the rows rest on.
    (13 journal and 4 public envelopes in one local run of the long-outage
    row). The commit path is untouched: both hand-offs on the committing
    thread stayed in single-digit milliseconds during the freezes. (§8:
-   "producer retries with a bounded buffer" — not built; a wake lost in an
-   outage recovers through its ledger.)
+   "producer retries with a bounded buffer" — originally not built; a wake lost
+   in an outage recovered through its ledger.) Fixed since in
+   [2026-12-14-managed-agent-event-transport-producer-retry](2026-12-14-managed-agent-event-transport-producer-retry.md)
+   (#14250): a shared bounded non-blocking retry buffer (`default 1024`,
+   `0..65536`) buffers failed and degraded-start sends and drains them
+   asynchronously with probe-first exponential backoff once the broker recovers.
 3. **Startup needs the broker.** Originally, a node restarted while the broker
    was down refused to start on the capability probe, whose message led with the
    LITE group and topic requirements and named the endpoints property only

@@ -2,282 +2,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  mkdtemp,
   mkdir,
   readFile,
   readdir,
-  rm,
   stat,
   symlink,
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { managerFixture as fixture } from './manager-test-fixture.mjs';
 import {
   backoffDelay,
   command as runCommand,
   createManager,
 } from './manager.mjs';
-import { registerRegistrationRetryTests } from './manager.registration-retry-cases.mjs';
 
-async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'runner-manager-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  await mkdir(join(dir, 'state'));
-  await mkdir(join(dir, 'logs'));
-  const config = {
-    repo: 'owner/repo',
-    poolId: 'trial',
-    image: `image@sha256:${'a'.repeat(64)}`,
-    slots: 1,
-    runnerGroupId: 1,
-    labels: ['self-hosted', 'ecs-qwen-ephemeral'],
-    cpus: 1,
-    memory: '1g',
-    pidsLimit: 100,
-    ttlSeconds: 2,
-    shutdownGraceSeconds: 0,
-    minDiskBytes: 0,
-    stateDir: join(dir, 'state'),
-    logDir: join(dir, 'logs'),
-  };
-  const calls = [];
-  const containers = new Map();
-  const networks = new Map();
-  let runner;
-  let counter = 0;
-  let foreignCounter = 0;
-  let failRemove = false;
-  let failNetworkRemove = false;
-  let failNetworkCreate = false;
-  let keepContainerAfterRemove = false;
-  let loseJit = false;
-  let failDelete = false;
-  let deleteStatus = 422;
-  let extraRunners = [];
-  let rejectFirstDelete = false;
-  let jitFailure = null;
-  let listFailure = null;
-  const layerlessContainers = new Set();
-  const goneContainers = new Set();
-  const dockerError = (message, stderr) =>
-    Object.assign(new Error(message), { exitCode: 1, status: 0, stderr });
-  const storageFailure = (id) => {
-    if (goneContainers.has(id))
-      return dockerError(
-        'docker failed (exit 1)',
-        `Error response from daemon: No such container: ${id}`,
-      );
-    if (layerlessContainers.has(id))
-      return dockerError(
-        'docker failed (exit 1)',
-        `Error response from daemon: RWLayer of container ${id} is unexpectedly nil`,
-      );
-    return null;
-  };
-  const labelsFromArgs = (args) => {
-    const labels = {};
-    for (let i = 0; i < args.length; i += 1) {
-      if (args[i] !== '--label' || typeof args[i + 1] !== 'string') continue;
-      const at = args[i + 1].indexOf('=');
-      if (at > 0) labels[args[i + 1].slice(0, at)] = args[i + 1].slice(at + 1);
-    }
-    return labels;
-  };
-  const filtersFromArgs = (args) => {
-    const filters = [];
-    for (let i = 0; i < args.length; i += 1) {
-      if (args[i] === '--filter' && typeof args[i + 1] === 'string')
-        filters.push(args[i + 1].replace(/^label=/, ''));
-    }
-    return filters;
-  };
-  const matchesFilters = (entry, args) =>
-    filtersFromArgs(args).every((filter) => {
-      const at = filter.indexOf('=');
-      if (at < 0) return true;
-      return entry.labels[filter.slice(0, at)] === filter.slice(at + 1);
-    });
-  async function command(program, args, options = {}) {
-    calls.push({ program, args, options });
-    if (program === 'gh') {
-      const path = args.find((v) => v.startsWith('/'));
-      if (path.includes('generate-jitconfig')) {
-        const body = JSON.parse(options.input);
-        runner = { id: ++counter, name: body.name };
-        if (jitFailure) throw jitFailure();
-        if (loseJit) throw new Error('network failure');
-        return JSON.stringify({ runner, encoded_jit_config: 'jit-secret' });
-      }
-      if (args.includes('DELETE')) {
-        if (rejectFirstDelete) {
-          rejectFirstDelete = false;
-          const error = new Error(`gh failed (exit 1, HTTP ${deleteStatus})`);
-          error.status = deleteStatus;
-          throw error;
-        }
-        if (failDelete) {
-          const error = new Error(`gh failed (exit 1, HTTP ${deleteStatus})`);
-          error.status = deleteStatus;
-          throw error;
-        }
-        const id = Number(path.split('/').pop());
-        if (runner?.id === id) runner = undefined;
-        extraRunners = extraRunners.filter((entry) => entry.id !== id);
-        return '';
-      }
-      if (listFailure) throw listFailure();
-      return JSON.stringify(runner ? [runner, ...extraRunners] : extraRunners);
-    }
-    if (args[0] === 'inspect') {
-      if (args.includes('{{json .State}}'))
-        return JSON.stringify({ Status: 'running', ExitCode: 0 });
-      const entry = containers.get(args[args.length - 1]);
-      return `${entry?.labels['qwen.instance'] ?? ''}\n`;
-    }
-    if (args[0] === 'ps') {
-      const matched = [...containers.entries()].filter(([, entry]) =>
-        matchesFilters(entry, args),
-      );
-      if (!matched.length) return '';
-      if (args.includes('--format'))
-        return `${matched.map(([, entry]) => entry.labels['qwen.slot'] ?? '').join('\n')}\n`;
-      return `${matched.map(([id]) => id).join('\n')}\n`;
-    }
-    if (args[0] === 'network' && args[1] === 'ls') {
-      const matched = [...networks.entries()].filter(([, entry]) =>
-        matchesFilters(entry, args),
-      );
-      return matched.length ? `${matched.map(([id]) => id).join('\n')}\n` : '';
-    }
-    if (args[0] === 'network' && args[1] === 'create') {
-      if (failNetworkCreate) throw new Error('network creation failed');
-      const id = `network-${counter}`;
-      networks.set(id, { labels: labelsFromArgs(args) });
-      return id;
-    }
-    if (args[0] === 'network' && args[1] === 'rm') {
-      if (failNetworkRemove) throw new Error('network removal failed');
-      networks.delete(args[args.length - 1]);
-      return '';
-    }
-    if (args[0] === 'network' && args[1] === 'inspect') {
-      const entry = networks.get(args[args.length - 1]);
-      if (args.some((value) => String(value).includes('qwen.instance')))
-        return `${entry?.labels['qwen.instance'] ?? ''}\n`;
-      return `${entry?.labels['qwen.slot'] ?? ''}\n`;
-    }
-    if (args[0] === 'info') return `${dir}\n`;
-    if (args[0] === 'create') {
-      const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
-        ? counter.toString(16).padStart(64, '0')
-        : `container-${counter}`;
-      containers.set(id, { labels: labelsFromArgs(args) });
-      return id;
-    }
-    if (args[0] === 'logs') {
-      const failure = storageFailure(args[args.length - 1]);
-      if (failure) throw failure;
-      return 'runner log';
-    }
-    if (args[0] === 'cp') {
-      const failure = storageFailure(String(args[1]).split(':')[0]);
-      if (failure) throw failure;
-      return '';
-    }
-    if (args[0] === 'rm') {
-      const failure = storageFailure(args[args.length - 1]);
-      if (failure) {
-        // A daemon-dropped container also disappears from later ps calls.
-        if (goneContainers.has(args[args.length - 1]))
-          containers.delete(args[args.length - 1]);
-        throw failure;
-      }
-      if (failRemove) throw new Error('docker unavailable');
-      if (!keepContainerAfterRemove) containers.delete(args[args.length - 1]);
-      return '';
-    }
-    if (args[0] === 'wait') return '0\n';
-    if (args[0] === 'start') return '';
-    return '';
-  }
-  return {
-    config,
-    calls,
-    command,
-    sleep: async () => {},
-    addForeignNetwork(labels) {
-      const id = `network-foreign-${++foreignCounter}`;
-      networks.set(id, { labels });
-      return id;
-    },
-    networkIds: () => [...networks.keys()],
-    setFailRemove: (v) => {
-      failRemove = v;
-    },
-    setLoseJit: (v) => {
-      loseJit = v;
-    },
-    setFailNetworkRemove: (v) => {
-      failNetworkRemove = v;
-    },
-    setFailNetworkCreate: (v) => {
-      failNetworkCreate = v;
-    },
-    setKeepContainerAfterRemove: (v) => {
-      keepContainerAfterRemove = v;
-    },
-    setFailDelete: (v, status = 422) => {
-      failDelete = v;
-      deleteStatus = status;
-    },
-    setJitStatus: (status) => {
-      jitFailure = () =>
-        Object.assign(new Error('gh failed (exit 1)'), {
-          status,
-        });
-    },
-    setListStatus: (status) => {
-      listFailure = () =>
-        Object.assign(new Error('gh failed (exit 1)'), {
-          status,
-        });
-    },
-    setRunner: (value) => {
-      runner =
-        'status' in value
-          ? { busy: false, ...value }
-          : { status: 'offline', busy: false, ...value };
-    },
-    setExtraRunners: (values) => {
-      extraRunners = values.map((value) => ({
-        status: 'offline',
-        busy: false,
-        ...value,
-      }));
-    },
-    runnerList: () => [...(runner ? [runner] : []), ...extraRunners],
-    setRejectFirstDelete: (status = 422) => {
-      rejectFirstDelete = true;
-      deleteStatus = status;
-    },
-    addOrphanContainer(labels) {
-      const id = `container-orphan-${containers.size}`;
-      containers.set(id, { labels });
-      return id;
-    },
-    setLayerless: (id) => {
-      layerlessContainers.add(id);
-    },
-    setGone: (id) => {
-      goneContainers.add(id);
-    },
-    removeContainerRecord: (id) => {
-      containers.delete(id);
-    },
-  };
-}
+import './manager-quota-cases.mjs';
+import './manager.registration-retry-cases.mjs';
+import './manager-job-cases.mjs';
+import './manager-drain-cases.mjs';
+import './manager.quota.test.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -641,9 +386,12 @@ test('rejects same-name runner with a different ID without deleting it', async (
     JSON.stringify(state),
   );
   const command = (program, args, options) => {
-    if (program === 'gh' && args.includes('--paginate'))
+    if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
-        JSON.stringify([{ name: state.runnerName, id: 43 }]),
+        JSON.stringify({
+          runners: [{ name: state.runnerName, id: 43 }],
+          total_count: 1,
+        }),
       );
     return f.command(program, args, options);
   };
@@ -674,10 +422,20 @@ test('reconciles a legacy identity on a later page before registering its replac
   );
   let deleted = false;
   const command = (program, args, options) => {
-    if (program === 'gh' && args.includes('--paginate') && !deleted) {
-      assert.ok(!args.includes('--slurp'));
-      assert.equal(args[args.indexOf('--jq') + 1], '.runners | @json');
-      return Promise.resolve('[]\n' + JSON.stringify([{ name, id: 42 }]));
+    if (
+      program === 'gh' &&
+      args.some((arg) => arg.includes('?per_page=')) &&
+      !deleted
+    ) {
+      assert.ok(args.includes('--include'));
+      if (args.at(-1).endsWith('&page=1'))
+        return Promise.resolve(
+          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}],"total_count":2}',
+        );
+      assert.ok(args.at(-1).endsWith('&page=2'));
+      return Promise.resolve(
+        JSON.stringify({ runners: [{ name, id: 42 }], total_count: 2 }),
+      );
     }
     if (
       program === 'gh' &&
@@ -874,6 +632,45 @@ test('the identity-less sweep keeps the HTTP status of a rejected deletion', asy
   );
 });
 
+test('a rejected deletion keeps rate-limit metadata through the rewrap', async (t) => {
+  const f = await fixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+  });
+  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+  const retryAt = Date.now() + 60_000;
+  const command = (program, args, options) => {
+    if (program === 'gh' && args.includes('DELETE')) {
+      return Promise.reject(
+        Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          limitMessage: true,
+          remaining: 0,
+          retryAt,
+        }),
+      );
+    }
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.limitMessage, true);
+      assert.equal(error.remaining, 0);
+      assert.ok(error.retryAt > Date.now());
+      assert.match(error.message, /deletion was rejected/);
+      return true;
+    },
+  );
+});
+
 test('a rejected sweep deletion is retried on the next cycle before the pile is gone', async (t) => {
   // The sweep runs while the leftovers still exist: a rejected DELETE
   // must stay reachable next cycle. Sweeping after removal leaked the
@@ -965,7 +762,9 @@ test('a 429-rejected sweep deletion promises the retry and the next cycle comple
     'the rejected registration survives cycle 1',
   );
   assert.equal(creates(), 0, 'no replacement while the rejection stands');
-
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const resumed = Date.now() + 30001;
+  t.mock.method(Date, 'now', () => resumed);
   await manager.cycle(1);
   // Cycle 2 also deletes the runner it just created for the job, so count only
   // the registration under test.
@@ -1151,7 +950,17 @@ test('accepts immutable local image IDs and rejects mutable tags and invalid con
     () => createManager({ ...f.config, cpus: Infinity }),
     /Invalid manager configuration/,
   );
+  assert.throws(
+    () => createManager({ ...f.config, repo: `${'a'.repeat(101)}/repo` }),
+    /Invalid manager configuration/,
+  );
   assert.doesNotThrow(() => createManager({ ...f.config, slots: 30 }));
+  const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+  assert.doesNotThrow(() => createManager({ ...f.config, labels }));
+  assert.throws(
+    () => createManager({ ...f.config, labels: [...labels, 'extra'] }),
+    /Invalid manager configuration/,
+  );
   assert.throws(
     () => createManager({ ...f.config, slots: 65 }),
     /Invalid manager configuration/,
@@ -1181,25 +990,6 @@ test('does not expose malformed GitHub responses in errors', async (t) => {
   );
 });
 
-test('JIT registration still consumes the body when response headers are included', async (t) => {
-  const f = await fixture(t);
-  const manager = createManager(f.config, {
-    command: async (program, args, options) => {
-      const output = await f.command(program, args, options);
-      if (!args.includes('--include')) return output;
-      const response = `HTTP/2.0 201 Created\nContent-Type: application/json\r\n\r\n${output}`;
-      return runCommand(
-        process.execPath,
-        ['-e', 'process.stdout.write(process.argv[1]);', '--', response],
-        { includeResponseHeaders: options.includeResponseHeaders },
-      );
-    },
-    sleep: f.sleep,
-  });
-  await manager.cycle(1);
-  assert.ok(f.calls.some(({ args }) => args[0] === 'start'));
-});
-
 test('HTTP 429 rejection does not leave uncertain state and the next cycle can retry', async (t) => {
   const f = await fixture(t);
   const fakeGh = join(f.config.stateDir, 'gh');
@@ -1222,6 +1012,9 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
   };
   const manager = createManager(f.config, { command });
   await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const resumed = Date.now() + 30001;
+  t.mock.method(Date, 'now', () => resumed);
   await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
     code: 'ENOENT',
   });
@@ -1622,16 +1415,31 @@ test('starts through a symlink and reports invalid configuration', async (t) => 
   const f = await fixture(t);
   const link = join(f.config.stateDir, 'manager.mjs');
   await symlink(new URL('./manager.mjs', import.meta.url), link);
-  const result = spawnSync(
-    process.execPath,
-    [link, join(f.config.stateDir, 'missing.json')],
-    {
-      env: { ...process.env, GH_TOKEN: 'test-only' },
-      encoding: 'utf8',
-    },
-  );
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /^manager: /);
+  // A runner behind an egress proxy exports NODE_USE_ENV_PROXY, which makes
+  // every spawned node print `[UNDICI-EHPA]` before the code under test runs.
+  // Suppress that one warning code; others still arrive.
+  const nodeOptions =
+    `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim();
+  for (const extraEnv of [
+    {},
+    { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:8080' },
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [link, join(f.config.stateDir, 'missing.json')],
+      {
+        env: {
+          ...process.env,
+          ...extraEnv,
+          GH_TOKEN: 'test-only',
+          NODE_OPTIONS: nodeOptions,
+        },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^manager: /);
+  }
 });
 
 test('an orphaned container is reclaimed from its instance label', async (t) => {
@@ -2330,8 +2138,6 @@ async function stallHarness(t, { random = 0 } = {}) {
   };
 }
 
-registerRegistrationRetryTests(stallHarness);
-
 async function stallThresholdRun(t, { rateLimited, config }) {
   const { f, alerts, clock, messages } = await stallHarness(t);
   let failures = 0;
@@ -2375,7 +2181,6 @@ test('the stall alert defaults to a thirty-minute wall-clock threshold', async (
     `the default is a 1800 s wall clock, but the alert reported ${result.durationSeconds}s`,
   );
   assert.match(result.alerts[0], /docker unavailable/);
-  assert.match(result.alerts[0], /this slot is backing off before retrying/);
 });
 
 test('the stall threshold tracks wall clock, not the retry count', async (t) => {
@@ -2507,8 +2312,8 @@ test('drain keeps draining when GitHub refuses the registration retirement', asy
   for (const status of [422, 404]) {
     f.setRejectFirstDelete(status);
     const callStart = f.calls.length;
-    const jobStartsAt = clock.now + 10_000;
-    const jobEndsAt = clock.now + 20_000;
+    const jobStartsAt = clock.now + (status === 404 ? 20_000 : 10_000);
+    const jobEndsAt = clock.now + (status === 404 ? 60_000 : 20_000);
     let workerSeen = false;
     let removedBeforeWorker = 0;
     let releaseWait;
@@ -2617,38 +2422,44 @@ test('drain retires the registration before removing the container', async (t) =
   );
 });
 
-test('a rate-limited retirement backs off instead of polling every five seconds', async (t) => {
-  const { f, clock } = await drainHarness(t);
-  f.config.drainTimeoutSeconds = 600;
-  f.setRejectFirstDelete(429);
-  const deleteTimes = [];
-  let manager;
-  const command = (program, args, options) => {
-    if (program === 'docker' && args[0] === 'start') manager.stop();
-    if (program === 'docker' && args[0] === 'wait')
-      return new Promise(() => {});
-    if (program === 'docker' && args[0] === 'top') return '';
-    if (program === 'gh' && args.includes('DELETE'))
-      deleteTimes.push(clock.now);
-    return f.command(program, args, options);
-  };
-  manager = createManager(f.config, {
-    command,
-    sleep: async (ms) => {
-      clock.now += ms;
-    },
+for (const [status, retry, expectedGap] of [
+  [403, undefined, 20_000],
+  [429, 60, 65_000],
+  [429, undefined, 20_000],
+])
+  test(`retirement retry after HTTP ${status}, Retry-After ${retry}`, async (t) => {
+    const { f, clock } = await drainHarness(t);
+    f.config.drainTimeoutSeconds = 600;
+    t.mock.method(Math, 'random', () => 0);
+    const deleteTimes = [];
+    let manager;
+    const command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'start') manager.stop();
+      if (program === 'docker' && args[0] === 'wait')
+        return new Promise(() => {});
+      if (program === 'docker' && args[0] === 'top') return '';
+      if (program === 'gh' && args.includes('DELETE')) {
+        deleteTimes.push(clock.now);
+        if (deleteTimes.length === 1)
+          throw Object.assign(new Error('refused'), { status, retry });
+      }
+      return f.command(program, args, options);
+    };
+    manager = createManager(f.config, {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    });
+    await manager.start();
+    assert.equal(
+      deleteTimes.length,
+      2,
+      'the gate is retried after the refusal',
+    );
+    // Add a second idle observation five seconds after the next allowed poll.
+    assert.equal(deleteTimes[1] - deleteTimes[0], expectedGap);
   });
-  await manager.start();
-  assert.equal(deleteTimes.length, 2, 'the gate is retried after the refusal');
-  // The 429 pushes the next drain decision onto the rate-limit ladder
-  // (15-30 s), plus the fresh two-poll idle window, so it cannot come back at
-  // the five-second poll cadence.
-  const gap = deleteTimes[1] - deleteTimes[0];
-  assert.ok(
-    gap >= 20_000,
-    `a rate-limited retirement must back off, but retried after ${gap}ms`,
-  );
-});
 
 test('drain lets an assigned job exit before stopping the runner', async (t) => {
   const { f, clock } = await drainHarness(t);
@@ -2759,7 +2570,7 @@ test('a rate-limited runner deletion backs off on the 15-300 s ladder', async (t
     }),
   );
   f.setRunner({ id: 7, name: persisted });
-  f.setFailDelete(true, 403);
+  f.setFailDelete(true, 429);
   const deletions = [];
   const command = (program, args, options) => {
     if (program === 'gh' && args.includes('DELETE')) deletions.push(clock.now);
@@ -2783,14 +2594,24 @@ test('a rate-limited runner deletion backs off on the 15-300 s ladder', async (t
   );
 });
 
-test('a rate-limited JIT failure keeps its status when cleanup fails too', async (t) => {
+test('a permission-only JIT 403 neither probes the list nor freezes other slots', async (t) => {
   const f = await fixture(t);
   f.setJitStatus(403);
-  // The cleanup that follows the rejected JIT fails for a different reason, so
-  // its status must not replace the rate-limit signal of the original error.
   f.setListStatus(500);
-  const manager = createManager(f.config, { command: f.command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 403);
+  const manager = createManager({ ...f.config, slots: 2 }, f);
+  for (const slot of [1, 2]) {
+    await assert.rejects(
+      manager.cycle(slot),
+      (error) => error.status === 403 && !error.retryAt,
+    );
+    await assert.rejects(
+      readFile(join(f.config.stateDir, `slot-${slot}.json`)),
+      {
+        code: 'ENOENT',
+      },
+    );
+  }
+  assert.equal(f.calls.filter((c) => c.program === 'gh').length, 2);
 });
 
 test('the shipped example config pins the documented stall threshold', async () => {
@@ -3416,6 +3237,25 @@ test('a live foreign PID-lock owner is refused and its token survives', async (t
   );
 });
 
+async function displaceManager(running, stateDir, token) {
+  // The manager can observe the new token before writeFile resolves.
+  await Promise.all([
+    assert.rejects(
+      Promise.race([
+        running,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('manager kept running after displacement')),
+            2000,
+          ),
+        ),
+      ]),
+      /Manager lock ownership lost/,
+    ),
+    writeFile(join(stateDir, 'manager.lock'), token),
+  ]);
+}
+
 test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
@@ -3444,20 +3284,7 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
 
   // Simulate an external replacement of the token, not a normal lock claim.
   const foreign = '12345:foreign-token\n';
-  await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, foreign);
 
   assert.equal(
     await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
@@ -3497,24 +3324,8 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
   await waitStarted;
 
   // Fault injection: normal reclaim cannot replace a live manager's token.
-  await writeFile(
-    join(f.config.stateDir, 'manager.lock'),
-    '99999999:foreign\n',
-  );
   const callsBeforeDisplacement = f.calls.length;
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, '99999999:foreign\n');
 
   // The displaced manager must stop before touching shared slot state: no
   // container, network or registration removal after its token was displaced.

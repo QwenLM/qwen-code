@@ -15,6 +15,8 @@ export interface DaemonStatusFooterButtonProps {
   active: boolean;
   healthStatus?: DaemonStatusReportLevel;
   issueCount?: number;
+  /** Optional compact live resource readout appended to the hover tooltip. */
+  resourceSummaryText?: string;
   onClick: () => void;
 }
 
@@ -33,6 +35,7 @@ export function DaemonStatusFooterButton({
   active,
   healthStatus,
   issueCount = 0,
+  resourceSummaryText,
   onClick,
 }: DaemonStatusFooterButtonProps) {
   const { t } = useI18n();
@@ -51,6 +54,9 @@ export function DaemonStatusFooterButton({
       : t('sidebar.daemonStatusLevelOnly', {
           status: t(`daemon.level.${healthStatus}`),
         });
+  const titleText = resourceSummaryText
+    ? `${accessibleLabel}\n${resourceSummaryText}`
+    : accessibleLabel;
 
   const toneClass =
     healthStatus === 'error' ? styles.toneError : styles.toneWarning;
@@ -61,7 +67,7 @@ export function DaemonStatusFooterButton({
     <button
       className={`${buttonClassName} ${styles.button}`}
       type="button"
-      title={accessibleLabel}
+      title={titleText}
       aria-label={accessibleLabel}
       aria-current={railLayout && active ? 'page' : undefined}
       data-daemon-health={hasAlert ? healthStatus : undefined}

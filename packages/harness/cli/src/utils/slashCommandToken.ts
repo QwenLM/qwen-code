@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync } from 'node:fs';
-
-const COMMAND_NAME_RE = /^[a-zA-Z0-9:_-]+$/;
+import {
+  getSkillSlashInputName,
+  isSlashCommandStyleUserPromptText,
+} from '@qwen-code/core';
 
 /**
  * Given the text after the leading command prefix, returns the command-name
@@ -18,15 +19,9 @@ const COMMAND_NAME_RE = /^[a-zA-Z0-9:_-]+$/;
  */
 function commandNameFromBody(body: string): string | null {
   const firstToken = body.split(/\s+/)[0] ?? '';
-  if (!firstToken || firstToken.includes('/')) {
-    return null;
-  }
-
-  if (!COMMAND_NAME_RE.test(firstToken)) {
-    return null;
-  }
-
-  return existsSync(`/${firstToken}`) ? null : firstToken;
+  return firstToken && isSlashCommandStyleUserPromptText(`/${firstToken}`)
+    ? firstToken
+    : null;
 }
 
 /**
@@ -42,12 +37,7 @@ export function extractPotentialCommandStyleToken(
   if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
     return null;
   }
-  if (trimmed.startsWith('//') || trimmed.startsWith('/*')) {
-    return null;
-  }
-
-  const firstToken = trimmed.slice(1).split(/\s+/)[0] ?? '';
-  return firstToken && !firstToken.includes('/') ? firstToken : null;
+  return getSkillSlashInputName(`/${trimmed.slice(1)}`) ?? null;
 }
 
 /**

@@ -1,0 +1,262 @@
+.filterBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.filterChip:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.filterChip:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.filterChipActive {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--foreground);
+}
+
+.filterCount {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.sessionRowRisk {
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid
+    color-mix(in srgb, var(--warning-color, #f59e0b) 70%, transparent);
+}
+
+.sessionRowEvicted {
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid
+    color-mix(in srgb, var(--error-color, var(--destructive)) 75%, transparent);
+}
+
+.sessionTitleButton {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--primary) 45%, transparent);
+  text-underline-offset: 2px;
+}
+
+.sessionTitleButton:hover,
+.sessionTitleButton:focus-visible {
+  color: var(--primary);
+}
+
+.sessionControlsHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.riskBadges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.riskBadgeError {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--error-color, var(--destructive));
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 14%,
+    transparent
+  );
+}
+
+.riskBadgeWarn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning-color, #d97706);
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 14%,
+    transparent
+  );
+}
+
+.currentBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.opButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.opButton:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.opButton:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.opButtonDanger {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 50%,
+    var(--border)
+  );
+  color: var(--error-color, var(--destructive));
+}
+
+.opButtonDanger:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 12%,
+    transparent
+  );
+}
+
+.opButtonWarn {
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 55%,
+    var(--border)
+  );
+  color: var(--warning-color, #d97706);
+}
+
+.opButtonWarn:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 12%,
+    transparent
+  );
+}
+
+.confirmStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid
+    color-mix(in srgb, var(--warning-color, #f59e0b) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning-color, #f59e0b) 8%, transparent);
+  font-size: 12px;
+}
+
+.confirmPrompt {
+  color: var(--foreground);
+  flex: 1 1 200px;
+}
+
+.feedbackOk {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--success-color, #16a34a);
+}
+
+.feedbackWarn {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--warning-color, #d97706);
+}
+
+.feedbackError {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--error-color, var(--destructive));
+  overflow-wrap: anywhere;
+}
+
+.channelActionWrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.issueBody {
+  min-width: 0;
+  flex: 1;
+}
+
+.spin {
+  animation: daemonOpsSpin 0.9s linear infinite;
+}
+
+@keyframes daemonOpsSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

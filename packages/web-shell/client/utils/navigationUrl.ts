@@ -5,6 +5,7 @@
  */
 
 export const WEB_SHELL_PAGES = [
+  'event-inbox',
   'plugins',
   'channels',
   'channel-events',
@@ -133,6 +134,12 @@ export function buildNavigationUrl(
   url.searchParams.delete('context');
   url.searchParams.delete('category');
   url.searchParams.delete('scope');
+  if (
+    route.page !== 'event-inbox' ||
+    readNavigationUrl(current, base)?.page !== 'event-inbox'
+  ) {
+    url.searchParams.delete('inboxEvent');
+  }
   if (route.page === 'chat' && route.sessionId) {
     if (route.context) url.searchParams.set('context', route.context);
     else if (route.workspaceId) {

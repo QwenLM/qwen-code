@@ -4,12 +4,23 @@
   flex-direction: column;
 }
 
-.tabBar {
+.tabBarRow {
   display: flex;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 0 0 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.tabBar {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .tab {
@@ -20,7 +31,27 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .tab {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tab {
+    padding-inline: 8px;
+  }
 }
 
 .tab:hover,
@@ -50,6 +81,10 @@
   margin-top: 8px;
 }
 
+.commitPanel[hidden] {
+  display: none;
+}
+
 .commitMessage {
   width: 100%;
   min-height: 80px;
@@ -59,7 +94,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-family: 'JetBrains Mono', monospace;
   padding: 8px 10px;
   outline: none;
@@ -77,7 +115,10 @@
 }
 
 .commitStatus {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 4px 0;
 }
 
@@ -99,6 +140,7 @@
 .commitActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -106,7 +148,10 @@
   padding: 6px 16px;
   border-radius: 6px;
   border: none;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
@@ -168,7 +213,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 6px 10px;
   outline: none;
 }
@@ -191,7 +239,10 @@
   border-top: none;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 8px 10px;
   outline: none;
   line-height: 1.5;
@@ -228,7 +279,10 @@
   border: none;
   background: transparent;
   color: var(--muted-foreground, #888);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -254,7 +308,10 @@
   border-top: none;
   border-radius: 0 0 6px 6px;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -265,8 +322,52 @@
 
 .prFormRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.prTemplateHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--primary, #3b82f6) 30%,
+      var(--border, rgba(128, 128, 128, 0.3))
+    );
+  background: color-mix(in srgb, var(--primary, #3b82f6) 8%, transparent);
+  color: var(--muted-foreground, #888);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.prDraftLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  margin-inline-start: auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--foreground, #e0e0e0);
+  cursor: pointer;
+  user-select: none;
+}
+
+.prDraftCheckbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
 }
 
 /* ── branch select (searchable) ─────────────── */
@@ -280,7 +381,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 5px 8px;
   cursor: pointer;
 }
@@ -299,6 +403,7 @@
 
 .branchSelectPopover {
   width: 240px;
+  max-width: calc(100vw - 16px);
   max-height: 280px;
   display: flex;
   flex-direction: column;
@@ -320,7 +425,10 @@
   border: none;
   background: transparent;
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   outline: none;
 }
 
@@ -336,7 +444,10 @@
 
 .branchSelectGroup {
   padding: 3px 10px 1px;
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground, #666);
   text-transform: uppercase;
@@ -351,7 +462,10 @@
   border: none;
   background: none;
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
   cursor: pointer;
   overflow: hidden;
@@ -371,7 +485,10 @@
 .branchSelectEmpty {
   padding: 12px 10px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
@@ -381,7 +498,10 @@
   border: none;
   background: none;
   color: var(--primary, #60a5fa);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 

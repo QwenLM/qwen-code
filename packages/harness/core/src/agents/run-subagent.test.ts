@@ -19,7 +19,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { SubagentForkContext } from './subagent-fork-context.js';
 import { createCompactBoundaryMessage } from '../compression-v2/boundary.js';
-import { getCompactionReplayMessages } from '../compression-v2/compaction-prefix.js';
+import { getPostCompactMessages } from '../compression-v2/compaction-prefix.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import {
   createAssistantMessage,
@@ -763,8 +763,14 @@ describe('runSubagent', () => {
       toolRegistry: childToolRegistry,
     } as unknown as AgentLoopContext;
     const attachmentCtx = createAttachmentContext('/workspace/project');
+    const toolRegistry = makeMockToolRegistry();
+    vi.mocked(toolRegistry.getSchema).mockResolvedValue([
+      { name: 'Agent', description: 'Delegate', parameters: {} },
+    ]);
 
-    await runSubagent(makeParams({ context, schedulerContext, attachmentCtx }));
+    await runSubagent(
+      makeParams({ context, schedulerContext, attachmentCtx, toolRegistry }),
+    );
 
     const queryParams = mockQueryCalls[0];
     expect(queryParams['attachmentToolRegistry']).toBe(childToolRegistry);
@@ -780,6 +786,67 @@ describe('runSubagent', () => {
       }),
     ]);
     expect(attachmentCtx.announcedAgentTypes).toEqual(new Set(['Explore']));
+
+    await runSubagent(
+      makeParams({
+        context,
+        schedulerContext,
+        toolRegistry,
+        contextMessages: [...queryParams.initialInputAttachments!],
+      }),
+    );
+    expect(mockQueryCalls[1].initialInputAttachments).toEqual([]);
+  });
+
+  it('seeds only model-visible skills on the first request and does not repeat them after resume', async () => {
+    const context = makeMockContext();
+    const manager = {
+      isAdminEnabled: () => true,
+      getModelVisibleSkills: vi.fn(() => [
+        {
+          name: 'audit',
+          description: 'Inspect code',
+          body: '',
+          path: '/skills/audit/SKILL.md',
+        },
+      ]),
+      getUsageScore: () => 0,
+      getSkillVisibilityOverride: () => undefined,
+    };
+    Object.assign(context.config, {
+      getSkillManager: () => manager,
+      getSkillListingMaxDescChars: () => 200,
+      getSkillListingBudgetFraction: () => 0.02,
+      getSkillVisibilityOverrides: () => ({}),
+    });
+    const toolRegistry = makeMockToolRegistry();
+    // A tool registered elsewhere must not leak its catalog into this child.
+    await runSubagent(makeParams({ context, toolRegistry }));
+    expect(manager.getModelVisibleSkills).not.toHaveBeenCalled();
+    expect(mockQueryCalls[0].initialInputAttachments).toEqual([]);
+
+    vi.mocked(toolRegistry.getSchema).mockResolvedValue([
+      { name: 'Skill', description: 'Invoke a skill', parameters: {} },
+    ]);
+    await runSubagent(makeParams({ context, toolRegistry }));
+    expect(manager.getModelVisibleSkills).toHaveBeenCalledWith({
+      isMainSession: false,
+    });
+    const initial = mockQueryCalls[1].initialInputAttachments!;
+    expect(initial).toEqual([
+      expect.objectContaining({
+        attachment: expect.objectContaining({
+          type: 'skill_listing',
+          names: ['audit'],
+          isInitial: true,
+        }),
+      }),
+    ]);
+
+    await runSubagent(
+      makeParams({ context, toolRegistry, contextMessages: [...initial] }),
+    );
+    expect(mockQueryCalls[2].initialInputAttachments).toEqual([]);
   });
 
   it('binds nested fork accessors to the fresh agent query state', async () => {
@@ -904,7 +971,7 @@ describe('runSubagent', () => {
     });
   });
 
-  it('keeps compaction replay out of nested fork history and sidechain writes while forwarding it', async () => {
+  it('delivers and persists new compaction records without repeating retained child messages', async () => {
     const kept = createAssistantMessage({
       messageId: 'kept-response',
       model: 'test-model',
@@ -962,19 +1029,22 @@ describe('runSubagent', () => {
     });
     const { query } = await import('../core/agent-loop.js');
     vi.mocked(query).mockImplementationOnce(() =>
-      fakeQuery([...getCompactionReplayMessages(history), fresh], {
-        reason: 'end_turn',
-        numTurns: 1,
-        usage: cloneUsage(),
-        durationMs: 1,
-      }),
+      fakeQuery(
+        [...getPostCompactMessages([kept, toolResult, user], history), fresh],
+        {
+          reason: 'end_turn',
+          numTurns: 1,
+          usage: cloneUsage(),
+          durationMs: 1,
+        },
+      ),
     );
     const receivedEvents: QueryEvent[] = [];
     const forkContext = new SubagentForkContext();
     const transcriptWriter = makeMockTranscriptWriter();
     const result = await runSubagent(
       makeParams({
-        contextMessages: [kept],
+        contextMessages: [kept, toolResult, user],
         forkContext,
         transcriptWriter,
         parentToolUseId: 'parent-call',
@@ -986,15 +1056,9 @@ describe('runSubagent', () => {
       receivedEvents.find(
         (event) => event.type === 'assistant' && event.uuid === kept.uuid,
       ),
-    ).toMatchObject({
-      ...kept,
-      isVisibleInTranscriptOnly: true,
-      parent_tool_use_id: 'parent-call',
-    });
+    ).toBeUndefined();
     expect(result.messages.map((message) => message.uuid)).toEqual([
       summary.uuid,
-      toolResult.uuid,
-      user.uuid,
       fresh.uuid,
     ]);
     expect(result.textContent).toBe('New answer');
@@ -1024,11 +1088,30 @@ describe('runSubagent', () => {
         .find((message) => message.uuid === prefix.uuid),
     ).toMatchObject(prefix);
     expect(
-      result.messages.find((message) => message.uuid === toolResult.uuid),
+      forkContext
+        .getConversationMessages()
+        .find((message) => message.uuid === toolResult.uuid),
     ).toMatchObject(toolResult);
     expect(
-      result.messages.find((message) => message.uuid === user.uuid),
+      forkContext
+        .getConversationMessages()
+        .find((message) => message.uuid === user.uuid),
     ).toMatchObject(user);
+    for (const retained of [kept, toolResult, user]) {
+      expect(
+        receivedEvents.filter(
+          (event) => 'uuid' in event && event.uuid === retained.uuid,
+        ),
+      ).toEqual([]);
+      expect(
+        recorded.filter((message) => message.uuid === retained.uuid),
+      ).toEqual([]);
+      expect(
+        forkContext
+          .getConversationMessages()
+          .filter((message) => message.uuid === retained.uuid),
+      ).toHaveLength(1);
+    }
     for (const message of forkContext.getConversationMessages()) {
       if (message.type === 'assistant')
         expect(message).not.toHaveProperty('isVisibleInTranscriptOnly');
@@ -1346,6 +1429,47 @@ describe('runSubagent', () => {
   });
 
   // ── Permission mode: no custom mode ──
+
+  it('delivers a forked skill reminder after its prompt, outside the prior history', async () => {
+    await runSubagent(makeParams({ scopedSkillReminder: 'directory note' }));
+    expect(mockQueryCalls[0].messages).toBeUndefined();
+    expect(mockQueryCalls[0].initialInputAttachments).toMatchObject([
+      { attachment: { type: 'critical_system_reminder', content: 'directory note' } },
+    ]);
+  });
+
+  it('uses the child mode and declarations for bypass guidance on start and resume', async () => {
+    const context = makeMockContext('yolo');
+    Object.assign(context.config, {
+      getSessionState: () => ({ leanBashGuidanceEnabled: true }),
+      isPlanMode: () => true,
+    });
+    const toolRegistry = makeMockToolRegistry();
+    vi.mocked(toolRegistry.getSchema).mockResolvedValue(
+      ['Bash', 'Edit'].map((name) => ({ name, description: name, parameters: {} })),
+    );
+    const schedulerContext = makeMockContext('yolo');
+    await runSubagent(makeParams({ context, toolRegistry, schedulerContext }));
+    const first = mockQueryCalls[0].initialInputAttachments!;
+    expect(first).toMatchObject([
+      { attachment: { type: 'auto_mode', bypass: true, bashFirst: true } },
+    ]);
+    await runSubagent(makeParams({ context, toolRegistry, contextMessages: [...first] }));
+    expect(mockQueryCalls[1].initialInputAttachments).toEqual([]);
+    await runSubagent(makeParams({
+      context,
+      toolRegistry,
+      schedulerContext: { ...schedulerContext, permissionContext: () => ({ mode: 'default' }) },
+    }));
+    expect(mockQueryCalls[2].initialInputAttachments).toEqual([]);
+    await runSubagent(makeParams({
+      context,
+      toolRegistry,
+      schedulerContext,
+      definition: makeDefinition({ permissionMode: 'plan' }),
+    }));
+    expect(mockQueryCalls[3].initialInputAttachments).toEqual([]);
+  });
 
   it('should not change permission mode when definition has no permissionMode', async () => {
     const context = makeMockContext('default');

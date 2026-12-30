@@ -1,7 +1,7 @@
 .content {
   unicode-bidi: plaintext;
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: var(--web-shell-leading-body, 1.6);
   color: var(--foreground);
   font-family: var(--font-sans);
   min-width: 0;
@@ -39,27 +39,30 @@
 .content h6 {
   margin-bottom: 0.75rem;
   color: var(--foreground);
-  font-size: 14px;
   font-weight: 600;
   line-height: 1.35;
 }
 
 .content h1 {
   margin-top: 1.5rem;
+  font-size: 1.45em;
 }
 
 .content h2 {
   margin-top: 1.25rem;
+  font-size: 1.25em;
 }
 
 .content h3 {
   margin-top: 1rem;
+  font-size: 1.12em;
 }
 
 .content h4,
 .content h5,
 .content h6 {
   margin-top: 0.75rem;
+  font-size: 1.05em;
 }
 
 .content h5,
@@ -137,7 +140,7 @@
 .inlineCode {
   unicode-bidi: isolate;
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: var(--web-shell-text-code, 13px);
   font-weight: 500;
   margin: 0 2px;
   padding: 2px 4px;
@@ -168,9 +171,18 @@
   border-collapse: collapse;
   display: table;
   table-layout: auto;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   width: 100%;
   max-width: 100%;
+}
+
+.tableStreaming {
+  table-layout: fixed;
+}
+
+.tableStreaming th,
+.tableStreaming td {
+  overflow-wrap: anywhere;
 }
 
 .table th,
@@ -205,10 +217,26 @@
   background: var(--secondary);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.5;
   word-break: break-all;
   user-select: text;
+  unicode-bidi: plaintext;
+}
+
+.imageLoading {
+  display: inline-block;
+  max-width: 100%;
+  margin: 1.5rem 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
+  opacity: 0.75;
   unicode-bidi: plaintext;
 }
 
@@ -223,15 +251,15 @@
 
 .codeBlockHeader {
   display: flex;
-  height: 32px;
+  min-height: 32px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
-  background: var(--secondary);
+  padding: 4px 12px;
+  background: var(--code-block-bg, var(--secondary));
 }
 
 .codeBlockLang {
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--foreground);
   font-weight: 500;
   letter-spacing: 0.02em;
@@ -247,7 +275,7 @@
   border-radius: 4px;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   cursor: pointer;
 }
 
@@ -268,9 +296,9 @@
   padding: 8px 12px;
   overflow-x: hidden;
   overflow-y: auto;
-  font-size: 13px;
+  font-size: var(--web-shell-text-code, 13px);
   line-height: 1.5;
-  background: var(--secondary);
+  background: var(--code-block-bg, var(--secondary));
   margin-top: 0;
 }
 
@@ -353,7 +381,7 @@
 
 .mermaidLoading {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-style: italic;
   padding: 20px;
 }

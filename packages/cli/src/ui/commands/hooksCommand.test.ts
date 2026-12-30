@@ -19,7 +19,8 @@ import { appEvents, AppEvent } from '../../utils/events.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
 import { SettingScope } from '../../config/settings.js';
-import { ApprovalMode, Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { createBundledMem0Server } from '../../config/mem0-settings.js';
 
 vi.mock('node:fs', async (importOriginal) => {

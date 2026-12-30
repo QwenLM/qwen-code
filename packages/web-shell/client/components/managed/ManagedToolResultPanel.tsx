@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
+import { writeClipboardText } from '../../utils/clipboard';
+import { formatArtifactSize } from '../artifacts/artifactUtils';
+import { ToolCallDetail } from '../artifacts/tool-call-detail';
+import { DataResultCard } from '../messages/DataResultCard';
+import { parseDataResult } from '../messages/data-result';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import {
@@ -11,15 +17,19 @@ import {
 } from '../ui/dialog';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedToolResultSummary } from './ManagedToolResultSummary';
+import { approvedDataPreview } from './managed-data-result';
 import type {
   ManagedArtifact,
   ManagedArtifactResponse,
-  ManagedToolResult,
+  ManagedToolResultResponse,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
 
 export const MANAGED_OUTPUT_PAGE_BYTES = 64 * 1024;
 const MAX_CACHE_BYTES = 4 * (MANAGED_OUTPUT_PAGE_BYTES + 3);
+// The approved excerpt is bounded server-side by the approval flow; the
+// transcript-card cap would hide content the account is allowed to read.
+const NO_DETAIL_CAP = Number.MAX_SAFE_INTEGER;
 
 export function ManagedToolResultPanel({
   reader,
@@ -35,7 +45,52 @@ export function ManagedToolResultPanel({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [result, setResult] = useState<ManagedToolResult>();
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
+        aria-describedby="managed-output-description"
+        showCloseButton={false}
+      >
+        <DialogHeader>
+          <DialogTitle>{t('managed.result.outputs')}</DialogTitle>
+          <DialogDescription id="managed-output-description">
+            {t('managed.result.description')}
+          </DialogDescription>
+        </DialogHeader>
+        <ManagedToolResultContent
+          reader={reader}
+          sessionId={sessionId}
+          clientId={clientId}
+          itemId={itemId}
+          onClose={onClose}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ManagedToolResultContent({
+  reader,
+  sessionId,
+  clientId,
+  itemId,
+  onClose,
+}: {
+  reader: ManagedToolResultReader;
+  sessionId: string;
+  clientId: string;
+  itemId?: string;
+  onClose?: () => void;
+}) {
+  const { t } = useI18n();
+  const [response, setResponse] = useState<ManagedToolResultResponse>();
+  const result = response?.result;
   const [artifacts, setArtifacts] = useState<ManagedArtifact[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [nextCursor, setNextCursor] = useState<string>();
@@ -43,29 +98,37 @@ export function ManagedToolResultPanel({
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>();
-  const [owner, setOwner] = useState({ reader, sessionId, itemId });
+  const [owner, setOwner] = useState({
+    reader,
+    sessionId,
+    clientId,
+    itemId,
+    revision,
+  });
   const ownsContent =
     owner.reader === reader &&
     owner.sessionId === sessionId &&
+    owner.clientId === clientId &&
+    owner.revision === revision &&
     owner.itemId === itemId;
 
   useEffect(() => {
     const abort = new AbortController();
     const options = { clientId, signal: abort.signal };
-    setOwner({ reader, sessionId, itemId });
+    setOwner({ reader, sessionId, clientId, itemId, revision });
     setLoading(true);
     setError(undefined);
-    setResult(undefined);
+    setResponse(undefined);
     setArtifacts([]);
     setSelectedId(undefined);
     setNextCursor(undefined);
     void (async () => {
       if (itemId) {
-        const response = await reader.getResult(sessionId, itemId, options);
+        const detail = await reader.getResult(sessionId, itemId, options);
         if (abort.signal.aborted) return;
-        setResult(response.result);
-        setArtifacts(response.result.artifacts);
-        setSelectedId(response.result.artifacts[0]?.id);
+        setResponse(detail);
+        setArtifacts(detail.result.artifacts);
+        setSelectedId(detail.result.artifacts[0]?.id);
       } else {
         const page = await reader.listArtifacts(sessionId, {
           ...options,
@@ -124,93 +187,78 @@ export function ManagedToolResultPanel({
     ? artifacts.find((artifact) => artifact.id === selectedId)
     : undefined;
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
-        aria-describedby="managed-output-description"
-        showCloseButton={false}
-      >
-        <DialogHeader>
-          <DialogTitle>{t('managed.result.outputs')}</DialogTitle>
-          <DialogDescription id="managed-output-description">
-            {t('managed.result.description')}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setRevision((value) => value + 1);
-            }}
-          >
-            {t('managed.result.refresh')}
-          </Button>
+    <>
+      <div className="flex justify-end gap-2">
+        <Button
+          variant="outline"
+          onClick={() => {
+            setRevision((value) => value + 1);
+          }}
+        >
+          {t('managed.result.refresh')}
+        </Button>
+        {onClose && (
           <Button variant="ghost" onClick={onClose}>
             {t('managed.result.close')}
           </Button>
+        )}
+      </div>
+      {(loading || !ownsContent) && <p role="status">{t('managed.loading')}</p>}
+      {ownsContent && error !== undefined && <ResultError error={error} />}
+      {ownsContent && result && <ManagedToolResultSummary result={result} />}
+      {ownsContent && result?.preview && (
+        <section aria-label={t('managed.result.preview')}>
+          <ToolCallDetail text={result.preview.text} limit={NO_DETAIL_CAP} />
+          {result.preview.truncated && (
+            <p>{t('managed.result.previewTruncated')}</p>
+          )}
+        </section>
+      )}
+      {ownsContent &&
+        !loading &&
+        error === undefined &&
+        artifacts.length === 0 && <p>{t('managed.result.empty')}</p>}
+      {ownsContent && artifacts.length > 0 && (
+        <div
+          className="flex flex-wrap gap-2"
+          role="group"
+          aria-label={t('managed.result.outputs')}
+        >
+          {artifacts.map((artifact) => (
+            <Button
+              key={artifact.id}
+              variant={artifact.id === selectedId ? 'secondary' : 'outline'}
+              aria-pressed={artifact.id === selectedId}
+              onClick={() => setSelectedId(artifact.id)}
+            >
+              {artifact.stream_role} · {artifact.byte_length.toLocaleString()} B
+            </Button>
+          ))}
         </div>
-        {(loading || !ownsContent) && (
-          <p role="status">{t('managed.loading')}</p>
-        )}
-        {ownsContent && error !== undefined && <ResultError error={error} />}
-        {ownsContent && result && <ManagedToolResultSummary result={result} />}
-        {ownsContent && result?.preview && (
-          <section aria-label={t('managed.result.preview')}>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap">
-              {sanitizeControlChars(result.preview.text)}
-            </pre>
-            {result.preview.truncated && (
-              <p>{t('managed.result.previewTruncated')}</p>
-            )}
-          </section>
-        )}
-        {ownsContent &&
-          !loading &&
-          error === undefined &&
-          artifacts.length === 0 && <p>{t('managed.result.empty')}</p>}
-        {ownsContent && artifacts.length > 0 && (
-          <div
-            className="flex flex-wrap gap-2"
-            role="group"
-            aria-label={t('managed.result.outputs')}
-          >
-            {artifacts.map((artifact) => (
-              <Button
-                key={artifact.id}
-                variant={artifact.id === selectedId ? 'secondary' : 'outline'}
-                aria-pressed={artifact.id === selectedId}
-                onClick={() => setSelectedId(artifact.id)}
-              >
-                {artifact.stream_role} · {artifact.byte_length.toLocaleString()}{' '}
-                B
-              </Button>
-            ))}
-          </div>
-        )}
-        {ownsContent && nextCursor && (
-          <Button
-            variant="outline"
-            disabled={loading}
-            onClick={() => void loadMore()}
-          >
-            {t('managed.more')}
-          </Button>
-        )}
-        {selected && (
-          <ManagedArtifactContent
-            key={`${sessionId}:${selected.id}:${selected.revision}:${revision}`}
-            artifact={selected}
-            reader={reader}
-            clientId={clientId}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+      )}
+      {ownsContent && nextCursor && (
+        <Button
+          variant="outline"
+          disabled={loading}
+          onClick={() => void loadMore()}
+        >
+          {t('managed.more')}
+        </Button>
+      )}
+      {selected && (
+        <ManagedArtifactContent
+          key={`${sessionId}:${selected.id}:${selected.revision}:${revision}`}
+          artifact={selected}
+          reader={reader}
+          clientId={clientId}
+          approvedPreview={
+            clientId
+              ? approvedDataPreview(response, selected, sessionId, itemId)
+              : undefined
+          }
+        />
+      )}
+    </>
   );
 }
 
@@ -223,10 +271,12 @@ export function ManagedArtifactContent({
   artifact,
   reader,
   clientId,
+  approvedPreview,
 }: {
   artifact: ManagedArtifact;
   reader: ManagedToolResultReader;
   clientId: string;
+  approvedPreview?: string;
 }) {
   const { t } = useI18n();
   const [metadata, setMetadata] = useState<ManagedArtifactResponse>();
@@ -236,6 +286,9 @@ export function ManagedArtifactContent({
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<unknown>();
   const [downloadError, setDownloadError] = useState<unknown>();
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
+  const [copied, flashCopied] = useCopiedFlash();
+  const copyVersion = useRef(0);
   const cache = useRef(new Map<number, CachedPage>());
   const lifetime = useRef<AbortController | undefined>(undefined);
 
@@ -338,12 +391,36 @@ export function ManagedArtifactContent({
     return () => abort.abort();
   }, [reader, artifact, clientId, metadata, offset]);
 
+  useEffect(() => {
+    copyVersion.current++;
+    setCopyStatus(undefined);
+  }, [artifact, offset]);
+
   const canRead =
     metadata?.access.can_read_content &&
     metadata.artifact.availability === 'available';
+  const maxDownloadBytes = reader.maxDownloadBytes;
+  const downloadTooLarge =
+    reader.canDownload &&
+    maxDownloadBytes !== undefined &&
+    artifact.byte_length > maxDownloadBytes;
+  const downloadLimitLabel =
+    maxDownloadBytes !== undefined
+      ? maxDownloadBytes >= 1024 * 1024 &&
+        maxDownloadBytes % (1024 * 1024) === 0
+        ? `${maxDownloadBytes / (1024 * 1024)} MiB`
+        : (formatArtifactSize(maxDownloadBytes) ?? '')
+      : '';
   const download = async () => {
     const abort = lifetime.current;
-    if (!abort || abort.signal.aborted || !canRead || downloading) return;
+    if (
+      !abort ||
+      abort.signal.aborted ||
+      !canRead ||
+      downloading ||
+      downloadTooLarge
+    )
+      return;
     setDownloading(true);
     setDownloadError(undefined);
     try {
@@ -372,6 +449,47 @@ export function ManagedArtifactContent({
       }),
     );
   }, [page, offset, artifact.byte_length]);
+  const dataResult = useMemo(() => {
+    const current = metadata?.artifact;
+    if (
+      !approvedPreview ||
+      !page ||
+      offset !== 0 ||
+      metadata?.access.can_read_content !== true ||
+      current?.availability !== 'available' ||
+      current.id !== artifact.id ||
+      current.session_id !== artifact.session_id ||
+      current.result_id !== artifact.result_id ||
+      current.stream_role !== 'stdout' ||
+      current.byte_length !== artifact.byte_length ||
+      page.bytes.byteLength !== artifact.byte_length
+    )
+      return undefined;
+    // Projection sanitization can remove bytes without marking a preview clipped.
+    const bytes = new TextEncoder().encode(approvedPreview);
+    if (
+      bytes.length !== page.bytes.length ||
+      !bytes.every((byte, i) => byte === page.bytes[i])
+    )
+      return undefined;
+    return parseDataResult(approvedPreview);
+  }, [approvedPreview, artifact, metadata, offset, page]);
+  const copyPage = async () => {
+    // Per-invocation token: a newer copy on the same page must invalidate an
+    // older in-flight attempt, so its late rejection cannot paint over the
+    // newer success (page/artifact changes also bump the token).
+    const version = ++copyVersion.current;
+    setCopyStatus(undefined);
+    try {
+      await writeClipboardText(text);
+      if (version === copyVersion.current) {
+        setCopyStatus('copied');
+        flashCopied();
+      }
+    } catch {
+      if (version === copyVersion.current) setCopyStatus('failed');
+    }
+  };
   return (
     <section className="min-w-0 space-y-3" aria-label={artifact.stream_role}>
       {loading && <p role="status">{t('managed.result.reading')}</p>}
@@ -391,14 +509,18 @@ export function ManagedArtifactContent({
               total: artifact.byte_length,
             })}
           </p>
-          <pre
-            className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded border p-3"
-            data-managed-output-bytes={page.bytes.byteLength}
-          >
-            {artifact.byte_length === 0
-              ? t('managed.result.emptyStream')
-              : text}
-          </pre>
+          {dataResult && approvedPreview ? (
+            <DataResultCard result={dataResult} original={approvedPreview} />
+          ) : (
+            <pre
+              className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded border p-3"
+              data-managed-output-bytes={page.bytes.byteLength}
+            >
+              {artifact.byte_length === 0
+                ? t('managed.result.emptyStream')
+                : text}
+            </pre>
+          )}
         </>
       )}
       {canRead && (
@@ -426,17 +548,51 @@ export function ManagedArtifactContent({
           >
             {t('managed.result.next')}
           </Button>
-          {reader.canDownload ? (
-            <Button disabled={downloading} onClick={() => void download()}>
-              {t(downloading ? 'common.downloading' : 'common.download')}
-            </Button>
-          ) : (
+          <Button
+            variant="outline"
+            disabled={loading || !page || artifact.byte_length === 0}
+            aria-label={t('trajectory.detail.copySection', {
+              section: artifact.stream_role,
+            })}
+            title={t('trajectory.detail.copySection', {
+              section: artifact.stream_role,
+            })}
+            onClick={() => void copyPage()}
+          >
+            {t(
+              copied && copyStatus === 'copied'
+                ? 'trajectory.inspector.copied'
+                : 'common.copy',
+            )}
+          </Button>
+          {!reader.canDownload ? (
             <p className="text-xs text-muted-foreground">
               {t('managed.result.downloadUnsupported')}
             </p>
+          ) : downloadTooLarge ? (
+            <p className="text-xs text-muted-foreground">
+              {t('managed.result.downloadTooLarge', {
+                limit: downloadLimitLabel,
+              })}
+            </p>
+          ) : (
+            <Button disabled={downloading} onClick={() => void download()}>
+              {t(downloading ? 'common.downloading' : 'common.download')}
+            </Button>
           )}
         </div>
       )}
+      {/* Live regions announce content changes, not populated insertions;
+          keep the region mounted so both outcomes are read out, mirroring
+          the trajectory inspector. */}
+      <p role="status" className="text-xs text-muted-foreground">
+        {copyStatus &&
+          t(
+            copyStatus === 'copied'
+              ? 'trajectory.inspector.copied'
+              : 'trajectory.inspector.copyFailed',
+          )}
+      </p>
       {downloadError !== undefined && <ResultError error={downloadError} />}
     </section>
   );

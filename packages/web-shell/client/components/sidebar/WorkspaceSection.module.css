@@ -24,7 +24,7 @@
   border: none;
   background: transparent;
   color: var(--sidebar-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 500;
   text-align: start;
   cursor: pointer;
@@ -95,7 +95,7 @@
 }
 
 .badge {
-  font-size: 10px;
+  font-size: var(--web-shell-text-3xs, 10px);
   color: var(--muted-foreground);
   background: var(--sidebar-accent);
   padding: 1px 5px;
@@ -114,7 +114,7 @@
   border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
@@ -156,7 +156,7 @@
 .empty {
   padding-block: 4px;
   padding-inline: 30px 8px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--muted-foreground);
 }
 
@@ -164,10 +164,11 @@
   padding-block: 4px;
   padding-inline: 30px 8px;
   color: var(--error-color);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 .sessionItemReadOnly {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -176,6 +177,14 @@
   border-radius: 8px;
   color: var(--muted-foreground);
   cursor: default;
+}
+
+.sessionItemReadOnly:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionItemReadOnly:where([data-session-reorder='promoted']) {
+  z-index: 1;
 }
 
 .sessionName {
@@ -232,8 +241,73 @@
   }
 }
 
+.stickyHeader {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--sidebar-background);
+}
+
+.headerRowTouch {
+  min-height: 44px;
+}
+
+.headerRowTouch .header {
+  min-height: 44px;
+  padding-block: 8px;
+}
+
+@media (pointer: coarse) {
+  .headerRow {
+    min-height: 44px;
+  }
+
+  .header {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+}
+
+.skeletonList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 6px 8px;
+  padding-inline: 26px 10px;
+}
+
+.skeletonRow {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.skeletonBar {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
+  animation: workspaceSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes workspaceSkeletonPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+/* Declared after the base .skeletonBar rule so the same-specificity override
+   wins the cascade; an @media block does not change source order. */
 @media (prefers-reduced-motion: reduce) {
   .sessionItemReadOnly:hover .sessionNameInner {
+    animation: none;
+  }
+
+  .skeletonBar {
     animation: none;
   }
 }

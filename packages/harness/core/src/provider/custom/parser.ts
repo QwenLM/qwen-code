@@ -12,7 +12,6 @@ import {
   DEFAULT_CUSTOM_PROVIDER_CONTEXT_WINDOW,
   DEFAULT_CUSTOM_PROVIDER_FIRST_PAYLOAD_TIMEOUT_MS,
   DEFAULT_IMPLICIT_ALIBABA_CONTEXT_WINDOW,
-  DEFAULT_CUSTOM_PROVIDER_MAX_OUTPUT_TOKENS,
   DEFAULT_IMPLICIT_CUSTOM_PROVIDER_CONTEXT_WINDOW,
 } from './builtins.js';
 import {
@@ -530,10 +529,7 @@ function parseModels(
       ...(declaredContext === undefined && !builtin
         ? { contextWindowEstimated: true as const }
         : {}),
-      maxOutputTokens:
-        readPositiveInteger(rawModel['maxOutputTokens']) ??
-        builtin?.maxOutputTokens ??
-        DEFAULT_CUSTOM_PROVIDER_MAX_OUTPUT_TOKENS,
+      maxOutputTokens: readPositiveInteger(rawModel['maxOutputTokens']),
       capabilities,
       ...(generationDefaults ? { generationDefaults } : {}),
       maxTokensField:
@@ -583,7 +579,6 @@ function createFallbackModel(
     displayName: modelId,
     contextWindow,
     contextWindowEstimated: true,
-    maxOutputTokens: DEFAULT_CUSTOM_PROVIDER_MAX_OUTPUT_TOKENS,
     implicit: true,
     capabilities: {
       tools: true,

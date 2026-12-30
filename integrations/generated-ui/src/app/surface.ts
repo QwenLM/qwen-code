@@ -37,7 +37,8 @@ export const VIEW_BASE_STYLE = [
     '--gu-muted:var(--color-text-secondary,GrayText);' +
     '--gu-surface:var(--color-background-secondary,color-mix(in srgb,CanvasText 6%,Canvas));' +
     '--gu-border:var(--color-border-primary,color-mix(in srgb,CanvasText 18%,transparent));' +
-    '--gu-accent:var(--color-ring-primary,AccentColor);' +
+    '--gu-accent:var(--color-background-inverse,AccentColor);' +
+    '--gu-accent-text:var(--color-text-inverse,AccentColorText);' +
     '--gu-danger:var(--color-text-danger,#d92d20);' +
     '--gu-radius:var(--border-radius-md,6px)}',
   'html{background:transparent;color:var(--gu-text)}',
@@ -180,9 +181,9 @@ export class ViewSurface {
       try {
         const target = event.target as Element | null;
         if (!target || target.nodeType !== 1) return;
-        const control =
-          (event.type === 'click' ? target.closest('button[id]') : null) ??
-          target.closest('[id]');
+        const button =
+          event.type === 'click' ? target.closest('button[id]') : null;
+        const control = button ?? target.closest('[id]');
         if (!control?.id || !doc.body.contains(control)) return;
         const inputs = this.inputs();
         const input = inputs[control.id];
@@ -191,6 +192,9 @@ export class ViewSurface {
           type: event.type as UiEvent['type'],
           value: input?.value ?? '',
           checked: input?.checked ?? false,
+          ...(button && event.isTrusted && !button.matches(':disabled')
+            ? { sendAllowed: true }
+            : {}),
         });
       } catch {
         this.onError('The view exceeded its input limit.');

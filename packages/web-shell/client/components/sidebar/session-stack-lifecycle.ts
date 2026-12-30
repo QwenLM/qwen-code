@@ -1,0 +1,667 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { collectStackCandidates, prRepoKey } from './session-stack';
+
+/**
+ * Stack lifecycle derivation for sibling sessions whose delivery units form a
+ * PR stack. Pure: no React, no daemon calls, no clock.
+ *
+ * The shared contract fields below are declared locally and read optionally so
+ * this slice works before, during, and after the slices that populate them.
+ */
+export interface StackPrInfo extends DaemonSessionPrInfo {
+  headRefName?: string;
+  baseRefName?: string;
+}
+
+export interface StackSession extends DaemonSessionSummary {
+  dependsOnSessionIds?: readonly string[];
+}
+
+export type StackLifecycleState =
+  | 'upstream-merged-retarget'
+  | 'upstream-updated-stale'
+  | 'upstream-blocked'
+  | 'up-to-date'
+  | 'unknown';
+
+export type StackBlockedReason =
+  | 'checks-failing'
+  | 'changes-requested'
+  | 'conflicting'
+  | 'turn-error'
+  | 'awaiting-permission'
+  | 'awaiting-user';
+
+export interface StackLifecycle {
+  state: StackLifecycleState;
+  upstream: StackSession;
+  /** The branch-matched delivery or the sole delivery of a single dependency. */
+  upstreamPr?: StackPrInfo;
+  targetPr?: StackPrInfo;
+  upstreamHeadSha?: string;
+  targetBaseCommit?: string;
+  /** The evidence is an explicit dependency, so blockers never carry a sync action. */
+  dependencyOnly?: boolean;
+  blockedReasons: readonly StackBlockedReason[];
+}
+
+export interface StackDownstream {
+  target: StackSession;
+  lifecycle: StackLifecycle;
+}
+
+const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
+const TRUNK_BRANCH_NAMES = new Set([
+  'main',
+  'master',
+  'HEAD',
+  'origin/main',
+  'origin/master',
+]);
+// eslint-disable-next-line no-control-regex -- stripping C0/C1 control chars
+const CONTROL_OR_BACKTICK = /[\u0000-\u001f\u007f-\u009f`]/g;
+const MAX_PROMPT_TOKEN = 80;
+
+function isTrunkBranch(value: string | undefined): boolean {
+  return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+}
+
+/**
+ * Drop a leading `origin/` so a base recorded from a remote-tracking ref names
+ * the same branch as the upstream's PR head. Only the remote prefix is stripped:
+ * a local branch legitimately contains slashes (`feat/lower`).
+ */
+function shortBranchName(value: string): string {
+  return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * A stack edge must come from a binding that is this session's own delivery
+ * unit. A `review` binding is a PR the session merely reviewed, so letting it
+ * define the edge would stack unrelated work. Active bindings outrank terminal
+ * ones, matching every other PR summary surface.
+ */
+function stackPr(session: StackSession): StackPrInfo | undefined {
+  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source !== 'review' && isActivePr(pr)) return pr;
+  }
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source !== 'review') return pr;
+  }
+  return undefined;
+}
+
+function ownBranch(session: StackSession): string | undefined {
+  return nonEmpty(session.worktree?.branch) ?? nonEmpty(session.branch?.name);
+}
+
+function baseBranch(session: StackSession): string | undefined {
+  return (
+    nonEmpty(session.worktree?.baseBranch) ??
+    nonEmpty(session.branch?.baseBranch)
+  );
+}
+
+function baseCommit(session: StackSession): string | undefined {
+  // The top-level field is the plain-session shape (no branch/worktree meta).
+  // It comes last so it can never override a meta value. The SDK contract
+  // marks it live-only for plain sessions (not restored across a daemon
+  // restart), so a cold plain row has none and stays unknown.
+  return (
+    nonEmpty(session.worktree?.baseCommit) ??
+    nonEmpty(session.branch?.baseCommit) ??
+    nonEmpty(session.baseCommit)
+  );
+}
+
+function normalizeSha(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().toLowerCase();
+  return trimmed && SHA_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+/** Git allows abbreviated ids, so a prefix of the other id is the same commit. */
+function sameCommit(a: string, b: string): boolean {
+  return a === b || a.startsWith(b) || b.startsWith(a);
+}
+
+function branchBaseMatches(
+  target: StackSession,
+  upstream: StackSession,
+): boolean {
+  const base = baseBranch(target);
+  const head = ownBranch(upstream);
+  if (base === undefined || head === undefined) return false;
+  const shortBase = shortBranchName(base);
+  const shortHead = shortBranchName(head);
+  return (
+    !isTrunkBranch(shortBase) &&
+    !isTrunkBranch(shortHead) &&
+    shortBase === shortHead
+  );
+}
+
+/**
+ * The delivered binding of `candidate` whose head branch is `targetBase`. A
+ * session may hold several delivered PRs — a merged one plus a newer open one —
+ * and the edge belongs to whichever head the base actually names, not to the
+ * open-first pick. `deriveSessionStacks` matches every delivered head the same
+ * way, so the pill and the sync card cannot disagree about a stack existing.
+ */
+function matchingUpstreamPr(
+  candidate: StackSession,
+  targetBase: string,
+  targetRepo: string,
+): StackPrInfo | undefined {
+  const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    const head = pr.headRefName?.trim();
+    if (!head || isTrunkBranch(shortBranchName(head))) continue;
+    if (shortBranchName(head) !== targetBase) continue;
+    if (prRepoKey(pr.url) !== targetRepo) continue;
+    return pr;
+  }
+  return undefined;
+}
+
+interface UpstreamEdge {
+  upstream: StackSession;
+  matchedPr?: StackPrInfo;
+  dependencyOnly?: boolean;
+  dependencyAmbiguous?: boolean;
+}
+
+function isDependencyDelivery(pr: StackPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
+function isActivePr(pr: StackPrInfo): boolean {
+  return pr.state === undefined || pr.state === 'open';
+}
+
+function deliveryPrs(session: StackSession): StackPrInfo[] {
+  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(
+    isDependencyDelivery,
+  );
+}
+
+function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
+  const prs = deliveryPrs(session);
+  let fallback: StackPrInfo | undefined;
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (isActivePr(pr)) return pr;
+    fallback ??= pr;
+  }
+  return fallback;
+}
+
+function dependencyPr(
+  upstream: StackSession,
+  target: StackSession,
+): StackPrInfo | undefined {
+  const deliveries = deliveryPrs(upstream);
+  if (deliveries.length !== 1) return undefined;
+  const pr = deliveries[0]!;
+  const repo = prRepoKey(pr.url);
+  if (!repo) return undefined;
+  if (deliveryPrs(target).some((other) => prRepoKey(other.url) !== repo)) {
+    return undefined;
+  }
+  return pr;
+}
+
+/**
+ * The delivered binding of `session` whose head names `branch`. A Git edge has
+ * no target PR to take a repository from, and the candidate is already scoped to
+ * the target's workspace, so the branch name alone identifies the binding —
+ * deriving a repo from the session's newest open PR would reintroduce the very
+ * borrow this avoids.
+ */
+function bindingForBranch(
+  session: StackSession,
+  branch: string,
+): StackPrInfo | undefined {
+  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    const head = pr.headRefName?.trim();
+    if (!head || isTrunkBranch(shortBranchName(head))) continue;
+    if (shortBranchName(head) === branch) return pr;
+  }
+  return undefined;
+}
+
+/**
+ * The binding that names this session's base for edge resolution: the latest
+ * delivered one that actually publishes a base, regardless of state. The
+ * open-first pick can be a newer binding with no base at all, which would skip
+ * the PR tier while `deriveSessionStacks` still derives the edge from the older
+ * binding — the pill would show a stack the sync card cannot see.
+ */
+function baseNamingPr(session: StackSession): StackPrInfo | undefined {
+  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    if (!pr.baseRefName?.trim()) continue;
+    if (!prRepoKey(pr.url)) return undefined;
+    return pr;
+  }
+  return undefined;
+}
+
+function declaredDependencyIds(session: StackSession): string[] {
+  const value = session.dependsOnSessionIds;
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter(
+        (id): id is string =>
+          typeof id === 'string' && id.length > 0 && id !== session.sessionId,
+      ),
+    ),
+  ];
+}
+
+/**
+ * Direct upstream of `target`, by descending evidence strength:
+ * PR base/head refs in the same repository, then the worktree/branch base, then
+ * an explicit dependency id. Ties inside one tier resolve by session id so the
+ * answer does not depend on catalog ordering.
+ */
+function resolveUpstreamEdge(
+  sessions: readonly StackSession[],
+  target: StackSession,
+): UpstreamEdge | undefined {
+  const targetPr = baseNamingPr(target);
+  const targetBase = targetPr?.baseRefName?.trim();
+  const targetRepo = targetPr ? prRepoKey(targetPr.url) : undefined;
+  const candidates = sessions.filter(
+    (session) =>
+      session.sessionId !== target.sessionId &&
+      session.workspaceCwd === target.workspaceCwd,
+  );
+
+  if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
+    const shortBase = shortBranchName(targetBase);
+    const byRef = candidates
+      .map((session) => ({
+        upstream: session,
+        matchedPr: matchingUpstreamPr(session, shortBase, targetRepo),
+      }))
+      .filter((edge) => edge.matchedPr !== undefined);
+    if (byRef.length > 0) {
+      return byRef.reduce((best, edge) =>
+        edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
+      );
+    }
+  }
+
+  const byBranch = candidates.filter((session) =>
+    branchBaseMatches(target, session),
+  );
+  if (byBranch.length > 0) {
+    const upstream = lowestId(byBranch);
+    // A Git edge names a branch, not a PR. Attach a binding only when its head
+    // actually names that branch; otherwise `upstreamPr` stays absent and the
+    // verdict degrades to `unknown` rather than borrowing the upstream's newest
+    // open PR, which may sit on unrelated work.
+    const base = baseBranch(target);
+    return {
+      upstream,
+      matchedPr: base
+        ? bindingForBranch(upstream, shortBranchName(base))
+        : undefined,
+    };
+  }
+
+  const dependsOn = declaredDependencyIds(target);
+  if (dependsOn.length) {
+    const byDependency = candidates.filter((session) =>
+      dependsOn.includes(session.sessionId),
+    );
+    if (byDependency.length > 0) {
+      const upstream = lowestId(byDependency);
+      const unique = dependsOn.length === 1 && byDependency.length === 1;
+      return {
+        upstream,
+        dependencyOnly: true,
+        dependencyAmbiguous: !unique,
+        matchedPr: unique ? dependencyPr(upstream, target) : undefined,
+      };
+    }
+  }
+  return undefined;
+}
+
+export function resolveStackUpstream(
+  sessions: readonly StackSession[],
+  target: StackSession,
+): StackSession | undefined {
+  return resolveUpstreamEdge(sessions, target)?.upstream;
+}
+
+function lowestId(sessions: readonly StackSession[]): StackSession {
+  return sessions.reduce((best, session) =>
+    session.sessionId < best.sessionId ? session : best,
+  );
+}
+
+function blockedReasons(
+  upstream: StackSession,
+  pr: StackPrInfo | undefined,
+): StackBlockedReason[] {
+  const reasons: StackBlockedReason[] = [];
+  const activity = pr && isActivePr(pr) ? pr.activity : undefined;
+  if (activity?.checks === 'failing') reasons.push('checks-failing');
+  if (activity?.reviewDecision === 'changes_requested') {
+    reasons.push('changes-requested');
+  }
+  if (activity?.mergeable === 'conflicting') reasons.push('conflicting');
+  if (upstream.hasTurnError) reasons.push('turn-error');
+  if (upstream.isWaitingForPermission) reasons.push('awaiting-permission');
+  if (upstream.isWaitingForUserQuestion) reasons.push('awaiting-user');
+  return reasons;
+}
+
+/**
+ * Lifecycle of `target` against its direct upstream. Returns undefined when no
+ * upstream exists. Missing SHA/PR evidence yields `unknown`, never a stale
+ * warning: a wrong "your base is behind" sends an agent to rebase for nothing.
+ *
+ * The base is the downstream's **creation** commit (`worktree.baseCommit` /
+ * `branch.baseCommit`), which only a worktree creation or reset rewrites. A
+ * confirmed sync rebases the checkout but does not rewrite that sidecar, so
+ * `upstream-updated-stale` is creation-base-relative and can outlive a
+ * successful rebase. Clearing it on send would hide a genuinely stale base
+ * whenever the agent's rebase failed, so the signal stays until the recorded
+ * base advances.
+ */
+export function deriveStackLifecycle(
+  sessions: readonly StackSession[],
+  target: StackSession,
+): StackLifecycle | undefined {
+  const edge = resolveUpstreamEdge(sessions, target);
+  if (!edge) return undefined;
+  const { upstream } = edge;
+  // Only the binding that named the edge. Falling back to the upstream's
+  // newest open PR would drive the verdict, the blockers and the rebase prompt
+  // from a branch that has nothing to do with this chain.
+  const upstreamPr = edge.matchedPr;
+  const targetPr = edge.dependencyOnly
+    ? pickDeliveryPr(target)
+    : stackPr(target);
+  const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
+  const targetBaseCommit = normalizeSha(baseCommit(target));
+  const reasons = edge.dependencyAmbiguous
+    ? []
+    : blockedReasons(upstream, upstreamPr);
+  const base: StackLifecycle = {
+    state: 'unknown',
+    upstream,
+    ...(upstreamPr ? { upstreamPr } : {}),
+    ...(targetPr ? { targetPr } : {}),
+    ...(upstreamHeadSha ? { upstreamHeadSha } : {}),
+    ...(targetBaseCommit ? { targetBaseCommit } : {}),
+    ...(edge.dependencyOnly ? { dependencyOnly: true } : {}),
+    blockedReasons: reasons,
+  };
+
+  // Every actionable state asks the downstream to do work, so all of them
+  // require work in flight: an open PR, or no PR at all but a checkout still on
+  // the upstream branch. A landed or closed downstream is finished — telling it
+  // its base is behind, or offering another sync, is a false signal. The
+  // non-actionable `up-to-date` verdict stays reachable either way.
+  const downstreamInFlight = targetPr
+    ? isActivePr(targetPr)
+    : branchBaseMatches(target, upstream);
+  // A dependency names work, not a Git base. Only blockers transfer.
+  if (edge.dependencyOnly) {
+    const active = targetPr ? isActivePr(targetPr) : !!upstreamPr;
+    return active && reasons.length > 0
+      ? { ...base, state: 'upstream-blocked' }
+      : base;
+  }
+  // A retarget request is satisfied once the downstream PR no longer targets
+  // the upstream branch. Without this the merged prompt keeps asking for a
+  // retarget the operator already performed.
+  const downstreamBase = targetPr?.baseRefName?.trim();
+  const upstreamHead = upstreamPr?.headRefName?.trim();
+  // An absent upstream head removes this evidence tier; it must not make the
+  // request permanent. A merged binding never re-enters the refresh sweep, so
+  // its head ref can stay absent forever.
+  const retargetPending =
+    !downstreamBase ||
+    (upstreamHead !== undefined &&
+      shortBranchName(downstreamBase) === shortBranchName(upstreamHead));
+  if (upstreamPr?.state === 'merged' && downstreamInFlight && retargetPending) {
+    return { ...base, state: 'upstream-merged-retarget' };
+  }
+  if (
+    downstreamInFlight &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
+    upstreamHeadSha &&
+    targetBaseCommit &&
+    !sameCommit(upstreamHeadSha, targetBaseCommit)
+  ) {
+    return { ...base, state: 'upstream-updated-stale' };
+  }
+  if (downstreamInFlight && reasons.length > 0) {
+    return { ...base, state: 'upstream-blocked' };
+  }
+  if (
+    reasons.length === 0 &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
+    upstreamHeadSha &&
+    targetBaseCommit &&
+    sameCommit(upstreamHeadSha, targetBaseCommit)
+  ) {
+    return { ...base, state: 'up-to-date' };
+  }
+  return base;
+}
+
+const ACTIONABLE_STATES: readonly StackLifecycleState[] = [
+  'upstream-merged-retarget',
+  'upstream-updated-stale',
+  'upstream-blocked',
+];
+
+/**
+ * Sessions in `anchor`'s workspace that sit directly downstream of it and need
+ * attention. The anchor's own upstream chain is excluded, so a dependency cycle
+ * (A depends on B, B depends on A) cannot make two sessions each other's
+ * upstream and downstream at once.
+ */
+export function collectStackDownstream(
+  sessions: readonly StackSession[],
+  anchor: StackSession,
+): StackDownstream[] {
+  const workspace = sessions.filter(
+    (session) => session.workspaceCwd === anchor.workspaceCwd,
+  );
+  // Display order drops one edge per cycle. Exclusion needs every path,
+  // including weaker evidence and the header's own snapshot of the anchor.
+  const { edges } = collectStackCandidates(
+    workspace.includes(anchor) ? workspace : [...workspace, anchor],
+  );
+  const upstreamOf = new Map<string, string[]>();
+  for (const { downstream, upstream } of edges) {
+    const ids = upstreamOf.get(downstream);
+    if (ids) ids.push(upstream);
+    else upstreamOf.set(downstream, [upstream]);
+  }
+  const excluded = new Set([anchor.sessionId]);
+  for (const id of excluded) {
+    for (const upstream of upstreamOf.get(id) ?? []) excluded.add(upstream);
+  }
+
+  const items: StackDownstream[] = [];
+  for (const target of workspace) {
+    if (excluded.has(target.sessionId)) continue;
+    const lifecycle = deriveStackLifecycle(workspace, target);
+    if (!lifecycle || lifecycle.upstream.sessionId !== anchor.sessionId) {
+      continue;
+    }
+    if (!ACTIONABLE_STATES.includes(lifecycle.state)) continue;
+    items.push({ target, lifecycle });
+  }
+  return items.sort((a, b) => {
+    const byState =
+      ACTIONABLE_STATES.indexOf(a.lifecycle.state) -
+      ACTIONABLE_STATES.indexOf(b.lifecycle.state);
+    if (byState !== 0) return byState;
+    return a.target.sessionId < b.target.sessionId ? -1 : 1;
+  });
+}
+
+/** Strip control characters and backticks, collapse whitespace. */
+function cleanToken(value: string | undefined): string {
+  return (value ?? '')
+    .replace(CONTROL_OR_BACKTICK, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function promptToken(value: string | undefined): string {
+  return cleanToken(value).slice(0, MAX_PROMPT_TOKEN);
+}
+
+// Git accepts `$`, `;`, `(` and friends in a ref, and the prompt puts refs in a
+// command position. A ref outside this set is dropped rather than escaped, so
+// the instruction falls back to "read the base branch" instead of naming a ref
+// an agent could paste into a shell. An over-long ref is dropped too: cutting
+// it would name a different, wrong ref.
+const SAFE_REF = /^[A-Za-z0-9._/+-]+$/;
+
+function refToken(value: string | undefined): string {
+  const token = cleanToken(value);
+  return token.length <= MAX_PROMPT_TOKEN &&
+    !token.startsWith('-') &&
+    SAFE_REF.test(token)
+    ? token
+    : '';
+}
+
+/**
+ * A recorded base or checkout can be remote-qualified (`origin/main`), and the
+ * prompt adds `origin/` itself. Strip the prefix here so the instruction never
+ * reads `origin/origin/main`.
+ */
+function branchRefToken(value: string | undefined): string {
+  const trimmed = value?.trim();
+  return trimmed ? refToken(shortBranchName(trimmed)) : '';
+}
+
+function shortId(sessionId: string): string {
+  return sessionId.slice(0, 8);
+}
+
+function describeSession(session: StackSession): string {
+  const title = promptToken(session.displayName);
+  return title
+    ? `session ${shortId(session.sessionId)} ("${title}")`
+    : `session ${shortId(session.sessionId)}`;
+}
+
+/**
+ * Follow-up prompt for the downstream agent. English technical instructions in
+ * both locales: the commands, refs, and stop conditions must read identically
+ * whatever the operator's UI language is. Returns undefined for states that
+ * have no sync action (blocked, up-to-date, unknown).
+ */
+export function buildStackSyncFollowUpPrompt(
+  lifecycle: StackLifecycle,
+  target: StackSession,
+): string | undefined {
+  const { state, upstream, upstreamPr } = lifecycle;
+  if (
+    state !== 'upstream-merged-retarget' &&
+    state !== 'upstream-updated-stale'
+  ) {
+    return undefined;
+  }
+  const headSha = lifecycle.upstreamHeadSha;
+  if (state === 'upstream-updated-stale' && !headSha) return undefined;
+  // A matched binding owns the instruction. When its head is unusable in a
+  // command position, drop the branch clause instead of naming the upstream's
+  // current checkout, which may have moved off the branch this edge depends on.
+  const upstreamRef = branchRefToken(
+    upstreamPr ? upstreamPr.headRefName : ownBranch(upstream),
+  );
+  const upstreamPrLabel = upstreamPr ? `PR #${upstreamPr.number}` : 'no PR';
+  const targetBase = refToken(baseBranch(target));
+  const targetCommit = lifecycle.targetBaseCommit;
+
+  const lines = [
+    'Stack sync request from the Web Shell.',
+    '',
+    `Upstream: ${describeSession(upstream)}, ${upstreamPrLabel}${
+      upstreamRef ? `, branch ${upstreamRef}` : ''
+    }.`,
+  ];
+  let step: string;
+  const fetchStep =
+    state === 'upstream-updated-stale' && upstreamRef
+      ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
+      : 'Run git fetch origin. If it fails, stop and report.';
+  if (state === 'upstream-merged-retarget') {
+    const mergedBase = branchRefToken(
+      nonEmpty(upstreamPr?.baseRefName) ?? baseBranch(upstream),
+    );
+    lines.push(
+      `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
+    );
+    // The state also fires for a downstream with no PR at all (its checkout is
+    // still on the upstream branch). Naming a retarget there would instruct an
+    // action on a PR the session never opened.
+    const retarget = lifecycle.targetPr
+      ? `, then retarget this PR's base to ${mergedBase || 'it'}`
+      : '';
+    step = mergedBase
+      ? `Rebase this branch onto origin/${mergedBase}${retarget}.`
+      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it${retarget}.`;
+  } else {
+    lines.push(
+      `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
+    );
+    step = upstreamRef
+      ? `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${headSha}^{commit} and git rev-parse --verify FETCH_HEAD^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${headSha} to include it.`
+      : `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${headSha}.`;
+  }
+  lines.push(
+    `Downstream (you): ${describeSession(target)}${
+      targetBase ? `, based on ${targetBase}` : ''
+    }${targetCommit ? ` at commit ${targetCommit}` : ''}.`,
+    '',
+    'Do this in order:',
+    '1. Run git status. If the worktree is dirty, stop and report; do not stash or discard changes.',
+    `2. ${fetchStep}`,
+    `3. ${step}`,
+    '4. Run the targeted checks for the files this branch changes.',
+    '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.',
+  );
+  return lines.join('\n');
+}

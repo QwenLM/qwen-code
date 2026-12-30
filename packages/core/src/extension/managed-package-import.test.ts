@@ -652,6 +652,47 @@ describe('Managed MCP recipe validation', () => {
       env: { TOKEN: 'super-secret-value' },
     });
   });
+
+  it('hydrates raw compiled contributions immutably matching full compilation', async () => {
+    const root = path.join(temporary, 'hydrate-match');
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'hydrate-match',
+        version: '1.0.0',
+        settings: [{ name: 'Token', envVar: 'API_TOKEN', sensitive: true }],
+        mcpServers: {
+          helper: {
+            command: 'node',
+            args: ['${extensionPath}/server.mjs', '${workspacePath}'],
+            env: { TOKEN: '${API_TOKEN}' },
+          },
+        },
+      }),
+    );
+    const {
+      compileManagedExtensionPackage,
+      hydrateManagedPackageContributions,
+    } = await import('./managed-package.js');
+    const raw = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    const rawSnapshot = structuredClone(raw.contributions);
+    const full = await compileManagedExtensionPackage(root, {
+      target,
+      workspaceDirectory: '/work/demo',
+      environment: { API_TOKEN: 'secret-token' },
+    });
+    const hydrated = hydrateManagedPackageContributions(raw.contributions, {
+      extensionPath: root,
+      workspaceDirectory: '/work/demo',
+      environment: { API_TOKEN: 'secret-token' },
+    });
+    expect(hydrated).toEqual(full.contributions);
+    expect(raw.contributions).toEqual(rawSnapshot);
+  });
 });
 
 it('redacts literal env/header values when inspecting an existing archive', async () => {
@@ -788,4 +829,97 @@ it('prepares extension packages declaring valid subagent maxTurns and rejects in
       destination: invalidDestination,
     }),
   ).rejects.toThrow('agents/bounded-review.md.maxTurns: invalid');
+});
+
+it('filters default-off skills from prepared inspection and rejects invalid skillStates', async () => {
+  const validRoot = path.join(temporary, 'skill-states-valid');
+  await fs.mkdir(path.join(validRoot, 'skills', 'available'), {
+    recursive: true,
+  });
+  await fs.mkdir(path.join(validRoot, 'skills', 'opt-in'), { recursive: true });
+  await fs.mkdir(path.join(validRoot, 'skills', 'implicit'), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(validRoot, 'qwen-extension.json'),
+    JSON.stringify({
+      name: 'states-suite',
+      version: '1.0.0',
+      skillStates: { available: true, 'opt-in': false },
+    }),
+  );
+  await fs.writeFile(
+    path.join(validRoot, 'skills', 'available', 'SKILL.md'),
+    '---\nname: available\ndescription: Enabled skill\n---\nAvailable body.',
+  );
+  await fs.writeFile(
+    path.join(validRoot, 'skills', 'opt-in', 'SKILL.md'),
+    [
+      '---',
+      'name: opt-in',
+      'description: Disabled skill',
+      'allowedTools:',
+      '  - Bash(git status)',
+      '---',
+      'Opt-in body.',
+    ].join('\n'),
+  );
+  await fs.writeFile(
+    path.join(validRoot, 'skills', 'implicit', 'SKILL.md'),
+    '---\nname: implicit\ndescription: Unlisted skill\n---\nImplicit body.',
+  );
+  const validArchive = path.join(temporary, 'skill-states-valid.tar.gz');
+  await tar.c({ gzip: true, cwd: validRoot, file: validArchive }, [
+    'qwen-extension.json',
+    'skills/available/SKILL.md',
+    'skills/opt-in/SKILL.md',
+    'skills/implicit/SKILL.md',
+  ]);
+  const validSource = await input(await fs.readFile(validArchive), 'extension');
+  const validDestination = path.join(temporary, 'skill-states-valid-out');
+  await fs.mkdir(validDestination);
+  const prepared = await prepareManagedPackageImport(
+    validSource.file,
+    validSource.metadata,
+    { destination: validDestination },
+  );
+  expect(prepared.manifest.components).toContain('skills');
+  expect(prepared.inspection.skills).toEqual([
+    { name: 'states-suite:available', description: 'Enabled skill' },
+    { name: 'states-suite:implicit', description: 'Unlisted skill' },
+  ]);
+  expect(prepared.inspection.files).toContain('skills/opt-in/SKILL.md');
+
+  const invalidRoot = path.join(temporary, 'skill-states-invalid');
+  await fs.mkdir(path.join(invalidRoot, 'skills', 'available'), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(invalidRoot, 'qwen-extension.json'),
+    JSON.stringify({
+      name: 'states-bad',
+      version: '1.0.0',
+      skillStates: { available: 'false' },
+    }),
+  );
+  await fs.writeFile(
+    path.join(invalidRoot, 'skills', 'available', 'SKILL.md'),
+    '---\nname: available\ndescription: Enabled skill\n---\nAvailable body.',
+  );
+  const invalidArchive = path.join(temporary, 'skill-states-invalid.tar.gz');
+  await tar.c({ gzip: true, cwd: invalidRoot, file: invalidArchive }, [
+    'qwen-extension.json',
+    'skills/available/SKILL.md',
+  ]);
+  const invalidSource = await input(
+    await fs.readFile(invalidArchive),
+    'extension',
+  );
+  const invalidDestination = path.join(temporary, 'skill-states-invalid-out');
+  await fs.mkdir(invalidDestination);
+  await expect(
+    prepareManagedPackageImport(invalidSource.file, invalidSource.metadata, {
+      destination: invalidDestination,
+    }),
+  ).rejects.toThrow('skillStates:');
 });

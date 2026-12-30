@@ -15,6 +15,7 @@ import type { MCPServerConfig } from '../mcpServerConfig.js';
 import { MCPOAuthTokenStorage } from '../oauth-token-storage.js';
 import { OAuthUtils } from './oauth/utils.js';
 import { MCPOAuthProvider } from './oauth/provider.js';
+import { proxiedFetch } from '../../utils/fetch.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { getMcpErrorMessage } from '../errors.js';
 import { findAuthorizationActionError } from '../authError.js';
@@ -153,7 +154,7 @@ async function resolveWwwAuthenticate(
   );
   try {
     const urlToFetch = config.httpUrl || config.url!;
-    const response = await fetch(urlToFetch, {
+    const response = await proxiedFetch(urlToFetch, {
       method: 'HEAD',
       headers: { Accept: authenticateProbeAcceptHeader(config, failure) },
       signal: AbortSignal.timeout(5000),

@@ -12,10 +12,9 @@ composer picker currently renders its own labels and native selection and
 disabled indicators. It accepts additional unavailable models and a mounted
 explanation for those models, but has no general header or row-content slot.
 
-The picker lives in `ChatEditor`, including the model submenu shown alongside
-reasoning controls. Main composers, split panes, side tasks, and managed
-sessions reuse it. Replacing the entire picker would also replace search,
-selection, disabled states, and keyboard behavior.
+The picker lives in `ChatEditor`. Main composers, split panes, side tasks,
+and managed sessions reuse it. Replacing the entire picker would also replace
+search, selection, disabled states, and keyboard behavior.
 
 ## Goals and scope
 
@@ -29,7 +28,7 @@ selection, disabled states, and keyboard behavior.
   public contract.
 - Give each composer independent mounted content and its actual context.
 
-This applies to composer pickers, including their reasoning submenu. Settings,
+This applies to the model list in the composer picker. Settings,
 the `/model` dialog, model-provider configuration, and daemon or SDK protocols
 are outside this change. The customization does not add catalog rows or grant
 access to an unavailable model.
@@ -103,11 +102,28 @@ Web Shell does not substitute the first row.
 
 ## Presentation and interaction
 
-In the desktop popover, the header appears immediately above the model search
-field. When the model list is inside the reasoning submenu, the header belongs
-to that submenu and the reasoning controls stay in the outer popover. Mount the
-header only while the model list is open. An omitted or declined header leaves
-no empty region.
+Open the model list directly. A second step to reach models makes switching
+slower and leaves little space for the list on small screens. In `ChatEditor`,
+pin search above the list only when the unfiltered, deduplicated catalog has
+more than eight rows, including unavailable models. Clear the query if a reload
+shrinks the list to eight or fewer. In the desktop popover, pin the host
+header at the very top immediately above the search field (or directly above
+the list when search is hidden). In the bottom sheet, keep the host header
+inside the scrolling list so even a tall header leaves the search field and
+effort control reachable. An omitted or declined header leaves no empty region.
+
+On each open, use `useModelRefresh` to invoke the host's `onRefreshModels`
+before the existing workspace reload when supported. Coalesce pending requests.
+Keep the previous rows and offer a retry on failure. The composer has no
+persistent refresh action. The separate `/model` dialog keeps its own action.
+
+When reasoning is available, pin its current value below the list. The footer
+opens a side popover for the thinking switch and enabled effort levels. The
+36 × 20 px track and 16 × 16 px thumb both have 3 px corner radii. The leading
+check marks the current model. Model rows share the same resting background.
+Unavailable rows have a trailing lock and a muted label. Hosts supply localized badges,
+rates, billing details and administrative actions through existing mounts.
+Web Shell provides optional styles for that content without calculating prices.
 
 Rows retain their native selection button and selected or disabled indicator.
 The host replaces the display region between those boundaries and controls its
@@ -127,7 +143,7 @@ model. A host that consumes a touch gesture must prevent its click in a native
 listener; Web Shell respects `event.defaultPrevented`. Disabled rows remain
 unselectable.
 
-![Fictional host content and an interactive overlay in the reasoning submenu](assets/web-shell-model-picker-content.png)
+![Earlier host content and interactive overlay example](assets/web-shell-model-picker-content.png)
 
 Browser acceptance with fictional models and prices, a light theme, and a Shadow
 DOM portal root.
@@ -136,10 +152,11 @@ DOM portal root.
 
 On devices matching `(hover: none) and (pointer: coarse)`, and in viewports
 narrower than 640px, the composer model picker uses a modal bottom sheet instead
-of the desktop nested popovers. Reasoning controls stay in the sheet. The Model
-row opens the model list as a floating card immediately above that row;
-selecting a model collapses only the card so reasoning controls remain
-available. Done closes the sheet and restores focus to the model trigger.
+of the desktop popover. Show the list directly with the effort control at the
+bottom. Selecting a model clears the search, keeps the sheet open, and moves
+focus to the footer so the next Tab reaches the effort control when present.
+Moving focus back to the list closes the effort panel. Done closes the sheet
+and restores focus to the picker trigger.
 
 The search field stays above the scrollable model list. The host header appears
 at the top of the list and scrolls with the models.
@@ -235,6 +252,9 @@ example using an owner, signals, `render`, and disposal.
 
 ## Validation and acceptance
 
+- Eight and nine rows, filtering to one match, resizing the catalog, one
+  refresh per opening, retry after a failure, pinned controls while scrolling
+  and a working effort selector with thinking enabled and disabled.
 - Exact id matching, unknown keys, native fallback, synchronous failures, and
   unchanged disabled-state enforcement.
 - Header placement with and without reasoning controls, following the selected

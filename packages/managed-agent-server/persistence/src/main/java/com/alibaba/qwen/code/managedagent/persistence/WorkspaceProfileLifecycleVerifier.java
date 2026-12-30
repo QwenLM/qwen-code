@@ -322,7 +322,8 @@ public class WorkspaceProfileLifecycleVerifier {
             JsonNode call = ToolPublicationContract.readJson(payload);
             if (call.size() == 2 && call.path("input").isObject()
                     && (confined ? "run_shell_command".equals(call.path("toolName").asText())
-                        : List.of("read_file", "write_file", "edit", "glob", "web_fetch", "managed_mcp_call")
+                        : List.of("read_file", "write_file", "edit", "glob", "web_fetch", "managed_mcp_call",
+                                "record_artifact")
                                 .contains(call.path("toolName").asText()))) {
                 inputs.add(input.path("runtimeSessionId").textValue() + ":sha256:" + ToolPublicationContract.sha256(payload));
             }

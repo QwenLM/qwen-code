@@ -14,12 +14,32 @@
  * sub-session and run a prompt in it. */
 export interface SubSessionSpawnRequest {
   prompt: string;
+  /** Issued to exit_plan_mode by the daemon after explicit approval. */
+  planApprovalId?: string;
   isolation?: 'worktree';
+  /** Stack the new worktree on another session's committed HEAD in the same
+   * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
+  baseSessionId?: string;
+  /** Stack the new worktree on an existing Git ref in the same workspace.
+   * Requires `isolation: 'worktree'`; excludes `baseSessionId`. */
+  baseRef?: string;
+  /** Read-only stack metadata for the session list. Never orders execution.
+   * Requires `isolation: 'worktree'`; `baseSessionId` is merged in. */
+  dependsOnSessionIds?: string[];
   /** `'sent'` = resolve as soon as the prompt is dispatched; `'first-turn'` =
    * resolve after the sub-session's first turn finishes (result returned). */
   completion: 'sent' | 'first-turn';
   /** Optional model service id for the sub-session. */
   model?: string;
+  /** Optional reasoning effort for a new sub-session. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   /** Optional display name for the sub-session in the session list. */
   name?: string;
   /** Registered workspace (absolute path or id) to run the sub-session in;
@@ -53,6 +73,7 @@ export type SubSessionWorkspaceResolver = (
  * first-turn output) is present only for `completion: 'first-turn'`. */
 export interface SubSessionSpawnResult {
   sessionId: string;
+  taskId?: string;
   worktreePath?: string;
   /** Canonical workspace for the session link. */
   workspaceCwd?: string;

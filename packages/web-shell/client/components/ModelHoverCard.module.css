@@ -1,0 +1,60 @@
+.card:global([data-web-shell-toolbar-popover]) {
+  position: fixed;
+  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(304px, var(--hover-card-max-width, calc(100vw - 16px)));
+  max-width: min(440px, var(--hover-card-max-width, calc(100vw - 16px)));
+  max-height: calc(100dvh - 16px);
+  padding: 0;
+  gap: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+}
+
+.cardReasoningOnly:global([data-web-shell-toolbar-popover]) {
+  min-width: min(108px, var(--hover-card-max-width, calc(100vw - 16px)));
+}
+
+.cardHidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.upperSection {
+  box-sizing: border-box;
+  width: 0;
+  min-width: 100%;
+  padding: 12px 14px;
+}
+
+.detailsContent {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.title {
+  color: var(--popover-foreground);
+  font-size: var(--web-shell-text-sm, 14px);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.description {
+  white-space: pre-line;
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+}
+
+.lowerSection {
+  padding: 10px 14px 12px;
+}
+
+.lowerSectionWithDivider {
+  border-top: 1px dashed var(--border);
+}

@@ -28,7 +28,7 @@ The response also leaves several conditions implicit:
 
 ### Out of scope
 
-- Web Shell rendering. Managed cards only load details for ReadFile and Shell today. Wiring generic and MCP cards to this read is a separate client change (see Open questions).
+- Web Shell rendering. When this change landed, Managed cards loaded details only for ReadFile and Shell. Wiring generic and MCP cards to this read was a separate client change, since made in [Managed Web Shell cards for every recorded tool](2026-12-13-managed-web-shell-tool-details.md).
 - Media, raw capture traversal, output artifacts and `resultDisplay` structures other than the existing version-1 Shell display.
 - Readable MCP server or tool names. Item 1 of #20045 already exports them on tool spans; this route returns the recorded call name as stored.
 - New indexes, schema changes, public event backfill and reconstructing pruned history.
@@ -76,7 +76,7 @@ Contract version `1.142.0` adds four fields to `WebShellToolDetails`, all presen
 | `error`        | string or `null`                            | Bounded recorded error text              |
 | `mediaOmitted` | boolean                                     | The result's media parts were left out   |
 
-Existing fields keep their names, types and meanings; the `input` and `truncated` descriptions are widened as described above. Web Shell types are regenerated from the contract. The Web Shell client reads none of the new fields yet.
+Existing fields keep their names, types and meanings; the `input` and `truncated` descriptions are widened as described above. Web Shell types are regenerated from the contract. The Web Shell client reads `inputStatus`, `resultStatus` and `mediaOmitted` and shows them as notes ([Managed Web Shell cards for every recorded tool](2026-12-13-managed-web-shell-tool-details.md)); it does not read `error`.
 
 ## Files affected
 
@@ -99,4 +99,4 @@ Existing fields keep their names, types and meanings; the `input` and `truncated
 
 ## Open questions
 
-- Should Managed Web Shell generic and MCP cards load these details on expansion? A follow-up client change can do that.
+- Should Managed Web Shell generic and MCP cards load these details on expansion? Answered: yes, for every card that lacks them; see [Managed Web Shell cards for every recorded tool](2026-12-13-managed-web-shell-tool-details.md).

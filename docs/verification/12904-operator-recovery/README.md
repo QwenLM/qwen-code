@@ -19,7 +19,7 @@ The example credentials belong only to the disposable acceptance database. Repea
 
 The test observes three independent Workspaces:
 
-- The original compound command retains its Workspace after a `partial` / `producer_lost` result. A second Session receives `workspace_busy`.
+- A compound command leaves a child outside its process group (`setsid`) that still holds the output, and retains its Workspace after a `partial` / `producer_lost` result. A second Session receives `workspace_busy`.
 - A second compound command starts a real detached writer. After the original worker dies, the writer must still be alive and its file must keep growing while the exact Workspace holder remains fenced.
 - An independent Workspace can still complete a file operation while the other two are blocked.
 
@@ -47,7 +47,7 @@ In both runs, the detached case recorded `escapedWriterLive=true` after the orig
 
 使用 Linux、Java 21、Node 22+ 和独立 MySQL 或 MariaDB 数据库，运行打包后的 CLI、真实 worker、Runtime Broker、Spring 存储服务及运维命令。仅模型端点返回确定性响应。先构建 CLI 和 bundle，再按 SDK Java 工作流安装 Java SDK 和 Broker 构件。上方命令只运行新增的验收方法；示例凭据仅用于可丢弃的验收数据库。将端口和数据库名换成独立的 MariaDB 配置后再次运行。缺少 Linux、SQL 或打包产物时，测试会失败。
 
-测试观察三个独立 Workspace：原始复合命令产生 `partial` / `producer_lost` 后继续持有 Workspace，第二个 Session 收到 `workspace_busy`；另一个复合命令必须启动真实的脱离进程，原 worker 死亡后它仍存活、文件持续增长，同时原 Workspace 的精确 holder 保持封锁；第三个 Workspace 在前两者阻塞期间仍能完成文件操作。
+测试观察三个独立 Workspace：一个复合命令用 `setsid` 把子进程留在自己的进程组之外并仍占用输出，产生 `partial` / `producer_lost` 后继续持有 Workspace，第二个 Session 收到 `workspace_busy`；另一个复合命令必须启动真实的脱离进程，原 worker 死亡后它仍存活、文件持续增长，同时原 Workspace 的精确 holder 保持封锁；第三个 Workspace 在前两者阻塞期间仍能完成文件操作。
 
 恢复通过独立 JVM 调用真实运维入口：inspect 原绑定及 generation、prepare 精确持有的租约、停止测试拥有的 worker 和潜在写入者，再提交私有的静止声明。随后使用同一证据文件重试 complete。SQL 必须证明原租约被移除、原绑定已退役，新 Session 必须在恢复的 Workspace 中实际写入文件。原标记始终只有一个 `x`，恢复本身不得再次调用模型。
 
