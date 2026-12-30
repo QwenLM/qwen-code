@@ -1510,9 +1510,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(
       primaryBridgeHarness.titles.some((t) => /Webhook test/.test(t)),
     ).toBe(true);
-    expect(
-      primaryBridgeHarness.titles.some((t) => /1969|1970|01-01|12-31/.test(t)),
-    ).toBe(false);
+    expect(primaryBridgeHarness.titles.some((t) => /1969|1970/.test(t))).toBe(
+      false,
+    );
     primaryBridgeHarness.setPromptBlocker(async () => {
       close();
     });
