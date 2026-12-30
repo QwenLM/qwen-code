@@ -90,6 +90,7 @@ test('collapsed live command rows never render terminal output or a line count',
   expect(text).toContain('npm run build');
   expect(text).not.toContain('sleep 30');
   expect(text).toContain('Wait briefly');
+  expect(text).not.toContain('Waiting');
   await expect(
     summary.locator('[data-waiting] [class*="track"]'),
   ).toBeVisible();

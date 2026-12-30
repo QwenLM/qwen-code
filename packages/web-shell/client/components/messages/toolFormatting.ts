@@ -754,6 +754,17 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   return getStringArg(tool.args, 'description');
 }
 
+export function getWaitReason(tool: ACPToolCall): string | undefined {
+  const description = getShellToolSemanticDescription(tool).replace(
+    /\s+/g,
+    ' ',
+  );
+  const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
+  if (!description || !command) return undefined;
+  const core = command.split(' #', 1)[0];
+  return description.includes(core) ? undefined : description;
+}
+
 /**
  * The exec tool's JavaScript source, kept verbatim: it is the call's whole
  * payload, so newlines and indentation must survive (getStringArg would

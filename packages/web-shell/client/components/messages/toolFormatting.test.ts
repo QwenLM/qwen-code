@@ -13,6 +13,7 @@ import {
   getToolResultSummary,
   isMachineToolDescription,
   getToolSummaryDescription,
+  getWaitReason,
   localizeToolDisplayName,
   sanitizeControlChars,
   truncateText,
@@ -28,6 +29,40 @@ function tool(overrides: Partial<ACPToolCall>): ACPToolCall {
     ...overrides,
   };
 }
+
+describe('getWaitReason', () => {
+  const wait = tool({
+    toolName: 'run_shell_command',
+    status: 'in_progress',
+    title: 'Check CI',
+    parentToolCallId: 'agent-1',
+    rawOutput: 'background task running',
+  });
+  const command = 'sleep\t6 # private';
+
+  it.each([
+    undefined,
+    42,
+    '  ',
+    command,
+    ' sleep  6 ',
+    'Shell: sleep 6 # private',
+    '`sleep 6`',
+    'sleep 6 [timeout: 9000ms]',
+  ])('rejects missing descriptions and command echoes: %j', (description) => {
+    expect(
+      getWaitReason({ ...wait, args: { command, description } }),
+    ).toBeUndefined();
+  });
+
+  it('uses only the shell call’s explicit description', () => {
+    const args = { command, description: '  Allow\nsync  ' };
+    expect(getWaitReason({ ...wait, toolName: 'Bash', args })).toBe(
+      'Allow sync',
+    );
+    expect(getWaitReason(tool({ args }))).toBeUndefined();
+  });
+});
 
 describe('toolFormatting', () => {
   it('treats a producer-prefixed shell title as machine text', () => {

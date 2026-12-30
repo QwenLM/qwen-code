@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import { MachineText } from '../ui/machine-text';
 import {
   getShellToolSemanticDescription,
+  getWaitReason,
   isActiveToolStatus,
   isShellToolName,
   sanitizeControlChars,
@@ -117,7 +118,10 @@ export function LiveCommandSummary({
   return (
     <>
       {commands.map(({ tool, core, seconds }) => {
-        const description = getShellToolSemanticDescription(tool);
+        const description =
+          seconds === undefined
+            ? getShellToolSemanticDescription(tool)
+            : getWaitReason(tool);
         const formattedDescription = description
           ? sanitizeControlChars(truncateText(description, 120))
           : undefined;
@@ -144,7 +148,7 @@ export function LiveCommandSummary({
                   {t('runningCommands.live.running')}
                 </span>
               ) : (
-                t('runningCommands.live.waiting')
+                !formattedDescription && t('runningCommands.live.waiting')
               )}
               {formattedDescription && (
                 <bdi className={styles.description}>{formattedDescription}</bdi>
