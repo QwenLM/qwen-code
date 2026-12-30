@@ -5,14 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
-import {
-  chmod,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';

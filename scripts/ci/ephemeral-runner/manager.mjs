@@ -1130,7 +1130,9 @@ export function createManager(config, dependencies = {}) {
         let currentLock = null;
         try {
           currentLock = readFileSync(lockPath, 'utf8').trim();
-        } catch {}
+        } catch {
+          // A missing or unreadable lock is treated as lost ownership.
+        }
         if (lostOwnership || currentLock !== lockToken.trim()) {
           lostOwnership = true;
           stopping = true;
@@ -1262,7 +1264,9 @@ export function createManager(config, dependencies = {}) {
                 state.rateLimited = true;
                 knownRateLimited.set(slot, state.name);
               }
-            } catch {}
+            } catch {
+              // A malformed marker still counts as an ordinary rejection.
+            }
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
           }
@@ -1761,7 +1765,9 @@ export function createManager(config, dependencies = {}) {
               }),
             });
           }
-        } catch {}
+        } catch {
+          // Unreadable or malformed markers are ignored during recovery.
+        }
       }
     }
     let orphanSweepBlocked = false;
@@ -2306,7 +2312,9 @@ export function createManager(config, dependencies = {}) {
         let stillOwned = false;
         try {
           stillOwned = (await ownedSlotName(slot)) === state.name;
-        } catch {}
+        } catch {
+          // An unreadable slot record cannot prove ownership.
+        }
         if (!stillOwned || discard || rejected4xx || rateLimited)
           await markOwnershipLostRejected(slot, state);
         throw ownershipError;
@@ -2426,6 +2434,7 @@ export function createManager(config, dependencies = {}) {
         }
       }
     };
+    let provisionError = null;
     try {
       await assertStillOwner();
       if (
@@ -2796,21 +2805,21 @@ export function createManager(config, dependencies = {}) {
         const current = await ownedSlotName(slot).catch(() => null);
         if (current !== state.name) await rollbackProvisioning();
       }
-      throw error;
-    } finally {
-      // A displaced manager must not clean up: the new owner takes over the
-      // slot, so removing containers, networks or the registration here would
-      // race the owner. Normal shutdown and error paths still clean up.
-      if (!lostOwnership) {
-        await assertStillOwner();
-        try {
-          await cleanup(slot, state);
-        } catch (cleanupError) {
-          if (cleanupError?.slotReplaced) await rollbackProvisioning();
-          throw cleanupError;
-        }
+      provisionError = error;
+    }
+    // A displaced manager must not clean up: the new owner takes over the
+    // slot, so removing containers, networks or the registration here would
+    // race the owner. Normal shutdown and error paths still clean up.
+    if (!lostOwnership) {
+      await assertStillOwner();
+      try {
+        await cleanup(slot, state);
+      } catch (cleanupError) {
+        if (cleanupError?.slotReplaced) await rollbackProvisioning();
+        throw cleanupError;
       }
     }
+    if (provisionError) throw provisionError;
     return { earlyExit };
   }
 
