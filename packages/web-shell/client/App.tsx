@@ -52,7 +52,6 @@ import {
   type WebShellSettingsRouteOptions,
 } from './navigation';
 import * as navGuards from './app-guarded-navigation';
-import { runWithNavigationApprovalAsync } from './unsaved-navigation-guard';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -20503,7 +20502,7 @@ export function App({
   }, [closeMobileDrawer, closePanel, returnToChat]);
 
   const handleSidebarBranchSession = navGuards.useGuardedCallbackAsync(
-    async (branchApproval, sessionId: string, workspaceCwd: string) => {
+    async (ok, sessionId: string, workspaceCwd: string) => {
       const current = connectionRef.current;
       if (
         workspaceContextActive &&
@@ -20545,7 +20544,7 @@ export function App({
               pushToast('warning', branch.sourceWarnings.join(' '));
             }
             try {
-              await runWithNavigationApprovalAsync(branchApproval, async () => {
+              await navGuards.runWithNavigationApprovalAsync(ok, async () => {
                 showChat();
                 await loadSidebarSession(branch.sessionId, workspaceCwd);
               });
@@ -22035,7 +22034,7 @@ export function App({
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
   );
   const openAutofixPrWatch = navGuards.useGuardedCallbackAsync(
-    async (openApproval, entry: IndexedAutofixPrWatch) => {
+    async (approval, entry: IndexedAutofixPrWatch) => {
       const openSeq = sessionOpenInvocationRef.current;
       const startClient = workspaceClientRef.current;
       const taskLists = await Promise.all(
@@ -22058,7 +22057,7 @@ export function App({
       ) {
         return;
       }
-      await runWithNavigationApprovalAsync(openApproval, async () => {
+      await navGuards.runWithNavigationApprovalAsync(approval, async () => {
         closeMobileDrawer();
         const cronOwners = findWatchCronOwners(taskLists, entry.watch);
         if (cronOwners.length === 1) {
@@ -29022,6 +29021,7 @@ export function App({
             onClose={closePanel}
             onUseSkill={handleUseSkill}
             skillComposer={skillComposer}
+            suspended={focusRefs.suspended}
           />
         );
       case 'agents':

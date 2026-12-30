@@ -256,14 +256,11 @@ describe('workspace-skill-files routes & ownership', () => {
     );
     expect(deleteRes.status).toBe(200);
     expect(deleteRes.body.deleted).toBe(true);
-    // Primary workspace directory was never written to.
     await expect(
       fs.access(path.join(primaryCwd, '.qwen', 'skills', 'sec-skill')),
     ).rejects.toThrow();
     expect(harness.mutateCalls.length).toBeGreaterThan(0);
-    expect(harness.mutateCalls.every((call) => call.strict === true)).toBe(
-      true,
-    );
+    expect(harness.mutateCalls.every((call) => call.strict)).toBe(true);
   });
   it('enforces scope ownership, rejects bundled writes with 403, and never falls back to primary runtime', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-iso-');
@@ -287,7 +284,6 @@ describe('workspace-skill-files routes & ownership', () => {
       },
     });
     const encodedSecondary = encodeURIComponent(secondaryCwd);
-    // Singular route rejects workspace scope.
     const singularWrongScope = await request(harness.app)
       .post('/workspace/config/skills/create')
       .send({ name: 'foo', description: 'desc', scope: 'workspace' });
@@ -295,7 +291,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(singularWrongScope.body.code).toBe(
       'workspace_scope_requires_qualified_workspace',
     );
-    // Qualified route rejects global scope.
     const qualifiedWrongScope = await request(harness.app)
       .post(`/workspaces/${encodedSecondary}/config/skills/create`)
       .send({ name: 'foo', description: 'desc', scope: 'global' });
@@ -347,7 +342,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(singularDeleteWorkspace.body.code).toBe(
       'workspace_scope_requires_qualified_workspace',
     );
-    // Bundled skill is readable but rejects edits with 403 skill_read_only.
     const bundledRead = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sys-skill/files`,
     );
@@ -358,14 +352,12 @@ describe('workspace-skill-files routes & ownership', () => {
       .send({ scope: 'workspace', path: 'extra.md', content: 'nope' });
     expect(bundledWrite.status).toBe(403);
     expect(bundledWrite.body.code).toBe('skill_read_only');
-    // Unknown workspace never falls back to primary runtime.
     const unknownWs = encodeURIComponent('/nonexistent/workspace');
     const unknownFiles = await request(harness.app).get(
       `/workspaces/${unknownWs}/config/skills/sys-skill/files`,
     );
     expect(unknownFiles.status).toBe(400);
     expect(unknownFiles.body.code).toBe('workspace_mismatch');
-    // Untrusted secondary workspace fails closed on write and hides project skills.
     const projectSkillDir = path.join(
       secondaryCwd,
       '.qwen',
@@ -431,7 +423,6 @@ describe('workspace-skill-files routes & ownership', () => {
       .send({ scope: 'workspace' });
     expect(untrustedRefresh.status).toBe(403);
     expect(untrustedRefresh.body.code).toBe('untrusted_workspace');
-    // Draining and removed workspaces fail closed and never fall back to primary.
     expect(harness.registry.beginDrain(harness.secondaryRuntime)).toBe(true);
     const drainingRes = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sys-skill/files`,

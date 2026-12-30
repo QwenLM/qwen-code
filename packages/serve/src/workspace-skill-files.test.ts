@@ -777,6 +777,17 @@ describe('workspace-skill-files', () => {
     });
     expect(refreshed.source.installedAt).toBe(meta?.installedAt);
     expect(refreshed.source.refreshedAt).toBeTruthy();
+    await expect(
+      refreshSkill(workspace, descriptor, async (req) => {
+        const result = await installWorkspaceSkill(workspace, req);
+        await fs.rm(path.join(skillDir, 'SKILL.md'));
+        await fs.symlink(
+          path.join(workspace, 'outside-secret'),
+          path.join(skillDir, 'SKILL.md'),
+        );
+        return result;
+      }),
+    ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
   });
   it('rejects refreshing a case-variant skill directory instead of installing a duplicate', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-case-');

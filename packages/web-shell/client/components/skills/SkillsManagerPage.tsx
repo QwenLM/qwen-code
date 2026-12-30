@@ -126,6 +126,7 @@ interface SkillsManagerPageProps {
   embedded?: EmbeddedManagerPage;
   workspaceCwd?: string;
   workspaceControl?: ReactNode;
+  suspended?: boolean;
 }
 
 type LeaveAction = 'list' | 'close' | 'embedded-back' | 'run';
@@ -212,6 +213,7 @@ export function SkillsManagerPage({
   embedded,
   workspaceCwd,
   workspaceControl,
+  suspended = false,
 }: SkillsManagerPageProps) {
   const { t } = useI18n();
   const connection = useConnection();
@@ -688,6 +690,15 @@ export function SkillsManagerPage({
       updatePendingLeaveAction({ type: 'external', proceed, cancel });
     });
   }, [hasSelectedSkill, editorDirty, updatePendingLeaveAction]);
+
+  useLayoutEffect(() => {
+    if (!suspended) return;
+    setRefreshOpen(false);
+    setDeleteOpen(false);
+    setCreateOpen(false);
+    setInstallOpen(false);
+    clearPendingLeaveAction();
+  }, [clearPendingLeaveAction, suspended]);
 
   useEffect(
     () => () => {

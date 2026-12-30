@@ -85,54 +85,37 @@ afterEach(() => {
   }
 });
 describe('WebShellSidebar unsaved navigation guard', () => {
-  it('intercepts Scheduled Tasks navigation while a guard is active and resumes after cleanup', () => {
-    const onOpenScheduledTasks = vi.fn();
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
-    try {
-      const container = renderSidebar({ onOpenScheduledTasks });
-      const scheduled = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Scheduled Tasks"]',
-      );
-      expect(scheduled).not.toBeNull();
-      act(() => scheduled!.click());
-      expect(onOpenScheduledTasks).not.toHaveBeenCalled();
-      expect(guarded).toHaveLength(1);
-      act(() => continueGuardedNavigation(guarded[0]!));
-      expect(onOpenScheduledTasks).toHaveBeenCalledTimes(1);
-      unregister();
-      act(() => scheduled!.click());
-      expect(onOpenScheduledTasks).toHaveBeenCalledTimes(2);
-    } finally {
-      unregister();
-    }
-  });
-  it('intercepts Plugins navigation while a guard is active and resumes after cleanup', () => {
-    const onOpenPlugins = vi.fn();
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
-    try {
-      const container = renderSidebar({ onOpenPlugins });
-      const plugins = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Plugins"]',
-      );
-      expect(plugins).not.toBeNull();
-      act(() => plugins!.click());
-      expect(onOpenPlugins).not.toHaveBeenCalled();
-      expect(guarded).toHaveLength(1);
-      act(() => continueGuardedNavigation(guarded[0]!));
-      expect(onOpenPlugins).toHaveBeenCalledTimes(1);
-      unregister();
-      act(() => plugins!.click());
-      expect(onOpenPlugins).toHaveBeenCalledTimes(2);
-    } finally {
-      unregister();
-    }
-  });
+  it.each(['Scheduled Tasks', 'Plugins'])(
+    'intercepts %s navigation while a guard is active and resumes after cleanup',
+    (label) => {
+      const handler = vi.fn();
+      const guarded: Array<() => void> = [];
+      const unregister = registerUnsavedNavigationGuard((proceed) => {
+        guarded.push(proceed);
+      });
+      try {
+        const container = renderSidebar(
+          label === 'Plugins'
+            ? { onOpenPlugins: handler }
+            : { onOpenScheduledTasks: handler },
+        );
+        const button = container.querySelector<HTMLButtonElement>(
+          `button[aria-label="${label}"]`,
+        );
+        expect(button).not.toBeNull();
+        act(() => button!.click());
+        expect(handler).not.toHaveBeenCalled();
+        expect(guarded).toHaveLength(1);
+        act(() => continueGuardedNavigation(guarded[0]!));
+        expect(handler).toHaveBeenCalledTimes(1);
+        unregister();
+        act(() => button!.click());
+        expect(handler).toHaveBeenCalledTimes(2);
+      } finally {
+        unregister();
+      }
+    },
+  );
   it('intercepts New session creation while a guard is active', async () => {
     const onNewSession = vi.fn().mockResolvedValue(true);
     const guarded: Array<() => void> = [];

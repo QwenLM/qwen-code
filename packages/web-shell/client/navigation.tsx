@@ -335,6 +335,30 @@ export function WebShellNavigationBoundary({
     commit(current.current.route, current.current.target, 'replace');
   }, [commit, enabled, readReturnTarget]);
 
+  useIsomorphicLayoutEffect(() => {
+    if (!enabled) return;
+    const originalReplaceState = window.history.replaceState;
+    const originalPushState = window.history.pushState;
+    const recordHistoryLocation = () => {
+      lastLocationRef.current = {
+        href: window.location.href,
+        state: window.history.state as unknown,
+      };
+    };
+    window.history.replaceState = (...args) => {
+      originalReplaceState.apply(window.history, args);
+      recordHistoryLocation();
+    };
+    window.history.pushState = (...args) => {
+      originalPushState.apply(window.history, args);
+      recordHistoryLocation();
+    };
+    return () => {
+      window.history.replaceState = originalReplaceState;
+      window.history.pushState = originalPushState;
+    };
+  }, [enabled]);
+
   useEffect(() => {
     if (!enabled) return;
     if (previousExternalKey.current !== externalKey) {

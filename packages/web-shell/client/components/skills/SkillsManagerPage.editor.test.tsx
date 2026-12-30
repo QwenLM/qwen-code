@@ -125,11 +125,13 @@ async function flush(): Promise<void> {
     await Promise.resolve();
   });
 }
+let suspended = false;
 async function renderPage(onUseSkill = vi.fn()): Promise<void> {
+  const props = { onClose: vi.fn(), onUseSkill, suspended };
   await act(async () => {
     root.render(
       <I18nProvider language="en">
-        <SkillsManagerPage onClose={vi.fn()} onUseSkill={onUseSkill} />
+        <SkillsManagerPage {...props} />
       </I18nProvider>,
     );
   });
@@ -138,6 +140,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  suspended = false;
   workspaceState.current.client = {};
   workspaceState.current.capabilities.features = [
     'workspace_skill_settings_toggle',
@@ -343,6 +346,15 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await act(async () => findButton('Keep editing')!.click());
     expect(await pending).toMatchObject({ name: 'AbortError' });
     expect(editor.value).toContain('unsaved async change');
+  });
+  it('closes portaled dialogs without losing the draft when suspended', async () => {
+    const editor = await openDirty('draft');
+    await act(async () => findButton('Skills', container)!.click());
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    suspended = true;
+    await renderPage();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(editor.value).toContain('draft');
   });
   it('does not intercept navigation while adding a file with a clean buffer', async () => {
     mockSkillFiles();

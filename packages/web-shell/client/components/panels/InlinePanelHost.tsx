@@ -30,6 +30,7 @@ import {
 export interface InlinePanelFocusRefs {
   readonly headingRef: RefObject<HTMLHeadingElement | null>;
   readonly pluginTabRef: RefObject<HTMLButtonElement | null>;
+  readonly suspended: boolean;
 }
 
 export interface InlinePanelHostProps {
@@ -221,6 +222,7 @@ export function InlinePanelHost({
     renderBuiltin(activeInlinePanelMeta.id, {
       headingRef: panelHeadingRef,
       pluginTabRef,
+      suspended,
     })
   ) : null;
 

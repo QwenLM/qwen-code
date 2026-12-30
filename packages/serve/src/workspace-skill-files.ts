@@ -5,12 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  constants as fsConstants,
-  createReadStream,
-  promises as fs,
-  type Stats,
-} from 'node:fs';
+import { constants as fsConstants, promises as fs, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -19,7 +14,10 @@ import type { SkillLevel } from '@qwen-code/qwen-code-core/skills/types.js';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { hasSuspiciousPathPattern } from './fs/paths.js';
-import { MAX_SKILL_ARCHIVE_ENTRIES } from './skill-archive-limits.js';
+import {
+  MAX_SKILL_ARCHIVE_ENTRIES,
+  MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
+} from './skill-archive-limits.js';
 import {
   SKILL_SOURCE_METADATA_FILE,
   WorkspaceSkillManagementError,
@@ -898,7 +896,11 @@ interface ScannedSkillFiles {
 
 async function scanSkillFiles(
   rootRealPath: string,
-  options: { probeBinary: boolean; allowHardLinks?: boolean },
+  options: {
+    probeBinary: boolean;
+    allowHardLinks?: boolean;
+    rejectUnsafe?: boolean;
+  },
 ): Promise<ScannedSkillFiles> {
   const entries: WorkspaceSkillFileEntry[] = [];
   let totalBytes = 0;
@@ -919,11 +921,18 @@ async function scanSkillFiles(
       ) {
         continue;
       }
-      if (entry.isSymbolicLink()) continue;
-
       const relativePath = relativePrefix
         ? `${relativePrefix}/${entry.name}`
         : entry.name;
+      if (entry.isSymbolicLink()) {
+        if (options.rejectUnsafe) {
+          fileError(
+            'unsafe_skill_path',
+            `Refusing to access symbolic link: ${relativePath}`,
+          );
+        }
+        continue;
+      }
       try {
         if (normalizeSkillFilePath(relativePath) !== relativePath) continue;
       } catch {
@@ -933,23 +942,45 @@ async function scanSkillFiles(
 
       if (entry.isDirectory()) {
         const realDir = await fs.realpath(absolutePath).catch(() => undefined);
-        if (!realDir || !isWithinRoot(rootRealPath, realDir)) continue;
+        if (!realDir || !isWithinRoot(rootRealPath, realDir)) {
+          if (options.rejectUnsafe) {
+            fileError(
+              'unsafe_skill_path',
+              `Skill directory escapes skill root: ${relativePath}`,
+            );
+          }
+          continue;
+        }
         await walk(realDir, relativePath, depth + 1);
         continue;
       }
 
       if (!entry.isFile()) continue;
       const stats = await fs.lstat(absolutePath).catch(() => undefined);
+      if (!stats) continue;
       if (
-        !stats ||
         stats.isSymbolicLink() ||
         !stats.isFile() ||
         (!options.allowHardLinks && stats.nlink !== 1)
       ) {
+        if (options.rejectUnsafe) {
+          fileError(
+            'unsafe_skill_path',
+            `Refusing to access unsafe skill file: ${relativePath}`,
+          );
+        }
         continue;
       }
       const realFile = await fs.realpath(absolutePath).catch(() => undefined);
-      if (!realFile || !isWithinRoot(rootRealPath, realFile)) continue;
+      if (!realFile || !isWithinRoot(rootRealPath, realFile)) {
+        if (options.rejectUnsafe) {
+          fileError(
+            'unsafe_skill_path',
+            `Skill file path escapes skill directory: ${relativePath}`,
+          );
+        }
+        continue;
+      }
       if (entries.length >= MAX_SKILL_TREE_FILES) {
         fileError(
           'skill_too_many_files',
@@ -980,10 +1011,22 @@ async function scanSkillFiles(
   return { entries, totalBytes };
 }
 
-async function hashFileStreaming(filePath: string): Promise<string> {
+async function hashFileHandle(handle: FileHandle): Promise<string> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filePath)) {
-    hash.update(chunk as Buffer);
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let total = 0;
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > MAX_SKILL_ARCHIVE_EXPANDED_BYTES) {
+      fileError(
+        'skill_package_too_large',
+        `Skill exceeds the ${MAX_SKILL_ARCHIVE_EXPANDED_BYTES}-byte expanded size limit`,
+        413,
+      );
+    }
+    hash.update(buffer.subarray(0, bytesRead));
   }
   return hash.digest('hex');
 }
@@ -993,11 +1036,53 @@ async function hashSkillFiles(
 ): Promise<Map<string, string>> {
   const { entries } = await scanSkillFiles(rootRealPath, {
     probeBinary: false,
+    rejectUnsafe: true,
   });
   const hashes = new Map<string, string>();
   for (const entry of entries) {
-    const filePath = path.join(rootRealPath, ...entry.path.split('/'));
-    hashes.set(entry.path, await hashFileStreaming(filePath));
+    const segments = entry.path.split('/');
+    const leafName = segments[segments.length - 1]!;
+    const parent = await openContainedParentDirectory(
+      rootRealPath,
+      segments.slice(0, -1),
+      entry.path,
+      { allowCreate: false },
+    );
+    try {
+      await assertDirectoryWithinRoot(rootRealPath, parent);
+      const leafPath = anchoredEntryPath(parent, leafName);
+      const existingStats = await fs.lstat(leafPath).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          fileError(
+            'skill_file_not_found',
+            `Skill file not found: ${entry.path}`,
+            404,
+          );
+        }
+        throw error;
+      });
+      if (!existingStats.isFile()) {
+        fileError(
+          'unsafe_skill_path',
+          `Skill file changed during operation: ${entry.path}`,
+        );
+      }
+      const { handle } = await openExistingLeafAtParent(
+        rootRealPath,
+        parent,
+        entry.path,
+        leafName,
+        existingStats,
+        { flags: fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) },
+      );
+      try {
+        hashes.set(entry.path, await hashFileHandle(handle));
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    } finally {
+      await parent.handle?.close().catch(() => undefined);
+    }
   }
   return hashes;
 }

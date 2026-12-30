@@ -271,10 +271,12 @@ describe('navigation ownership', () => {
       guarded.push(proceed);
     });
     try {
+      history.replaceState(null, '', '/agentic-code/plugins?fanout=1');
       await act(async () => {
         await traverseBack();
       });
       expect(window.location.pathname).toBe('/agentic-code/plugins');
+      expect(window.location.search).toBe('?fanout=1');
       expect(controller!.route.page).toBe('plugins');
       expect(guarded).toHaveLength(1);
       expect(bubbled).toEqual([]);
