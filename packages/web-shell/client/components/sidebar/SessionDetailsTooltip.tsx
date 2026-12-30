@@ -72,6 +72,8 @@ import {
 } from '../../utils/prAttention';
 import {
   PrAttentionDetailList,
+  PrBadgeInDetailsAnchor,
+  describeSessionWatch,
   PrAttentionSignalRow,
   describePrAttention,
   isTerminalSessionPr,
@@ -126,7 +128,7 @@ export interface SessionDetailsContentProps {
   prActions?: SessionPrActionHandlers;
   /** Opens a bound PR in the in-app decision console; false falls back to GitHub. */
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
-  variant?: 'popover' | 'sheet';
+  variant?: 'popover' | 'sheet' | 'sidebar';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
   copyButtonRef?: RefObject<HTMLButtonElement | null>;
@@ -209,7 +211,7 @@ function SessionPrDetailGroup({
   session,
   catalogPr,
   pr,
-  isSheet,
+  variant,
   readOnly,
   openPrLinks,
   onOpenPrConsole,
@@ -226,7 +228,7 @@ function SessionPrDetailGroup({
   session: DaemonSessionSummary;
   catalogPr: DaemonSessionPrInfo;
   pr: DaemonSessionPrInfo;
-  isSheet: boolean;
+  variant: SessionDetailsContentProps['variant'];
   readOnly: boolean;
   openPrLinks?: (url: string) => void;
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
@@ -251,6 +253,9 @@ function SessionPrDetailGroup({
   const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
+  const autofix = useAutofixPrOptional();
+  const isSheet = variant === 'sheet';
+  const watch = variant === 'sidebar' && describeSessionWatch(autofix, [pr], t);
   const described = describePrAttention(attention, t);
   const primaryItem = isSheet
     ? selectPrimaryPrAttentionItem(described)
@@ -374,6 +379,19 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
+        {variant === 'sidebar' && stateLabel && (
+          <span aria-hidden="true" className="text-xs text-muted-foreground">
+            {stateLabel}
+          </span>
+        )}
+        {watch && (
+          <span
+            className="text-xs text-muted-foreground"
+            data-web-shell-pr-watch-summary=""
+          >
+            {watch.detail}
+          </span>
+        )}
         {((!readOnly && openPrLink) ||
           onOpenPrConsole ||
           refreshable ||
@@ -737,8 +755,31 @@ export function SessionDetailsContent({
     }
     return { activeEntries: active, terminalEntries: terminal };
   }, [newestFirstEntries]);
-  const shouldCollapseTerminalPrs =
-    activeEntries.length > 0 && terminalEntries.length > 1;
+  const isSheet = variant === 'sheet';
+  const sidebarPreview = variant === 'sidebar' && newestFirstEntries.length > 0;
+  // Don't unmount a visible PR (and its focused control) on a live merge.
+  const [preview, setPreview] = useState({
+    sessionId: session.sessionId,
+    resetSignal,
+    activeEntries,
+  });
+  if (
+    preview.sessionId !== session.sessionId ||
+    preview.resetSignal !== resetSignal
+  ) {
+    setPreview({ sessionId: session.sessionId, resetSignal, activeEntries });
+  }
+  const visible = [...activeEntries];
+  const history: typeof terminalEntries = [];
+  for (const entry of terminalEntries) {
+    const inline = !sidebarPreview
+      ? !activeEntries.length || terminalEntries.length < 2
+      : !visible.length ||
+        preview.activeEntries.some(
+          ({ catalogPr }) => catalogPr.url === entry.catalogPr.url,
+        );
+    (inline ? visible : history).push(entry);
+  }
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
@@ -821,7 +862,6 @@ export function SessionDetailsContent({
     session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
       ? formatDateTime(session.archivedAt)
       : '';
-  const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
     pr,
@@ -840,7 +880,7 @@ export function SessionDetailsContent({
       session={session}
       catalogPr={catalogPr}
       pr={pr}
-      isSheet={isSheet}
+      variant={variant}
       readOnly={readOnly}
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
@@ -856,8 +896,94 @@ export function SessionDetailsContent({
     />
   );
 
+  const sessionStatus = (
+    <>
+      <div className={styles.sessionDetailsRow}>
+        {statusIconKind ? (
+          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
+            <SessionStatusIcon kind={statusIconKind} decorative />
+          </span>
+        ) : (
+          <RadioTowerIcon aria-hidden="true" />
+        )}
+        {/* An override replaces the line but must keep naming hidden
+            background work: the row hides that dot in these states. */}
+        <span>
+          {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
+        </span>
+        {bgStatus.concurrentBackground && !waiting && (
+          <span
+            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
+            data-web-shell-session-details-concurrent-bg=""
+            aria-hidden="true"
+          >
+            <TerminalIcon size={10} aria-hidden="true" />
+            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
+          </span>
+        )}
+      </div>
+      {backgroundOnly && !splitTimeBasis && !waiting && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-main-chat-idle=""
+        >
+          <TerminalIcon aria-hidden="true" />
+          <span>{t('bgStatus.details.mainChatIdle')}</span>
+        </div>
+      )}
+    </>
+  );
+  const prGroups = (
+    <>
+      {visible.map(renderPrGroup)}
+      {history.length > 0 && (
+        <div
+          className={styles.sessionDetailsTerminalPrSection}
+          data-web-shell-session-pr-terminal-section=""
+        >
+          <button
+            type="button"
+            tabIndex={actionTabIndex}
+            aria-expanded={showTerminalPrs}
+            data-web-shell-session-pr-terminal-toggle=""
+            className={
+              isSheet
+                ? `${styles.sessionDetailsTerminalPrToggle} ${styles.sessionDetailsTerminalPrToggleSheet}`
+                : styles.sessionDetailsTerminalPrToggle
+            }
+            onClick={(event) => {
+              event.stopPropagation();
+              setShowTerminalPrs((current) => !current);
+            }}
+          >
+            {showTerminalPrs ? (
+              <ChevronDownIcon aria-hidden="true" />
+            ) : (
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              {t('sidebar.sessionPrCompletedCount', { count: history.length })}
+            </span>
+          </button>
+          {showTerminalPrs && (
+            <div
+              className={styles.sessionDetailsTerminalPrList}
+              data-web-shell-session-pr-terminal-list=""
+            >
+              {history.map(renderPrGroup)}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
+      data-web-shell-sidebar-pr-preview={sidebarPreview ? '' : undefined}
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
       data-web-shell-session-details-sheet={isSheet ? '' : undefined}
       className={
@@ -914,6 +1040,8 @@ export function SessionDetailsContent({
           </div>
         )
       )}
+      {sidebarPreview && sessionStatus}
+      {sidebarPreview && prGroups}
       <div className={styles.sessionDetailsRow}>
         <FolderClosedIcon aria-hidden="true" />
         <span
@@ -1051,58 +1179,7 @@ export function SessionDetailsContent({
           </span>
         </div>
       )}
-      {shouldCollapseTerminalPrs
-        ? activeEntries.map((entry) => renderPrGroup(entry))
-        : // Only this non-collapse slot preserves a row and its keyboard focus
-          // across active/terminal flips. An expanded collapse list is a
-          // sibling slot, so a row entering it keeps the old remount behavior.
-          [...activeEntries, ...terminalEntries].map((entry) =>
-            renderPrGroup(entry),
-          )}
-      {shouldCollapseTerminalPrs ? (
-        <div
-          className={styles.sessionDetailsTerminalPrSection}
-          data-web-shell-session-pr-terminal-section=""
-        >
-          <button
-            type="button"
-            tabIndex={actionTabIndex}
-            aria-expanded={showTerminalPrs}
-            data-web-shell-session-pr-terminal-toggle=""
-            className={
-              isSheet
-                ? `${styles.sessionDetailsTerminalPrToggle} ${styles.sessionDetailsTerminalPrToggleSheet}`
-                : styles.sessionDetailsTerminalPrToggle
-            }
-            onClick={(event) => {
-              event.stopPropagation();
-              setShowTerminalPrs((current) => !current);
-            }}
-          >
-            {showTerminalPrs ? (
-              <ChevronDownIcon aria-hidden="true" />
-            ) : (
-              <ChevronRightIcon
-                className="rtl:-scale-x-100"
-                aria-hidden="true"
-              />
-            )}
-            <span>
-              {t('sidebar.sessionPrCompletedCount', {
-                count: terminalEntries.length,
-              })}
-            </span>
-          </button>
-          {showTerminalPrs && (
-            <div
-              className={styles.sessionDetailsTerminalPrList}
-              data-web-shell-session-pr-terminal-list=""
-            >
-              {terminalEntries.map((entry) => renderPrGroup(entry))}
-            </div>
-          )}
-        </div>
-      ) : null}
+      {!sidebarPreview && prGroups}
       {issues.map((issue, index) => {
         const stateLabel = sessionIssueStateLabel(t, issue.state);
         return (
@@ -1129,39 +1206,7 @@ export function SessionDetailsContent({
           </div>
         );
       })}
-      <div className={styles.sessionDetailsRow}>
-        {statusIconKind ? (
-          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
-            <SessionStatusIcon kind={statusIconKind} decorative />
-          </span>
-        ) : (
-          <RadioTowerIcon aria-hidden="true" />
-        )}
-        {/* An override replaces the line but must keep naming hidden
-            background work: the row hides that dot in these states. */}
-        <span>
-          {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
-        </span>
-        {bgStatus.concurrentBackground && !waiting && (
-          <span
-            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
-            data-web-shell-session-details-concurrent-bg=""
-            aria-hidden="true"
-          >
-            <TerminalIcon size={10} aria-hidden="true" />
-            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
-          </span>
-        )}
-      </div>
-      {backgroundOnly && !splitTimeBasis && !waiting && (
-        <div
-          className={styles.sessionDetailsRow}
-          data-web-shell-session-main-chat-idle=""
-        >
-          <TerminalIcon aria-hidden="true" />
-          <span>{t('bgStatus.details.mainChatIdle')}</span>
-        </div>
-      )}
+      {!sidebarPreview && sessionStatus}
       {details}
       <div className={styles.sessionDetailsIdRow}>
         <span
@@ -1243,6 +1288,7 @@ interface SessionDetailsTooltipProps {
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpenPrConsole?: SessionDetailsContentProps['onOpenPrConsole'];
+  sidebarRow?: boolean;
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -1267,6 +1313,7 @@ export function SessionDetailsTooltip({
   onRefreshPr,
   prActions,
   onOpenPrConsole,
+  sidebarRow = false,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -1505,13 +1552,10 @@ export function SessionDetailsTooltip({
       stopPointerTracking();
     };
   }, [closeAfterDelay, contentNode, hasOpenPrActionOverlay, open, openOnClick]);
-  const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
+  const isPrBadge = (target: EventTarget | null) =>
+    sidebarRow &&
     target instanceof Element &&
-    Boolean(
-      target.closest(
-        '[data-web-shell-pr-badge], [data-web-shell-pr-badge-tooltip-content]',
-      ),
-    );
+    target.closest('[data-web-shell-pr-badge]');
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       restoreFocusRef.current = false;
@@ -1534,48 +1578,57 @@ export function SessionDetailsTooltip({
           {children}
         </PopoverTrigger>
       ) : (
-        <PopoverAnchor
-          ref={(node) => {
-            anchorRef.current = node;
-          }}
-          asChild
-          onPointerEnter={(event) => {
-            if (event.pointerType === 'touch') return;
-            pointerInsideRef.current = true;
-            if (isInsidePrBadgeOrTooltip(event.target)) return;
-            if (event.currentTarget.contains(event.target as Node)) {
-              openAfterDelay();
-            }
-          }}
-          // Invariant: cancel/close whenever the pointer enters the PR badge or
-          // its portaled tooltip, and only re-arm hover when sliding off either
-          // back onto the row (never between ordinary children after dismissal).
-          onPointerOver={(event) => {
-            if (event.pointerType === 'touch') return;
-            if (isInsidePrBadgeOrTooltip(event.target)) {
-              cancelOpenTimer();
-              if (open) dismissForNavigation();
-              return;
-            }
-            if (
-              isInsidePrBadgeOrTooltip(event.relatedTarget) &&
-              !open &&
-              openTimerRef.current === undefined &&
-              !hoverSuppressedRef.current &&
-              event.currentTarget.contains(event.target as Node)
-            ) {
-              openAfterDelay();
-            }
-          }}
-          onPointerLeave={() => {
-            pointerInsideRef.current = false;
-            closeAfterDelay();
-          }}
-          onPointerDownCapture={close}
-          onClick={() => handleOpenChange(false)}
-        >
-          {children}
-        </PopoverAnchor>
+        <PrBadgeInDetailsAnchor.Provider value={sidebarRow}>
+          <PopoverAnchor
+            ref={(node) => {
+              anchorRef.current = node;
+            }}
+            asChild
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'touch') return;
+              pointerInsideRef.current = true;
+              if (event.currentTarget.contains(event.target as Node)) {
+                openAfterDelay();
+              }
+            }}
+            onFocusCapture={(event) => {
+              if (
+                isPrBadge(event.target) &&
+                event.target.matches(':focus-visible') &&
+                !hoverSuppressedRef.current
+              ) {
+                cancelOpenTimer();
+                cancelClose();
+                handleOpenChange(true);
+              }
+            }}
+            onKeyDownCapture={(event) => {
+              if (
+                event.key !== 'Tab' ||
+                event.shiftKey ||
+                !open ||
+                !isPrBadge(event.target)
+              )
+                return;
+              const link = contentRef.current?.querySelector<HTMLAnchorElement>(
+                '[data-web-shell-session-pr-group] a',
+              );
+              if (!link) return;
+              event.preventDefault();
+              event.stopPropagation();
+              cancelClose();
+              link.focus();
+            }}
+            onPointerLeave={() => {
+              pointerInsideRef.current = false;
+              closeAfterDelay();
+            }}
+            onPointerDownCapture={close}
+            onClick={() => handleOpenChange(false)}
+          >
+            {children}
+          </PopoverAnchor>
+        </PrBadgeInDetailsAnchor.Provider>
       )}
       <PopoverContent
         ref={setPopoverContentRef}
@@ -1605,11 +1658,28 @@ export function SessionDetailsTooltip({
                 cancelClose();
               }
         }
+        onEscapeKeyDown={(event) => {
+          if (
+            !sidebarRow ||
+            hasActiveSubOverlay() ||
+            !contentRef.current?.contains(event.target as Node)
+          )
+            return;
+          anchorRef.current
+            ?.querySelector<HTMLElement>('[data-web-shell-pr-badge]')
+            ?.focus({ preventScroll: true });
+        }}
         onCloseAutoFocus={(event) => {
           if (!restoreFocusRef.current) event.preventDefault();
         }}
         onInteractOutside={(event) => {
-          if (hasOpenPrActionOverlay()) {
+          if (
+            hasOpenPrActionOverlay() ||
+            (!openOnClick &&
+              event.detail.originalEvent.type === 'focusin' &&
+              isPrBadge(event.target) &&
+              anchorRef.current?.contains(event.target as Node))
+          ) {
             event.preventDefault();
           }
         }}
@@ -1625,6 +1695,7 @@ export function SessionDetailsTooltip({
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
         <SessionDetailsContent
+          variant={sidebarRow ? 'sidebar' : 'popover'}
           session={session}
           label={label}
           time={time}
@@ -1640,7 +1711,7 @@ export function SessionDetailsTooltip({
           onRefreshPr={onRefreshPr}
           prActions={prActions}
           onOpenPrConsole={onOpenPrConsole}
-          actionTabIndex={openOnClick ? undefined : -1}
+          actionTabIndex={openOnClick || sidebarRow ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}
           resetSignal={open}

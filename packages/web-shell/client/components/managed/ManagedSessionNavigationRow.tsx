@@ -60,7 +60,10 @@ export function ManagedSessionNavigationRow({
         sessionId: session.sessionId,
         workspaceCwd: folder,
         hasActivePrompt: running,
+        prs: session.prs,
       }}
+      sidebarRow
+      readOnly
       label={label}
       time={formatDateTime(
         new Date(session.updatedAt || session.createdAt).toISOString(),
@@ -107,7 +110,7 @@ export function ManagedSessionNavigationRow({
           title
         )}
         {session.prs && session.prs.length > 0 && (
-          <SessionPrBadge prs={session.prs} />
+          <SessionPrBadge prs={session.prs} sessionId={session.sessionId} />
         )}
         <div
           className={styles.sessionMetaSlot}

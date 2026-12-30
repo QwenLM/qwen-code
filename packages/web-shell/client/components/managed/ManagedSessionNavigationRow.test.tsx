@@ -90,6 +90,30 @@ describe('Managed session navigation row', () => {
     expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
   });
 
+  it('shares the read-only PR preview with the Managed badge', async () => {
+    const url = 'https://github.com/o/r/pull/23';
+    props.session.prs = [{ number: 23, url, state: 'open' }];
+    await render();
+    await act(async () => {
+      row()
+        .querySelector('[data-web-shell-pr-badge]')!
+        .dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(350);
+    });
+    expect(
+      portal
+        .querySelector('[data-web-shell-session-pr-group="23"] a')
+        ?.getAttribute('href'),
+    ).toBe(url);
+    expect(
+      portal.querySelector('[data-web-shell-pr-badge-tooltip]'),
+    ).toBeNull();
+    expect(
+      portal.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
   async function hover() {
     await act(async () => {
       row().dispatchEvent(new Event('pointerover', { bubbles: true }));

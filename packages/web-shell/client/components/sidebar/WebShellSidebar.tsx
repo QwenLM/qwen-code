@@ -7095,6 +7095,7 @@ export function WebShellSidebar({
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (
             <SessionDetailsTooltip
+              sidebarRow
               session={{
                 ...session,
                 ...(isArchived ? { isArchived: true } : {}),
