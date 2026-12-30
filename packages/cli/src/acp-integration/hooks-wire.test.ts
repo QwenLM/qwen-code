@@ -227,6 +227,15 @@ describe('serializeHookConfig wire boundary', () => {
       HOOK_PORT: '9443',
     },
   };
+  const templatedUserinfo =
+    'https://${HOOK_USERINFO}@h.invalid:${HOOK_PORT}/hook';
+  const templatedBase = {
+    url: '${HOOK_BASE_URL}/hooks/${HOOK_PATH}',
+    env: {
+      HOOK_BASE_URL: 'https://fixture:fixture-value@h.invalid',
+      HOOK_PATH: 'notification',
+    },
+  };
 
   it.each<[string, Record<string, string>, string]>([
     [
@@ -255,6 +264,12 @@ describe('serializeHookConfig wire boundary', () => {
       '${PREFIX}team@org',
     ],
     [templatedPort.url, templatedPort.env, templatedPort.url],
+    [
+      templatedUserinfo,
+      { HOOK_USERINFO: 'fixture@h.invalid:fixture-value', HOOK_PORT: '9443' },
+      templatedUserinfo,
+    ],
+    [templatedBase.url, templatedBase.env, templatedBase.url],
   ])('uses the resolved URL to interpret %s', (url, env, shown) => {
     const hook: HookConfig = { type: HookType.Http, url };
     const { hooks } = resolveEnvVarsInObjectWithHooks(
@@ -286,6 +301,7 @@ describe('serializeHookConfig wire boundary', () => {
       },
     },
     templatedPort,
+    templatedBase,
   ])('preserves $url after runtime URL expansion', ({ url, env }) => {
     const allowedEnvVars = Object.keys(env);
     try {

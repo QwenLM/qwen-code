@@ -33,6 +33,8 @@ import {
 import {
   getHookOriginalStringArray,
   getHookOriginalText,
+  getHookResolvedUrlPrefixLength,
+  getHookUrlTemplatePrefix,
 } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import {
   formatCommandHook,
@@ -79,6 +81,28 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
       : (parsedUrlHasCredentials(runtimeUrl) ?? configuredCredentials);
   if (hasCredentials === false) return url;
 
+  const templatePrefix = getHookUrlTemplatePrefix(url);
+  const resolvedPrefixLength = getHookResolvedUrlPrefixLength(config);
+  // The literal slash keeps the rest outside a complete base URL's authority.
+  if (hasCredentials && templatePrefix && url[templatePrefix.length] === '/') {
+    const base =
+      url === config.url
+        ? templatePrefix
+        : resolvedPrefixLength !== undefined &&
+            config.url[resolvedPrefixLength] === '/'
+          ? config.url.slice(0, resolvedPrefixLength)
+          : undefined;
+    if (base !== undefined) {
+      const expandedBase = interpolateUrl(base, allowedEnvVars);
+      if (
+        /^https?:/i.test(expandedBase.trimStart()) &&
+        hasUrlCredentials(expandedBase)
+      ) {
+        return url;
+      }
+    }
+  }
+
   const [, prefix = '', authority = ''] = URL_AUTHORITY.exec(url) ?? [];
   const at = authority.lastIndexOf('@');
   const userinfo = at < 0 ? authority : authority.slice(0, at);
@@ -110,13 +134,15 @@ function redactHookUrl(url: string, config: HttpHookConfig): string {
       /^https?:\/\//i.test(prefix)
         ? configuredAuthority.indexOf(':') + 1
         : 0;
-    // Settings can supply custom variables, so recover the separator from the saved text.
+    const originalAtInConfiguredAuthority =
+      templatePrefix?.length === prefix.length + at + 1 &&
+      resolvedPrefixLength !== undefined
+        ? resolvedPrefixLength - configuredPrefix.length - 1
+        : configuredAuthority.indexOf(`@${hostPrefix}`, searchStart);
     const configuredHost =
       url === config.url
         ? host
-        : configuredAt >= 0 &&
-            configuredAuthority.indexOf(`@${hostPrefix}`, searchStart) ===
-              configuredAt
+        : configuredAt >= 0 && originalAtInConfiguredAuthority === configuredAt
           ? config.url.slice(configuredPrefix.length + configuredAt + 1)
           : undefined;
     const runtimeHost =
