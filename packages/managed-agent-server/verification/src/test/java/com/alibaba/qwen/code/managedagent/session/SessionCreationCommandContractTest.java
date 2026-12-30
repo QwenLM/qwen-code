@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.askUserQuestionEnabled()).isTrue();
         assertThat(command.hostModelCatalogSupported()).isFalse();
         assertThat(command.shellEnvironment()).isNull();
+        assertThat(command.delegation()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
         assertThat(SessionCreationCommand.builder().requestedToolProfile("workspace-external-files/1").build().requestedToolProfile())
@@ -90,7 +92,10 @@ class SessionCreationCommandContractTest {
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(31);
+        var delegation = new DelegationOrigin("session", "run", Set.of("person"));
+        assertThat(SessionCreationCommand.builder().delegation(delegation).build().delegation())
+                .isEqualTo(delegation);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(32);
     }
 
     @Test
