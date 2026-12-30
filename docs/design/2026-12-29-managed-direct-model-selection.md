@@ -74,7 +74,7 @@ Required capabilities are `model-selection/1` and `host-model-catalog/1`, plus `
 
 The declaration needs a column too. `ma_session` and `ma_turn` get a nullable `model_reasoning VARCHAR(512)` with its JSON, and their `CHECK` constraints on `reasoning_effort` accept `none` when that column has a value.
 
-All of this is migration V23. Other open pull requests (#22383, #22497, #23353) use the same number, so whichever merges later takes the next free one. V23 is not marked `compat_`: an older server would change the model without clearing the grant, and a newer server would then skip the catalog check for that model. It would also admit Turns without their declaration.
+All of this is migration V24. Other open pull requests (#22383, #23353) also add a migration, so whichever merges later takes the next free number. V24 is not marked `compat_`: an older server would change the model without clearing the grant, and a newer server would then skip the catalog check for that model. It would also admit Turns without their declaration.
 
 On MySQL 8.4.2 the new columns and the two `DROP CONSTRAINT` statements are accepted with `ALGORITHM=INSTANT`. Adding the two constraints back copies each table once and blocks writes meanwhile, as V10 did. The migration uses one statement per action, because H2 2.4.240 rejects an `ALTER TABLE` with several.
 

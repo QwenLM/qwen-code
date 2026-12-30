@@ -161,6 +161,11 @@ describe('createJavaManagedAgentProvider reasoning effort', () => {
     },
     {
       models: [{ modelId: 'A', label: 'A' }],
+      modelSelection: { revision: 0, reasoningEffort: 'none' },
+      supported: true,
+    },
+    {
+      models: [{ modelId: 'A', label: 'A' }],
       modelSelection: { revision: 0 },
       supported: true,
       reasoningEffortSupported: 'yes',
