@@ -42,6 +42,7 @@ import {
 } from './session-api-history.js';
 import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persistence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { recordedSkillActivation } from './user-input-record-payloads.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
 
 // Versioned references use the source tool's path rules to identify the file.
@@ -473,7 +474,11 @@ function portableRecord(
   }
   const display =
     type === 'user' && typeof payload?.displayText === 'string'
-      ? { displayText: payload.displayText, hookContext: payload.hookContext }
+      ? {
+          displayText: payload.displayText,
+          hookContext: payload.hookContext,
+          ...(!subtype && recordedSkillActivation(payload)),
+        }
       : undefined;
   // The daemon uses this ID to place output cards on replay. Older local
   // prompts may have only their native ID. Never infer a turn from its order.

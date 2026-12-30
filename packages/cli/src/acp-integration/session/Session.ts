@@ -7118,7 +7118,10 @@ export class Session implements SessionContext {
                     : {}),
                 },
                 this.slashCommandPolicy,
-              );
+              ).catch((error: unknown) => {
+                if (!deferSlashRecording) recordInput();
+                throw error;
+              });
               const resolvedCommandInfo = slashCommandResult.resolvedCommand;
               if (
                 slashCommandResult.type === 'message' &&

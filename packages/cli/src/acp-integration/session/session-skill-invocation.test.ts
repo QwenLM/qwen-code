@@ -18,6 +18,36 @@ import { handleSlashCommand } from '../../nonInteractiveCliCommands.js';
 describe('ACP skill invocation', () => {
   setupSessionTests();
 
+  it.each(['/probe sample', '/advisor private'])(
+    'preserves recording policy on dispatch failure: %s',
+    async (text) => {
+      vi.mocked(handleSlashCommand).mockRejectedValueOnce(
+        new Error('expansion failed'),
+      );
+      await expect(
+        session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text }],
+        }),
+      ).rejects.toThrow('expansion failed');
+      if (text === '/advisor private') {
+        expect(
+          mockChatRecordingService.recordUserMessage,
+        ).not.toHaveBeenCalled();
+      } else {
+        expect(
+          mockChatRecordingService.recordUserMessage,
+        ).toHaveBeenCalledExactlyOnceWith(
+          text,
+          undefined,
+          undefined,
+          expect.any(String),
+          undefined,
+        );
+      }
+    },
+  );
+
   it('returns a resolved skill on the original prompt without an echo', async () => {
     const skillActivation = { trigger: 'manual', source: 'extension' } as const;
     vi.mocked(handleSlashCommand).mockResolvedValueOnce({

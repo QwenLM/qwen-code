@@ -193,6 +193,7 @@ function convertToHistoryItems(
   historyGaps?: HistoryGap[],
 ): HistoryItemWithoutId[] {
   const items: HistoryItemWithoutId[] = [];
+  const invocationRows = new Map<string, number>();
   const gapByChildUuid = indexGapsByChild(historyGaps);
   const pendingAtCommands: AtCommandRecordPayload[] = [];
   let atCommandCounter = 0;
@@ -297,6 +298,7 @@ function convertToHistoryItems(
       // reconstructHistory truncates to the tail, so the at-command buffer is
       // already empty here; this keeps the invariant if that ever changes.
       pendingAtCommands.length = 0;
+      invocationRows.clear();
       lastGoalStateSnapshot = undefined;
       lastGoalStateCause = undefined;
       items.push(createHistoryGapItem(gap));
@@ -350,6 +352,8 @@ function convertToHistoryItems(
             typeof payload.sentToModel === 'boolean'
               ? payload.sentToModel
               : undefined;
+          if (promptId && sentToModel === false)
+            invocationRows.set(promptId, items.length);
           items.push({
             type: 'user',
             text: payload.rawCommand,
@@ -513,13 +517,24 @@ function convertToHistoryItems(
             ? '[User message with attachments]'
             : extractTextFromParts(projection.parts));
         if (text) {
-          items.push({
+          const activation = recordedSkillActivation(record.systemPayload);
+          const skill = 'skillActivation' in activation;
+          const row: HistoryItemWithoutId = {
             type: 'user',
             text,
-            ...recordedSkillActivation(record.systemPayload),
+            ...activation,
+            ...(skill && { sentToModel: true }),
             ...(promptId ? { promptId } : {}),
             ...(rewindId ? { rewindId } : {}),
-          });
+          };
+          const index =
+            skill && promptId ? invocationRows.get(promptId) : undefined;
+          if (index !== undefined && promptId) {
+            items[index] = row;
+            invocationRows.delete(promptId);
+          } else {
+            items.push(row);
+          }
         }
         break;
       }
