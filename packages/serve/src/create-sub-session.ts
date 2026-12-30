@@ -3377,10 +3377,15 @@ export function createSubSessionLauncher(
                 lostContact =
                   completion.stopReason === 'timeout' ||
                   completion.stopReason === 'incomplete';
-                if (lostContact) await preferConfirmedFirstTurn();
+                if (lostContact || completion.stopReason === 'shutdown') {
+                  await preferConfirmedFirstTurn();
+                }
               } catch {
-                if (followSignal.aborted) status = 'cancelled';
-                else if (
+                if (followSignal.aborted) {
+                  if (!(await preferConfirmedFirstTurn())) {
+                    status = 'cancelled';
+                  }
+                } else if (
                   observationFailed &&
                   !(await preferConfirmedFirstTurn())
                 ) {

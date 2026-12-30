@@ -225,6 +225,61 @@ describe('first-turn sub-session observation', () => {
     launcher.stop();
   });
 
+  it.each([
+    { name: 'returns', mode: 'return' },
+    { name: 'throws', mode: 'throw' },
+  ] as const)(
+    'keeps a confirmed foreground outcome when the record stream $name on stop',
+    async ({ mode }) => {
+      const fake = makeFakeBridge({
+        events: (promptId) => [
+          chunk('foreground confirmed'),
+          turnComplete(promptId, 'end_turn'),
+        ],
+      });
+      const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+      let subscriptions = 0;
+      fake.bridge.subscribeEvents = async function* (sessionId, options) {
+        subscriptions += 1;
+        if (subscriptions === 2) {
+          await new Promise<void>((resolve) => {
+            const signal = options?.signal;
+            if (!signal || signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          if (mode === 'throw') throw new Error('stream closed');
+          return;
+        }
+        yield* subscribe(sessionId, options);
+      };
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+        firstTurnTimeoutMs: 200,
+        sentModeDrainTimeoutMs: 200,
+      });
+
+      const result = await launcher.launch({
+        prompt: 'foreground confirms before stop',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      });
+      expect(result.stopReason).toBe('end_turn');
+      launcher.stop();
+      await vi.waitFor(() =>
+        expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+          status: 'completed',
+        }),
+      );
+      expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+        'lostContact',
+      );
+    },
+  );
+
   it('keeps a dispatch failure plain when the record subscription also fails', async () => {
     const fake = makeFakeBridge({
       sendPromptRejects: 'API 429 rate limit',
