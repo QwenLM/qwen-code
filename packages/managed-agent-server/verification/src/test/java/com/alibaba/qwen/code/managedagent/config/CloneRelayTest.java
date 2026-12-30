@@ -159,6 +159,30 @@ class CloneRelayTest {
     }
 
     @Test
+    void pendingConnectionExpiresAtFiveSecondsWithoutForwarding() throws IOException {
+        var selector = mock(Selector.class);
+        var client = mock(SocketChannel.class);
+        var upstream = mock(SocketChannel.class);
+        var session = liveRelay().new Session(client);
+        when(client.keyFor(selector)).thenReturn(mock(SelectionKey.class));
+        when(client.read(any(ByteBuffer.class))).thenAnswer(call -> {
+            call.<ByteBuffer>getArgument(0).put(new byte[]{22, 3, 1, 0, 1, 1});
+            return 6;
+        });
+        try (var channels = mockStatic(SocketChannel.class)) {
+            channels.when(() -> SocketChannel.open(StandardProtocolFamily.INET)).thenReturn(upstream);
+            now = TimeUnit.SECONDS.toNanos(1);
+            assertThat(session.step(selector)).isTrue();
+            verify(upstream).connect(new InetSocketAddress(address(140, 82), 443));
+            now += TimeUnit.SECONDS.toNanos(5) - 1;
+            assertThat(session.step(selector)).isTrue();
+            now++;
+            assertThat(session.step(selector)).isFalse();
+            verify(upstream, never()).write(any(ByteBuffer.class));
+        }
+    }
+
+    @Test
     void partialHelloResetsIdleTimeOnlyWhenBytesArrive() throws IOException {
         var relay = liveRelay();
         var client = mock(SocketChannel.class);
