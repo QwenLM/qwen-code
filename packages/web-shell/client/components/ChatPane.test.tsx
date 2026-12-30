@@ -6078,7 +6078,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
             }),
           ]);
         });
@@ -6124,6 +6124,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       const cases: Array<Parameters<NonNullable<typeof latestOnSubmit>>> = [
         ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]],
         [
+          '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+          [{ data: 'abc', media_type: 'image/png' }],
+        ],
+        [
           '/pr 16865',
           undefined,
           [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
@@ -6162,6 +6166,29 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
         expect(enqueuePrompt).not.toHaveBeenCalled();
       }
+    });
+
+    it('forwards /pr depends from the pane call site through the prompt path', async () => {
+      streamingStateValue = 'responding';
+      render();
+      await act(async () => {
+        latestOnSubmit?.(
+          '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+        );
+      });
+      expect(enqueuePrompt).toHaveBeenCalled();
+      expect(enqueuePrompt.mock.calls[0]?.[0]).toBe(
+        '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+      );
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+      expect(transcriptDispatch).not.toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:/),
+          }),
+        ]),
+      );
     });
 
     it('falls through when a custom command shadows /pr, when /pr is disabled, or in standalone/Live sessions', async () => {

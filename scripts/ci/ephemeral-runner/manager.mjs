@@ -14,6 +14,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
@@ -21,6 +22,28 @@ const MAX_SLOTS = 64;
 
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+function quotaRefused(error) {
+  // Image pulls can fail during create. A repository path containing
+  // "storage-opt" is not a diagnostic about the daemon's quota support.
+  const message = (error.stderr || error.message || '')
+    .trim()
+    .replace(/^(?:docker:\s*)?(?:Error response from daemon:\s*)?/i, '');
+  return (
+    /\bunsupported size\b/i.test(message) ||
+    /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
+    /\b(?:unsupported|invalid)\s+(?:storage[- ]?opt(?:ion)?s?|pquota|prjquota)\b/i.test(
+      message,
+    ) ||
+    /\b(?:pquota|prjquota)\s+(?:mount option|is not|not supported|required)\b/i.test(
+      message,
+    ) ||
+    /\bproject quotas?\s+(?:are|is)\s+not\s+(?:enabled|supported|available)\b/i.test(
+      message,
+    ) ||
+    /\bfailed to set project quota\b/i.test(message)
+  );
+}
 
 // GitHub's primary window resets hourly; ignore implausible future deadlines.
 const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
@@ -206,6 +229,20 @@ function validate(c) {
       (!Number.isFinite(c.stallAlertSeconds) || c.stallAlertSeconds < 1))
   )
     throw new Error('Invalid manager configuration');
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  if (
+    (c.minFreeInodes !== undefined &&
+      (!positive(c.minFreeInodes) || c.dockerHost)) ||
+    (c.storage !== undefined &&
+      (c.dockerHost ||
+        !['soft', 'hard'].includes(c.storage?.mode) ||
+        !positive(c.storage.bytes) ||
+        (c.storage.inodes !== undefined && !positive(c.storage.inodes)) ||
+        Object.keys(c.storage).some(
+          (key) => !['mode', 'bytes', 'inodes'].includes(key),
+        )))
+  )
+    throw new Error('Invalid local storage policy');
   if (c.proxy !== undefined) {
     if (
       typeof c.proxy !== 'object' ||
@@ -245,6 +282,8 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  if ((config.storage || config.minFreeInodes) && !dependencies.storage)
+    throw new Error('Storage policies require an updated fleet.mjs');
   // GitHub's offline runner sweep sees a repository, not Gateway tenants.
   // Scope both registration names and Docker labels to this pairing.
   if (dependencies.fleetNodeId) {
@@ -300,6 +339,13 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
+  const startLayerTimer =
+    dependencies.layerTimer ??
+    ((callback) => {
+      const timer = setInterval(callback, 1000);
+      timer.unref?.();
+      return () => clearInterval(timer);
+    });
   const remoteDiskStats = async (remotePath) => {
     const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
     let output;
@@ -402,6 +448,188 @@ export function createManager(config, dependencies = {}) {
   // the stop.
   const drainPollMs = 5000;
   const observations = new Map();
+  const storage = dependencies.storage ?? {};
+  const hard = config.storage?.mode === 'hard';
+  const layers = new Map();
+  const layerScans = new Map();
+  const storageNow = dependencies.now ?? (() => performance.now());
+  const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
+  function trip(reason) {
+    if (!storage.blocked) {
+      storage.blocked = reason;
+      log(`STORAGE ALERT: ${reason}; draining, inspect before restart`);
+    }
+    if (!stopping) stop();
+  }
+
+  async function storageReport() {
+    let driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      infoOk = false;
+    const name = (value) =>
+      typeof value === 'string' && /^[\w.-]{1,32}$/.test(value)
+        ? value
+        : undefined;
+    try {
+      const [root, engine, status] = (
+        await run(
+          'docker',
+          [
+            'info',
+            '--format',
+            '{{json .DockerRootDir}}\n{{json .Driver}}\n{{json .DriverStatus}}',
+          ],
+          { timeout: 2000 },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      driver = name(engine);
+      filesystem = name(
+        status?.find(
+          (pair) => Array.isArray(pair) && pair[0] === 'Backing Filesystem',
+        )?.[1],
+      );
+      infoOk = true;
+      if (isAbsolute(root)) {
+        const controller = new AbortController();
+        const disk = await Promise.race([
+          diskStats(root),
+          delay(1000, undefined, { signal: controller.signal }),
+        ]).finally(() => controller.abort());
+        if (!disk) throw new Error('Docker root check timed out');
+        freeBytes = metric(disk.bavail * disk.bsize);
+        if (disk.files > 0) freeInodes = metric(disk.ffree);
+      }
+    } catch {
+      // An unreadable Docker root is not the manager state filesystem.
+    }
+    const unsupported =
+      driver === 'overlay2' && ['extfs', 'ext4', 'ext3'].includes(filesystem);
+    const candidate = driver === 'overlay2' && filesystem === 'xfs';
+    const now = storageNow();
+    const samples = [...layers.values()];
+    const requireBytes = config.storage?.mode === 'soft';
+    const requireInodes = config.storage?.inodes !== undefined;
+    if (samples.some((s) => s.until <= now && (requireBytes || requireInodes)))
+      trip('sampling');
+    const peak = (key) =>
+      samples.length &&
+      samples.every((s) => s.until > now && s[key] !== undefined)
+        ? Math.max(...samples.map((s) => s[key]))
+        : undefined;
+    const peakBytes = peak('bytes');
+    const peakInodes = peak('inodes');
+    const reserve =
+      freeBytes === undefined ||
+      freeBytes < config.minDiskBytes ||
+      (config.minFreeInodes !== undefined &&
+        (freeInodes === undefined || freeInodes < config.minFreeInodes));
+    const knownShortfall =
+      (freeBytes !== undefined && freeBytes < config.minDiskBytes) ||
+      (config.minFreeInodes !== undefined &&
+        freeInodes !== undefined &&
+        freeInodes < config.minFreeInodes);
+    let risk = 'none';
+    if (storage.blocked) risk = storage.blocked;
+    else if (knownShortfall) risk = 'reserve';
+    else if (hard && !candidate && !infoOk) risk = 'quota';
+    else if (reserve) risk = 'reserve';
+    else if (hard && !candidate) risk = 'quota';
+    else if (
+      samples.length &&
+      (peakBytes === undefined || peakInodes === undefined)
+    )
+      risk = 'unknown';
+    return {
+      mode: 'observe',
+      ...config.storage,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      risk,
+      quota: unsupported
+        ? 'unsupported'
+        : hard && candidate && samples.length && storage.blocked !== 'quota'
+          ? 'configured'
+          : 'unknown',
+    };
+  }
+
+  async function observeLayer(slot, id, signal) {
+    const started = storageNow();
+    const sample = { until: started + 15000 };
+    const previous = layers.get(slot);
+    if (!previous) layers.set(slot, sample);
+    else if (previous.until > started) previous.until = sample.until;
+    else if (
+      config.storage?.mode === 'soft' ||
+      config.storage?.inodes !== undefined
+    )
+      trip('sampling');
+    try {
+      const [size, upper] = (
+        await run(
+          'docker',
+          [
+            'inspect',
+            '--size',
+            '--format',
+            '{{json .SizeRw}}\n{{with .GraphDriver}}{{json .Data.UpperDir}}{{else}}null{{end}}',
+            id,
+          ],
+          { timeout: 3000, signal },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      if (signal.aborted) return;
+      sample.bytes = metric(size);
+      if (sample.bytes >= config.storage?.bytes) trip('budget');
+      if (typeof upper !== 'string' || !isAbsolute(upper)) return;
+      let attempts = config.storage?.inodes ? 2 : 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (attempt) await delay(250 * attempt, undefined, { signal });
+        const output = await run('du', ['--inodes', '-sx', '--', upper], {
+          timeout: 3000,
+          signal,
+          env: { PATH: process.env.PATH },
+        }).catch((error) => {
+          // A disappearing child merits one more scan, never a partial count.
+          if (
+            attempt === 1 &&
+            error.exitCode === 1 &&
+            error.stderr?.includes(`${upper}/`) &&
+            error.stderr.includes('No such file or directory')
+          )
+            attempts = 3;
+          return '';
+        });
+        if (signal.aborted) return;
+        sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+        if (sample.inodes !== undefined) break;
+      }
+      if (sample.inodes >= config.storage?.inodes) trip('budget');
+    } catch {
+      // Never substitute shared filesystem counters for a missing layer sample.
+    } finally {
+      if (!signal.aborted) {
+        layers.set(slot, sample);
+        if (
+          (config.storage?.mode === 'soft' && sample.bytes === undefined) ||
+          (config.storage?.inodes && sample.inodes === undefined)
+        )
+          trip('sampling');
+      }
+    }
+  }
   function slotUsage() {
     const counts = {
       busyRunners: [],
@@ -412,7 +640,7 @@ export function createManager(config, dependencies = {}) {
       draining: stopping ? config.slots : 0,
     };
     if (!lostOwnership) {
-      const now = performance.now();
+      const now = storageNow();
       for (const [slot, sample] of observations) {
         const validMs = Math.floor(sample.until - now);
         if (!sample.kind || validMs <= 0) continue;
@@ -435,7 +663,7 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function observeSlot(slot, id, runnerId, signal) {
-    const sample = { runnerId, until: performance.now() + 12_000 };
+    const sample = { runnerId, until: storageNow() + 12_000 };
     try {
       const names = (
         await run('docker', ['top', id, '-eo', 'pid,comm'], {
@@ -479,6 +707,7 @@ export function createManager(config, dependencies = {}) {
       quota.left = undefined;
       quota.resetAt = undefined;
       quota.resetSynthetic = false;
+      quota.headerResetAt = undefined;
       quota.generation = (quota.generation ?? 0) + 1;
     }
   }
@@ -545,6 +774,7 @@ export function createManager(config, dependencies = {}) {
             : quota.left;
       quota.resetAt = resetAt;
       quota.resetSynthetic = false;
+      quota.headerResetAt = resetAt;
     } else if (
       !staleReset &&
       remaining !== undefined &&
@@ -555,8 +785,10 @@ export function createManager(config, dependencies = {}) {
         quota.left = remaining;
         quota.resetAt = resetAt || now + 30000;
         quota.resetSynthetic = !resetAt;
+        if (!resetAt) quota.headerResetAt = undefined;
       } else {
         quota.left = Math.min(quota.left ?? Infinity, remaining);
+        if (resetAt) quota.headerResetAt = resetAt;
       }
     }
     if (limited || remaining <= reserve)
@@ -610,7 +842,7 @@ export function createManager(config, dependencies = {}) {
   let jobExpiry;
 
   function attachJobs(runners) {
-    const now = performance.now();
+    const now = storageNow();
     const wallNow = Date.now();
     if (now < jobsExpireAt) {
       for (const runner of runners) {
@@ -639,7 +871,7 @@ export function createManager(config, dependencies = {}) {
     void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
       .catch((error) => {
         if ([401, 403, 404].includes(error.status))
-          quota.nextJobScan = performance.now() + 300_000;
+          quota.nextJobScan = storageNow() + 300_000;
       })
       .finally(() => {
         jobScan = undefined;
@@ -659,7 +891,7 @@ export function createManager(config, dependencies = {}) {
       if (
         stopping ||
         lostOwnership ||
-        performance.now() >= jobsExpireAt ||
+        storageNow() >= jobsExpireAt ||
         quota.left <= reserve + 1
       )
         return;
@@ -741,7 +973,7 @@ export function createManager(config, dependencies = {}) {
       !signal.aborted &&
       !stopping &&
       !lostOwnership &&
-      performance.now() < jobsExpireAt
+      storageNow() < jobsExpireAt
     ) {
       for (const [id, match] of matches) if (match) jobs.set(id, match);
       if (jobs.size) dependencies.onJobsReady?.();
@@ -1319,16 +1551,27 @@ export function createManager(config, dependencies = {}) {
       await cleanup(slot, state);
     }
     if (stopping) return;
-    const dockerRoot = (
-      await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
-    ).trim();
-    if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
-      throw new Error('Invalid Docker Root Dir');
-    const disk = await diskStats(dockerRoot);
-    if (disk.bavail * disk.bsize < config.minDiskBytes)
-      throw new Error(
-        `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
-      );
+    if (dependencies.observeSlots || config.storage || config.minFreeInodes) {
+      const { risk } = await storageReport();
+      if (risk === 'quota') {
+        throw new Error('Hard storage quota unavailable');
+      }
+      if (risk !== 'none' && risk !== 'unknown') {
+        stop();
+        throw new Error(`Storage admission refused: ${risk}`);
+      }
+    } else {
+      const dockerRoot = (
+        await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
+      ).trim();
+      if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
+        throw new Error('Invalid Docker Root Dir');
+      const disk = await diskStats(dockerRoot);
+      if (disk.bavail * disk.bsize < config.minDiskBytes)
+        throw new Error(
+          `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
+        );
+    }
     await assertStillOwner();
     state = {
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
@@ -1454,6 +1697,7 @@ export function createManager(config, dependencies = {}) {
           'docker',
           [
             'create',
+            ...(hard ? ['--storage-opt', `size=${config.storage.bytes}`] : []),
             '--init',
             '--network',
             networkId,
@@ -1483,7 +1727,10 @@ export function createManager(config, dependencies = {}) {
             config.image,
           ],
           { env },
-        )
+        ).catch((error) => {
+          if (hard && quotaRefused(error)) trip('quota');
+          throw error;
+        })
       ).trim();
       await assertStillOwner();
       if (!id) throw new Error('Docker returned no container ID');
@@ -1491,6 +1738,18 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
+      if (hard) {
+        const applied = await run('docker', [
+          'inspect',
+          '--format',
+          '{{index .HostConfig.StorageOpt "size"}}',
+          id,
+        ]);
+        if (applied.trim() !== String(config.storage.bytes)) {
+          trip('quota');
+          throw new Error('Hard storage quota not confirmed');
+        }
+      }
       await assertStillOwner();
       if (!stopping) {
         await run('docker', ['start', id]);
@@ -1587,7 +1846,30 @@ export function createManager(config, dependencies = {}) {
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
         let nextObservation = 0;
+        let stopLayerTimer;
         try {
+          if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
+            let nextLayerAt = 0;
+            const scanLayer = () => {
+              const now = storageNow();
+              if (
+                controller.signal.aborted ||
+                layerScans.has(slot) ||
+                now < nextLayerAt
+              )
+                return;
+              nextLayerAt = now + 10000;
+              const scan = {};
+              layerScans.set(slot, scan);
+              void observeLayer(slot, id, controller.signal).finally(() => {
+                if (layerScans.get(slot) === scan) layerScans.delete(slot);
+                if (!controller.signal.aborted && storageNow() >= nextLayerAt)
+                  scanLayer();
+              });
+            };
+            scanLayer();
+            stopLayerTimer = startLayerTimer(scanLayer);
+          }
           while (Date.now() < stopAt) {
             await assertStillOwner();
             if (
@@ -1714,7 +1996,10 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          stopLayerTimer?.();
           observations.delete(slot);
+          layers.delete(slot);
+          layerScans.delete(slot);
           controller.abort();
         }
         if (
@@ -2070,7 +2355,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup, slotUsage };
+  return { start, stop, cycle, cleanup, slotUsage, storageReport };
 }
 
 if (

@@ -8,6 +8,49 @@ import { createManager } from './manager.mjs';
 const interval = 10_000;
 const timeout = 5_000;
 const probeTimeout = 8_000;
+// Reserve docker info (2s), statfs (1s) and scheduling slack (0.5s)
+// before the next POST. The independent lease still expires after 15s.
+const renewalWait = interval - 3000 - 500;
+const maxErrorBodyBytes = 4096;
+
+async function readErrorCode(response, deviceToken) {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxErrorBodyBytes) {
+        await reader.cancel().catch(() => {});
+        return '';
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } catch {
+    return '';
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    const error = JSON.parse(text)?.error;
+    const code =
+      typeof error === 'string'
+        ? error
+        : typeof error?.code === 'string'
+          ? error.code
+          : '';
+    return code !== deviceToken && /^[a-z][a-z0-9_]{0,63}$/.test(code)
+      ? code
+      : '';
+  } catch {
+    return '';
+  }
+}
 
 function raceAbort(value, signal) {
   if (signal.aborted) {
@@ -118,6 +161,11 @@ export async function runFleet(
   } = {},
 ) {
   const requestTimeout = requestTimeoutMs ?? reportTimeout;
+  // Keep the default 15s lease while covering configured probe/request bounds.
+  const leaseDuration = Math.max(
+    interval + timeout,
+    probeTimeoutMs + requestTimeout + 500,
+  );
   const url = reportUrl(worker);
   const { repo, poolId, labels, slots, stateDir } = config;
   const readProbes =
@@ -130,21 +178,29 @@ export async function runFleet(
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
+  const storage = {};
   let wake = new AbortController();
   const newManager = () =>
     makeManager(config, {
       fleetNodeId: worker.nodeId,
       quota,
+      storage,
       observeSlots: true,
       onJobsReady: () => wake.abort(),
     });
   let manager = newManager();
+  if (
+    (config.storage !== undefined || config.minFreeInodes !== undefined) &&
+    !manager.storageReport
+  )
+    throw new Error('Storage policies require an updated manager.mjs');
   let previousCpu;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   let state = 'draining';
   let cleanupFailed = false;
   let completion;
   let lease;
+  let pendingReport;
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -185,24 +241,40 @@ export async function runFleet(
     state = 'draining';
     manager.stop();
   }
-  signal.addEventListener('abort', drain, { once: true });
+  function shutdown() {
+    pendingReport?.abort();
+    wake.abort();
+    drain();
+  }
+  signal.addEventListener('abort', shutdown, { once: true });
   try {
     while (!signal.aborted) {
       if (state === 'draining' && !completion) await reconcile();
       if (signal.aborted) break;
+      const started = performance.now();
+      const disk = await manager.storageReport?.();
+      if (signal.aborted) break;
+      if (disk && cleanupFailed) disk.risk = 'cleanup';
+      const quotaUnavailable = disk?.risk === 'quota';
+      const blocked =
+        disk &&
+        !['none', 'unknown'].includes(disk.risk) &&
+        !(quotaUnavailable && storage.blocked !== 'quota');
+      if (blocked) drain();
       // The wait can consume most of the previous lease; re-arm before the
       // probe so the bounded probe and request still fit inside it.
       if (state === 'running') {
         clearTimeout(lease);
-        lease = setTimeout(drain, interval + timeout);
+        lease = setTimeout(drain, leaseDuration);
       }
-      const started = performance.now();
+      const controller = new AbortController();
+      pendingReport = controller;
       const reported = state;
       let reportBy = Infinity;
       let enabled = false;
-      let status;
       let reportFailure;
       let requestDeadline;
+      let requestTimer;
       try {
         const probeController = new AbortController();
         const probeTimer = setTimeout(
@@ -212,7 +284,10 @@ export async function runFleet(
             ),
           probeTimeoutMs,
         );
-        const probeSignal = AbortSignal.any([signal, probeController.signal]);
+        const probeSignal = AbortSignal.any([
+          controller.signal,
+          probeController.signal,
+        ]);
         let probed;
         try {
           probed = await raceAbort(
@@ -221,7 +296,7 @@ export async function runFleet(
           );
           if (!validProbe(probed)) throw new Error('Invalid local probe');
         } catch (error) {
-          if (!signal.aborted)
+          if (!signal.aborted && !controller.signal.aborted)
             reportFailure = probeSignal.aborted
               ? 'probe timeout'
               : error?.code
@@ -281,15 +356,19 @@ export async function runFleet(
           ...(quota.resetAt > now && {
             remaining: quota.left,
             windowMs: quota.resetAt - now,
-            reset: quota.resetSynthetic !== true,
+            reset: quota.headerResetAt === quota.resetAt,
           }),
           ...(quota.until > now && { cooldownMs: quota.until - now }),
           ...(cleanupFailed && { cleanupFailed }),
         };
-        requestDeadline = AbortSignal.any([
-          signal,
-          AbortSignal.timeout(requestTimeout),
-        ]);
+        requestDeadline = controller.signal;
+        requestTimer = setTimeout(
+          () =>
+            controller.abort(
+              new DOMException('request timeout', 'TimeoutError'),
+            ),
+          requestTimeout,
+        );
         requestDeadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
@@ -313,6 +392,7 @@ export async function runFleet(
                 diskBytes > 0 &&
                 diskBytes >= bavail * bsize && { diskBytes }),
               slotUsage,
+              storage: disk,
               busyRunners: busyRunners?.length ? busyRunners : undefined,
               budget: Object.keys(budget).length ? budget : undefined,
               freeDiskBytes: bavail * bsize,
@@ -322,8 +402,8 @@ export async function runFleet(
           }),
         });
         if (!response.ok) {
-          status = response.status;
-          void response.body?.cancel().catch(() => {});
+          const code = await readErrorCode(response, worker.deviceToken);
+          reportFailure = `HTTP ${response.status}${code ? ` ${code}` : ''}`;
           throw new Error();
         }
         const reply = await response.json();
@@ -333,16 +413,22 @@ export async function runFleet(
         if (!signal.aborted) {
           const reason =
             reportFailure ??
-            (status
-              ? `HTTP ${status}`
-              : requestDeadline?.aborted
-                ? 'timeout'
-                : 'transport or invalid response');
+            (requestDeadline?.aborted
+              ? 'timeout'
+              : 'transport or invalid response');
           console.error(`fleet: report failed (${reason}); disabling runners`);
         }
+      } finally {
+        clearTimeout(requestTimer);
+        pendingReport = undefined;
       }
-      if (!enabled || requestDeadline?.aborted) drain();
-      else if (reported === 'stopped' && state === 'stopped') {
+      if (!enabled || requestDeadline?.aborted || blocked || storage.blocked)
+        drain();
+      else if (
+        reported === 'stopped' &&
+        state === 'stopped' &&
+        !quotaUnavailable
+      ) {
         state = 'running';
         completion = manager
           .start()
@@ -360,16 +446,17 @@ export async function runFleet(
       // started during drain cannot grant a new manager permission to run.
       if (state === 'running') {
         clearTimeout(lease);
-        lease = setTimeout(drain, interval + timeout);
+        lease = setTimeout(drain, leaseDuration);
       }
       if (signal.aborted) break;
       // A scan can finish during the POST. Only interrupt the sleep so
       // reports stay serialized and the current grant is always processed.
-      const waitSignal = AbortSignal.any([signal, wake.signal]);
+      const waitSignal = wake.signal;
       const delay = Math.max(
         1,
         Math.min(
           interval - (performance.now() - started),
+          state === 'running' ? renewalWait : interval,
           reportBy - Date.now(),
         ),
       );
@@ -379,7 +466,7 @@ export async function runFleet(
       wake = new AbortController();
     }
   } finally {
-    signal.removeEventListener('abort', drain);
+    signal.removeEventListener('abort', shutdown);
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.

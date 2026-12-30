@@ -73,6 +73,7 @@ it('forwards fleetOnly to the daemon card variant', async () => {
     expect(container.textContent).toContain('team/code · ci · x'),
   );
   expect(container.textContent).toContain('Runner enabled');
+  expect(screen.getByText(/GitHub API/)).toBeTruthy();
   expect(
     mocks.request.mock.calls.some(
       ([path]) => path === '/v1/personal-workers/nodes',

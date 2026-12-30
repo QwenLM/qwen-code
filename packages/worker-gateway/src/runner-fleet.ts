@@ -19,6 +19,26 @@ interface WorkerResources {
   availableMemoryBytes?: number;
   usedMemoryBytes?: number;
   diskBytes?: number;
+  storage?: {
+    mode: 'observe' | 'soft' | 'hard';
+    quota: 'unknown' | 'unsupported' | 'configured';
+    risk:
+      | 'none'
+      | 'reserve'
+      | 'budget'
+      | 'quota'
+      | 'cleanup'
+      | 'sampling'
+      | 'unknown';
+    driver?: string;
+    filesystem?: string;
+    freeBytes?: number;
+    freeInodes?: number;
+    peakBytes?: number;
+    peakInodes?: number;
+    bytes?: number;
+    inodes?: number;
+  };
   busyRunners?: Array<{
     slot: number;
     runnerId: number;
@@ -130,6 +150,64 @@ function parseReport(body: Record<string, unknown>, now: number) {
     availableMemoryBytes,
     diskBytes,
   };
+  if (r.storage !== undefined) {
+    const {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    } = r.storage ?? {};
+    if (
+      !['observe', 'soft', 'hard'].includes(mode) ||
+      !['unknown', 'unsupported', 'configured'].includes(quota) ||
+      (quota === 'configured' && mode !== 'hard') ||
+      ![
+        'none',
+        'reserve',
+        'budget',
+        'quota',
+        'cleanup',
+        'sampling',
+        'unknown',
+      ].includes(risk) ||
+      [driver, filesystem].some(
+        (name) =>
+          name !== undefined &&
+          (typeof name !== 'string' || !/^[\w.-]{1,32}$/.test(name)),
+      ) ||
+      [freeBytes, freeInodes, peakBytes, peakInodes].some(
+        (value) => value !== undefined && !integer(value, 0),
+      ) ||
+      (mode === 'observe'
+        ? bytes !== undefined || inodes !== undefined
+        : !integer(bytes) || (inodes !== undefined && !integer(inodes)))
+    )
+      throw new GatewayError(
+        400,
+        'invalid_runner_report',
+        'Invalid storage measurements.',
+      );
+    resources.storage = {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    };
+  }
   if (usage) {
     const { busy, idle, failed, unknown, draining } = usage;
     resources.slotUsage = { busy, idle, failed, unknown, draining };
@@ -218,6 +296,10 @@ interface Snapshot {
   expiresAtMono: number;
 }
 
+function poolKey({ repo, poolId }: Snapshot['report']['runner']) {
+  return `${repo}/${poolId}`.toLowerCase();
+}
+
 function key(node: AuthenticatedWorkerNode) {
   return JSON.stringify([
     node.tenantId,
@@ -282,8 +364,19 @@ export class RunnerFleet {
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
-    if (grant && grant !== policy)
+    if (grant && grant !== policy) {
       this.store.setRunnerGrant(node.tenantId, node.nodeId, undefined);
+    } else if (
+      grant === null &&
+      report.runner.state === 'stopped' &&
+      report.resources.storage?.risk !== 'cleanup'
+    ) {
+      this.store.releaseStoppedRunnerPool(
+        node.tenantId,
+        node.nodeId,
+        poolKey(report.runner),
+      );
+    }
     this.#reports.set(key(node), {
       report,
       revision,
@@ -336,17 +429,16 @@ export class RunnerFleet {
       );
     }
     if (enabled && current) {
-      const { repo, poolId } = current.report.runner;
       if (
         !this.store.setRunnerGrant(node.tenantId, node.nodeId, {
           policy: current.policy,
-          poolKey: `${repo}/${poolId}`.toLowerCase(),
+          poolKey: poolKey(current.report.runner),
         })
       ) {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable. First enable permanently binds this node to its repository/pool ID, even after revocation; to replace it or switch pools, use a new pairing and a new pool ID.',
+          'Runner pool unavailable. Disable the original node and wait for it to report stopped with the original repository and pool ID before switching pools or replacing the node.',
         );
       }
     } else {

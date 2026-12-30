@@ -50,12 +50,24 @@ async function busy(
   const exit = Promise.withResolvers();
   const calls = [];
   const onJobsReady = t.mock.fn();
+  const sleepers = [];
+  let monotonicNow = 0;
+  t.mock.method(performance, 'now', () => monotonicNow);
+  t.mock.timers.enable({
+    apis: ['Date'],
+    now: Date.parse('2026-01-01T00:01:00Z'),
+  });
+  const advance = (ms) => {
+    t.mock.timers.tick(Math.floor(ms));
+    monotonicNow += ms;
+  };
   const manager = createManager(
     { ...f.config, ...(enabled && { observeJobs: true }) },
     {
       observeSlots: true,
       onJobsReady,
       quota,
+      sleep: () => new Promise((resolve) => sleepers.push(resolve)),
       async command(program, args, options) {
         if (args[0] === 'wait') return exit.promise;
         if (args[0] === 'top') {
@@ -89,25 +101,24 @@ async function busy(
   });
   await ready.promise;
   await flush();
-  let monotonicNow = performance.now() - 100_000;
-  t.mock.method(performance, 'now', () => monotonicNow);
-  t.mock.timers.enable({
-    apis: ['Date'],
-    now: Date.parse('2026-01-01T00:01:00Z'),
-  });
-  const advance = (ms) => {
-    t.mock.timers.tick(Math.floor(ms));
-    monotonicNow += ms;
+  const refresh = async () => {
+    while (!sleepers.length) await flush();
+    for (const resolve of sleepers.splice(0)) resolve();
+    await flush();
+    await flush();
   };
-  const read = () => manager.slotUsage().busyRunners[0]?.job;
-  return { calls, read, manager, onJobsReady, advance };
+  const sample = () => manager.slotUsage().busyRunners[0];
+  const read = () => sample()?.job;
+  return { calls, read, sample, refresh, manager, onJobsReady, advance };
 }
 
 test('job validMs stays an integer after fractional monotonic elapsed time', async (t) => {
-  const { read, advance } = await busy(t);
+  const { read, sample, refresh, advance } = await busy(t);
   read();
   await flush();
   advance(12000.5);
+  await refresh();
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
   const projected = read();
   assert.ok(Number.isSafeInteger(projected.validMs));
   assert.equal(projected.validMs, 17999);
@@ -121,7 +132,7 @@ test('no metadata calls by default', async (t) => {
 });
 
 test('shares a bounded scan and projects only current runner metadata', async (t) => {
-  const { read, calls, onJobsReady, advance } = await busy(t, {
+  const { read, sample, refresh, calls, onJobsReady, advance } = await busy(t, {
     jobs: [{ ...job, runner_id: 99, id: 99 }, job],
   });
   assert.equal(read(), undefined);
@@ -146,11 +157,15 @@ test('shares a bounded scan and projects only current runner metadata', async (t
     elapsedMs: 60000,
     validMs: 30000,
   });
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
   advance(12000);
+  await refresh();
   assert.equal(read().elapsedMs, 72000);
+  assert.ok(sample().validMs > 0 && sample().validMs <= 12000);
   assert.equal(calls.length, 2);
   assert.equal(onJobsReady.mock.callCount(), 1);
   advance(18000);
+  await refresh();
   assert.equal(read(), undefined);
   await flush();
   assert.equal(calls.length, 4);

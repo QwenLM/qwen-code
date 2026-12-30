@@ -14,6 +14,12 @@ import {
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
+function storageBytes(value?: number) {
+  return value && value < 1024
+    ? `${value} B`
+    : (formatCapacityBytes(value) ?? '—');
+}
+
 export function FleetActivity({
   fleet,
   deadline,
@@ -27,7 +33,7 @@ export function FleetActivity({
   const [, tick] = useState(0);
   const report = fleet.report!;
   const { budget, busyRunners, slotUsage, slots } = report.resources;
-  const now = clock ? clock() : performance.now();
+  const now = clock ? clock() : Date.now();
   const received = useRef({ report, at: now });
   if (received.current.report !== report)
     received.current = { report, at: now };
@@ -74,7 +80,7 @@ export function FleetActivity({
     left === 0 ? windowMs! : 0,
   );
   const retry = left !== undefined && left <= 2 * slots ? windowMs! : 0;
-  const { repo } = fleet.report!.runner;
+  const { repo } = report.runner;
   const positive = (value: unknown) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
   const validJob = (job: (typeof runners)[number]['job']) =>
@@ -178,6 +184,7 @@ export function FleetResources({
     rows.reduce((total, row) => total + get(row), 0);
   const bytes = (get: (row: (typeof rows)[number]) => number | undefined) =>
     formatCapacityBytes(sum((row) => get(row) ?? NaN)) ?? '—';
+  const storage = !summary && rows.length === 1 ? rows[0]?.storage : undefined;
   const cores = sum((row) => row.cpuCount);
   const cpu = sum((row) => row.cpuCount * (row.cpuUsagePercent ?? NaN)) / cores;
   const complete = rows.every((row) => row.slotUsage);
@@ -217,6 +224,34 @@ export function FleetResources({
               count('draining'),
             )}
           </p>
+          {storage && (
+            <>
+              <p className="font-medium text-foreground">
+                Docker · {storage.driver ?? '—'} / {storage.filesystem ?? '—'} ·{' '}
+                {copy.storageRisk[storage.risk]}
+              </p>
+              <p>
+                {copy.dockerFree(
+                  storageBytes(storage.freeBytes),
+                  storage.freeInodes ?? '—',
+                )}
+              </p>
+              <p>
+                {copy.layerPeak(
+                  storageBytes(storage.peakBytes),
+                  storage.peakInodes ?? '—',
+                )}
+              </p>
+              <p>
+                {copy.storageMode[storage.mode]}
+                {storage.bytes !== undefined &&
+                  ` ${storageBytes(storage.bytes)}`}
+                {storage.inodes !== undefined &&
+                  ` · ${copy.softInodes(storage.inodes)}`}{' '}
+                · {copy.storageQuota[storage.quota]}
+              </p>
+            </>
+          )}
         </>
       )}
       {summary && rows.length > 0 && <p>{copy.idleHint}</p>}

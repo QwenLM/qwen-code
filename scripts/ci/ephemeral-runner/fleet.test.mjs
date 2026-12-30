@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
+import './runner-storage.test.mjs';
 
 const config = {
   repo: 'owner/repo',
@@ -27,14 +28,20 @@ function fixture(
   cleanup = async () => {},
   slotUsageOrOptions,
   settings = config,
-  overrides = {},
+  overridesOrStorageReport = {},
 ) {
   const slotUsage =
     typeof slotUsageOrOptions === 'function' ? slotUsageOrOptions : undefined;
   const options =
-    typeof slotUsageOrOptions === 'function' || slotUsageOrOptions === undefined
-      ? overrides
-      : slotUsageOrOptions;
+    slotUsageOrOptions && typeof slotUsageOrOptions === 'object'
+      ? slotUsageOrOptions
+      : typeof overridesOrStorageReport === 'object'
+        ? overridesOrStorageReport
+        : {};
+  const storageReport =
+    typeof overridesOrStorageReport === 'function'
+      ? overridesOrStorageReport
+      : undefined;
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
@@ -55,6 +62,15 @@ function fixture(
         managerDone.reject = reject;
         return {
           slotUsage: () => slotUsage?.(dependencies),
+          storageReport:
+            storageReport ??
+            (() => ({
+              mode: 'observe',
+              risk: 'none',
+              quota: 'unknown',
+              driver: 'overlay2',
+              freeBytes: 1234,
+            })),
           start(options) {
             if (options?.cleanupOnly)
               return cleanup().catch((error) => {
@@ -194,7 +210,7 @@ test('staggered busy samples cover each ten-second UI poll without extending TTL
     now += ms;
   });
   const reports = f.requests.slice(1).map(({ body }) => JSON.parse(body));
-  assert.equal(reports[0].sampledAt, 10_000);
+  assert.equal(reports[0].sampledAt, 6500);
   assert.ok(reports.at(-1).sampledAt >= 90_000);
   for (const offset of [1000, 7999, 8000, 8500, 9999]) {
     for (let poll = 10_000 + offset; poll < 90_000; poll += 10_000) {
@@ -229,9 +245,9 @@ test('a job match wakes only the wait, including when the POST is pending', asyn
     return Response.json({ enabled: true });
   };
   await f.run(
-    [true, finishScan, true, true, true, true, true, true],
+    [true, finishScan, true, true, true, true, true, true, true],
     async (ms, signal) => {
-      if (f.requests.length === 7) notify();
+      if (f.requests.length === 8) notify();
       assert.equal(f.requests.at(-1).signal.aborted, false);
       if (!signal.aborted) now += ms;
     },
@@ -240,7 +256,7 @@ test('a job match wakes only the wait, including when the POST is pending', asyn
   assert.deepEqual(f.events, ['start', 'stop']);
   assert.deepEqual(
     reports.map((r) => r.sampledAt),
-    [0, 10000, 10000, 18000, 26000, 34000, 40000, 40000],
+    [0, 6500, 6500, 13000, 19500, 26000, 32500, 36500, 36500],
   );
   assert.equal(reports[1].resources.busyRunners[0].job, undefined);
   assert.equal(reports[2].resources.busyRunners[0].job.id, 78);
@@ -253,9 +269,11 @@ test('a pending probe preserves a fresh sample but cannot restore an exited slot
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let now = 0;
   let probes = 0;
   const manager = createManager(f.config, {
     observeSlots: true,
+    now: () => now,
     async command(program, args, options) {
       if (args[0] === 'wait') return exit.promise;
       if (args[0] === 'top') {
@@ -273,8 +291,13 @@ test('a pending probe preserves a fresh sample but cannot restore an exited slot
   await first.promise;
   await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(5000);
+  now += 5000;
   await second.promise;
   assert.equal(manager.slotUsage().busy, 1);
+  t.mock.timers.tick(8000);
+  now += 8000;
+  assert.equal(manager.slotUsage().busy, 0);
+  assert.equal(manager.slotUsage().unknown, 1);
   exit.resolve('0');
   await cycle;
   pending.resolve('2 Runner.Worker');
@@ -301,6 +324,29 @@ test('keeps the heartbeat and slot identities when job details exceed 8 KiB', as
   assert.equal(resources.busyRunners.length, 64);
   assert.deepEqual(resources.busyRunners[0], busyRunners[0]);
   assert.equal(resources.busyRunners.at(-1).job, undefined);
+  assert.equal(resources.storage.freeBytes, 1234);
+  const labels = Array.from({ length: 100 }, (_, i) =>
+    String(i).padStart(63, 'x'),
+  );
+  const full = fixture(
+    undefined,
+    () => ({ busy: 64, unknown: 0, busyRunners }),
+    {
+      ...config,
+      slots: 64,
+      labels,
+      repo: `${'x'.repeat(100)}/${'y'.repeat(100)}`,
+      poolId: 'p'.repeat(40),
+    },
+  );
+  await full.run([true, true]);
+  for (const request of full.requests) {
+    assert.ok(Buffer.byteLength(request.body) <= 8192);
+    const report = JSON.parse(request.body);
+    assert.deepEqual(report.runner.labels, labels);
+    assert.equal(report.resources.storage.freeBytes, 1234);
+    assert.equal(report.resources.busyRunners, undefined);
+  }
 });
 
 test('counts only observed runner processes and forgets exited containers', async (t) => {
@@ -798,17 +844,26 @@ test('a slow probe within its bound does not trip the report lease', async (t) =
       ];
     },
   });
-  await f.run([true, true], async (ms) => {
-    waits += 1;
-    if (waits === 1) {
-      now += ms;
-      t.mock.timers.tick(ms);
-    } else {
-      stoppedDuringReport = f.events.includes('stop');
-      if (stoppedDuringReport) f.managers[0]?.();
-      f.shutdown.abort();
-    }
-  });
+  await f.run(
+    [
+      true,
+      () => {
+        t.mock.timers.tick(3000);
+        stoppedDuringReport = f.events.includes('stop');
+        return Response.json({ enabled: true });
+      },
+    ],
+    async (ms) => {
+      waits += 1;
+      if (waits === 1) {
+        now += ms;
+        t.mock.timers.tick(ms);
+      } else {
+        if (stoppedDuringReport) f.managers[0]?.();
+        f.shutdown.abort();
+      }
+    },
+  );
   assert.equal(f.requests.length, 2);
   assert.equal(probes, 2);
   assert.equal(stoppedDuringReport, false);
@@ -849,6 +904,155 @@ test('a report longer than the interval still waits a positive delay', async (t)
   assert.equal(waited, 1);
 });
 
+test('structured rejection codes appear in the report failure log', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (message) => errors.push(message));
+  const f = fixture();
+  await f.run(
+    [
+      true,
+      () =>
+        Response.json(
+          { error: { code: 'invalid_runner_report', message: 'Invalid.' } },
+          { status: 400 },
+        ),
+      true,
+    ],
+    async () => {
+      if (f.requests.length === 3) f.managers[0]();
+    },
+  );
+  assert.ok(
+    errors.some((line) => line.includes('HTTP 400 invalid_runner_report')),
+  );
+});
+
+for (const [label, reply] of [
+  [
+    'worker token',
+    () => Response.json({ error: 'device_secret' }, { status: 400 }),
+  ],
+  [
+    'oversized body',
+    () =>
+      Response.json(
+        { error: 'invalid_runner_report', pad: 'x'.repeat(5000) },
+        { status: 400 },
+      ),
+  ],
+]) {
+  test(`rejection detail drops ${label}`, async (t) => {
+    const errors = [];
+    t.mock.method(console, 'error', (message) => errors.push(message));
+    const f = fixture();
+    await f.run([true, reply, true], async () => {
+      if (f.requests.length === 3) f.managers[0]();
+    });
+    assert.ok(
+      errors.some(
+        (line) => line === 'fleet: report failed (HTTP 400); disabling runners',
+      ),
+    );
+  });
+}
+
+for (const running of [false, true])
+  test(`a failed hard capability probe keeps the pool ${running ? 'running' : 'stopped'}`, async () => {
+    const settings = {
+      ...config,
+      slots: 1,
+      storage: { mode: 'hard', bytes: 1048576 },
+    };
+    const f = fixture(undefined, undefined, settings, () => {
+      const available = running && !f.requests.length;
+      return {
+        mode: 'hard',
+        quota: available ? 'configured' : 'unknown',
+        risk: available ? 'none' : 'quota',
+        driver: 'overlay2',
+        filesystem: 'xfs',
+        freeBytes: 4096,
+      };
+    });
+    await f.run([true, true, true, true], async () => {
+      if (f.events.includes('stop')) f.managers[0]();
+    });
+    for (const { body } of f.requests.slice(1)) {
+      const report = JSON.parse(body);
+      assert.equal(report.runner.state, running ? 'running' : 'stopped');
+      assert.equal(report.resources.storage.risk, 'quota');
+    }
+    assert.deepEqual(f.events, running ? ['start', 'stop'] : []);
+  });
+
+test('a non-default report timeout keeps its configured bounded lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(undefined, { reportTimeout: 20_000 });
+  let stoppedDuringReport;
+  await f.run(
+    [
+      true,
+      () => {
+        t.mock.timers.tick(16_000);
+        stoppedDuringReport = f.events.includes('stop');
+        return Response.json({ enabled: true });
+      },
+    ],
+    async () => {
+      if (f.requests.length === 2) f.shutdown.abort();
+    },
+  );
+  assert.equal(stoppedDuringReport, false);
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('a slow host check and a timely POST fit inside the running lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => 0);
+  const f = fixture(undefined, undefined, config, () => {
+    // The next docker info and statfs finish just inside their limits.
+    if (f.requests.length === 1) t.mock.timers.tick(2950);
+    return { mode: 'observe', risk: 'none', quota: 'unknown' };
+  });
+  let runningAtRenewal;
+  await f.run(
+    [
+      true,
+      () => {
+        t.mock.timers.tick(4900);
+        runningAtRenewal =
+          !f.requests[1].signal.aborted && !f.events.includes('stop');
+        if (!runningAtRenewal) f.managers[0]();
+        return Response.json({ enabled: true });
+      },
+    ],
+    async (ms) => {
+      // A busy event loop can run a scheduled wakeup slightly late.
+      if (f.requests.length === 1) t.mock.timers.tick(ms + 200);
+    },
+  );
+  assert.equal(runningAtRenewal, true);
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('shutdown interrupts sleep without composing the lifetime signal on each report', async (t) => {
+  const f = fixture();
+  const any = t.mock.method(AbortSignal, 'any');
+  await f.run([true, true, true], async (_, signal) => {
+    if (f.requests.length === 3) {
+      f.shutdown.abort();
+      assert.equal(signal.aborted, true);
+    }
+  });
+  assert.equal(
+    any.mock.calls.filter((call) =>
+      call.arguments[0].includes(f.shutdown.signal),
+    ).length,
+    0,
+  );
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
 test('the report deadline aborts a stalled request and drains before retry', async (t) => {
   const log = t.mock.method(console, 'error', () => {});
   const f = fixture(async () => {}, { reportTimeout: 100 });
@@ -874,12 +1078,11 @@ test('the report deadline aborts a stalled request and drains before retry', asy
 });
 
 test('a late grant cannot start a stopped manager after the report deadline', async (t) => {
-  const timeout = new AbortController();
-  t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
-  const f = fixture();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(async () => {}, { reportTimeout: 100 });
   await f.run([
     () => {
-      timeout.abort();
+      t.mock.timers.tick(100);
       return Response.json({ enabled: true });
     },
   ]);
@@ -922,7 +1125,7 @@ test('shutdown interrupts sleep cleanly while unrelated wait errors propagate', 
   );
 });
 
-test('a successful report renews the lease but a stalled one cannot extend it', async (t) => {
+test('a stalled report times out before the lease and cannot extend it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   const pending = Promise.withResolvers();
@@ -930,16 +1133,16 @@ test('a successful report renews the lease but a stalled one cannot extend it', 
   const done = f.run([
     true,
     () => {
-      t.mock.timers.tick(10_000);
-      return Response.json({ enabled: true });
-    },
-    () => {
       started.resolve();
       return pending.promise;
     },
   ]);
   await started.promise;
-  t.mock.timers.tick(14_999);
+  t.mock.timers.tick(4999);
+  assert.equal(f.requests[1].signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(f.requests[1].signal.aborted, true);
+  t.mock.timers.tick(9999);
   assert.deepEqual(f.events, ['start']);
   t.mock.timers.tick(1);
   assert.deepEqual(f.events, ['start', 'stop']);
@@ -970,6 +1173,18 @@ test('a stalled report cannot extend the running manager lease', async (t) => {
   pending.resolve(Response.json({ enabled: true }));
   await done;
   assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('a successful report renews the running lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(async () => {}, { reportTimeout: 100 });
+  await f.run([true, true, true], async (ms) => {
+    t.mock.timers.tick(ms);
+  });
+  assert.deepEqual(
+    f.requests.map(({ body }) => JSON.parse(body).runner.state),
+    ['stopped', 'running', 'running'],
+  );
 });
 
 test('shutdown while stopped discards a late grant without starting a manager', async () => {

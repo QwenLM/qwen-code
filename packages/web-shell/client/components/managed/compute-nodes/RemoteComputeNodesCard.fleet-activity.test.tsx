@@ -382,7 +382,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
@@ -453,7 +453,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     try {
       render(
         <I18nProvider language="en">
-          <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
+          <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
         </I18nProvider>,
       );
       expect(delays).toContain(12_000);
@@ -502,7 +502,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
@@ -959,7 +959,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).not.toContain('Runner #987');

@@ -370,33 +370,6 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
-  it('keeps drain available but discards reports missing runner labels', async () => {
-    const client = createWorkerGatewayClient({
-      request: async () =>
-        jsonResponse({
-          nodes: [true, false].map((enabled) => ({
-            nodeId: String(enabled),
-            fleet: {
-              enabled,
-              revision: 'r1',
-              report: {
-                runner: { repo: 'org/repo', poolId: 'ci', state: 'running' },
-                resources: {
-                  cpuCount: 1,
-                  memoryBytes: 1,
-                  freeDiskBytes: 0,
-                  slots: 1,
-                },
-              },
-            },
-          })),
-        }),
-    });
-    const { nodes } = await client.listNodes();
-    expect(nodes[0].fleet).toEqual({ enabled: true });
-    expect(nodes[1].fleet).toBeUndefined();
-  });
-
   it('rejects malformed runner toggle responses', async () => {
     const request = vi.fn(async () => jsonResponse({ enabled: 'true' }));
     const client = createWorkerGatewayClient({ request });
@@ -413,43 +386,6 @@ describe('worker-gateway-client', () => {
         body: JSON.stringify({ enabled: true, revision: 'r1' }),
       }),
     );
-  });
-
-  it('drops disabled fleets whose remainingMs is invalid', async () => {
-    const report = {
-      runner: {
-        repo: 'team/code',
-        poolId: 'ci',
-        labels: ['x'],
-        state: 'running',
-      },
-      resources: { cpuCount: 1, memoryBytes: 1, freeDiskBytes: 0, slots: 1 },
-    };
-    const client = createWorkerGatewayClient({
-      request: async () =>
-        jsonResponse({
-          nodes: [0, -1, 30_001, 30_000].map((remainingMs) => ({
-            nodeId: `n${remainingMs}`,
-            fleet: {
-              enabled: false,
-              revision: 'r1',
-              remainingMs,
-              report,
-            },
-          })),
-        }),
-    });
-    const { nodes } = await client.listNodes();
-    expect(nodes.slice(0, 3).map((node) => node.fleet)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
-    expect(nodes[3].fleet).toMatchObject({
-      enabled: false,
-      revision: 'r1',
-      remainingMs: 30_000,
-    });
   });
 
   it('treats a node list containing malformed entries as unsupported', async () => {

@@ -18,10 +18,10 @@ import {
   createManager,
 } from './manager.mjs';
 
-import './manager.quota.test.mjs';
 import './manager-quota-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
+import './manager.quota.test.mjs';
 import './manager-pool-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
