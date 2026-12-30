@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   openState: vi.fn(),
   readStateFile: vi.fn(),
   signedManagedHeaders: vi.fn(() => ({ 'X-Managed-Signature': 'sig' })),
-  startWeb: vi.fn(),
   startGateway: vi.fn(),
   stdout: vi.fn(),
   stderr: vi.fn(),
@@ -68,11 +67,9 @@ vi.mock('./managed-local-channels.js', async (importOriginal) => {
     startManagedLocalChannelChildren: mocks.startManagedLocalChannelChildren,
   };
 });
-vi.mock('./run-qwen-serve.js', () => ({
-  prewarmServeRuntimeModules: vi.fn(),
-  runQwenServe: mocks.startWeb,
-  validateAndCanonicalizeWorkspaceInput: (raw: string) => raw,
-}));
+vi.mock('./run-qwen-serve.js', () => {
+  throw new Error('Managed-only startup must not load the legacy front door');
+});
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));

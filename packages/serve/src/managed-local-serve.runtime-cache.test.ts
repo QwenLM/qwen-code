@@ -84,7 +84,6 @@ vi.mock('./managed-local-gateway.js', () => ({
 vi.mock('./run-qwen-serve.js', () => ({
   prewarmServeRuntimeModules: mocks.prewarmServeRuntimeModules,
   runQwenServe: mocks.startWeb,
-  validateAndCanonicalizeWorkspaceInput: (raw: string) => raw,
 }));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',

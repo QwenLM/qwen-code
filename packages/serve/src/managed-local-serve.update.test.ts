@@ -85,28 +85,10 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: mocks.startGateway,
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync, realpathSync } = await import('node:fs');
-  const nodePath = await import('node:path');
-  const { WorkspaceDirectoryUnavailableError } = await import(
-    './serve-option-validation.js'
-  );
-  return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
-    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
-      if (!nodePath.isAbsolute(raw)) {
-        throw new Error(`Invalid --workspace "${raw}"`);
-      }
-      if (!existsSync(raw)) {
-        throw new WorkspaceDirectoryUnavailableError(
-          `Invalid --workspace "${raw}": directory does not exist.`,
-        );
-      }
-      return realpathSync.native(raw);
-    },
-  };
-});
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
