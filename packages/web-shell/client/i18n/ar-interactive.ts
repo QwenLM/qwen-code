@@ -3248,6 +3248,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'bug.submitted': 'تم فتح تقرير الخطأ في علامة تبويب جديدة.',
   'clear.blocked': 'لا يمكن المسح أثناء البث — ألغِ أولًا (Esc).',
   'error.unknown': 'خطأ غير معروف',
+  'toolFileRollup.count': (v) =>
+    `التعديلات: ${v?.count} · عرض كل عملية على حدة، لا الفرق الصافي`,
+  'toolFileRollup.open': (v) => `عرض التعديل ${v?.index} للملف ${v?.path}`,
   'toolSummary.matches': (v) => `التطابقات: ${v?.count}`,
   'shell.result.elapsed': 'المنقضي',
   'turnCalls.title': 'استدعاءات الأدوات',

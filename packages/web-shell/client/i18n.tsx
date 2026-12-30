@@ -5725,6 +5725,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'toolFileRollup.count': (v) =>
+          `Edits: ${v?.count} · View each call, not a net diff`,
+        'toolFileRollup.open': (v) => `Show edit ${v?.index} for ${v?.path}`,
         'toolSummary.matches': (v) =>
           `${v?.count} ${v?.count === 1 ? 'match' : 'matches'}`,
       } satisfies Messages)),
