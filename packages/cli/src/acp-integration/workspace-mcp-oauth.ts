@@ -11,11 +11,11 @@ import type {
 import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import { loadMcpApprovals } from '../config/mcpApprovals.js';
 
-export function resolveWorkspaceMcpOAuthUrl(
+export function resolveWorkspaceMcpOAuthUrls(
   config: Config,
   serverName: string,
   server: MCPServerConfig,
-): string | undefined {
+): { url: string | undefined; template: string | undefined } {
   const authServer =
     server.scope === 'project' &&
     !config.isMcpServerDisabled(serverName) &&
@@ -24,5 +24,7 @@ export function resolveWorkspaceMcpOAuthUrl(
       'approved'
       ? resolveProjectMcpServerEnvVars(server)
       : server;
-  return authServer.httpUrl || authServer.url;
+  const configuredUrl = server.httpUrl || server.url;
+  const url = authServer.httpUrl || authServer.url;
+  return { url, template: url === configuredUrl ? undefined : configuredUrl };
 }

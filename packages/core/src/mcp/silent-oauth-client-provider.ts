@@ -190,9 +190,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     ) {
       this.refreshUnavailableWithConfiguredHeaders = false;
       debugLogger.warn(
-        `Stored OAuth credentials for MCP server '${this.serverName}' were issued for ${
-          credentials.mcpServerUrl ?? 'an unknown URL'
-        }, not ${this.mcpServerConfig.httpUrl ?? this.mcpServerConfig.url ?? 'this configuration'}; refusing to reuse them.`,
+        `Stored OAuth credentials for MCP server '${this.serverName}' belong to a different endpoint.`,
       );
       return undefined;
     }

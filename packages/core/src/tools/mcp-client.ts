@@ -3676,8 +3676,6 @@ export async function createTransport(
   let configuredHeaderFallback = false;
   const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
-  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
-
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
     const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
@@ -3690,14 +3688,11 @@ export async function createTransport(
       // when a refresh fails. Sending them here would leak the leader's token
       // to whatever URL the config now names.
       debugLogger.warn(
-        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
-          storedCredentials.mcpServerUrl ?? 'an unknown URL'
-        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+        `Stored OAuth credentials for MCP server '${mcpServerName}' belong to a different endpoint.`,
       );
       throw new McpLoginRequiredError(
-        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
-          configuredMcpUrl ?? 'this configuration'
-        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL. ` +
+          getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
       );
     }
     const authProvider = new MCPOAuthProvider(tokenStorage);
@@ -3736,9 +3731,7 @@ export async function createTransport(
       !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
     ) {
       debugLogger.warn(
-        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
-          credentials.mcpServerUrl ?? 'an unknown URL'
-        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+        `Stored OAuth credentials for MCP server '${mcpServerName}' belong to a different endpoint.`,
       );
     } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);

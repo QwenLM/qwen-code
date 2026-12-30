@@ -40,8 +40,8 @@ interface LostConnection {
   readonly backoff: Backoff;
   /** In the order in which they lead an attempt. */
   readonly waiters: Set<Waiter>;
-  /** Late followers record their attempt. A leader retry can still confirm reachability. */
-  readonly followers: Map<Waiter, number | null | 'leader-retry'>;
+  /** Late followers record their attempt. A retry can still confirm reachability. */
+  readonly followers: Map<Waiter, number | null | 'retry'>;
   /** Owners that connected or were asked to while attempts are running. */
   readonly served: Set<object>;
   attempts: number;
@@ -238,7 +238,7 @@ export class McpPoolReconnects {
       (lost.reached || leader === retryLeader) &&
       waiters.has(leader)
     )
-      this.follow(id, lost, leader, lost.reached ? 'original' : 'leader-retry');
+      this.follow(id, lost, leader, lost.reached ? 'original' : 'retry');
     this.finish(id, lost);
   }
 
@@ -246,29 +246,31 @@ export class McpPoolReconnects {
     id: ConnectionId,
     lost: LostConnection,
     waiter: Waiter,
-    kind: 'original' | 'late' | 'leader-retry',
+    kind: 'original' | 'late' | 'retry',
   ): void {
     const joinedDuring = kind === 'original' ? null : lost.attempts;
     if (joinedDuring === null) this.clearTimer(lost);
-    lost.followers.set(waiter, kind === 'leader-retry' ? kind : joinedDuring);
+    lost.followers.set(waiter, kind === 'retry' ? kind : joinedDuring);
     lost.served.add(waiter.owner);
     void this.connect(id, lost, waiter).then((connected) => {
       lost.followers.delete(waiter);
-      // Timed retries may have failed while the last late connection kept the
-      // server busy. Give the other waiters a chance while keeping their timer.
+      // A later round may have reached the server while this session was
+      // still connecting. Otherwise the last late failure can unblock a probe.
       if (
         !connected &&
         joinedDuring !== null &&
         joinedDuring < lost.attempts &&
-        !lost.reached &&
-        !lost.followers.size &&
         lost.waiters.has(waiter)
       ) {
-        for (const other of lost.waiters) {
-          if (other.owner === waiter.owner || lost.followers.has(other))
-            continue;
-          if (other === lost.leader) lost.retryLeader = other;
-          else this.follow(id, lost, other, 'late');
+        if (lost.reached) {
+          this.follow(id, lost, waiter, 'late');
+        } else if (!lost.followers.size) {
+          for (const other of lost.waiters) {
+            if (other.owner === waiter.owner || lost.followers.has(other))
+              continue;
+            if (other === lost.leader) lost.retryLeader = other;
+            else this.follow(id, lost, other, 'retry');
+          }
         }
       }
       this.finish(id, lost);

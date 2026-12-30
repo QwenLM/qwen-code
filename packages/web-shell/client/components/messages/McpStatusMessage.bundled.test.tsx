@@ -88,6 +88,48 @@ function findServerRow(container: HTMLElement, name: string): HTMLElement {
   return nameSpan.parentElement;
 }
 
+it('offers Clear Authentication for a project login saved with a URL template', async () => {
+  const container = mount(
+    <I18nProvider language="en">
+      <McpStatusMessage
+        message={{
+          status: {
+            v: 1,
+            initialized: true,
+            discoveryState: 'completed',
+            workspaceCwd: '/workspace',
+            servers: [
+              {
+                kind: 'mcp_server',
+                status: 'error',
+                name: 'project-mcp',
+                mcpStatus: 'disconnected',
+                transport: 'http',
+                disabled: false,
+                configOrigin: 'project_mcp_json',
+                hasOAuthTokens: false,
+                hasLegacyOAuthTokens: true,
+                requiresAuth: true,
+              },
+            ],
+          },
+          toolsByServer: {},
+          showDescriptions: false,
+          showSchema: false,
+          showTips: false,
+        }}
+      />
+    </I18nProvider>,
+  );
+
+  await act(async () => {
+    findServerRow(container, 'project-mcp').click();
+  });
+
+  expect(container.textContent).toContain('Clear Authentication');
+  expect(container.textContent).not.toContain('Re-authenticate');
+});
+
 describe('McpStatusMessage bundled generated-ui rendering', () => {
   it('shows standby state, Built-in origin, hides OAuth actions, and keeps disable', async () => {
     const container = mount(

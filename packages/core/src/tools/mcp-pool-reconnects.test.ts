@@ -326,37 +326,44 @@ describe('McpPoolReconnects', () => {
       expect(pending.waiting).toBe(false);
     });
 
-    it('lets the late follower reconnect after the timed leader retries', async () => {
-      let available = false;
-      const retrying = session(async (owner) => {
-        if (now() === 17) {
-          await new Promise((resolve) => setTimeout(resolve, 5_000));
-          return down();
-        }
-        return available ? up(owner) : down();
-      });
-      wait(up);
-      wait(async (owner) => {
-        await new Promise((resolve) => setTimeout(resolve, 2_000));
-        await up(owner);
-      });
-      const pending = wait(retrying.connect);
-      await vi.advanceTimersByTimeAsync(2_000);
+    it.each([
+      [1_000, false, [1, 5, 9, 17, 21], 21],
+      [2_000, true, [1, 5, 9, 17], 21],
+      [5_000, false, [1, 5, 9, 17, 22], 22],
+    ] as const)(
+      'lets the late follower reconnect when the timed attempt takes %i ms (success: %s)',
+      async (duration, succeeds, leaderAttempts, followerRetryAt) => {
+        let available = false;
+        const retrying = session(async (owner) => {
+          if (now() === 17) {
+            await new Promise((resolve) => setTimeout(resolve, duration));
+            return succeeds ? up(owner) : down();
+          }
+          return available ? up(owner) : down();
+        });
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
 
-      const late = session(async (owner) => {
-        if (available) return up(owner);
-        await new Promise((resolve) => setTimeout(resolve, 18_000));
-        available = true;
-        await down();
-      });
-      const latePending = wait(late.connect);
-      await vi.advanceTimersByTimeAsync(20_000);
+        const late = session(async (owner) => {
+          if (available) return up(owner);
+          await new Promise((resolve) => setTimeout(resolve, 18_000));
+          available = true;
+          await down();
+        });
+        const latePending = wait(late.connect);
+        await vi.advanceTimersByTimeAsync(20_000);
 
-      expect(retrying.at).toEqual([1, 5, 9, 17, 22]);
-      expect(late.at).toEqual([3, 22]);
-      expect(pending.waiting).toBe(false);
-      expect(latePending.waiting).toBe(false);
-    });
+        expect(retrying.at).toEqual(leaderAttempts);
+        expect(late.at).toEqual([3, followerRetryAt]);
+        expect(pending.waiting).toBe(false);
+        expect(latePending.waiting).toBe(false);
+      },
+    );
 
     it.each([
       [0, 9_000],

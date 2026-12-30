@@ -112,15 +112,23 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
     global.fetch = originalFetch;
   });
 
-  it.each(['expanded', 'template'] as const)(
-    'authenticates revocation for credentials bound to the %s project URL',
-    async (binding) => {
-      const template = 'https://mcp.example.com/mcp?tenant=${MCP_TENANT}';
+  it.each([
+    ['expanded URL', true],
+    ['query template', true],
+    ['whole URL template', true],
+    ['whole URL template', false],
+  ] as const)(
+    'checks the issuer when revoking a project login bound to the %s (issuer matches: %s)',
+    async (binding, issuerMatches) => {
+      const template =
+        binding === 'whole URL template'
+          ? '${MCP_URL}/mcp'
+          : 'https://mcp.example.com/mcp?tenant=${MCP_TENANT}';
       const expanded = 'https://mcp.example.com/mcp?tenant=docs';
       const { storage, deleteCredentials } = createStorage(
         defaultCredentials({
           clientId: defaultConfig.clientId,
-          mcpServerUrl: binding === 'expanded' ? expanded : template,
+          mcpServerUrl: binding === 'expanded URL' ? expanded : template,
           token: { accessToken: 'access-token-1', tokenType: 'Bearer' },
         }),
       );
@@ -140,9 +148,12 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
       });
 
       const provider = new MCPOAuthProvider(storage);
+      const config = issuerMatches
+        ? defaultConfig
+        : { ...defaultConfig, tokenUrl: 'https://other.example.com/token' };
       await provider.revokeAndClearCredentials(
         'srv',
-        defaultConfig,
+        config,
         expanded,
         template,
       );
@@ -151,7 +162,7 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
         ([input]) => urlOf(input) === REVOCATION_URL,
       );
       expect(parseBody(request?.[1]).get('client_secret')).toBe(
-        defaultConfig.clientSecret,
+        issuerMatches ? defaultConfig.clientSecret : null,
       );
       expect(deleteCredentials).toHaveBeenCalledWith('srv');
     },

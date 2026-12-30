@@ -448,7 +448,10 @@ export function McpStatusMessage({
           ? t('mcp.action.reauth')
           : t('mcp.action.auth'),
       });
-      if (selectedServer.hasOAuthTokens) {
+      if (
+        selectedServer.hasOAuthTokens ||
+        selectedServer.hasLegacyOAuthTokens
+      ) {
         actions.push({
           id: 'clear-auth',
           label: t('mcp.action.clearAuth'),

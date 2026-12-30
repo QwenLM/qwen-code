@@ -204,7 +204,6 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
   isSessionPromptReconciliationTarget,
@@ -392,7 +391,7 @@ import {
   resolveMcpTransportState,
   type PoolSnapshotByNameRow,
 } from './mcp-status-projection.js';
-import { resolveWorkspaceMcpOAuthUrl } from './workspace-mcp-oauth.js';
+import { resolveWorkspaceMcpOAuthUrls } from './workspace-mcp-oauth.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
 import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
@@ -9093,22 +9092,21 @@ class QwenAgent implements Agent {
             : undefined;
           let hasStoredCredentials = false;
           let hasOAuthTokens: boolean | undefined;
+          let hasLegacyOAuthTokens = false;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
-              hasStoredCredentials = credentials !== null;
-              hasOAuthTokens =
-                credentials !== null &&
-                credentialsBindToConfiguredUrl(
-                  credentials,
-                  server.scope === 'project' &&
-                    approvalState === 'approved' &&
-                    !disabled &&
-                    config.isTrustedFolder()
-                    ? resolveProjectMcpServerEnvVars(server)
-                    : server,
-                );
+              if (credentials) {
+                hasStoredCredentials = true;
+                const urls = resolveWorkspaceMcpOAuthUrls(config, name, server);
+                hasOAuthTokens = credentialsBindToConfiguredUrl(credentials, {
+                  httpUrl: urls.url,
+                });
+                hasLegacyOAuthTokens =
+                  urls.template !== undefined &&
+                  credentials.mcpServerUrl === urls.template;
+              }
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9146,6 +9144,7 @@ class QwenAgent implements Agent {
             transport: this.mcpTransport(server),
             disabled,
             ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
+            ...(hasLegacyOAuthTokens ? { hasLegacyOAuthTokens } : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
           };
           if (approvalState !== undefined && approvalState !== 'approved') {
@@ -13064,14 +13063,14 @@ class QwenAgent implements Agent {
           return done(settingsChanged || runtimeChanged);
         }
 
-        const configuredUrl = server.httpUrl || server.url;
         if (action === 'clear-auth') {
           const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+          const urls = resolveWorkspaceMcpOAuthUrls(config, serverName, server);
           await authProvider.revokeAndClearCredentials(
             serverName,
             server.oauth,
-            resolveWorkspaceMcpOAuthUrl(config, serverName, server),
-            configuredUrl,
+            urls.url,
+            urls.template,
           );
           await this.reconcileMcpServerAcrossLiveConfigs(
             serverName,
@@ -13132,33 +13131,33 @@ class QwenAgent implements Agent {
           appEvents.on(AppEvent.OauthDisplayMessage, displayListener);
           appEvents.on(AppEvent.OauthAuthUrl, authUrlListener);
           void (async () => {
-            let mcpServerUrl = configuredUrl;
+            let expandedUrl = false;
             try {
               try {
                 const oauthConfig = server.oauth ?? { enabled: false };
-                mcpServerUrl = resolveWorkspaceMcpOAuthUrl(
+                const urls = resolveWorkspaceMcpOAuthUrls(
                   config,
                   serverName,
                   server,
                 );
+                expandedUrl = urls.template !== undefined;
                 const authProvider = new MCPOAuthProvider(
                   new MCPOAuthTokenStorage(),
                 );
                 await authProvider.authenticate(
                   serverName,
                   oauthConfig,
-                  mcpServerUrl,
+                  urls.url,
                   appEvents,
-                  { includeUrlInWarnings: mcpServerUrl === configuredUrl },
+                  { includeUrlInWarnings: !expandedUrl },
                 );
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'succeeded',
                 });
               } catch (cause) {
-                const error =
-                  mcpServerUrl === configuredUrl
-                    ? cause
-                    : new Error('MCP OAuth authentication failed');
+                const error = expandedUrl
+                  ? new Error('MCP OAuth authentication failed')
+                  : cause;
                 this.mcpAuthenticationResults.set(serverName, {
                   state: 'failed',
                   error: error instanceof Error ? error.message : String(error),

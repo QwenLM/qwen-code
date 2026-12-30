@@ -372,8 +372,14 @@ export async function revokeMcpRemoteTokens(
   const configuredServerUrlNorm = normalizeEndpointUrl(mcpServerUrl);
   const templateUrlNorm = normalizeEndpointUrl(projectUrlTemplate);
   const configuredTokenUrlNorm = normalizeEndpointUrl(config?.tokenUrl);
+  // Older project logins could store a template that is not itself a URL.
+  const matchesLiteralTemplate =
+    projectUrlTemplate !== undefined &&
+    projectUrlTemplate === credentials.mcpServerUrl;
   const serverUrlMatches =
-    (configuredServerUrlNorm === undefined && templateUrlNorm === undefined) ||
+    matchesLiteralTemplate ||
+    (configuredServerUrlNorm === undefined &&
+      projectUrlTemplate === undefined) ||
     (storedServerUrlNorm !== undefined &&
       (configuredServerUrlNorm === storedServerUrlNorm ||
         templateUrlNorm === storedServerUrlNorm));

@@ -7,9 +7,21 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
+const mockWarn = vi.hoisted(() => vi.fn());
 vi.mock('../utils/secure-browser-launcher.js', () => ({
   openBrowserSecurely: mockOpenBrowserSecurely,
 }));
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => ({
+      ...actual.createDebugLogger(tag),
+      warn: mockWarn,
+    }),
+  };
+});
 
 import {
   Client,
@@ -524,6 +536,8 @@ describe('SilentMcpOAuthClientProvider', () => {
 
   it('refuses credentials bound to a different URL without calling getValidToken', async () => {
     const storage = new MCPOAuthTokenStorage();
+    const storedUrl = 'https://legit.example/fixture-path/mcp';
+    const httpUrl = 'https://other.example/other-path/mcp';
     await storage.saveToken(
       'srv',
       {
@@ -534,7 +548,7 @@ describe('SilentMcpOAuthClientProvider', () => {
       },
       'client-1',
       'https://auth.example/token',
-      'https://legit.example/mcp',
+      storedUrl,
     );
 
     const oauthProvider = new MCPOAuthProvider(storage);
@@ -543,7 +557,7 @@ describe('SilentMcpOAuthClientProvider', () => {
 
     const silent = new SilentMcpOAuthClientProvider({
       serverName: 'srv',
-      mcpServerConfig: { httpUrl: 'https://other.example/mcp' },
+      mcpServerConfig: { httpUrl },
       tokenStorage: storage,
       oauthProvider,
       onAuthRequired,
@@ -559,13 +573,26 @@ describe('SilentMcpOAuthClientProvider', () => {
           status: 401,
           headers: { 'www-authenticate': 'Bearer realm="other"' },
         }),
-        serverUrl: new URL('https://other.example/mcp'),
+        serverUrl: new URL(httpUrl),
         fetchFn: fetch,
       }),
     ).rejects.toBeInstanceOf(McpOAuthReauthRequiredError);
     expect(getValidTokenSpy).not.toHaveBeenCalled();
     expect(onAuthRequired).toHaveBeenCalledWith('Bearer realm="other"');
     expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    const error = await createTransport(
+      'srv',
+      { httpUrl, oauth: { enabled: true } },
+      false,
+    ).catch((cause: unknown) => cause);
+    expect(error).toMatchObject({
+      message: expect.not.stringContaining(httpUrl),
+    });
+    await createTransport('srv', { httpUrl }, false);
+    expect(mockWarn).toHaveBeenCalled();
+    const warnings = mockWarn.mock.calls.flat().join('\n');
+    expect(warnings).not.toContain(storedUrl);
+    expect(warnings).not.toContain(httpUrl);
   });
 
   it('never launches a browser on redirectToAuthorization and marks OAuth required', () => {
