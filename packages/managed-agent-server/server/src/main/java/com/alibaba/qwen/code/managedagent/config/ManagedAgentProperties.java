@@ -390,8 +390,10 @@ public class ManagedAgentProperties
         if (clientFiles.getQueueDepth() < 1) {
             throw new IllegalStateException("client-files.queue-depth must be at least 1");
         }
-        if (clientFiles.getMaxPayloadBytes() < 1) {
-            throw new IllegalStateException("client-files.max-payload-bytes must be at least 1");
+        if (clientFiles.getMaxPayloadBytes() < 1
+                || clientFiles.getMaxPayloadBytes() > ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES) {
+            throw new IllegalStateException("client-files.max-payload-bytes must be between 1 and "
+                    + ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
         }
         if (clientFiles.getRequestTtl() == null || clientFiles.getRequestTtl().isNegative()
                 || clientFiles.getRequestTtl().isZero()) {

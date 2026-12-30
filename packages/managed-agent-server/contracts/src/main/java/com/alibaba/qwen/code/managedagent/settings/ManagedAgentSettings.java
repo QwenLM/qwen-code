@@ -128,6 +128,8 @@ public interface ManagedAgentSettings {
         public boolean isAllowInsecureHttp();
     }
     public interface ClientFiles {
+        public static final int MAX_PAYLOAD_BYTES = 16_777_215;
+
         public boolean isEnabled();
         public int getQueueDepth();
         public Duration getRequestTtl();
