@@ -97,6 +97,7 @@ async function renderMenu({
   questionEnabled,
   menuWorkspaces = workspaces,
   menuWorkspaceOrder = [],
+  menuManagedSourcePresent,
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -115,7 +116,10 @@ async function renderMenu({
   questionEnabled?: boolean;
   menuWorkspaces?: readonly DaemonWorkspaceCapability[];
   menuWorkspaceOrder?: readonly string[];
+  menuManagedSourcePresent?: boolean;
 } = {}) {
+  const resolvedManagedSource =
+    menuManagedSourcePresent ?? managedWorkspaces.length > 0;
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -131,6 +135,7 @@ async function renderMenu({
           groupEnabled={groupEnabled}
           workspaces={menuWorkspaces}
           managedWorkspaces={managedWorkspaces}
+          managedSourcePresent={resolvedManagedSource}
           workspaceOrder={menuWorkspaceOrder}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
@@ -475,6 +480,22 @@ describe('recency sorting compatibility', () => {
 it('applies a saved local order when no managed source is present', async () => {
   await renderMenu({
     menuWorkspaceOrder: ['/tmp/opencode', '/tmp/qwen-code'],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  expect(radioItems().map((item) => item.textContent)).toEqual([
+    'All',
+    'No workspace',
+    'opencode',
+    'Qwen Code',
+    'Live sessions',
+  ]);
+});
+
+it('keeps the sidebar order while the managed catalog is empty', async () => {
+  await renderMenu({
+    menuManagedSourcePresent: true,
+    managedWorkspaces: [],
   });
   await openMenu();
   await openSubmenu('Workspace');

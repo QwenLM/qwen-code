@@ -176,6 +176,7 @@ export function SessionSortMenu({
   groupEnabled,
   workspaces,
   managedWorkspaces = [],
+  managedSourcePresent = false,
   workspaceOrder = [],
   sortEnabled = true,
   recencyEnabled = false,
@@ -197,6 +198,8 @@ export function SessionSortMenu({
   groupEnabled: boolean;
   workspaces: readonly DaemonWorkspaceCapability[];
   managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
+  /** A managed source exists, whether or not it has listed anything yet. */
+  managedSourcePresent?: boolean;
   workspaceOrder?: readonly string[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
@@ -227,8 +230,10 @@ export function SessionSortMenu({
     (workspace) => workspace.kind !== 'live',
   );
   const mixed = managedWorkspaces.length > 0 && projectRows.length > 0;
+  // Keep the option order equal to the sidebar's even before the managed
+  // catalog publishes its first workspace.
   const rows = [
-    ...(mixed
+    ...(managedSourcePresent
       ? mixedWorkspaceRows(projectRows, managedWorkspaces, workspaceOrder).rows
       : [
           ...orderWorkspaces(projectRows, workspaceOrder),

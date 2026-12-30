@@ -2894,7 +2894,12 @@ export function WebShellSidebar({
   ) =>
     activityDateMode
       ? null
-      : workspaceRows.map((row) =>
+      : // Slots exist only for the unfiltered list; a filter that hides the
+        // managed host must not leave its groups reachable through a slot.
+        (workspaceFilter === 'all'
+          ? workspaceRows
+          : workspaceRows.filter((row) => 'cwd' in row)
+        ).map((row) =>
           'cwd' in row ? (
             renderLocal(row)
           ) : (
@@ -10463,6 +10468,7 @@ export function WebShellSidebar({
                         groupEnabled={activityDateGroupingSupported}
                         workspaces={sidebarWorkspaces}
                         managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                        managedSourcePresent={dualSource}
                         workspaceOrder={workspaceOrder}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
@@ -10792,6 +10798,7 @@ export function WebShellSidebar({
                           groupEnabled={activityDateGroupingSupported}
                           workspaces={sidebarWorkspaces}
                           managedWorkspaces={managedSidebarSnapshot?.workspaces}
+                          managedSourcePresent={dualSource}
                           workspaceOrder={workspaceOrder}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
@@ -11631,16 +11638,18 @@ export function WebShellSidebar({
                   />
                 )}
               </div>
-              {showManagedHost && managedWorkspaceImport && (
-                <button
-                  type="button"
-                  className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                  data-testid="sidebar-managed-local-import-trigger"
-                  onClick={managedWorkspaceImport.onOpenDialog}
-                >
-                  {t('managedImport.sidebar.openDialog')}
-                </button>
-              )}
+              {showManagedHost &&
+                managedWorkspaceImport &&
+                !shouldHideManagedWorkspaces(workspaceFilter) && (
+                  <button
+                    type="button"
+                    className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                    data-testid="sidebar-managed-local-import-trigger"
+                    onClick={managedWorkspaceImport.onOpenDialog}
+                  >
+                    {t('managedImport.sidebar.openDialog')}
+                  </button>
+                )}
               {!liveView &&
               standaloneSessionsVisible &&
               handleLoadStandaloneSession &&
