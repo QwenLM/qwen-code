@@ -3014,6 +3014,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
               m.agentId = member.agentId;
               m.conversationId = member.conversationId;
               m.state = member.state;
+              m.awaitingApproval = member.awaitingApproval;
               m.lastDeliveredSeq = member.lastDeliveredSeq;
               m.lastReadSeq = member.lastReadSeq;
               if (member.forkedFrom !== undefined) {

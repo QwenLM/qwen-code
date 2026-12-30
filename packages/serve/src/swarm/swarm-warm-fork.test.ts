@@ -749,4 +749,48 @@ describe('Swarm Warm Context Forking and fork_reset', () => {
 
     await swarm.stopSwarm('coord-sr');
   });
+
+  it('restores the pending approval when fork_reset fails after the roster swap', async () => {
+    const fake = createWarmForkFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord-rba', { swarmId: 'wf-rba' });
+    await swarm.addWorkers('wf-rba', 'coordinator', {
+      name: 'alice',
+      brief: 'Task A',
+    });
+    const oldSessionId = 'fresh-session-1';
+
+    fake.streams.get(oldSessionId)?.push({
+      type: 'permission_request',
+      sessionId: oldSessionId,
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () => {
+      const before = await swarm.getStatus('wf-rba', 'coordinator');
+      expect(
+        before.members.find((m) => m.name === 'alice')?.awaitingApproval,
+      ).toBe(true);
+    });
+
+    // The seed prompt is sent only after the roster already points at the
+    // fresh session, so rejecting it exercises the post-swap rollback.
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('prompt rejected'),
+    );
+    const resetErr = await callSwarmMcp(fake.registry, 'coord-rba', 'swarm', {
+      action: 'fork_reset',
+      name: 'alice',
+      summary: 'Rollback must keep the pending permission visible',
+    });
+    expect(resetErr.isError).toBe(true);
+    expect(resetErr.content?.[0]?.text).toContain('prompt rejected');
+    expect(fake.closedSessions).toContain('fresh-session-2');
+
+    const status = await swarm.getStatus('wf-rba', 'coordinator');
+    const alice = status.members.find((m) => m.name === 'alice');
+    expect(alice?.sessionId).toBe(oldSessionId);
+    expect(alice?.awaitingApproval).toBe(true);
+    expect(alice?.resetCount).toBeUndefined();
+
+    await swarm.stopSwarm('coord-rba');
+  });
 });
