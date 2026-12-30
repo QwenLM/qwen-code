@@ -2193,7 +2193,7 @@ describe('createProductionDispatch', () => {
 
   it('reports the late answer of a timed-out workflow agent while settling it to null', async () => {
     nextTerminateMode.value = 'TIMEOUT';
-    nextFinalText.value = 'Done.';
+    nextFinalText.value = 'Done.\nSecond line.';
     const agentCompleted = vi.fn();
     const outcome = await runWf({
       dispatch: createProductionDispatch(fakeConfig()),
@@ -2204,7 +2204,7 @@ describe('createProductionDispatch', () => {
     expect(agentCompleted).toHaveBeenCalledWith(
       undefined,
       expect.stringMatching(
-        /did not complete \(terminate mode: TIMEOUT\)\. Done\.$/,
+        /did not complete \(terminate mode: TIMEOUT\)\. Done\. Second line\.$/,
       ),
     );
   });

@@ -891,8 +891,13 @@ function terminalDispatchError(
       return new WorkflowAgentFailedError(message, 'max_turns', mode);
     case AgentTerminateMode.TIMEOUT: {
       // The run keeps the answer of a round that landed past the limit, and
-      // the script sees it beside the mode, as it sees a hook's stop reason.
-      const answer = sanitizeForErrorMessage(subagent.getFinalText());
+      // the message reports it beside the mode, as it reports a hook's stop
+      // reason; the script still gets null. The answer's line breaks are
+      // collapsed first, because the sanitizer drops control characters
+      // outright and would fuse its lines.
+      const answer = sanitizeForErrorMessage(
+        subagent.getFinalText().replace(/\s+/g, ' '),
+      ).trim();
       return new WorkflowAgentFailedError(
         answer ? `${message} ${answer}` : message,
         'timeout',
