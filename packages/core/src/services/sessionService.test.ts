@@ -114,6 +114,15 @@ vi.mock('./session-archive-write-fence.js', () => ({
 vi.mock('./session-pr-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-pr-service.js')>()),
   moveSessionPrSidecar: vi.fn().mockResolvedValue(undefined),
+  resolveSessionPrLockPath: (file: string) => Promise.resolve(file),
+  withSessionPrSidecarLocks: (
+    _a: string,
+    _b: string,
+    run: () => Promise<void>,
+  ) => run(),
+  withSessionPrSidecarLock: (_file: string, run: () => Promise<void>) => run(),
+  withSessionPrSidecarLockQueued: (_file: string, run: () => Promise<void>) =>
+    run(),
 }));
 // Same rationale: the goal move does real fs/promises I/O this mocked-fs
 // suite cannot host; its semantics are pinned in session-goal-sidecar.test.ts.
@@ -336,6 +345,7 @@ describe('SessionService', () => {
   let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
+  let accessSpy: MockInstance<typeof fs.promises.access>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
   let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
@@ -376,14 +386,26 @@ describe('SessionService', () => {
           isFile: () => true,
         }) as fs.Stats,
     );
+    const chatsDirs = new Set([
+      sessionService.getChatsDirForArchiveState('active'),
+      sessionService.getChatsDirForArchiveState('archived'),
+    ]);
+    const access = fs.promises.access;
+    accessSpy = vi
+      .spyOn(fs.promises, 'access')
+      .mockImplementation(async (target, mode) => {
+        if (!chatsDirs.has(String(target))) return access(target, mode);
+      });
     statPromiseSpy = vi
       .spyOn(fs.promises, 'stat')
-      .mockImplementation(async () =>
-        Promise.resolve({
+      .mockImplementation(async (target) => {
+        const directory = chatsDirs.has(String(target));
+        return {
           mtimeMs: Date.now(),
-          isFile: () => true,
-        } as fs.Stats),
-      );
+          isFile: () => !directory,
+          isDirectory: () => directory,
+        } as fs.Stats;
+      });
     unlinkSyncSpy = vi
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
@@ -704,6 +726,7 @@ describe('SessionService', () => {
         readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
+        accessSpy,
         unlinkSyncSpy,
         rmSyncSpy,
         ...(mode ? [renameSyncSpy] : []),
@@ -2047,9 +2070,10 @@ describe('SessionService', () => {
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
-      // hand-off (1), plus video tasks (1), plus one re-check per active /
-      // archived worktree sidecar cleanup step (2) → 21.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(21);
+      // hand-off (1), plus video tasks (1), plus the pre-commit check (1),
+      // one re-check per active / archived worktree sidecar cleanup step (2),
+      // and after PR lock acquisition (1).
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(23);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });
@@ -2062,12 +2086,14 @@ describe('SessionService', () => {
     it('stops committed deletion cleanup after writer ownership is lost', async () => {
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
       const ownershipLost = new Error('writer ownership lost');
+      let checks = 0;
 
       await expect(
         removeA({
           assertCanMutate: vi.fn(),
           assertCleanupOwned: () => {
-            throw ownershipLost;
+            checks += 1;
+            if (checks > 1) throw ownershipLost;
           },
         }),
       ).rejects.toBe(ownershipLost);
