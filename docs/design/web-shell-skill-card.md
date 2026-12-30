@@ -14,7 +14,7 @@ In document mode, including portable HTML, the SDK can derive a result preview f
 
 ## Information density
 
-ToolGroup keeps the status and name ahead of the summary. ToolChrome uses the available message width for single-line ellipsis and wraps expanded values beside their labels. Avoid a second title and omit empty input or result sections when the other value is available. Keep one fallback for empty records, preserve pending and cancelled feedback and retain touch targets. Compare three consecutive calls at 390, 768, 1280 and 1920 px. No new data or settings.
+ToolGroup keeps the status and name ahead of the summary. ToolChrome uses the available message width for single-line ellipsis and wraps expanded values beside their labels. Move the summary into indented, unboxed details on expansion rather than repeating it. Keep short, terminal calls without additional details on one line. Preserve disclosure for long values, delayed details and grouped thoughts. Omit empty input or result sections when the other value is available. Keep one fallback for empty records, preserve pending and cancelled feedback and retain touch targets. Compare three consecutive calls at 390, 768, 1280 and 1920 px. No new data or settings.
 
 ## Acceptance and follow-up
 
