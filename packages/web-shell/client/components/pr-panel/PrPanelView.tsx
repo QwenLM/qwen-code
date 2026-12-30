@@ -2879,7 +2879,8 @@ export function PrPanelView({
           </>
         )}
 
-        {discussionSupported &&
+        {activeSection === 'summary' &&
+          discussionSupported &&
           discussion &&
           !discussionLoading &&
           !discussionError &&

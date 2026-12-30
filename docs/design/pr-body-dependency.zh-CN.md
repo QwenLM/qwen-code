@@ -4,7 +4,7 @@
 
 ## 问题与范围
 
-`session-stack.ts` 跳过主干基线。Fork PR 全部指向 `main` 时，无法从分支判断依赖。A3 仅在 `packages/web-shell/client/components/sidebar/` 增加独立的 `pr-body-dependency.ts` 和同目录测试。不改变栈推断，不获取、渲染、执行或持久化正文。
+`session-stack.ts` 跳过主干基线。Fork PR 全部指向 `main` 时，无法从分支判断依赖。A3 仅在 `packages/web-shell/client/components/sidebar/` 增加独立的 `pr-body-dependency.ts` 和同目录测试。不改变栈推断，不渲染正文、不执行其中指令，也不持久化正文；现有 PR 面板提供已获取的讨论内容供人工确认。
 
 ## 决策
 
@@ -16,4 +16,4 @@
 
 用定向 Vitest 验证合法写法、排除项、歧义、分叉和原有主干行为。编号可能指向 issue，也可能对应多个会话。PR 面板仅对完整讨论正文、当前可信工作区及当前会话唯一交付匹配的情况展示候选。排除托管模式、内置命令不可用、摘要及过期响应。明确人工确认后刷新讨论，核验上游 PR，并在发送前再次检查上下文。绝不发送正文或降级到普通手动命令。
 
-`/pr depends <delivery-url> <upstream-url> --if-empty` 复用 A2 的 sidecar 锁和归档解析。在锁内复核身份、交付角色、唯一性与数据完整性。已有相同依赖成功但不写入；冲突时要求刷新。拒绝带守卫的清除以及未知参数。手动替换和清除保持原样。验证并发确认、期间手动写入、旧 CLI 拒绝、桌面和手机以及 managed-host 隔离。删除互斥归 A8，联测后再发布。
+`/pr depends <delivery-url> <upstream-url> --if-empty` 复用 A2 的 sidecar 锁和归档解析。在锁内复核身份、交付角色、唯一性与数据完整性。已有相同依赖成功但不写入；冲突时要求刷新。拒绝带守卫的清除以及未知参数。手动替换和清除保持原样。验证并发确认、期间手动写入、旧 CLI 拒绝、桌面和手机以及 managed-host 隔离。删除互斥归 A8，仍是独立合入前置。

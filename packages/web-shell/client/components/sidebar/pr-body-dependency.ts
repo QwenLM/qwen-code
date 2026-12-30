@@ -10,8 +10,74 @@ import { unified } from 'unified';
 const markdown = unified().use(remarkParse);
 const declaration = /^(?:draft,\s+)?(?:depends|stacked)\s+on(?:\s*:\s*|\s+)/i;
 const mergeOrder = /^(?:stacked\s+[—–-]\s+)?merge order:\s*/i;
+const bareOrder = /^order:\s*/i;
 const reference =
   /^(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/)([1-9]\d*)$/i;
+
+function stripLeadingEmphasis(text: string): {
+  line: string;
+  marker?: string;
+} {
+  const match = /^([*_]+)/.exec(text);
+  if (!match) return { line: text };
+  const rest = text.slice(match[0].length).trimStart();
+  if (!/^(?:draft,|depends\b|stacked\b|merge\s+order:|order:)/i.test(rest))
+    return { line: text };
+  return { line: rest, marker: match[1][0] };
+}
+
+function stripClosingEmphasis(
+  text: string,
+  marker: string | undefined,
+): string {
+  if (!marker) return text;
+  return text.replace(new RegExp(`\\${marker}+$`), '').trim();
+}
+
+function orderClauseText(text: string): string | undefined {
+  const match = /(?:^|[^A-Za-z0-9])order:\s*/i.exec(text);
+  return match ? text.slice(match.index + match[0].length).trim() : undefined;
+}
+
+function firstOrderTarget(text: string): string | undefined {
+  const clause = orderClauseText(text);
+  if (clause === undefined) return undefined;
+  const [target] = clause.split(/\.(?:[*_]*)(?:\s+|$)/);
+  return target
+    .trim()
+    .replace(/[._*]+$/, '')
+    .trim();
+}
+const excludedInlineTypes = new Set([
+  'inlineCode',
+  'link',
+  'linkReference',
+  'image',
+  'imageReference',
+  'html',
+]);
+
+function spansExcludedInline(node: unknown, row: number): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const value = node as {
+    type?: unknown;
+    position?: { start?: { line?: unknown }; end?: { line?: unknown } };
+    children?: readonly unknown[];
+  };
+  if (
+    typeof value.type === 'string' &&
+    excludedInlineTypes.has(value.type) &&
+    typeof value.position?.start?.line === 'number' &&
+    typeof value.position?.end?.line === 'number' &&
+    value.position.start.line < row &&
+    row <= value.position.end.line
+  )
+    return true;
+  return (
+    Array.isArray(value.children) &&
+    value.children.some((child) => spansExcludedInline(child, row))
+  );
+}
 
 export function prBodyDependencyCandidate(
   body: string,
@@ -25,30 +91,67 @@ export function prBodyDependencyCandidate(
       : [block],
   );
   let candidate: number | undefined;
+  let orderConstraint: number | undefined;
   for (const block of blocks) {
     if (block.type !== 'paragraph' || !block.position) continue;
     const { start, end } = block.position;
     const lines = body.slice(start.offset, end.offset).split(/\r\n?|\n/);
     for (const [index, raw] of lines.entries()) {
-      const line = raw.trim().replace(/^\*\*(.+?)\*\*(?=\s|$)/, '$1');
+      const row = start.line + index;
+      if (block.children.some((child) => spansExcludedInline(child, row)))
+        continue;
+      let line = raw.trim();
+      if (index < lines.length - 1 && line.endsWith('\\'))
+        line = line.slice(0, -1).trim();
+      const emphasized = stripLeadingEmphasis(line);
+      line = emphasized.line;
       const order = mergeOrder.exec(line);
       const prefix = order ?? declaration.exec(line);
-      if (!prefix) continue;
-      // A soft break can fall inside a multiline code span or link label.
-      const row = start.line + index;
-      if (
-        block.children.some(
-          ({ type, position }) =>
-            type !== 'text' &&
-            position &&
-            position.start.line < row &&
-            row <= position.end.line,
-        )
-      )
+      if (!prefix) {
+        const clause = orderClauseText(line);
+        if (clause !== undefined) {
+          const [target, ...notes] = clause.split(/\.(?:[*_]*)(?:\s+|$)/);
+          if (
+            notes.some((note) =>
+              /(?:depends\s+on|stacked\s+on|merge order:)/i.test(note),
+            )
+          )
+            return undefined;
+          const predecessor = directParent(
+            target
+              .trim()
+              .replace(/[._*]+$/, '')
+              .trim(),
+            true,
+            baseRepository,
+            childNumber,
+          );
+          if (predecessor === undefined) {
+            if (bareOrder.test(line)) return undefined;
+          } else {
+            for (const note of notes) {
+              const noteTarget = firstOrderTarget(note);
+              if (
+                noteTarget !== undefined &&
+                directParent(noteTarget, true, baseRepository, childNumber) !==
+                  predecessor
+              )
+                return undefined;
+            }
+            if (
+              (candidate !== undefined && candidate !== predecessor) ||
+              (orderConstraint !== undefined && orderConstraint !== predecessor)
+            )
+              return undefined;
+            orderConstraint = predecessor;
+          }
+        }
         continue;
-      const [target, ...notes] = line
+      }
+      const [rawTarget, ...notes] = line
         .slice(prefix[0].length)
-        .split(/\.(?:\s+|$)/);
+        .split(/\.(?:[*_]*)(?:\s+|$)/);
+      const target = stripClosingEmphasis(rawTarget.trim(), emphasized.marker);
       if (
         notes.some((note) =>
           /(?:depends\s+on|stacked\s+on|merge order:)/i.test(note),
@@ -63,13 +166,15 @@ export function prBodyDependencyCandidate(
       );
       if (
         predecessor === undefined ||
-        (candidate !== undefined && candidate !== predecessor)
+        (candidate !== undefined && candidate !== predecessor) ||
+        (orderConstraint !== undefined && orderConstraint !== predecessor)
       )
         return undefined;
       for (const note of notes) {
+        const noteTarget = firstOrderTarget(note);
         if (
-          /^order:/i.test(note) &&
-          directParent(note.slice(6), true, baseRepository, childNumber) !==
+          noteTarget !== undefined &&
+          directParent(noteTarget, true, baseRepository, childNumber) !==
             predecessor
         )
           return undefined;
@@ -77,6 +182,12 @@ export function prBodyDependencyCandidate(
       candidate = predecessor;
     }
   }
+  if (
+    candidate !== undefined &&
+    orderConstraint !== undefined &&
+    candidate !== orderConstraint
+  )
+    return undefined;
   return candidate;
 }
 

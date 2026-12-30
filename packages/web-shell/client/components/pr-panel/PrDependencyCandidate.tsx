@@ -13,6 +13,7 @@ import { prBodyDependencyCandidate } from '../sidebar/pr-body-dependency';
 import { PrDependencyContext } from './pr-dependency-context';
 import type { PrDiscussionData } from './pr-discussion-types';
 import { parseGitHubPrUrl } from './pr-link';
+import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
 
 export function PrDependencyCandidate({
   discussion,
@@ -29,6 +30,9 @@ export function PrDependencyCandidate({
 }) {
   const scope = useContext(PrDependencyContext);
   const target = parseGitHubPrUrl(prUrl);
+  const canonicalTarget = target
+    ? canonicalDependencyBindingUrl(target.url)
+    : undefined;
   const slug = target && `${target.owner}/${target.repo}`;
   const enabled = scope !== null;
   const upstream = useMemo(
@@ -45,6 +49,7 @@ export function PrDependencyCandidate({
     !scope ||
     !upstream ||
     !target ||
+    !canonicalTarget ||
     target.host !== 'github.com' ||
     target.number !== prNumber ||
     (repo &&
@@ -52,19 +57,19 @@ export function PrDependencyCandidate({
       repo.toLowerCase() !== target.repoSlug.toLowerCase()) ||
     scope.session.workspaceCwd !== workspaceCwd ||
     discussion.number !== prNumber ||
-    discussion.url.toLowerCase() !== target.url.toLowerCase()
+    canonicalDependencyBindingUrl(discussion.url) !== canonicalTarget
   )
     return null;
   const bindings = scope.session.prs?.filter(
     (pr) =>
       pr.number === prNumber &&
-      parseGitHubPrUrl(pr.url)?.url.toLowerCase() === target.url.toLowerCase(),
+      canonicalDependencyBindingUrl(pr.url) === canonicalTarget,
   );
   const delivery = bindings?.[0];
   if (
     !delivery ||
     bindings?.length !== 1 ||
-    delivery.url.toLowerCase() !== target.url.toLowerCase() ||
+    canonicalDependencyBindingUrl(delivery.url) !== canonicalTarget ||
     (delivery.source !== 'create' && delivery.source !== 'worktree') ||
     delivery.role === 'review' ||
     delivery.role === 'verify' ||
@@ -103,10 +108,22 @@ function ConfirmDependency({
     'offer' | 'confirm' | 'checking' | 'sent' | 'failed'
   >('offer');
   const pending = useRef<AbortController | null>(null);
+  const previousStep = useRef(step);
+  const offerRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const statusRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(
     () => () => pending.current?.abort(),
     [client, discussion.body],
   );
+  useLayoutEffect(() => {
+    if (step === 'confirm') confirmRef.current?.focus();
+    else if (step === 'offer' && previousStep.current === 'confirm')
+      offerRef.current?.focus();
+    else if (step === 'checking' || step === 'sent' || step === 'failed')
+      statusRef.current?.focus();
+    previousStep.current = step;
+  }, [step]);
   const target = parseGitHubPrUrl(discussion.url)!;
   const parent = `https://${target.repoSlug}/pull/${upstream}`;
   const cwd = session.workspaceCwd!;
@@ -127,13 +144,15 @@ function ConfirmDependency({
         ),
       );
       signal.throwIfAborted();
+      const receivedAt = Date.now();
       const current = child.discussion;
       const isFresh = () =>
+        Math.abs(Date.now() - receivedAt) <= 60_000 &&
         [child, base].every(
           (response) =>
             response.workspaceCwd === cwd &&
             Number.isFinite(response.fetchedAt) &&
-            Math.abs(Date.now() - response.fetchedAt) <= 60_000,
+            response.fetchedAt > 0,
         );
       if (
         !isFresh() ||
@@ -175,6 +194,7 @@ function ConfirmDependency({
       </span>
       {step === 'offer' && (
         <Button
+          ref={offerRef}
           type="button"
           variant="outline"
           onClick={() => setStep('confirm')}
@@ -191,12 +211,12 @@ function ConfirmDependency({
           >
             {t('common.cancel')}
           </Button>
-          <Button type="button" onClick={() => void confirm()}>
+          <Button ref={confirmRef} type="button" onClick={() => void confirm()}>
             {t('prPanel.dependency.confirm')}
           </Button>
         </>
       )}
-      <span role="status">
+      <span ref={statusRef} role="status" tabIndex={-1}>
         {step === 'failed'
           ? t('prPanel.dependency.refresh')
           : step === 'sent'

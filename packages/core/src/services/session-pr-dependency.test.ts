@@ -90,6 +90,26 @@ describe('PR dependency sidecar', () => {
     await expectOk(await confirm());
   });
 
+  it('accepts variant delivery URLs and ignores unrelated sibling sanitization', async () => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        prs: [
+          { ...delivery, url: `${delivery.url}/files` },
+          { ...sibling, source: 'manual' },
+        ],
+      }),
+    );
+    const bound = await expectOk(await confirm());
+    expect(bound.url).toBe(delivery.url);
+    expect(bound.dependsOnPrs).toEqual([
+      { number: sibling.number, url: sibling.url },
+    ]);
+    const entries = await readSessionPrs(path);
+    expect(entries).not.toBeNull();
+    expect(entries?.[1]?.source).toBeUndefined();
+  });
+
   it('refuses sanitized data and never recreates the active sidecar after archive', async () => {
     const raw = JSON.stringify({ prs: [{ ...delivery, dependsOnPrs: [] }] });
     await writeFile(path, raw);

@@ -842,9 +842,21 @@ export function setSessionPrDependency(
     if (ifEmpty) {
       if (!upstreamRef) return { status: 'malformed' };
       // A sanitized read may have dropped an invalid dependency, not an empty one.
+      const droppedDependency = read.droppedSnapshots?.some(
+        (snapshot) =>
+          snapshot.number === delivery.number &&
+          canonicalDependencyBindingUrl(snapshot.url) ===
+            canonicalDeliveryUrl &&
+          snapshot.fields.some(
+            (field) =>
+              field === 'dependsOnPrs' || field === 'dependsOnPrsUpdatedAt',
+          ),
+      );
+      const normalizedDelivery = canonicalDependencyBindingUrl(delivery.url);
       if (
-        read.droppedSnapshots?.length ||
-        dependencyNumber(delivery.url) !== delivery.number
+        droppedDependency ||
+        !normalizedDelivery ||
+        dependencyNumber(normalizedDelivery) !== delivery.number
       )
         return { status: 'unreadable' };
       const existing = delivery.dependsOnPrs?.[0];

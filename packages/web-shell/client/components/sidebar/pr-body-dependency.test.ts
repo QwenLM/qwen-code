@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it } from 'vitest';
 import { prBodyDependencyCandidate } from './pr-body-dependency';
 
@@ -10,13 +16,25 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12.',
     'Depends on org/repo#12. Wait for the base to land.',
     '**Stacked on #12. Merge that PR first.** Also mentions #89.',
+    '**Depends on #12.**',
+    '**Draft, stacked on #12.** Wait.',
+    '**Depends on #12.** Wait.',
+    '__Stacked on #12__',
+    'Depends on #12. __Order: #3 → #12 → this PR.__',
     '**Draft, stacked on #12. Do not merge first.** Order: #3 → #12 → this PR.',
     '**Stacked — merge order: #3 → #12 → R7.1 (this PR). Wait.** Compare #3.',
     'Merge order: #3 -> #12 -> #42.',
     'Merge order: #3 → #12 → this PR\nDepends on #12.',
+    'Depends on #12\nOrder: #3 → #12 → this PR.',
+    'Depends on #12\n**Order: #3 → #12 → this PR.** Wait.',
+    'Depends on #12. **Order: #3 → #12 → this PR.** Wait.',
+    'Depends on #12\nOrder: #3 → #12 → this PR**. Wait.',
     '- stacked ON: Org/repo#12',
     '1. Depends on: https://github.com/org/Repo/pull/12',
     'Summary\r\nStacked on #12\r\nDepends on: ORG/REPO#12',
+    'Summary  \nDepends on #12',
+    'Summary\\\nDepends on #12',
+    'Depends on #12\\\nDetails',
     '```\nDepends on #99\n```\nDepends on #12',
     '> Stacked on #99\n\nDepends on #12',
   ])('finds a unique base-repository reference in %s', (body) => {
@@ -57,6 +75,31 @@ describe('prBodyDependencyCandidate', () => {
     'Merge order: fork/repo#3 → #12 → this PR',
     'Merge order: #3 or #12 → this PR',
     'Merge order: #12 → this PR\nMerge order: #13 → this PR',
+    'Depends on #12  \nDepends on #13',
+    'Depends on #12\\\nDepends on #13',
+    'Depends on #12  \nDepends on #42',
+    'Depends on #12  \nDepends on bad',
+    'Depends on #12\n*Note\nDepends on #13\nend*',
+    'Depends on #12\n**Note\nDepends on #13\nend**',
+    '**Draft, stacked on #12. Wait.** **Order: #3 → #13 → this PR.**',
+    '__Draft, stacked on #12. Wait.__ __Order: #3 → #13 → this PR.__',
+    'Depends on #12\n__Stacked on #13__',
+    'Depends on #12\nOrder: #3 → #13 → this PR.',
+    'Depends on #12\nOrder: #3 → #12 → this PR. Depends on #13.',
+    'Depends on #12\nWait, Order: #3 → #13 → this PR.',
+    'Depends on #12.\nWait, Order: #3 → #13 → this PR.',
+    'Depends on #1*2',
+    'Depends on #12_',
+    'Depends on #12\nOrder: #3 → fork/repo#13 → this PR.',
+    'Depends on #12\n\n__Stacked on #13__.',
+    'Depends on #12\n\n_Stacked on #13_.',
+    'Depends on #12\n\n___Stacked on #13___.',
+    'Depends on #12\n\n__Order: #3 → #13 → this PR__.',
+    'Depends on #12\n\n_Order: #3 → #13 → this PR_.',
+    'Depends on #12. Wait, Order: #3 → #13 → this PR.',
+    'Depends on org/repo_#12',
+    'Depends on org/_repo#12',
+    'Depends on org/__repo#12',
     'Depends on #12\nStacked on #13',
     'Depends on #13\nStacked on #12',
     'Depends on #12\nDepends on fork/repo#12',
@@ -76,5 +119,11 @@ describe('prBodyDependencyCandidate', () => {
     expect([42, 43].map((child) => candidate('Depends on #12', child))).toEqual(
       [12, 12],
     );
+  });
+
+  it('does not backtrack on long emphasis runs in prose', () => {
+    expect(candidate(`Depends on #12. ${'_'.repeat(10_000)}`)).toBe(12);
+    expect(candidate(`Depends on #12. __${'_'.repeat(10_000)}`)).toBe(12);
+    expect(candidate(`Depends on #12. Wait,${' '.repeat(10_000)}x`)).toBe(12);
   });
 });

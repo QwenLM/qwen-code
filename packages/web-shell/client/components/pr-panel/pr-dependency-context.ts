@@ -26,6 +26,8 @@ export function dependencyScope(
   if (
     !session ||
     session.sessionId !== connection.sessionId ||
+    session.hasActivePrompt ||
+    (session.pendingPromptCount ?? 0) > 0 ||
     !connection.clientId ||
     connection.status !== 'connected' ||
     connection.catchingUp ||

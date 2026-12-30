@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-`session-stack.ts` skips trunk bases. Fork PRs all targeting `main` therefore provide no branch evidence. A3 adds an isolated `pr-body-dependency.ts` and sibling test under `packages/web-shell/client/components/sidebar/`. It neither changes stack inference nor fetches, renders, executes or persists body content.
+`session-stack.ts` skips trunk bases. Fork PRs all targeting `main` therefore provide no branch evidence. A3 adds an isolated `pr-body-dependency.ts` and sibling test under `packages/web-shell/client/components/sidebar/`. It does not change stack inference, render body content, execute description text, or persist body content; the existing PR panel supplies the fetched discussion for opt-in confirmation.
 
 ## Decision
 
@@ -16,4 +16,4 @@ Resolve against the supplied GitHub base repository, never the fork head. Return
 
 Test valid spellings, exclusions, ambiguity, fork fan-out and unchanged trunk behavior using focused Vitest suites. A number may identify an issue or several sessions. In the PR panel offer a candidate only for a complete discussion matching the active trusted workspace and a unique delivery in the current session. Exclude managed mode, unavailable built-ins, excerpts and stale responses. After explicit confirmation refresh the discussion, verify the upstream PR and recheck context before dispatch. Never send body text or fall back to a manual command.
 
-`/pr depends <delivery-url> <upstream-url> --if-empty` uses A2's sidecar lock and archive resolution. Recheck identity, delivery role, uniqueness and data integrity inside the lock. Identical dependencies succeed without writing; conflicts require refresh. Reject guarded clear and unknown flags. Manual replacement and clear stay unchanged. Test concurrent confirmations, intervening manual writes, old CLI refusal, desktop/mobile and managed-host isolation. A8 owns deletion serialization; joint testing precedes publication.
+`/pr depends <delivery-url> <upstream-url> --if-empty` uses A2's sidecar lock and archive resolution. Recheck identity, delivery role, uniqueness and data integrity inside the lock. Identical dependencies succeed without writing; conflicts require refresh. Reject guarded clear and unknown flags. Manual replacement and clear stay unchanged. Test concurrent confirmations, intervening manual writes, old CLI refusal, desktop/mobile and managed-host isolation. A8 owns deletion serialization and remains a separate merge prerequisite.

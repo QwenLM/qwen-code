@@ -29167,7 +29167,7 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
-          <PrDependencyContext.Provider value={!managedMode && mainView === 'chat' && !isDisabled && activeWorkspaceTrusted && activeWorkspaceCwd === connection.workspaceCwd ? dependencyScope(connection, currentSessionSummary, sessionActions.sendPrompt) : null}>
+          <PrDependencyContext.Provider value={!managedMode && mainView === 'chat' && !isDisabled && !sessionHasActivePrompt && activeWorkspaceTrusted && activeWorkspaceCwd === connection.workspaceCwd ? dependencyScope(connection, currentSessionSummary, sessionActions.sendPrompt) : null}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>

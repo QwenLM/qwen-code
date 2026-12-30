@@ -7,7 +7,7 @@
 
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '../../daemon/session/types';
 import { I18nProvider } from '../../i18n';
@@ -64,7 +64,9 @@ const connection = {
 const send = vi.fn();
 const scope = dependencyScope(connection, session, send);
 const container = document.createElement('div');
+document.body.appendChild(container);
 let root: ReturnType<typeof createRoot>;
+afterAll(() => container.remove());
 function mount(value = scope, discussion = child) {
   root ??= createRoot(container);
   act(() =>
@@ -155,6 +157,43 @@ describe('PR dependency confirmation', () => {
     expect(() => guard('c')).toThrow();
   });
 
+  it('does not show a candidate outside the summary tab', async () => {
+    root ??= createRoot(container);
+    client.workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const discussion = vi.fn().mockResolvedValue(reply());
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <PrDependencyContext.Provider value={scope}>
+            <PrPanelView
+              workspaceCwd="/repo"
+              prNumber={child.number}
+              prUrl={child.url}
+              repo="org/repo"
+              initialSection="changes"
+              discussionSupported
+              fetchDiscussion={discussion}
+            />
+          </PrDependencyContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(discussion).toHaveBeenCalled();
+    expect(container.textContent?.includes('Review dependency')).toBe(false);
+  });
+
+  it('keeps keyboard focus on the confirmation flow', async () => {
+    fetchPr.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply(parent));
+    mount();
+    await click('Review dependency');
+    expect(document.activeElement?.textContent).toBe('Confirm dependency');
+    await click('cancel');
+    expect(document.activeElement?.textContent).toBe('Review dependency');
+    await click('Review dependency');
+    await click('Confirm dependency');
+    expect(document.activeElement?.getAttribute('role')).toBe('status');
+  });
+
   it('rejects truncated, ambiguous, review, already bound and cross-workspace sources', () => {
     mount(scope, { ...child, bodyTruncated: true });
     expect(container.textContent).toBe('');
@@ -169,8 +208,24 @@ describe('PR dependency confirmation', () => {
     }
   });
 
-  it('hides confirmation on an old CLI, custom command or different session', () => {
+  it.each([
+    'https://github.com/org/repo/pull/108/files',
+    'https://github.com/org/repo/pull/108.diff',
+    'https://github.com/ORG/Repo/PULL/108?from=test',
+    'http://github.com/org/repo/pull/108',
+  ])('matches canonical delivery binding URLs: %s', (url) => {
+    mount({
+      ...scope!,
+      session: { ...session, prs: [{ ...binding, url }] },
+    });
+    expect(container.textContent).toContain('Review dependency');
+  });
+
+  it('hides confirmation on an old CLI, custom command, busy session or different context', () => {
     expect(scope).not.toBeNull();
+    expect(
+      dependencyScope(connection, { ...session, hasActivePrompt: true }, send),
+    ).toBeNull();
     for (const patch of [
       { sessionId: 'other' },
       {
@@ -203,21 +258,30 @@ describe('PR dependency confirmation', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('rejects an expired upstream even if the child is fresh on retry', async () => {
+  it('rejects locally expired verification evidence on retry', async () => {
     const now = Date.now();
-    fetchPr
-      .mockResolvedValueOnce(reply())
-      .mockResolvedValueOnce({ ...reply(parent), fetchedAt: now - 30_000 });
+    fetchPr.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply(parent));
     mount();
     await click('Review dependency');
     await click('Confirm dependency');
     const guard = send.mock.calls[0][1].beforeDispatch;
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 120_000);
     try {
       expect(() => guard('c')).toThrow();
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('accepts fresh discussions even when the daemon clock is skewed', async () => {
+    const now = Date.now();
+    fetchPr
+      .mockResolvedValueOnce({ ...reply(), fetchedAt: now - 120_000 })
+      .mockResolvedValueOnce({ ...reply(parent), fetchedAt: now + 120_000 });
+    mount();
+    await click('Review dependency');
+    await click('Confirm dependency');
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a pending refresh on session switch', async () => {
