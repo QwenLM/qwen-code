@@ -145,6 +145,7 @@ export function HtmlArtifactPreviewWorkbench({
                 aria-label={t('common.refresh')}
                 title={t('common.refresh')}
                 data-testid="html-preview-refresh"
+                disabled={sourceMode}
                 onClick={() => setRevision((value) => value + 1)}
               >
                 <RotateCwIcon aria-hidden />

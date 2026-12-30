@@ -336,18 +336,23 @@ describe('HtmlArtifactPreviewWorkbench', () => {
     const firstFrame = container.querySelector('iframe');
     act(() => toggle.click());
     expect(container.querySelector('iframe')).toBeNull();
+    const refresh = container.querySelector<HTMLButtonElement>(
+      '[data-testid="html-preview-refresh"]',
+    )!;
+    expect(refresh.disabled).toBe(true);
     expect(
       container.querySelector('[data-testid="source-view"]')?.textContent,
     ).toContain('<h1>Hello preview</h1>');
 
     act(() => toggle.click());
     await flush();
-    const refresh = container.querySelector<HTMLButtonElement>(
-      '[data-testid="html-preview-refresh"]',
-    )!;
+    expect(refresh.disabled).toBe(false);
+    const restoredFrame = container.querySelector('iframe');
+    expect(restoredFrame).not.toBeNull();
+    expect(restoredFrame).not.toBe(firstFrame);
     act(() => refresh.click());
     expect(container.querySelector('iframe')).not.toBeNull();
-    expect(container.querySelector('iframe')).not.toBe(firstFrame);
+    expect(container.querySelector('iframe')).not.toBe(restoredFrame);
     expect(container.textContent).toContain('桌面');
     expect(firstFrame?.getAttribute('sandbox')).toBe('allow-scripts');
   });

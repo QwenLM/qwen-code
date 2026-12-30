@@ -357,6 +357,30 @@
   }
 }
 
+.htmlAttachmentBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.htmlAttachmentBody > .attachmentPreviewButton {
+  position: static;
+  align-self: flex-end;
+  flex-shrink: 0;
+  margin: 0;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.htmlAttachmentBody > .filePreviewWrap {
+  position: static;
+  flex: 1;
+}
+
+.htmlAttachmentBody > .htmlPreviewWrap {
+  position: relative;
+}
+
 .pdfAttachmentPreview {
   display: block;
   width: 100%;
@@ -1337,23 +1361,25 @@ button.treeRow:hover {
   );
 }
 
+.htmlWorkbenchPresets button {
+  max-width: 100%;
+}
+
 .htmlWorkbenchCustomControls label {
   display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
 
 .htmlWorkbenchScale {
   display: flex;
+  flex: 1 1 150px;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
-}
-
-.htmlWorkbenchToolbar > .htmlWorkbenchScale {
-  min-width: 150px;
-  flex: 1 1 150px;
 }
 
 .htmlWorkbenchCustomControls input[type='text'] {
@@ -1409,7 +1435,6 @@ button.treeRow:hover {
 }
 
 .htmlPreviewFrame {
-  position: relative;
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -1418,17 +1443,8 @@ button.treeRow:hover {
   margin: auto;
   overflow: hidden;
   border-radius: 8px;
-}
-
-.htmlPreviewFrame::after {
-  box-sizing: border-box;
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  pointer-events: none;
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
 }
 
 .htmlPreview.htmlWorkbenchPreview {
@@ -1460,9 +1476,8 @@ button.treeRow:hover {
     align-items: flex-start;
   }
 
-  .htmlWorkbenchToolbar > .htmlWorkbenchScale {
+  .htmlWorkbenchScale {
     width: 100%;
-    min-width: 0;
     flex-basis: auto;
   }
 }

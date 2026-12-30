@@ -1014,10 +1014,12 @@ export function ArtifactPanel({
     !activeTab.sourceSessionId ||
     !liveSessionScheduledTasksOwnerSessionId ||
     activeTab.sourceSessionId === liveSessionScheduledTasksOwnerSessionId;
+  const htmlFile =
+    activeTab?.kind === 'file' && /\.html?$/i.test(activeTab.workspacePath);
   const sourceHtmlPreview =
     activeTab?.kind === 'file' &&
     activeTab.sourcePreview &&
-    (/\.html?$/i.test(activeTab.workspacePath) ||
+    (htmlFile ||
       normalizeArtifactMimeType(
         activeTab.previewMimeType || activeTab.previewData?.type,
       ) === 'text/html');
@@ -1025,7 +1027,7 @@ export function ArtifactPanel({
     activeTab?.kind === 'file' &&
     activeTab.previewOnly === true &&
     !sourceHtmlPreview &&
-    /\.(?:html?|md|markdown)$/i.test(activeTab.workspacePath) &&
+    (htmlFile || /\.(?:md|markdown)$/i.test(activeTab.workspacePath)) &&
     (activeTab.previewContent !== undefined ||
       !activeTab.previewData ||
       Boolean(
@@ -1564,7 +1566,9 @@ export function ArtifactPanel({
       bodyClassName={
         activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
           ? styles.bodySideTask
-          : undefined
+          : canPreviewAttachment && htmlFile
+            ? styles.htmlAttachmentBody
+            : undefined
       }
       restoring={restoring}
       panelWidth={panelWidth}

@@ -9,6 +9,7 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  sessionUpdateEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
@@ -112,7 +113,106 @@ async function openHtmlFile(
   await expect(page.getByTestId('html-preview-workbench')).toBeVisible();
 }
 
+for (const touch of [false, true]) {
+  test.describe(touch ? 'touch attachment' : 'desktop attachment', () => {
+    test.use({
+      hasTouch: touch,
+      isMobile: touch,
+      viewport: { width: touch ? 360 : 1280, height: 844 },
+    });
+
+    test('keeps HTML attachment controls reachable @smoke', async ({
+      page,
+      baseURL,
+    }) => {
+      const html = '<h1>Attachment</h1>';
+      const attachment = {
+        type: 'resource',
+        attachmentId: 'incoming.html',
+        mimeType: 'text/html',
+        size: html.length,
+      };
+      const scenario = createWebShellDaemonScenario({
+        events: [
+          userTextEvent('Open this file', { id: 1 }),
+          sessionUpdateEvent(
+            { sessionUpdate: 'user_message_chunk', content: attachment },
+            2,
+          ),
+          assistantTextEvent('Ready.', { id: 3 }),
+          turnCompleteEvent('incoming', { id: 4 }),
+        ],
+      });
+      await installMockDaemon(page, scenario, { baseURL: String(baseURL) });
+      await page.route('**/session/*/attachments/incoming.html', (route) =>
+        route.fulfill({ contentType: attachment.mimeType, body: html }),
+      );
+      await page.goto(`/session/${scenario.sessionId}?lang=en`);
+      await page
+        .locator('[data-web-shell-user-files]')
+        .getByRole('button', { name: /incoming\.html/ })
+        .click();
+      await page.getByRole('button', { name: 'Preview', exact: true }).click();
+
+      const workbench = page.getByTestId('html-preview-workbench');
+      const frame = workbench.locator('iframe');
+      await expect(frame).toBeVisible();
+      const container = workbench.getByTestId('html-preview-frame');
+      await expect(container).toHaveCSS('outline-width', '1px');
+      await expect(container).toHaveCSS('outline-offset', '-1px');
+      const custom = workbench.getByRole('button', { name: 'Custom' });
+      if (touch) await custom.tap();
+      else await custom.click();
+      await expect(workbench.getByRole('textbox')).toHaveCount(2);
+      const original = (await frame.elementHandle())!;
+      await workbench.getByRole('button', { name: 'Refresh' }).click();
+      await expect(frame).toBeVisible();
+      expect(await original.evaluate((el) => el.isConnected)).toBe(false);
+      await expect(custom).toHaveAttribute('aria-pressed', 'true');
+      await page.getByRole('button', { name: 'Source', exact: true }).click();
+      await expect(frame).toHaveCount(0);
+      await expect(
+        page.locator('.cm-content').filter({ hasText: html }),
+      ).toBeVisible();
+    });
+  });
+}
+
 test.describe('HTML artifact preview workbench', () => {
+  test('keeps controls inside the narrowest desktop file split @smoke', async ({
+    page,
+    baseURL,
+  }) => {
+    await openHtmlFile(page, String(baseURL), 'en', {
+      width: 1024,
+      height: 768,
+    });
+    const workbench = page.getByTestId('html-preview-workbench');
+    await workbench.getByRole('button', { name: 'Custom' }).click();
+    const separator = page.getByRole('separator', {
+      name: 'Resize file preview and tree',
+    });
+    const box = (await separator.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 230, box.y + 20, { steps: 8 });
+    await page.mouse.up();
+    const content = page.getByTestId('workspace-file-content');
+    await expect.poll(() => content.evaluate((el) => el.clientWidth)).toBe(120);
+    for (const region of [content, workbench]) {
+      expect(
+        await region.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
+    }
+    await expect(workbench.locator('output')).toBeInViewport({ ratio: 1 });
+    await expect(workbench.getByLabel('Width (px)')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(workbench.getByLabel('Height (px)')).toBeInViewport({
+      ratio: 1,
+    });
+  });
+
   test('switches device viewports and keeps the frame secure @smoke', async ({
     page,
     baseURL,
@@ -151,11 +251,7 @@ test.describe('HTML artifact preview workbench', () => {
         (element) => getComputedStyle(element).borderTopWidth,
       ),
     ).toBe('0px');
-    expect(
-      await frameContainer.evaluate(
-        (element) => getComputedStyle(element, '::after').borderTopWidth,
-      ),
-    ).toBe('1px');
+    await expect(frameContainer).toHaveCSS('border-top-width', '0px');
     const stage = workbench.getByTestId('html-workbench-stage');
     expect(await stage.getAttribute('role')).toBe('region');
     expect(await stage.getAttribute('tabindex')).toBe('0');
