@@ -117,9 +117,30 @@ describe('createJavaManagedAgentProvider reasoning effort', () => {
     ).not.toHaveProperty('reasoningEffort');
   });
 
+  it('reads back a selection with thinking turned off that no model option offers', async () => {
+    const options = {
+      models: [],
+      modelSelection: { modelId: 'A', revision: 1, reasoningEffort: 'none' },
+      supported: false,
+    };
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      productScope: 'tenant:actor',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(options)),
+    });
+    expect(
+      await provider.modelChange!.queryOptions('s', { clientId: 'c' }),
+    ).toMatchObject(options);
+  });
+
   it.each([
     {
       models: [{ modelId: 'A', label: 'A', reasoningEfforts: ['invalid'] }],
+      modelSelection: { revision: 0 },
+      supported: true,
+    },
+    {
+      models: [{ modelId: 'A', label: 'A', reasoningEfforts: ['none'] }],
       modelSelection: { revision: 0 },
       supported: true,
     },

@@ -61,6 +61,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsReasoningEffort() { return false; }
 
+    public default boolean supportsModelReasoning() { return false; }
+
     public default boolean supportsShellEnvironment() { return false; }
 
     public default boolean supportsHostInstructions() { return false; }

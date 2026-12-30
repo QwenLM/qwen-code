@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -19,6 +21,8 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,6 +37,10 @@ public class ManagedModelCatalogStore {
     private static final int MAX_CATALOG_ENTRIES = 256;
     private static final int MAX_ALLOWED_ACTORS = 256;
     private static final TypeReference<List<CatalogEntry>> ENTRY_LIST = new TypeReference<>() { };
+    private static final ObjectMapper REASONING_JSON = new ObjectMapper();
+    /** The columns of {@code ma_session} and {@code ma_turn} that {@link #readSelection} reads. */
+    static final String SELECTION_COLUMNS = "model_id, model_revision, reasoning_effort, model_context_window,"
+            + " model_reasoning_efforts, is_host_catalog_model, model_reasoning";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -76,15 +84,11 @@ public class ManagedModelCatalogStore {
         }
     }
 
-    record ResolvedSelection(WebShellModelOption option, boolean hostCatalog) {
-        boolean requiresHostModelCatalog() {
-            return hostCatalog || option.contextWindowSize() != null;
-        }
-
-        String encodedReasoningEfforts() {
-            return encodeReasoningEfforts(option.reasoningEfforts());
-        }
-    }
+    /**
+     * A selection that passed its checks. {@code grantActor} is set when the host selected the model directly:
+     * only that actor may start new work on it, and no catalog is consulted.
+     */
+    record ResolvedSelection(TurnModelSelection model, String grantActor) { }
 
     private record DynamicRow(long revision, List<CatalogEntry> entries) { }
 
@@ -184,6 +188,9 @@ public class ManagedModelCatalogStore {
     }
 
     ResolvedSelection resolveInitialSelection(SessionCreationCommand command, boolean workspaceFilesEnabled) {
+        if (command.directModel() != null) {
+            return resolveDirectSelection(command.directModel(), command.actorId(), 1L, workspaceFilesEnabled);
+        }
         String modelId = command.modelId();
         DynamicRow dynamic = modelId != null ? findDynamicRow(command.tenantId()) : null;
         List<WebShellModelOption> visible = modelId == null ? List.of()
@@ -197,21 +204,38 @@ public class ManagedModelCatalogStore {
         if (modelId == null) {
             return null;
         }
+        return resolve(visible, modelId, command.reasoningEffort(), dynamic != null, 1L,
+                command.hostModelCatalogSupported());
+    }
+
+    private static ResolvedSelection resolve(List<WebShellModelOption> visible, String modelId,
+            String reasoningEffort, boolean hostCatalog, long revision, boolean hostModelCatalogSupported) {
         WebShellModelOption matched = visible.stream()
                 .filter(opt -> opt.modelId().equals(modelId))
                 .findFirst()
                 .orElseThrow();
-        ResolvedSelection resolved = new ResolvedSelection(matched, dynamic != null);
-        if (resolved.requiresHostModelCatalog() && !command.hostModelCatalogSupported()) {
+        TurnModelSelection model = new TurnModelSelection(modelId, revision, reasoningEffort,
+                matched.contextWindowSize(), matched.reasoningEfforts(), hostCatalog);
+        if (model.requiresHostModelCatalog() && !hostModelCatalogSupported) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "Host model catalog metadata is unavailable.");
         }
-        return resolved;
+        return new ResolvedSelection(model, null);
+    }
+
+    ResolvedSelection resolveDirectSelection(DirectModelSelection direct, String actorId, long revision,
+            boolean supported) {
+        if (!supported) {
+            throw new ManagedAgentException(409, "unsupported_feature", "Direct model selection is unavailable.");
+        }
+        ReasoningDeclaration reasoning = direct.reasoning();
+        return new ResolvedSelection(new TurnModelSelection(direct.modelId(), revision, direct.reasoningEffort(),
+                direct.contextWindowSize(), reasoning == null ? null : reasoning.efforts(), true, reasoning), actorId);
     }
 
     ResolvedSelection resolveCatalogChange(String tenantId, String actorId,
             boolean workspaceFilesEnabled, boolean modelSelectionSupported,
-            String modelId, String reasoningEffort, boolean reasoningEffortSupported,
+            String modelId, long revision, String reasoningEffort, boolean reasoningEffortSupported,
             boolean hostModelCatalogSupported) {
         if (!modelSelectionSupported || !workspaceFilesEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Model selection is unavailable");
@@ -225,38 +249,22 @@ public class ManagedModelCatalogStore {
                 .map(CatalogEntry::toWebShellOption)
                 .toList();
         ManagedSessionModelConfigs.validateCatalogChange(visible, modelId, reasoningEffort, reasoningEffortSupported);
-        WebShellModelOption matched = visible.stream()
-                .filter(opt -> opt.modelId().equals(modelId))
-                .findFirst()
-                .orElseThrow();
-        ResolvedSelection resolved = new ResolvedSelection(matched, dynamic != null);
-        if (resolved.requiresHostModelCatalog() && !hostModelCatalogSupported) {
-            throw new ManagedAgentException(409, "unsupported_feature",
-                    "Host model catalog metadata is unavailable");
-        }
-        return resolved;
+        return resolve(visible, modelId, reasoningEffort, dynamic != null, revision, hostModelCatalogSupported);
     }
 
     TurnModelSelection refreshSessionSelectionForNewWork(String tenantId, String actorId, String sessionId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
-                + " model_reasoning_efforts, is_host_catalog_model FROM ma_session"
+        var rows = jdbc.query("SELECT " + SELECTION_COLUMNS + ", model_grant_actor_key FROM ma_session"
                 + " WHERE tenant_id = ? AND session_id = ?",
-                (row, index) -> {
-                    String modelId = row.getString("model_id");
-                    if (modelId == null) {
-                        return null;
-                    }
-                    long window = row.getLong("model_context_window");
-                    Long contextWindow = row.wasNull() ? null : window;
-                    return new TurnModelSelection(modelId, row.getLong("model_revision"),
-                            row.getString("reasoning_effort"), contextWindow,
-                            decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
-                            row.getInt("is_host_catalog_model") != 0);
-                }, tenantId, sessionId);
-        if (rows.isEmpty() || rows.getFirst() == null) {
+                (row, index) -> new ResolvedSelection(readSelection(row), row.getString("model_grant_actor_key")),
+                tenantId, sessionId);
+        if (rows.isEmpty() || rows.getFirst().model() == null) {
             return null;
         }
-        TurnModelSelection current = rows.getFirst();
+        TurnModelSelection current = rows.getFirst().model();
+        if (rows.getFirst().grantActor() != null) {
+            requireModelGrant(rows.getFirst().grantActor(), actorId);
+            return current;
+        }
         DynamicRow dynamic = findDynamicRow(tenantId);
         List<CatalogEntry> source = dynamic != null ? dynamic.entries() : staticEntries;
         CatalogEntry entry = source.stream()
@@ -288,6 +296,43 @@ public class ManagedModelCatalogStore {
         TurnModelSelection selection = refreshSessionSelectionForNewWork(tenantId, actorId, sessionId);
         if (selection != null) {
             request.put("modelSelection", ManagedSessionModelConfigs.selectionPayload(selection));
+        }
+    }
+
+    /** Refuses new work of an actor other than the one that a direct selection was made for. */
+    static void requireModelGrant(String grantActor, String actorId) {
+        if (grantActor != null && !grantActor.equals(actorId)) {
+            throw new ManagedAgentException(409, "model_unavailable",
+                    "The selected model is available only to the actor it was selected for.");
+        }
+    }
+
+    /** Reads {@link #SELECTION_COLUMNS}, or null when no model is selected. */
+    static TurnModelSelection readSelection(ResultSet row) throws SQLException {
+        String modelId = row.getString("model_id");
+        if (modelId == null) {
+            return null;
+        }
+        long window = row.getLong("model_context_window");
+        Long contextWindow = row.wasNull() ? null : window;
+        return new TurnModelSelection(modelId, row.getLong("model_revision"), row.getString("reasoning_effort"),
+                contextWindow, decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
+                row.getInt("is_host_catalog_model") != 0, decodeReasoning(row.getString("model_reasoning")));
+    }
+
+    static String encodeReasoning(ReasoningDeclaration reasoning) {
+        try {
+            return reasoning == null ? null : REASONING_JSON.writeValueAsString(reasoning.wireValue());
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("The reasoning declaration cannot be serialized.", error);
+        }
+    }
+
+    private static ReasoningDeclaration decodeReasoning(String raw) {
+        try {
+            return raw == null ? null : REASONING_JSON.readValue(raw, ReasoningDeclaration.class);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("The stored reasoning declaration is invalid.", error);
         }
     }
 

@@ -465,23 +465,11 @@ final class AgentSessionQueries {
 
     TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
         record Frozen(StoreModels.TurnModelSelection model, String environment, String instructionsResourceId) { }
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
-                + " model_reasoning_efforts, is_host_catalog_model, shell_environment_json,"
-                + " host_instructions_resource_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
-                    String modelId = row.getString("model_id");
-                    StoreModels.TurnModelSelection model = null;
-                    if (modelId != null) {
-                        long window = row.getLong("model_context_window");
-                        Long contextWindow = row.wasNull() ? null : window;
-                        model = new StoreModels.TurnModelSelection(modelId, row.getLong("model_revision"),
-                                row.getString("reasoning_effort"), contextWindow,
-                                ManagedModelCatalogStore.decodeReasoningEfforts(
-                                        row.getString("model_reasoning_efforts")),
-                                row.getInt("is_host_catalog_model") != 0);
-                    }
-                    return new Frozen(model, row.getString("shell_environment_json"),
-                            row.getString("host_instructions_resource_id"));
-                },
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + ", shell_environment_json, host_instructions_resource_id FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                (row, index) -> new Frozen(ManagedModelCatalogStore.readSelection(row),
+                        row.getString("shell_environment_json"), row.getString("host_instructions_resource_id")),
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
@@ -492,17 +480,10 @@ final class AgentSessionQueries {
     }
 
     StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
-                + " model_reasoning_efforts, is_host_catalog_model FROM ma_session WHERE tenant_id = ?"
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + " FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id = ? AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
-                (row, index) -> {
-                    long window = row.getLong("model_context_window");
-                    Long contextWindow = row.wasNull() ? null : window;
-                    return new StoreModels.TurnModelSelection(row.getString("model_id"),
-                            row.getLong("model_revision"), row.getString("reasoning_effort"), contextWindow,
-                            ManagedModelCatalogStore.decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
-                            row.getInt("is_host_catalog_model") != 0);
-                }, tenantId, sessionId);
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 

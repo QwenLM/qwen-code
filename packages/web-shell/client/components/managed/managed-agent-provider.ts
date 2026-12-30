@@ -356,7 +356,7 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
-  reasoningEffort?: ManagedReasoningEffort;
+  reasoningEffort?: ManagedReasoningEffort | 'none';
 }
 
 export interface ManagedSessionModels {
