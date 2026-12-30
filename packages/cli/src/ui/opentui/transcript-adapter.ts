@@ -36,6 +36,7 @@ interface SessionPart {
 }
 interface SessionLine {
   type?: string;
+  promptId?: string;
   /** ISO 8601 record time; ink's resume stamps it on the first display run. */
   timestamp?: string;
   message?: { role?: string; parts?: SessionPart[] };
@@ -64,6 +65,7 @@ export function transcribeSession(
 ): TranscriptResult {
   const events: OpenTuiStreamEvent[] = [];
   const prompts: string[] = [];
+  const invocationRows = new Map<string, { event: number; prompt: number }>();
   let toolSeq = 0;
   const pendingIdlessIds: string[] = [];
   for (const line of jsonl.split('\n')) {
@@ -75,6 +77,7 @@ export function transcribeSession(
         phase?: string;
         rawCommand?: string;
         hiddenInvocation?: boolean;
+        sentToModel?: boolean;
         displayText?: string;
         attachmentReferences?: unknown[];
       };
@@ -113,15 +116,25 @@ export function transcribeSession(
           : partsText);
       if (text) {
         const activation = recordedSkillActivation(o.systemPayload);
-        events.push({
+        const skill = 'skillActivation' in activation;
+        const promptId =
+          skill && typeof o.promptId === 'string' ? o.promptId : undefined;
+        const row: OpenTuiStreamEvent = {
           type: 'user',
           text,
           ...activation,
-          ...('skillActivation' in activation &&
-            'promptId' in o &&
-            typeof o.promptId === 'string' && { promptId: o.promptId }),
-        });
-        prompts.push(text);
+          ...(skill && { sentToModel: true }),
+          ...(promptId && { promptId }),
+        };
+        const pending = promptId ? invocationRows.get(promptId) : undefined;
+        if (pending && promptId) {
+          events[pending.event] = row;
+          prompts[pending.prompt] = text;
+          invocationRows.delete(promptId);
+        } else {
+          events.push(row);
+          prompts.push(text);
+        }
       }
       continue;
     }
@@ -132,6 +145,16 @@ export function transcribeSession(
         o.systemPayload?.rawCommand &&
         !o.systemPayload?.hiddenInvocation
       ) {
+        if (
+          typeof o.promptId === 'string' &&
+          o.promptId &&
+          o.systemPayload.sentToModel === false
+        ) {
+          invocationRows.set(o.promptId, {
+            event: events.length,
+            prompt: prompts.length,
+          });
+        }
         const cmd = o.systemPayload.rawCommand;
         events.push({ type: 'user', text: cmd });
         prompts.push(cmd);
