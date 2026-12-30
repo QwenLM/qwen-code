@@ -19,7 +19,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
-import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  SessionDetailsTooltip,
+} from './SessionDetailsTooltip';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 
@@ -98,6 +101,18 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       act(() => {
         badgeA.focus();
       });
+      const rowADialog = () =>
+        document.querySelector('[role="dialog"][aria-label="Row A"]');
+      expect(rowADialog()).not.toBeNull();
+      act(() => {
+        titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(rowADialog()).not.toBeNull();
+      expect(document.activeElement).toBe(badgeA);
+
       act(() => {
         badgeA.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -107,13 +122,36 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
           }),
         );
       });
-      const rowADialog = () =>
-        document.querySelector('[role="dialog"][aria-label="Row A"]');
       const focusedLink = rowADialog()?.querySelector<HTMLAnchorElement>(
         '[data-web-shell-session-pr-group] a',
       );
       expect(document.activeElement).toBe(focusedLink);
       expect(focusedLink?.matches(':focus-visible')).toBe(true);
+      act(() => {
+        focusedLink!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(document.activeElement).toBe(badgeA);
+      expect(rowADialog()).not.toBeNull();
+      act(() => {
+        badgeA.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      const reenteredLink = rowADialog()?.querySelector<HTMLAnchorElement>(
+        '[data-web-shell-session-pr-group] a',
+      );
+      expect(document.activeElement).toBe(reenteredLink);
 
       act(() => {
         titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
@@ -126,10 +164,10 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       });
       expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
       expect(rowADialog()).not.toBeNull();
-      expect(document.activeElement).toBe(focusedLink);
+      expect(document.activeElement).toBe(reenteredLink);
 
       act(() => {
-        focusedLink!.dispatchEvent(
+        reenteredLink!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
@@ -210,13 +248,74 @@ describe('SessionDetailsTooltip sidebar keyboard focus', () => {
       ).not.toBeNull();
       expect(document.activeElement).toBe(link);
 
+      const newLink = document.querySelector<HTMLAnchorElement>(
+        '[role="dialog"] [data-web-shell-session-pr-group="102"] a',
+      )!;
       act(() => {
-        link.dispatchEvent(
+        newLink.focus();
+      });
+      expect(document.activeElement).toBe(newLink);
+      render([mergedPr, { ...openPr, state: 'merged' as const }]);
+      expect(
+        document.querySelector(
+          '[role="dialog"] [data-web-shell-session-pr-group="102"] a',
+        ),
+      ).toBe(newLink);
+      expect(document.activeElement).toBe(newLink);
+
+      act(() => {
+        newLink.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(badge);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('shows the newest terminal PR when one arrives after opening with no PRs', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const mergedPr = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged' as const,
+    };
+    const render = (prs: Array<typeof mergedPr>) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'empty-to-terminal',
+                workspaceCwd: '/workspace',
+                prs,
+              }}
+              variant="sidebar"
+              label="Empty to terminal"
+              time=""
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      render([]);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-group]'),
+      ).toBeNull();
+      render([mergedPr]);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-group="101"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();

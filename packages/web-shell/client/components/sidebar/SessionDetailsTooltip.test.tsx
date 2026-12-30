@@ -974,6 +974,7 @@ describe('SessionDetailsTooltip', () => {
                 </div>
               </SessionDetailsTooltip>
               <SessionDetailsTooltip
+                sidebarRow
                 session={{
                   sessionId: 'row-b',
                   workspaceCwd: '/workspace',
@@ -1043,7 +1044,9 @@ describe('SessionDetailsTooltip', () => {
         document.querySelector('[data-web-shell-pr-badge-tooltip]'),
       ).toBeNull();
 
-      expect(rowADialog()).toBeNull();
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      expect(rowADialog()).toBe(dialog);
+      expect(document.activeElement).toBe(badgeA);
       act(() => {
         titleB.dispatchEvent(
           new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
@@ -1052,39 +1055,15 @@ describe('SessionDetailsTooltip', () => {
       await act(async () => {
         vi.advanceTimersByTime(150);
       });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(rowADialog()).toBe(dialog);
 
       act(() => {
-        titleA.dispatchEvent(
-          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
-        );
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(150);
-      });
-      act(() => {
-        badgeA.blur();
-        badgeA.focus();
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-      });
-      expect(
-        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
-      ).toBeNull();
-      expect(rowADialog()).not.toBeNull();
-      act(() => {
         badgeA.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Tab',
-            bubbles: true,
-            cancelable: true,
-          }),
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
-      expect(document.activeElement).toBe(
-        rowADialog()?.querySelector('[data-web-shell-session-pr-group] a'),
-      );
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badgeA);
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();

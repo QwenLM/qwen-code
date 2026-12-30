@@ -757,36 +757,58 @@ export function SessionDetailsContent({
   }, [newestFirstEntries]);
   const isSheet = variant === 'sheet';
   const sidebarPreview = variant === 'sidebar' && newestFirstEntries.length > 0;
-  const initialPinnedUrls = [
-    ...activeEntries.map(({ catalogPr }) => catalogPr.url),
-    ...(activeEntries.length === 0 && terminalEntries.length > 0
-      ? [terminalEntries[0].catalogPr.url]
-      : []),
-  ];
-  // Don't unmount a visible PR (and its focused control) on a live update.
+  // Keep a PR visible (and its focused control mounted) across live updates
+  // until the preview closes, even after it merges or new PRs arrive.
   const [preview, setPreview] = useState({
     sessionId: session.sessionId,
     resetSignal,
-    pinnedUrls: initialPinnedUrls,
+    retainedUrls: [] as string[],
   });
-  if (
+  const previewReset =
     preview.sessionId !== session.sessionId ||
-    preview.resetSignal !== resetSignal
+    preview.resetSignal !== resetSignal;
+  const retainedUrls = previewReset ? [] : preview.retainedUrls;
+  const retainedTerminalEntries = sidebarPreview
+    ? terminalEntries.filter(({ catalogPr }) =>
+        retainedUrls.includes(catalogPr.url),
+      )
+    : [];
+  const fallbackTerminalEntries =
+    sidebarPreview &&
+    activeEntries.length === 0 &&
+    terminalEntries.length > 0 &&
+    retainedTerminalEntries.length === 0
+      ? [terminalEntries[0]]
+      : [];
+  const visibleTerminalEntries = terminalEntries.filter((entry) =>
+    sidebarPreview
+      ? retainedUrls.includes(entry.catalogPr.url) ||
+        fallbackTerminalEntries.includes(entry)
+      : !activeEntries.length || terminalEntries.length < 2,
+  );
+  const nextRetainedUrls = sidebarPreview
+    ? Array.from(
+        new Set([
+          ...retainedUrls,
+          ...activeEntries.map(({ catalogPr }) => catalogPr.url),
+          ...visibleTerminalEntries.map(({ catalogPr }) => catalogPr.url),
+        ]),
+      )
+    : [];
+  if (
+    previewReset ||
+    (sidebarPreview && nextRetainedUrls.length !== preview.retainedUrls.length)
   ) {
     setPreview({
       sessionId: session.sessionId,
       resetSignal,
-      pinnedUrls: initialPinnedUrls,
+      retainedUrls: nextRetainedUrls,
     });
   }
-  const visible = [...activeEntries];
-  const history: typeof terminalEntries = [];
-  for (const entry of terminalEntries) {
-    const inline = !sidebarPreview
-      ? !activeEntries.length || terminalEntries.length < 2
-      : preview.pinnedUrls.includes(entry.catalogPr.url);
-    (inline ? visible : history).push(entry);
-  }
+  const visible = [...activeEntries, ...visibleTerminalEntries];
+  const history = terminalEntries.filter(
+    (entry) => !visibleTerminalEntries.includes(entry),
+  );
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
@@ -1431,6 +1453,13 @@ export function SessionDetailsTooltip({
           // Hovering another sidebar row must not cover a keyboard-focused preview.
           return;
         }
+      } else if (
+        sidebarRow &&
+        activeElement?.matches(':focus-visible') &&
+        activeElement.closest('[data-web-shell-pr-badge]')
+      ) {
+        // A keyboard-focused row badge owns its preview; do not cover it.
+        return;
       }
       dismissPrBadgeTooltips();
       setOpen(true);
@@ -1488,7 +1517,13 @@ export function SessionDetailsTooltip({
       // Moving into the portaled watch details or a PR action menu/dialog
       // leaves the parent hover box; keep the card mounted until it closes.
       if (hasActiveSubOverlay()) return;
-      if (sidebarRow && contentRef.current?.querySelector(':focus-visible'))
+      if (
+        sidebarRow &&
+        (contentRef.current?.querySelector(':focus-visible') ||
+          anchorRef.current?.querySelector(
+            '[data-web-shell-pr-badge]:focus-visible',
+          ))
+      )
         return;
       close();
     }, 100);
@@ -1675,6 +1710,30 @@ export function SessionDetailsTooltip({
                 cancelClose();
               }
         }
+        onKeyDownCapture={(event) => {
+          if (
+            !sidebarRow ||
+            event.key !== 'Tab' ||
+            !event.shiftKey ||
+            !contentRef.current
+          )
+            return;
+          const firstFocusable = Array.from(
+            contentRef.current.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]',
+            ),
+          ).find((element) => element.tabIndex >= 0);
+          if (!firstFocusable || event.target !== firstFocusable) return;
+          const returnTarget =
+            anchorRef.current?.querySelector<HTMLElement>(
+              '[data-web-shell-pr-badge]',
+            ) ?? anchorRef.current;
+          if (!returnTarget) return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelClose();
+          returnTarget.focus({ preventScroll: true });
+        }}
         onEscapeKeyDown={(event) => {
           if (
             !sidebarRow ||
