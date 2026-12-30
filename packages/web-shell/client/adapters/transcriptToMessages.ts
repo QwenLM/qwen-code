@@ -2176,13 +2176,14 @@ export function daemonToolBlockToToolCall(
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],
   };
-  if (isTodoWriteToolName(toolName)) {
+  const separateClock = usesSeparateClock(tool, block);
+  if (!separateClock || isTodoWriteToolName(toolName)) {
     tool.snapshotTime =
       validTime(block.completedAt) ??
       validTime(block.serverTimestamp) ??
       block.updatedAt;
   }
-  if (usesSeparateClock(tool, block)) {
+  if (separateClock) {
     tool.startTime = block.createdAt;
     tool.endTime =
       isComplete && !forceBackgroundPending ? block.updatedAt : undefined;

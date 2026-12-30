@@ -1946,6 +1946,7 @@ export const ToolLine = memo(function ToolLine({
 
   const name = tool.toolName.toLowerCase();
   const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     name === 'monitor' &&
     monitorDetailsAvailable &&
     !monitorDetailsUnavailable &&
@@ -2566,12 +2567,12 @@ export const ToolGroup = memo(function ToolGroup({
   const opensSubagentDetails = Boolean(
     !compactSummary && singleSubagent && subagentDetails,
   );
-  const opensMonitorDetails = Boolean(
+  const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     !compactSummary &&
-      singleMonitor &&
-      monitorDetailsAvailable &&
-      !monitorDetailsUnavailable,
-  );
+    !!singleMonitor &&
+    monitorDetailsAvailable &&
+    !monitorDetailsUnavailable;
   const opensToolDetails = opensSubagentDetails || opensMonitorDetails;
   const unavailableReason =
     !compactSummary && singleSubagent
