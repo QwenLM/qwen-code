@@ -150,15 +150,19 @@ interface RememberedGroup {
   selected?: HTMLElement;
 }
 
+function isVisibleTab(button: HTMLButtonElement) {
+  return button.checkVisibility?.({
+    checkOpacity: true,
+    checkVisibilityCSS: true,
+  });
+}
+
 export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
   if (button.matches(':disabled') || button.closest('[inert]')) return false;
   if (!laidOut) return true;
   const style = button.ownerDocument.defaultView!.getComputedStyle(button);
   return (
-    button.checkVisibility?.({
-      checkOpacity: true,
-      checkVisibilityCSS: true,
-    }) &&
+    isVisibleTab(button) &&
     style.pointerEvents !== 'none' &&
     style.getPropertyValue('interactivity') !== 'inert'
   );
@@ -166,7 +170,7 @@ export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
 
 // Test the actual hit target after fitting the frame. The only off-screen
 // buttons we keep are in the document's scroll area or a native tab scroller.
-export function canUseTabBar(selected: HTMLButtonElement) {
+function canUseTabBar(selected: HTMLButtonElement) {
   const list = selected.parentElement!;
   const doc = list.ownerDocument;
   const view = doc.defaultView!;
@@ -182,7 +186,11 @@ export function canUseTabBar(selected: HTMLButtonElement) {
   const rtl = style.direction === 'rtl';
   for (const button of tabButtons(list)) {
     if (!isAvailableTab(button, true)) {
-      if (button === selected) return false;
+      if (
+        button === selected ||
+        (!button.matches(':disabled') && isVisibleTab(button))
+      )
+        return false;
       continue;
     }
     const box = button.getBoundingClientRect();

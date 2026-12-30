@@ -7,7 +7,6 @@ import createDOMPurify from 'dompurify';
 import {
   DIAGRAM_STYLE,
   DiagramTabs,
-  canUseTabBar,
   clearIcons,
   drawIcons,
   findTabButton,
@@ -24,7 +23,8 @@ const MAX_INPUTS = 64;
 const MAX_INPUT_BYTES = 16_000;
 const MAX_MARKUP = 16_000;
 const ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-const PLAIN_TAB_BAR = '.gu-tabs > div:first-child:not([role=tablist])';
+const TAB_BAR = '.gu-tabs > div:first-child';
+const PLAIN_TAB_BAR = `${TAB_BAR}:not([role=tablist])`;
 const TAGS = (
   'div span p h1 h2 h3 h4 h5 h6 section article header footer main aside ' +
   'fieldset legend label button input select option optgroup textarea output ' +
@@ -107,6 +107,21 @@ export type ApplyOutcome =
   | { kind: 'applied'; inputs: InputValues }
   | { kind: 'superseded'; inputs: InputValues }
   | { kind: 'stopped' };
+
+function transitioningElements(doc: Document) {
+  return doc.getAnimations().flatMap((animation) => {
+    const element = (animation.effect as KeyframeEffect | null)?.target;
+    return 'transitionProperty' in animation &&
+      (animation.pending || animation.playState === 'running') &&
+      element
+      ? [element]
+      : [];
+  });
+}
+
+function affectsTabBar(element: Element, bar: Element) {
+  return element.contains(bar) || bar.contains(element);
+}
 
 export class ViewSurface {
   private readonly purify;
@@ -195,8 +210,10 @@ export class ViewSurface {
       if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
     const refit = () => this.fit();
+    const scrollEvent =
+      'onscrollend' in doc.documentElement ? 'scrollend' : 'scroll';
     const layoutEvents = [
-      'scrollend',
+      scrollEvent,
       'transitionend',
       'transitioncancel',
       'animationend',
@@ -212,26 +229,42 @@ export class ViewSurface {
         });
       }
     };
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     const checkTabVisibility = (event: Event) => {
+      if (event.type === 'scroll') {
+        clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(settle, 100);
+        return;
+      }
       if (event.type === 'transitionend') {
         const target = event.target as Element;
+        // The tab for the focused panel may still be fading in.
+        const transitioning = transitioningElements(doc);
         const retryBars = new Set<Element>();
         for (const bar of doc.body.querySelectorAll(PLAIN_TAB_BAR)) {
           if (
             !this.tabBarsBeforeResize.has(bar) ||
-            (!target.contains(bar) && !bar.contains(target))
+            !affectsTabBar(target, bar) ||
+            transitioning.some((element) => affectsTabBar(element, bar))
           )
             continue;
-          const button = Array.from(
-            bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
-          ).find((tab) => isAvailableTab(tab, true));
-          if (button && canUseTabBar(button)) {
-            this.tabBarsBeforeResize.delete(bar);
+          if (
+            Array.from(
+              bar.querySelectorAll<HTMLButtonElement>(':scope > button'),
+            ).some((tab) => isAvailableTab(tab, true))
+          ) {
             retryBars.add(bar);
           }
         }
         if (retryBars.size) {
           this.fit({ retryBars });
+          // Trying tab roles can start a transition in authored styles.
+          const restarted = transitioningElements(doc);
+          for (const bar of retryBars) {
+            if (restarted.some((element) => affectsTabBar(element, bar))) {
+              this.tabBarsBeforeResize.delete(bar);
+            }
+          }
           return;
         }
       }
@@ -269,7 +302,7 @@ export class ViewSurface {
     doc.body.addEventListener('focusin', clearFocusRecovery);
     doc.body.addEventListener('focusout', recoverTabFocus);
     for (const type of layoutEvents) {
-      doc.addEventListener(type, checkTabVisibility, type === 'scrollend');
+      doc.addEventListener(type, checkTabVisibility, type === scrollEvent);
     }
     const navigate = (event: Event) => {
       const selection = selectTab(event, this.layoutWidth() > 0);
@@ -307,6 +340,7 @@ export class ViewSurface {
       doc.body.addEventListener(type, listener);
     }
     this.cleanup = () => {
+      clearTimeout(scrollTimer);
       clearFocusRecovery();
       for (const type of ['input', 'change', 'click']) {
         doc.body.removeEventListener(type, listener);
@@ -317,7 +351,7 @@ export class ViewSurface {
       doc.body.removeEventListener('focusin', clearFocusRecovery);
       doc.body.removeEventListener('focusout', recoverTabFocus);
       for (const type of layoutEvents) {
-        doc.removeEventListener(type, checkTabVisibility, type === 'scrollend');
+        doc.removeEventListener(type, checkTabVisibility, type === scrollEvent);
       }
     };
   }
@@ -528,10 +562,7 @@ export class ViewSurface {
     if (!body || !view || this.stopped) return;
     const width = this.layoutWidth();
     if (width !== this.fittedWidth) {
-      // Only bars expanded before the width change may retry their transition.
-      this.tabBarsBeforeResize = new WeakSet(
-        body.querySelectorAll(PLAIN_TAB_BAR),
-      );
+      this.tabBarsBeforeResize = new WeakSet(body.querySelectorAll(TAB_BAR));
     }
     this.fittedWidth = width;
     const laidOut = this.fittedWidth > 0;
@@ -545,6 +576,10 @@ export class ViewSurface {
         redrawIcons = false;
       },
     );
+    // Keep transition retries for bars left expanded after fitting.
+    for (const bar of body.querySelectorAll(`${TAB_BAR}[role=tablist]`)) {
+      this.tabBarsBeforeResize.delete(bar);
+    }
   }
 
   private layout(body: HTMLElement, redrawIcons: boolean): void {
