@@ -220,6 +220,7 @@ dev:managed-local` 提示。
      `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），执行
      `npm run build -- --managed --no-java`；增量复用与阶段跳过由
      `.qwen/cache/managed-build-stamps.json` 中的 Managed 构建缓存戳控制。启动器在委托前采样监听源文件 mtime（钳制到构建开始时间），委托构建成功后写入 `.qwen/managed-local-dev/js-build-stamp.json` 作为基线，后续判定与该基线比较，使内容未变的 touch 即使 `npm run bundle` 跳过重写 `dist/cli.js` 也能收敛，同时构建期间的新保存与未来时间戳源文件仍会触发重建。
+   - 启动器忽略 TypeScript 缓存文件（`*.tsbuildinfo`），并检查 `docs/users` 及其子目录的修改时间，以识别文档删除和重命名。若整个目录已删除，但 `dist/bundled/qc-helper/docs` 中仍有文件，启动器会触发重建。
 4. **装配 `managed-runtime` 目录**：
    - 按被拉起 CLI 一致的优先级解析 `cliVersion`（`env.CLI_VERSION || package.json.version`），确保暂存清单与 `getCliVersion()` 始终匹配。
    - 若目标目录是合法的 managed-runtime 载荷且 `manifest.json` 匹配 `cliVersion`、

@@ -651,6 +651,7 @@ export function newestMtimeMs(
       '.qwen',
     ]),
     skipFile,
+    includeDirMtime,
   } = {},
 ) {
   let newest = 0;
@@ -667,6 +668,9 @@ export function newestMtimeMs(
       return;
     }
     if (!stats.isDirectory()) return;
+    if (includeDirMtime?.(currentPath)) {
+      newest = Math.max(newest, stats.mtimeMs);
+    }
     let entries;
     try {
       entries = fs.readdirSync(currentPath, { withFileTypes: true });
@@ -898,7 +902,11 @@ export function collectCliSourceWatchPaths(repoRoot) {
 }
 
 function newestCliSourceMtimeMs(repoRoot) {
+  const userDocs = path.resolve(repoRoot, 'docs', 'users');
   return newestMtimeMs(collectCliSourceWatchPaths(repoRoot), {
+    // Deleting a bundled doc changes only its parent directory's mtime.
+    includeDirMtime: (dir) =>
+      dir === userDocs || dir.startsWith(`${userDocs}${path.sep}`),
     skipDirs: new Set([
       'target',
       'node_modules',
@@ -912,7 +920,11 @@ function newestCliSourceMtimeMs(repoRoot) {
     ]),
     skipFile: (filePath) => {
       const baseName = path.basename(filePath);
-      return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
+      return (
+        baseName === 'junit.xml' ||
+        baseName.endsWith('.tsbuildinfo') ||
+        JS_TEST_FILE_RE.test(baseName)
+      );
     },
   });
 }
@@ -944,6 +956,14 @@ export function needsJsBuild({
   );
   if (!hasWebShell) {
     return { rebuild: true, reason: 'missing Web Shell assets' };
+  }
+  if (
+    !fs.existsSync(path.join(repoRoot, 'docs', 'users')) &&
+    newestMtimeMs([
+      path.join(repoRoot, 'dist', 'bundled', 'qc-helper', 'docs'),
+    ]) > 0
+  ) {
+    return { rebuild: true, reason: 'user docs directory removed' };
   }
   const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
   const { managedBundle } = readBuildStamps(

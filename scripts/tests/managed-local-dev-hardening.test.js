@@ -21,6 +21,7 @@ import {
   needsServerBuild,
   readConfiguredManagedJavaHome,
   readMavenProjectVersion,
+  recordJsBuildStamp,
   resolveEnvVarsInString,
   resolveJava21Home,
   resolveMavenLocalRepository,
@@ -779,6 +780,47 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(false);
     });
 
+    it.each([false, true])(
+      'rebuilds once after deleting a nested user doc (launcher stamp: %s)',
+      (withStamp) => {
+        const cliEntry = path.join(root, 'dist', 'cli.js');
+        const launcher = { repoRoot: root, cliEntry };
+        const docs = path.join(root, 'docs', 'users');
+        const nested = path.join(docs, 'guides');
+        const guide = path.join(nested, 'intro.md');
+        fs.mkdirSync(nested, { recursive: true });
+        fs.writeFileSync(guide, '# Intro');
+        createWebShell(root);
+        fs.writeFileSync(cliEntry, 'cli');
+        const before = new Date(Date.now() - 60_000);
+        for (const file of [guide, nested, docs, cliEntry]) {
+          fs.utimesSync(file, before, before);
+        }
+        if (withStamp) recordJsBuildStamp(launcher);
+        expect(needsJsBuild(launcher).rebuild).toBe(false);
+
+        fs.unlinkSync(guide);
+        expect(needsJsBuild(launcher).rebuild).toBe(true);
+
+        recordJsBuildStamp(launcher);
+        expect(needsJsBuild(launcher).rebuild).toBe(false);
+      },
+    );
+
+    it('invalidates bundled docs when the entire source directory disappears', () => {
+      const cliEntry = path.join(root, 'dist', 'cli.js');
+      const launcher = { repoRoot: root, cliEntry };
+      const bundled = path.join(root, 'dist', 'bundled', 'qc-helper', 'docs');
+      fs.mkdirSync(bundled, { recursive: true });
+      fs.writeFileSync(path.join(bundled, 'intro.md'), '# Intro');
+      createWebShell(root);
+      fs.writeFileSync(cliEntry, 'cli');
+      expect(needsJsBuild(launcher).rebuild).toBe(true);
+
+      fs.unlinkSync(path.join(bundled, 'intro.md'));
+      expect(needsJsBuild(launcher).rebuild).toBe(false);
+    });
+
     it('watches OpenAPI spec, shared global build inputs, and bundle extras for delegated JS rebuilds', () => {
       expect(readMavenProjectVersion).toBe(sharedReadMavenProjectVersion);
       const repoRoot = path.join(root, 'repo-openapi-watch');
@@ -817,6 +859,14 @@ describe.skipIf(process.platform === 'win32')(
         fs.utimesSync(target, t, t);
       };
       setMtime(cliEntry, 10_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const buildInfo = path.join(
+        repoRoot,
+        'packages/cli/tsconfig.tsbuildinfo',
+      );
+      fs.writeFileSync(buildInfo, '{}');
+      setMtime(buildInfo, 15_000);
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
 
       const probes = [
