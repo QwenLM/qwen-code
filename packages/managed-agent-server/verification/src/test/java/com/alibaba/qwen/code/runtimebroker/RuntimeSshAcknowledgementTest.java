@@ -16,6 +16,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -109,6 +110,20 @@ class RuntimeSshAcknowledgementTest {
         }
     }
 
+    @Test
+    void explicitMeasuredDeferredNoStartReturnsSettledWithoutReceipt() {
+        try (var fixture = new Fixture(
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.SSH_PROCESS,
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST)) {
+            ToolExecutionRecord execution = fixture.persistMeasuredDeferredNoStart();
+            var answer = fixture.service.acknowledgeExecution(
+                    "harness", "runtime", execution.getExecutionCallId(), Map.of())
+                    .toCompletableFuture().join();
+            assertEquals("settled", answer.get("state"));
+            assertEquals(0, fixture.transport.acknowledgements.get());
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"local", "unknown", "running", "capture", "missing_capture", "success"})
     void doesNotAcknowledgeUnsupportedOrUnsettledResults(String scenario) {
@@ -147,8 +162,7 @@ class RuntimeSshAcknowledgementTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final RuntimeScope scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        private final RuntimeScope scope;
         private final JdbcRuntimeBindingRepository bindings;
         private final JdbcRuntimeSessionRepository sessions;
         private final JdbcToolExecutionRepository executions;
@@ -160,6 +174,12 @@ class RuntimeSshAcknowledgementTest {
         private RuntimeBrokerException observationFailure;
 
         Fixture(String kind) {
+            this(kind, WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+        }
+
+        Fixture(String kind, String capabilityDigest) {
+            scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    capabilityDigest, "session");
             var source = new JdbcDataSource();
             source.setURL("jdbc:h2:mem:ssh-ack-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
             ManagedSchema.initialize(source);
@@ -230,6 +250,29 @@ class RuntimeSshAcknowledgementTest {
                 result.put("capture", captured ? Map.of("manifest", Map.of("resourceId", "manifest")) : null);
             }
             return executions.compareAndSet(claim, claim.withResult(result, 1, Instant.now()), "dispatcher", claim.getDispatchGeneration());
+        }
+
+        ToolExecutionRecord persistMeasuredDeferredNoStart() {
+            var session = sessions.findById(scope, "runtime");
+            Map<String, Object> reference = new LinkedHashMap<>();
+            reference.put("sessionId", "runtime");
+            reference.put("promptId", "prompt");
+            reference.put("callId", "call");
+            reference.put("argsDigest", "digest");
+            reference.put("resultProtocol", 4);
+            reference.put("dispatchMode", "deferred_v3");
+            reference.put("publicationId", "pub");
+            reference.put("payloadDigest", "digest");
+            var prepared = executions.findOrCreate(ToolExecutionRecord.prepared("execution", "key",
+                    session.getBindingId(), session.getRuntimeGeneration(), "harness", "runtime",
+                    "prompt", "call", "digest", reference));
+            var claim = executions.claimDispatch(prepared.getExecutionCallId(), "dispatcher", Duration.ofMinutes(1));
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("executionStatus", "not_started");
+            result.put("responseParts", List.of());
+            result.put("capture", null);
+            return executions.compareAndSet(claim, claim.withResult(result, 1, Instant.now()),
+                    "dispatcher", claim.getDispatchGeneration());
         }
 
         public void close() { service.close(); }

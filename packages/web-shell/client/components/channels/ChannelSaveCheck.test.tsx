@@ -307,6 +307,22 @@ it('separates runtime, accepted messages and independently posted sends; resets 
   expect(check()).toBeUndefined();
 });
 
+it('does not count baseline records again after a failed activity backfill', async () => {
+  render();
+  await submit();
+  vi.mocked(Date.now).mockReturnValue(now + 10);
+  const data = { truncated: true, events: [] };
+  events.mockReturnValue({ data, activity: [inbound, outbound] });
+  render();
+  expect(check()).not.toMatch(/accepted|Successful/);
+  events.mockReturnValue({ data, activity: null });
+  render();
+  expect(check()).toContain('unavailable');
+  events.mockReturnValue({ data, activity: [inbound, outbound] });
+  render();
+  expect(check()).not.toMatch(/accepted|Successful|unavailable/);
+});
+
 it('rejects cached, equal, earlier, future, invalid, unrelated and non-success records', async () => {
   events.mockReturnValue({ data: { events: [inbound] } });
   render();

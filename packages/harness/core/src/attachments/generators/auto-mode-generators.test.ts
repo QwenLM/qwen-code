@@ -276,8 +276,7 @@ describe('getYoloBashReminderAttachments', () => {
       model: 'test-model',
     });
     vi.spyOn(config, 'getModel').mockReturnValue('test-model');
-    vi.spyOn(config, 'getSessionState').mockReturnValue({
-      sessionId: 'yolo-test',
+    Object.assign(config.getSessionState(), {
       startedInYolo: (overrides?.mode ?? 'yolo') === 'yolo',
       leanBashGuidanceEnabled: overrides?.leanBashGuidanceEnabled ?? true,
       modelIdentityAttachmentEnabled: true,

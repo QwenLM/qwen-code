@@ -4,14 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Content } from '@google/genai';
+import type { Content, GenerateContentResponse, Part } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
+  CHARS_PER_TOKEN,
   CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
   estimateContentTokens,
+  estimateContextTextTokens,
+  estimatePromptTokens,
 } from '../services/tokenEstimation.js';
+import {
+  estimatePartChars,
+  isThoughtSignatureSentOnWire,
+} from '../services/compactionInputSlimming.js';
+import {
+  resolveResponsesReasoningReplay,
+  resolveResponsesWireDialect,
+} from './openaiResponsesContentGenerator/responses-dialect.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
 import {
   authorizedMemoryCatalog,
@@ -179,4 +191,201 @@ export function reactiveRetryBudget(
     window,
     ...(repetitiveToolCalls && { maxOutputTokens: outputCeiling }),
   };
+}
+
+export function hasReportedPromptUsage(
+  chunk: GenerateContentResponse,
+): boolean {
+  const promptTokens = chunk.usageMetadata?.promptTokenCount;
+  return (
+    typeof promptTokens === 'number' &&
+    Number.isFinite(promptTokens) &&
+    promptTokens > 0
+  );
+}
+
+interface LastAssistantOutputEstimate {
+  lowerBound: number;
+  conservative: number;
+  sentSignatureTokens: number;
+}
+
+function estimateResponseOutputTokens(
+  parts: Part[],
+  imageTokenEstimate: number,
+  authType?: AuthType,
+  baseUrl?: string,
+): LastAssistantOutputEstimate {
+  const dialect =
+    authType === AuthType.USE_OPENAI_RESPONSES
+      ? resolveResponsesWireDialect(baseUrl)
+      : undefined;
+  let tokens = 0;
+  let sentSignatureTokens = 0;
+  const withoutSignatures: Part[] = [];
+  for (const part of parts) {
+    const hasSignature = typeof part.thoughtSignature === 'string';
+    const signature =
+      typeof part.thoughtSignature === 'string' &&
+      part.thoughtSignature.length > 0
+        ? part.thoughtSignature
+        : undefined;
+    const signatureSent =
+      signature !== undefined &&
+      (dialect
+        ? resolveResponsesReasoningReplay(part, dialect).mode !== 'none'
+        : isThoughtSignatureSentOnWire(part, authType));
+    let conservativePart = part;
+    if (hasSignature) {
+      const { thoughtSignature: _signature, ...rest } = part;
+      withoutSignatures.push(rest);
+      if (signatureSent) {
+        sentSignatureTokens += estimateContextTextTokens(signature);
+      } else {
+        conservativePart = rest;
+      }
+    } else {
+      withoutSignatures.push(part);
+    }
+    if (
+      !conservativePart.inlineData &&
+      !conservativePart.fileData &&
+      typeof conservativePart.text === 'string'
+    ) {
+      tokens += estimateContextTextTokens(conservativePart.text);
+      if (signatureSent) {
+        tokens += estimateContextTextTokens(signature);
+      }
+    } else {
+      tokens += Math.ceil(
+        estimatePartChars(conservativePart, imageTokenEstimate) /
+          CHARS_PER_TOKEN,
+      );
+    }
+  }
+  // Signatures are prompt bytes, not generated output tokens, so even
+  // wire-forwarded signatures are stripped from the lower bound.
+  const lowerBound = estimateContentTokens(
+    [{ role: 'model', parts: withoutSignatures }],
+    imageTokenEstimate,
+  );
+  return {
+    lowerBound,
+    conservative: Math.max(Math.ceil(tokens), lowerBound),
+    sentSignatureTokens,
+  };
+}
+
+function getLastAssistantParts(contents: Content[]): Part[] {
+  for (let index = contents.length - 1; index >= 0; index--) {
+    const entry = contents[index]!;
+    if (entry.role !== 'model' || !entry.parts?.length) continue;
+    return entry.parts;
+  }
+  return [];
+}
+
+export function computeRecoveryPromptEstimate(options: {
+  recoveryUserContent: Content;
+  lastResponseReportedUsage: boolean;
+  lastPromptTokenCount: number;
+  lastOutputTokenCount: number;
+  imageTokenEstimate: number;
+  authType?: AuthType;
+  baseUrl?: string;
+  lastResponseOutputParts?: Part[];
+  getRecoveryContents: () => Content[];
+}): number {
+  const {
+    recoveryUserContent,
+    lastResponseReportedUsage,
+    lastPromptTokenCount,
+    lastOutputTokenCount,
+    imageTokenEstimate,
+    authType,
+    baseUrl,
+    lastResponseOutputParts,
+    getRecoveryContents,
+  } = options;
+  const countBased =
+    lastPromptTokenCount > 0
+      ? estimatePromptTokens(
+          [],
+          recoveryUserContent,
+          lastPromptTokenCount,
+          lastOutputTokenCount,
+          imageTokenEstimate,
+          true,
+          authType,
+          baseUrl,
+        )
+      : 0;
+  // When the immediately preceding truncated response reported fresh
+  // authoritative prompt usage, trust it directly instead of letting a local
+  // history walk (which can over-bill opaque signatures not tokenized at
+  // chars/4) crush max_tokens down to 1. Fall back to max(countBased, walk)
+  // only when usage was omitted.
+  if (lastResponseReportedUsage && lastPromptTokenCount > 0) {
+    // Some streaming backends (e.g. Anthropic message_start) report a
+    // placeholder 1 output token at start and omit the final count on
+    // message_delta, while prompt-only usage omits output tokens entirely.
+    // Price only what THIS response produced (pre-merge continuation parts)
+    // so a re-sent transport prefix already inside lastPromptTokenCount does
+    // not masquerade as output.
+    const lastAssistantOutput = estimateResponseOutputTokens(
+      lastResponseOutputParts ?? getLastAssistantParts(getRecoveryContents()),
+      imageTokenEstimate,
+      authType,
+      baseUrl,
+    );
+    if (lastOutputTokenCount === 0) {
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
+        lastAssistantOutput.conservative,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
+      );
+    }
+    // Only override a reported count that is below the chars/4 lower bound;
+    // accurate provider counts (including CJK output) remain authoritative
+    // instead of being replaced by the 1.5x CJK heuristic.
+    if (lastOutputTokenCount < lastAssistantOutput.lowerBound) {
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
+        lastAssistantOutput.conservative,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
+      );
+    }
+    if (lastAssistantOutput.sentSignatureTokens > 0) {
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
+        lastOutputTokenCount + lastAssistantOutput.sentSignatureTokens,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
+      );
+    }
+    return countBased;
+  }
+  const walkEstimate =
+    estimateContentTokens(
+      getRecoveryContents(),
+      imageTokenEstimate,
+      undefined,
+      authType,
+      baseUrl,
+    ) + ESTIMATE_CLAMP_OVERHEAD_PAD;
+  return Math.max(countBased, walkEstimate);
 }

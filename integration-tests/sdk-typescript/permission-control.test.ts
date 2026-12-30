@@ -833,9 +833,12 @@ describe('Permission Control (E2E)', () => {
 
   describe('ApprovalMode behavior tests', () => {
     describe('default mode', () => {
-      it(
-        'should auto-deny tools requiring confirmation without canUseTool callback',
-        async () => {
+      it.each([
+        ['permissionMode default', { permissionMode: 'default' as const }],
+        ['no permissionMode', {}],
+      ])(
+        'should auto-deny tools requiring confirmation without canUseTool callback (%s)',
+        async (_name, modeOptions) => {
           const fileName = 'test-default-deny.txt';
           const fakeServer = await startFakeToolServer('write_file', {
             file_path: helper.getPath(fileName),
@@ -846,7 +849,7 @@ describe('Permission Control (E2E)', () => {
             options: {
               ...SHARED_TEST_OPTIONS,
               ...fakeModelOptions(fakeServer.baseUrl),
-              permissionMode: 'default',
+              ...modeOptions,
               cwd: testDir,
               coreTools: ['write_file'],
             },
@@ -858,6 +861,12 @@ describe('Permission Control (E2E)', () => {
               messages.push(message);
             }
 
+            expect(messages).toContainEqual(
+              expect.objectContaining({
+                subtype: 'init',
+                permission_mode: 'default',
+              }),
+            );
             expect(hasErrorToolResults(messages)).toBe(true);
             const errorResults = findAllToolResultBlocks(messages).filter(
               (r) => r.isError,

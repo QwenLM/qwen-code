@@ -541,6 +541,41 @@ describe('overview-model parent/child grouping', () => {
 });
 
 describe('overview-model stack derivation', () => {
+  it.each(['parent', 'child'])(
+    'omits PR edges when the %s ID also belongs to another workspace',
+    (id) => {
+      const upstream = makePr(3, { source: 'create' });
+      const parent = makeSession('parent', { prs: [upstream] });
+      const child = makeSession('child', {
+        prs: [
+          makePr(2, {
+            source: 'create',
+            dependsOnPrs: [{ number: 3, url: upstream.url }],
+          }),
+        ],
+      });
+      const unrelated = makeSession(id, {
+        workspaceCwd: '/ws-b',
+        hasTurnError: true,
+      });
+      const local = deriveSessionCards([child, parent], undefined);
+      expect(
+        local.find((c) => c.sessionId === 'child')?.stack?.stackChain,
+      ).toEqual(['parent', 'child']);
+      for (const rows of [
+        [child, parent, unrelated],
+        [unrelated, parent, child],
+      ]) {
+        const cards = deriveSessionCards(rows, undefined);
+        expect(cards).toHaveLength(3);
+        for (const card of cards) {
+          expect(card.stack).toBeUndefined();
+          expect(card.stackImpact).toBeUndefined();
+        }
+      }
+    },
+  );
+
   it('excludes ambiguous owners and non-delivery branch evidence without dropping cards', () => {
     const cards = deriveSessionCards(
       [
@@ -1059,7 +1094,13 @@ describe('overview-model stack grouping', () => {
       [
         makeSession('s', {
           displayName: 'Session',
-          prs: [makePr(71), makePr(72), makePr(73, { source: 'review' })],
+          prs: [
+            makePr(71),
+            makePr(72),
+            makePr(73, { source: 'review' }),
+            makePr(74, { role: 'review' }),
+            makePr(75, { role: 'verify' }),
+          ],
         }),
       ],
       undefined,
@@ -1075,6 +1116,12 @@ describe('overview-model stack grouping', () => {
       undefined,
     )[0]!;
     expect(getStackMemberLabel(reviewOnly, 'r')).toBe('Review');
+    expect(
+      getStackMemberLabel(
+        { ...card, prs: [makePr(77, { role: 'verify' })] },
+        's',
+      ),
+    ).toBe('Session');
     expect(getStackMemberLabel(undefined, 'abcdef123456')).toBe('abcdef12');
   });
 
