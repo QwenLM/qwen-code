@@ -344,7 +344,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                       <TooltipTrigger asChild>
                         <button
                           type="button"
-                          className={styles.copyButton}
+                          className={`${styles.copyButton} ${styles.quoteButton}`}
                           aria-label={t('sideTask.quoteToMain')}
                           onClick={() => quoteToMain(displayContent)}
                         >

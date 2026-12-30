@@ -20,7 +20,10 @@ const connection = vi.hoisted(() => ({
   workspaceCwd: '/work',
   status: 'connected',
   displayName: 'Build',
+  loadingTranscript: false,
+  catchingUp: false,
 }));
+const observeQuote = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DaemonSessionProvider: ({ children }: { children: ReactNode }) => children,
@@ -36,9 +39,16 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 }));
 vi.mock('../ChatPane', async () => {
   const { AssistantMessage } = await import('../messages/AssistantMessage');
+  const { SideTaskQuoteContext } = await import('../reply-quote-bridge');
   return {
     ChatPane: () => (
       <>
+        <SideTaskQuoteContext.Consumer>
+          {(quote) => {
+            observeQuote(quote);
+            return null;
+          }}
+        </SideTaskQuoteContext.Consumer>
         <AssistantMessage content={'First\r\n/review'} showFooterActions />
         <AssistantMessage content="Second" showFooterActions />
         <AssistantMessage content="Streaming" isStreaming showFooterActions />
@@ -49,20 +59,24 @@ vi.mock('../ChatPane', async () => {
   };
 });
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(cleanupReact);
+afterEach(() => {
+  cleanupReact();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
-it('only appends the clicked completed answer to its current parent', () => {
+function setup() {
   const editor = {
-    getText: () => 'draft',
+    getText: vi.fn(() => 'draft'),
     insertText: vi.fn(),
     focus: vi.fn(),
     addTags: vi.fn(),
-    isShellMode: () => false,
+    isShellMode: vi.fn(() => false),
   };
   const isCurrent = vi.fn(() => true);
   const target = {
     scope: 'parent',
-    editor: { current: editor },
+    editor: { current: editor as typeof editor | null },
     isCurrent,
     enabled: true,
     reveal: vi.fn(),
@@ -100,6 +114,62 @@ it('only appends the clicked completed answer to its current parent', () => {
       '[data-web-shell-message-footer] button[aria-label="Quote to main chat"]',
     );
   expect(buttons()).toHaveLength(2);
+  return { editor, isCurrent, target, panel, container, buttons };
+}
+
+it.each(['/review', '  /compact', '!ls', '　！pwd'])(
+  'leaves pending %s untouched',
+  (draft) => {
+    const { editor, target, buttons } = setup();
+    editor.getText.mockReturnValue(draft);
+    act(() => buttons()[0]!.click());
+    expect(editor.insertText).not.toHaveBeenCalled();
+    expect(target.reveal).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the same quote callback across transcript renders', () => {
+  const { container, panel } = setup();
+  const quote = observeQuote.mock.lastCall![0];
+  observeQuote.mockClear();
+  rerenderReact(container, panel());
+  expect(observeQuote.mock.lastCall![0]).toBe(quote);
+});
+
+it.each(['current', 'replaced', 'stale'])(
+  'guards deferred focus for a %s editor',
+  (state) => {
+    vi.useFakeTimers();
+    const { editor, target, buttons, isCurrent } = setup();
+    act(() => buttons()[0]!.click());
+    const replacement = { ...editor, focus: vi.fn() };
+    if (state === 'replaced') target.editor.current = replacement;
+    if (state === 'stale') isCurrent.mockReturnValue(false);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(editor.focus).toHaveBeenCalledTimes(state === 'current' ? 1 : 0);
+    expect(replacement.focus).not.toHaveBeenCalled();
+  },
+);
+
+it('rejects unavailable, shell and disabled editors', () => {
+  const { editor, target, buttons, container, panel } = setup();
+  target.editor.current = null;
+  act(() => buttons()[0]!.click());
+  target.editor.current = editor;
+  editor.isShellMode.mockReturnValueOnce(true);
+  act(() => buttons()[0]!.click());
+  target.enabled = false;
+  act(() => buttons()[0]!.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(target.reveal).not.toHaveBeenCalled();
+  rerenderReact(container, panel());
+  expect(buttons()).toHaveLength(0);
+});
+
+it('only appends the clicked completed answer to its current parent', () => {
+  const { editor, target, buttons, container, panel, isCurrent } = setup();
   act(() => buttons()[0]!.click());
   expect(editor.insertText).toHaveBeenCalledWith(
     '\n\n> Side task: Build\n> First\n> /review\n\n',
@@ -118,11 +188,22 @@ it('only appends the clicked completed answer to its current parent', () => {
     rerenderReact(container, view);
     expect(buttons()).toHaveLength(0);
   }
-  connection.sessionId = 'different';
-  rerenderReact(container, panel());
-  expect(buttons()).toHaveLength(0);
-  connection.sessionId = 'child';
-  connection.status = 'connecting';
-  rerenderReact(container, panel());
-  expect(buttons()).toHaveLength(0);
+});
+
+it.each([
+  { sessionId: 'different' },
+  { status: 'connecting' },
+  { workspaceCwd: '/elsewhere' },
+  { loadingTranscript: true },
+  { catchingUp: true },
+])('hides quotes when the child is not ready: %o', (change) => {
+  const { container, panel, buttons } = setup();
+  const original = { ...connection };
+  try {
+    Object.assign(connection, change);
+    rerenderReact(container, panel());
+    expect(buttons()).toHaveLength(0);
+  } finally {
+    Object.assign(connection, original);
+  }
 });

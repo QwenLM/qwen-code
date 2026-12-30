@@ -25,6 +25,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../../unavailableModels';
 import { ChatPane } from '../ChatPane';
+import { isCommandPrefix } from '../composer/shell-mode-input';
 import { SideTaskQuoteContext } from '../reply-quote-bridge';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { formatReplyQuoteBodyAsBlockquote } from '../../utils/reply-quote';
@@ -441,6 +442,40 @@ function SideTaskSession({
     tabId,
   ]);
 
+  const taskTitle = connection.displayName?.trim() || title;
+  const quoteToMain = useCallback(
+    (answer: string) => {
+      const editor = parentComposer?.editor.current;
+      if (
+        !parentComposer?.enabled ||
+        !parentComposer.isCurrent() ||
+        !editor?.insertText ||
+        editor.isShellMode()
+      )
+        return;
+      const draft = editor.getText();
+      if (isCommandPrefix(draft)) return;
+      const source = t('sideTask.quoteSource', {
+        title: taskTitle.replace(/\s+/g, ' '),
+      });
+      const quote = formatReplyQuoteBodyAsBlockquote(`${source}\n${answer}`);
+      editor.insertText(`${draft ? '\n\n' : ''}${quote}\n\n`, {
+        position: 'end',
+        suppressSessionSuggestion: true,
+      });
+      const focus = () => {
+        if (
+          parentComposer.isCurrent() &&
+          parentComposer.editor.current === editor
+        )
+          editor.focus();
+      };
+      parentComposer.reveal?.(focus);
+      requestAnimationFrame(focus);
+    },
+    [parentComposer, taskTitle, t],
+  );
+
   if (!connection.sessionId) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -448,43 +483,15 @@ function SideTaskSession({
       </div>
     );
   }
-  const taskTitle = connection.displayName?.trim() || title;
-  const quoteToMain =
+  const canQuote =
     parentComposer?.enabled &&
     connection.status === 'connected' &&
     connection.sessionId === sessionId &&
     connection.workspaceCwd === workspaceCwd &&
     !connection.loadingTranscript &&
-    !connection.catchingUp
-      ? (answer: string) => {
-          const editor = parentComposer.editor.current;
-          if (
-            !parentComposer.isCurrent() ||
-            !editor?.insertText ||
-            editor.isShellMode()
-          )
-            return;
-          const source = t('sideTask.quoteSource', {
-            title: taskTitle.replace(/\s+/g, ' '),
-          });
-          const quote = formatReplyQuoteBodyAsBlockquote(
-            `${source}\n${answer}`,
-          );
-          editor.insertText(`${editor.getText() ? '\n\n' : ''}${quote}\n\n`, {
-            position: 'end',
-            suppressSessionSuggestion: true,
-          });
-          parentComposer.reveal?.(() => {
-            if (
-              parentComposer.isCurrent() &&
-              parentComposer.editor.current === editor
-            )
-              editor.focus();
-          });
-        }
-      : undefined;
+    !connection.catchingUp;
   return (
-    <SideTaskQuoteContext.Provider value={quoteToMain}>
+    <SideTaskQuoteContext.Provider value={canQuote ? quoteToMain : undefined}>
       <ChatPane
         title={taskTitle}
         workspaceCwd={workspaceCwd}
